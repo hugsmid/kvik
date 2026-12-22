@@ -546,7 +546,7 @@ impl Reader {
                 reasons.extend(r.damage_reasons());
             }
             ReaderInner::Store(w) => reasons.extend(w.suspect()),
-            ReaderInner::Model(_) => {}
+            ReaderInner::Model(s) => reasons.extend(s.with(|s| s.suspect())),
         }
         if reasons.is_empty() {
             Health::Ok
@@ -559,7 +559,7 @@ impl Reader {
     /// `StorageSuspect`, by its own `repair` keys; it knows no fault and no backup.
     pub fn attention(&self) -> Vec<crate::health::Alert> {
         match &self.inner {
-            ReaderInner::Model(_) => Vec::new(),
+            ReaderInner::Model(s) => s.with(|s| s.attention()),
             ReaderInner::Store(w) => w.attention(),
             ReaderInner::Process(r) => r.attention(),
         }

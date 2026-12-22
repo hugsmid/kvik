@@ -960,18 +960,19 @@ pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub
     directory: data/<N>.damaged-<e> (Q-11113) */ }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look. A Reader
     // in another process gives Corruption and StorageSuspect only, the latter by its own ReaderConfig::repair; it
-    // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault
+    // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
+    // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// Built: CorruptionId, CorruptionReport, attention with every Alert on the durable store (`found_at` Q-7340, `repaired`
-// Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
-// repair.acknowledge, resend_wait, suspect_after and suspect_within (ReaderConfig::repair for a reader process,
-// Q-11588) are built. The engine writes closing records of outcome 2 (at a start that can write, then from the
-// maintenance thread, which looks about once a second, and at each tick, Q-12045); ResendRequest (series always None
-// until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
-// lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends).
-// repair.lost_tries and repair.lost_over are built with roadmap 8.5c; record_file_lost and
-// lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
+// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
+// (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
+// ReaderConfig::repair (Q-11588). LossState::Copying is given by the model backend only so far (Q-11587). The engine
+// writes closing records of outcome 2: at a start that can write, then from the maintenance thread, which looks about
+// once a second, and at each tick (Q-12045). The model backend has no thread and takes that step at its open and at
+// each tick only (Q-12748). ResendRequest.series is None until a segment's loss is recorded with its index; the model
+// backend gives no receive times either. A loss whose lost file's copy may still answer is handled as under Manual
+// (AwaitingOperator once its wait ends). repair.lost_tries and repair.lost_over come with the check of the bucket
+// (roadmap 8.5c). record_file_lost and lost_check also run from the command line as `kvik record-lost` and
+// `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
 pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }

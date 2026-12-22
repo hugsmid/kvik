@@ -12596,6 +12596,8 @@ Lead, API. The in-memory backend keeps its own acknowledged set.
 **Provisional default (recommended).** Until it follows the model's records, a loss it has acknowledged reads
 `Closed(Operator)` and any other the model's state.
 **Ruled (lead).** The default, until the in-memory backend follows the model's records.
+Settled: the backend keeps no set of its own; its losses, states and acknowledgements are the model's.
+Pinned in `kvik/src/backend/repair_tests.rs`.
 
 ## Q-11740 — What a restore carries of the closing entries
 Lead, durability. A restore record's field-1 entries carry no outcome and read as an operator's.
@@ -15030,8 +15032,8 @@ through later refusals and attaches that fail otherwise, until an attach passes.
 **Settle by.** The next public API review.
 
 ## Q-12747 — `BackupFailed` on the in-memory backend (lead)
-Lead, API. The model alerts a stalled backup while sealed files wait and its bucket is unreachable, which is its state
-in an ordinary in-memory store; the backend has no attach.
+Lead, API. The model alerts a stalled backup while sealed files wait and its bucket is unreachable. The backend has no
+attach, so that bucket is none a caller gave it.
 **Provisional default (recommended).** The in-memory backend never reports `BackupFailed`.
 **Settle by.** When the in-memory backend gains `attach_backup`.
 
@@ -15074,7 +15076,7 @@ thus seen within an hour, or at the next `tick`, `repair_done` or open.
 ## Q-12753 — `possible_loss` in the in-memory backend's losses (lead)
 Lead, API. The model lists a `possible_loss`; the backend did not pass it on.
 **Provisional default (recommended).** It lists them, with no state, as the durable store does.
-**Settle by.** The step that wires the in-memory backend to the model's repair.
+**Settle by.** Settled: no differential contradicts it. Pinned in `kvik/tests/self_repair.rs`.
 
 ## Q-12754 — The self-repair histories replayed through a store (lead)
 Lead, test method. The model's histories live in its own tests, which another crate cannot import.
