@@ -13,6 +13,7 @@ use crate::time::Timestamp;
 use crate::types::{Reading, SeriesId, Value};
 use crate::{Store, StoreConfig};
 
+mod bytes;
 mod generation;
 
 const T0: i64 = 1_767_225_600_000_000_000;

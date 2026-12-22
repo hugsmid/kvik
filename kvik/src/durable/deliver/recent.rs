@@ -421,6 +421,7 @@ impl Deliverer {
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
     /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and the generation of
     /// the first position kept from `to` on; an error when the log could not be read to `to` or no longer holds `at`.
+    /// The read starts in the segment that holds `at`, or at the log's start when none kept does (Q-13339).
     pub(super) fn facts_between(
         &self,
         at: LogPos,
@@ -438,10 +439,13 @@ impl Deliverer {
         )
         .map_err(|_| Unread::Failed)?;
         let compacted = |p: LogPos| chunks.compacted(p);
+        // A search that fails leaves the read of the whole log.
+        let placed = reader.start_from(super::before(at)).unwrap_or(false);
         let read = read_positions(
             &mut reader,
             at,
             to,
+            placed,
             &compacted,
             &mut |file_id, start, end| {
                 // A region the open did not pass over: the consumer misses what it held (Q-750). Health counts it while
@@ -501,34 +505,46 @@ pub(super) type ReadFact = (Stored, bool, bool);
 pub(super) enum Unread {
     /// A part of it could not be read.
     Failed,
-    /// Its first position is in a segment no longer kept (chunk track design §6.2 C3e1).
+    /// Its first position is in a segment no longer kept, whether or not later ones of its generation are (Q-4402).
     Below,
 }
 
 /// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
 /// generation of the first position kept from `to` on; an error if a part of the log could not be read before `to` was
-/// reached, or the first batch of `at`'s generation starts above a compacted `at`; a gap that no compacted file covers
-/// is damage, read past as before.
+/// reached, or if `at` is compacted and the log holds none of its generation or only what is above it. `placed`: the
+/// reader starts in a kept segment that reaches down to `at`, so nothing above `at` tells that. A gap that no compacted
+/// file covers is damage, read past.
 fn read_positions(
     reader: &mut kvik_log::reader::LogReader,
     at: LogPos,
     to: LogPos,
+    placed: bool,
     compacted: &dyn Fn(LogPos) -> bool,
     region: &mut dyn FnMut(u64, u64, u64),
 ) -> Result<(Vec<Stored>, Option<u32>), Unread> {
+    // A placed read stops near `to`, not a whole part past it.
+    let part = match to.sequence.checked_sub(at.sequence) {
+        Some(n) if placed && to.generation == at.generation => {
+            usize::try_from(n).map_or(PART, |n| n.clamp(1, PART))
+        }
+        _ => PART,
+    };
+    // X-7: a position in a released segment is never replayed from a later one. It is in one when no batch of its
+    // generation is `met` before what is above it, or before the log's end.
+    let gone = !placed && compacted(at);
+    let mut met = false;
     let mut out: Vec<Stored> = Vec::new();
     let mut after: Option<u32> = None;
-    let mut generation: Option<u32> = None;
     loop {
-        let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
+        let (u, more) = reader.refresh_some(part).map_err(|_| Unread::Failed)?;
         for e in u.events {
             match e {
                 ReadEvent::Batch(b) => {
-                    // X-7: a position in a released segment is never replayed from a later one.
-                    let opens = generation.replace(b.first.generation) != Some(b.first.generation);
-                    if opens && starts_above(b.first, at) && compacted(at) {
+                    let above = b.first.generation > at.generation || starts_above(b.first, at);
+                    if gone && !met && above {
                         return Err(Unread::Below);
                     }
+                    met |= b.first.generation == at.generation;
                     if b.last >= to {
                         after.get_or_insert(b.first.generation);
                     }
@@ -567,10 +583,16 @@ fn read_positions(
             }
         }
         if !more {
+            if gone && !met {
+                return Err(Unread::Below);
+            }
             return Ok((out, after));
         }
     }
 }
+
+#[cfg(test)]
+mod placed_tests;
 
 #[cfg(test)]
 mod tests {
