@@ -118,39 +118,3 @@ fn a_store_on_real_files_goes_on_after_its_open_segment_was_cut_below_the_mark()
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
-
-#[test]
-fn a_store_on_real_files_opens_after_its_open_segment_was_cut_to_nothing_and_takes_readings() {
-    let dir = std::env::temp_dir().join(format!("kvik-short-empty-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let long = Duration::from_secs(300);
-    let define = |s: &Store| block_on(s.define_series(gauge("a/b/c"))).unwrap();
-    let s = block_on(Store::open(config(&dir, long))).unwrap();
-    let g = define(&s);
-    let t0 = s.now();
-    let first = block_on(s.emit(&[Reading::new(g, t0, Value::F64(1.0))])).unwrap();
-    block_on(s.shutdown()).unwrap();
-    drop(s);
-    let (p, _) = written_segment(&dir);
-    let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-    f.set_len(0).unwrap();
-    drop(f);
-
-    // The definition was in the segment too.
-    let s = block_on(Store::open(config(&dir, long))).unwrap();
-    let l = &s.losses()[..];
-    assert!(matches!(l, [l] if l.kind == LossKind::DataLost && l.recorded));
-    assert_eq!(l[0].last, first.last());
-    let g = define(&s);
-    let ack = block_on(s.emit(&[Reading::new(g, t0, Value::F64(2.0))])).unwrap();
-    assert_eq!(ack.recorded(), 1);
-    assert!(ack.first() > first.last());
-    block_on(s.shutdown()).unwrap();
-    drop(s);
-    let s = block_on(Store::open(config(&dir, long))).unwrap();
-    assert_eq!(values(&s.reader(), g, t0), [2]);
-    assert_eq!(s.losses().len(), 1);
-    block_on(s.shutdown()).unwrap();
-    drop(s);
-    std::fs::remove_dir_all(&dir).unwrap();
-}

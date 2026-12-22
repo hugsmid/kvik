@@ -16019,9 +16019,13 @@ the next segment; it then voids the batch.
 **Settle by.** After 1.0.
 
 ## Q-13592 — A mark whose segment is gone, on the same boot (lead)
-Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start deleted what was left,
-recorded the loss and wrote nothing else, so the mark named a missing segment until the first commit. The store's own
-reader refuses such a mark, so the store did not open until the machine started again.
-**Provisional default.** The start treats it as a reset point of rule 1: a recovery entry in a segment that is there, and
-the mark moved to it, as on another boot. Its tail is empty, so only the `data_lost` is reported.
+Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start deletes what is left
+and records the loss, with no reset point, and the mark names the missing segment until the first commit. The log's writer
+takes readings, but a reader refuses such a mark, the store's own included, so the store does not open until the machine
+has started again.
+**Provisional default.** Leave it: the loss is recorded, no reading that is there is lost, and a start on another boot
+opens the store. The proposed change is to make it a reset point of rule 1, whose recovery entry moves the mark to a
+segment that is there, as on another boot. It changes what
+`a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut` pins (no recovery entry), so it needs
+a ruling first.
 **Settle by.** The release of 1.0.

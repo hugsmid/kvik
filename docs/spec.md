@@ -352,10 +352,7 @@ A.10) is treated as a different boot. The rules apply in this order:
    its mark (its `after` is K, it starts where the kept batches end and nothing after it shows a later write, as for
    Adoption under rule 3), it is adopted and written again in place, and no second entry is written. Accepted limit:
    an acknowledged unflagged batch can be truncated this way; it is reported and consumers and readers forget above
-   K. A mark whose segment is neither in use nor sealed (its file is gone, or cut inside its header) is a reset point
-   too, with an empty tail and so no `possible_loss`: the entry moves the mark to a segment that is there, and rule 2
-   reports what the segment held (Q-13592). A store on media that may be remounted within a boot avoids the truncation
-   of an acknowledged batch by syncing the mark at every commit (`api.md`
+   K. A store on media that may be remounted within a boot avoids it by syncing the mark at every commit (`api.md`
    `log.mark_sync`). That does not cover flagged batches not yet synced, which a remount removes from the page cache
    and may leave nowhere on disk (open, Q-250).
 2. **Corruption:** an invalid region that lies below a valid mark (a valid slot, `format.md` A.10) of any boot, or that is

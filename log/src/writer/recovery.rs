@@ -467,12 +467,7 @@ fn plan(
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
-                // So is a mark whose segment is neither in use nor sealed: the entry moves the mark to a segment that
-                // is there, since a reader refuses a mark that names none (Q-13592).
-                let mark_gone = slot.file_id > sealed_last.map_or(0, |s| s.0)
-                    && !in_use.iter().any(|&i| segs[i].id.file_id == slot.file_id);
                 reset = n == 1
-                    || mark_gone
                     || !unused_dirty.is_empty()
                     || targets.iter().any(|&i| {
                         segs[i].id.file_id >= slot.file_id && segs[i].last_nonzero > from_of(i)
