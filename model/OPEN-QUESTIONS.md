@@ -12157,6 +12157,8 @@ with its source by counts.
 The owner's drill for the restore gate needs a command an operator can run; the binary has no sink (Q-10262).
 **Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
 credential rule.
+**Now.** `kvik/examples/drill.rs`, with its settings in `DRILL_*` variables, is the command the gate's drill needs
+(`docs/drill.md`). The binary's own wiring stays open under Q-10262.
 
 ## Q-9980 — The order of the label engine's steps
 Lead. Provisional.
@@ -15027,7 +15029,9 @@ timed seal covers every position acknowledged before it
 Lead, test method. `kvik/tests/restore_drill.rs` holds no property test, so the deep job's case count changes nothing
 in it.
 **Provisional default.** One shard for the whole file, `kvik-restore-drill`: it gives the end-to-end drill a run in
-release mode, whose timing differs from the test profile's, and nothing more.
+release mode, whose timing differs from the test profile's, and nothing more. The file takes 133 to 261 s of wall time
+(measured, at 4 and at 2 test threads), nearly all of it waiting: three of its tests each wait out the release's 60 s
+retry. Further tests of a release belong in another file.
 **Settle by.** The next rebalance of the deep shards.
 
 ## Q-12788 — A read as of a time finds nothing in a drill's store (lead)

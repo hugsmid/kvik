@@ -46,149 +46,17 @@ First note, from the running application, `store.stats().backup`: `backed_up_thr
 `queued_records` (1 at rest, Q-10521), and `store.health()`.
 
 `kvik restore --drill` names the same operation, but the binary has no sink yet and refuses it (Q-10262). Until it has
-one, the drill is this program over `kvik` and `kvik-sink`. It takes the empty directory and, to compare reads, the
-source store's directory. Its sink counts what it reads and refuses every `put`.
+one, the drill is [`kvik/examples/drill.rs`](../kvik/examples/drill.rs). It takes the empty directory and, to compare
+reads, the source store's directory. Its sink counts what it reads and refuses every `put`.
 
-```rust
-use std::ops::Range;
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant};
-
-use kvik::{
-    BackupError, BackupSink, Encryption, ListPage, Position, QueryError, Reader, ReaderConfig, RestoreMode, SeriesId,
-    SinkError, SinkFuture, Store, StoreConfig, Stored, TimeRange, Timestamp, View,
-};
-use kvik_sink::{Credentials, S3Config, S3Sink, block_on};
-
-type Failure = Box<dyn std::error::Error>;
-
-#[derive(Default)]
-struct Counts {
-    gets: AtomicU64,
-    bytes: AtomicU64,
-    stats: AtomicU64,
-    lists: AtomicU64,
-}
-
-/// Counts what the drill reads, and refuses to write.
-struct ReadOnly<S>(S, Arc<Counts>);
-
-impl<S: BackupSink> BackupSink for ReadOnly<S> {
-    fn put<'a>(&'a self, key: &'a str, _: Arc<[u8]>, _: [u8; 32]) -> SinkFuture<'a, Stored> {
-        let reason = format!("a drill tried to write {key}");
-        Box::pin(async move { Err(SinkError::Failed { reason }) })
-    }
-    fn stat<'a>(&'a self, key: &'a str) -> SinkFuture<'a, Option<Stored>> {
-        self.1.stats.fetch_add(1, Relaxed);
-        self.0.stat(key)
-    }
-    fn get<'a>(&'a self, key: &'a str, range: Option<Range<u64>>) -> SinkFuture<'a, Vec<u8>> {
-        Box::pin(async move {
-            let bytes = self.0.get(key, range).await?;
-            self.1.gets.fetch_add(1, Relaxed);
-            self.1.bytes.fetch_add(bytes.len() as u64, Relaxed);
-            Ok(bytes)
-        })
-    }
-    fn list<'a>(&'a self, prefix: &'a str, start_after: Option<&'a str>) -> SinkFuture<'a, ListPage> {
-        self.1.lists.fetch_add(1, Relaxed);
-        self.0.list(prefix, start_after)
-    }
-}
-
-/// Compares every series of the drill with the source as of the restored end; returns the facts compared.
-fn compare(drill: &Reader, source: &Reader, end: Position) -> Result<u64, Failure> {
-    let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
-    let mut compared = 0;
-    for id in (1..).map(SeriesId) {
-        let info = match drill.series(id) {
-            Err(QueryError::UnknownSeries) => break,
-            info => info?,
-        };
-        // Not `latest_t`: the source goes on taking facts.
-        let theirs = source.series(id)?;
-        if (&theirs.names, &theirs.spec) != (&info.names, &info.spec) {
-            return Err(format!("{id}: the definitions differ").into());
-        }
-        let mut theirs = source.facts(id, all, View::AsOf(end))?;
-        for ours in drill.facts(id, all, View::AsOf(end))? {
-            let (ours, theirs) = (ours?, theirs.next().transpose()?);
-            if theirs.as_ref() != Some(&ours) {
-                return Err(format!("{id}: the drill reads {ours:?}, the source {theirs:?}").into());
-            }
-            compared += 1;
-        }
-        if let Some(fact) = theirs.next().transpose()? {
-            return Err(format!("{id}: the drill lacks {fact:?}").into());
-        }
-    }
-    Ok(compared)
-}
-
-fn drill<S: BackupSink + Clone + 'static>(
-    sink: S,
-    key: [u8; 32],
-    dir: &Path,
-    source: Option<&Path>,
-) -> Result<Position, Failure> {
-    let counts = Arc::new(Counts::default());
-    let started = Instant::now();
-    let end = loop {
-        let sink = ReadOnly(sink.clone(), counts.clone());
-        match block_on(Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Drill)) {
-            Ok(end) => break end,
-            // A listing that lags, or a fault that may pass: the same call goes on in the same directory.
-            Err(BackupError::Sink(e @ (SinkError::Transient { .. } | SinkError::Busy { .. })))
-                if started.elapsed() < Duration::from_secs(3_600) =>
-            {
-                eprintln!("again in 10 s: {e}");
-                std::thread::sleep(Duration::from_secs(10));
-            }
-            Err(e) => return Err(e.into()),
-        }
-    };
-    println!("restored end: {end}");
-    println!("restore took: {:.1} s", started.elapsed().as_secs_f64());
-    println!(
-        "read from the bucket: {} downloads, {} bytes, {} stats, {} listings",
-        counts.gets.load(Relaxed),
-        counts.bytes.load(Relaxed),
-        counts.stats.load(Relaxed),
-        counts.lists.load(Relaxed),
-    );
-
-    let store = block_on(Store::open(StoreConfig::new(dir, "Etc/UTC")))?;
-    println!("open: {:?}", store.stats().restore);
-    println!("health: {:?}", store.health());
-    println!("losses: {:?}", store.losses());
-    if let Some(source) = source {
-        let source = Reader::open(ReaderConfig::new(source).scan_uncovered(true))?;
-        println!("source losses: {:?}", source.losses());
-        println!("facts compared, all equal: {}", compare(&store.reader(), &source, end)?);
-    }
-    println!("whole drill took: {:.1} s", started.elapsed().as_secs_f64());
-    block_on(store.shutdown())?;
-    Ok(end)
-}
-
-fn main() -> Result<(), Failure> {
-    let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} is not set"));
-    let mut args = std::env::args_os().skip(1);
-    let dir = args.next().ok_or("usage: drill <empty directory> [<source store>]")?;
-    let source = args.next();
-    let key = std::fs::read(var("DRILL_KEY_FILE")?)?;
-    let key = <[u8; 32]>::try_from(key).map_err(|_| "the key file must hold 32 bytes")?;
-    let credentials = Credentials::new(var("DRILL_ACCESS_KEY")?, var("DRILL_SECRET_KEY")?);
-    // Path-style addressing; `with_addressing` changes it.
-    let config = S3Config::new(var("DRILL_ENDPOINT")?, var("DRILL_REGION")?, var("DRILL_BUCKET")?, credentials);
-    drill(Arc::new(S3Sink::new(config)?), key, dir.as_ref(), source.as_deref().map(Path::new))?;
-    Ok(())
-}
+```sh
+export DRILL_ENDPOINT=... DRILL_REGION=... DRILL_BUCKET=...
+export DRILL_ACCESS_KEY=... DRILL_SECRET_KEY=...
+export DRILL_KEY_FILE=...    # a file of the key's 32 bytes
+cargo run --release -p kvik --example drill -- <empty directory> [<source store>]
 ```
 
-Give the time zone of the source store in place of `Etc/UTC` to compare calendar days too. Read as of a position, as
+Give the time zone of the source store in place of `Etc/UTC` in the program to compare calendar days too. Read as of a position, as
 here, not as of a time: a drill's store answers `View::AsOfTime` with nothing (Q-12788). If the source's directory is
 gone or on another machine, leave it out and compare figures the application knows, such as the last value of a few
 series and a day's aggregate.
