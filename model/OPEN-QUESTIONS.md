@@ -15062,15 +15062,20 @@ voids the directories, so the next start reads the whole log. **Settle by.** The
 Lead, defaults. The series directory was due only while sealed bytes were uncovered, so a writer that filled the open
 segment (up to 64 MiB, about three million positions) in seconds and was then killed left all of it to the next start,
 whose open passed 1 s. A clean shutdown did not have this, as it writes a directory through the mark.
-**Decided.** A third cadence rule: a directory once 262,144 positions follow the last one's `through`, seals or not,
-through the synced mark. `kvik-maint` is woken when that many positions are durable, asks for the mark sync the write
-needs (as a listing does, `spec.md` §3 Durable mark) and writes once it is synced; the rule does not wait for the log
-directory's start work. The bound is on what a start replays, not a promise about time: what commits during one step
-of `kvik-maint` (a seal, a checkpoint step), the mark sync and the write adds to it. A store at a home rate meets the
+**Decided.** A third cadence rule: a directory once 262,144 positions (more in a store of many series, Q-12896) follow
+the last one's `through`, seals or not. `kvik-maint` is woken when that many positions are durable, asks for the mark
+sync the write needs (as a listing does, `spec.md` §3 Durable mark), once a directory, and writes once it is synced; the
+rule does not wait for the log directory's start work. The directory goes through what the deliverer took, at or below
+the synced mark, and is written only when that is at or past the position the rule fell due at. A deliverer short of it
+is asked again after 100 ms, doubling up to 60 s, and nothing is written meanwhile, so there is at most one directory
+for each bound the deliverer advances. That wait does not hold back the sealed-bytes rule, which takes any progress.
+The bound is on the progress of the directory, not a promise about time: what commits during one step of `kvik-maint`
+(a seal, a checkpoint step), the mark sync and the write adds to what a start replays, and so does what the deliverer
+trails by and what commits until the next ask. With no consumer the deliverer reads once a second (Q-12897); while it
+stands still the tail grows without a bound. A store at a home rate meets the
 15-minute rule first (262,144 positions in 15 minutes is 291 a second) and writes no more than before while its
 segments seal at the default five minutes; one with a much longer `log.seal_interval` now writes one directory every
-262,144 positions, which its start gains from. A hook further behind the mark than the bound is asked at most every
-100 ms. No format change: a reader relies on the sealed-bytes allowance only.
+262,144 positions, which its start gains from. No format change: a reader relies on the sealed-bytes allowance only.
 **Rejected.** Sealing earlier under load: more, smaller files for every later read, and the open segment stays
 uncovered. A cheaper replay: a constant factor, with no bound.
 **Pinned by.** `log/tests/directories_tail.rs`; `kvik/src/durable/seed/tests/tail.rs`
@@ -15086,3 +15091,24 @@ segments. Answers are right. The writer rewrites it only at a clean shutdown or 
 asks at once when the tail is long). Older than Q-12706. **Provisional default (recommended).** Write the directory
 under the new stamp as soon as the start's first step has found the kept one, as `Directories::finish` does.
 **Settle by.** The next change to the start of the derived files.
+
+## Q-12896 — A series directory written by position count costs a large store more a position
+Lead, defaults. A directory holds an entry of about 120 bytes for every series and is written whole, so at one every
+262,144 positions the directory bytes written a position grow with the series: 0.8 at 1,000 series and 39 at 100,000
+under a bulk load, where the sealed-bytes rule alone cost 6.0.
+**Decided.** The bound of the position rule (Q-12706) is the larger of 262,144 positions and 16 for each entry of the
+last directory written or kept at the start, so the rule costs at most about 7.5 directory bytes a position at any
+number of series. A store under 16,384 series keeps 262,144; a start of one with 100,000 replays up to 1.6 million
+positions, beside reading a directory of 12 MB.
+**Rejected.** The constant bound: the cost above. A directory of the changed entries only: a format change.
+**Pinned by.** `log/tests/directories_tail.rs`
+`the_bound_is_sixteen_positions_an_entry_of_the_last_directory_written_or_kept`.
+**Settle by.** Settled.
+
+## Q-12897 — Whether the position rule makes the deliverer read at once
+Lead, performance. With no consumer `kvik-deliver` reads the log back once a second, at once only for a seal (Q-1490),
+so a directory the position rule asks for (Q-12706) can wait about a second for the deliverer to reach the due position,
+and a kill in that time leaves what committed meanwhile to the next start.
+**Decided.** No extra read: a read at every bound is work nobody else needs, and the tail it saves is about a second of
+commits. The once-a-second read is part of the bound as `format.md` A.18 Cadence states it.
+**Settle by.** Settled.
