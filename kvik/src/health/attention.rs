@@ -4,7 +4,8 @@ use crate::error::Fault;
 use crate::time::{Span, Timestamp};
 use crate::types::Position;
 
-/// Something a person should look at (`spec.md` §8 Attention). A corruption alone never degrades [`Health`](super::Health).
+/// Something a person should look at (`spec.md` §8 Attention). A corruption alone never degrades
+/// [`Health`](super::Health).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Alert {

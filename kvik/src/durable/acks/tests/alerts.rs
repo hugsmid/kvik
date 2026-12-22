@@ -191,7 +191,7 @@ fn a_reader_process_reports_storage_suspect_from_its_own_config() {
 #[test]
 fn a_truncated_tail_is_no_corruption() {
     let torn = caused(log_lost(1, 1, 5), LossCause::TruncatedTail, false);
-    let acks = acks_of(&[torn.clone()]);
+    let acks = acks_of(std::slice::from_ref(&torn));
     assert_eq!(count(&acks), None);
     assert!(acks.alerts().is_empty());
     let (losses, seen) = acks.acknowledging(&report(Position::new(0, 1)));

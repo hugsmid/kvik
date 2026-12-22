@@ -356,7 +356,8 @@ pub(crate) struct Writer {
     latch: Arc<Latch>,
     /// The reader `losses` and `health` move (Q-927).
     watch: Arc<Mutex<loss::Watch>>,
-    /// The loss reports and the closing step over parts the writer holds too, shared with the maintenance thread (Q-12045).
+    /// The loss reports and the closing step over parts the writer holds too, shared with the maintenance thread
+    /// (Q-12045).
     reports: Arc<loss::Reports>,
     /// The registry file's `through` as last written, and the lock of every write of the file (Q-1001).
     registry_written: derived::RegistryWritten,

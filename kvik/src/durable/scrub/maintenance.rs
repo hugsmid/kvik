@@ -1,5 +1,5 @@
-//! The maintenance thread's one task: the repair turn, the chunk job's, the examination's, then the check's (repair design 2.2
-//! Where it runs, A1.3).
+//! The maintenance thread's one task: the repair turn, the chunk job's, the examination's, then the check's (repair
+//! design 2.2 Where it runs, A1.3).
 
 use kvik_log::writer::share::{Background, Next};
 
