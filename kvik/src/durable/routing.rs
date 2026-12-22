@@ -7,7 +7,6 @@
 //! consumers' `emits` and selections.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use kvik_log::entries::{
     Entry, GateSpec, RouteCondition, RouteOp, RouteOperator, Routing, Selection, StateArg,
@@ -362,10 +361,6 @@ pub(crate) fn select_out(s: &Selection) -> Select {
     }
 }
 
-fn nanos(d: Duration) -> Result<i64, Error> {
-    convert::dur_nanos(d)
-}
-
 fn route_err(s: &str) -> Error {
     Error::Route(s.into())
 }
@@ -454,13 +449,15 @@ pub(crate) fn add_change(
                 }
                 Condition::HeldFor { above, n } => RouteCondition::HeldFor {
                     above: finite(*above, "level")?,
-                    n: nanos(*n)?,
+                    n: convert::dur_nanos(*n, "n")?,
                 },
                 Condition::StaleFor { n } => {
                     if s.def.staleness.is_none() {
                         return Err(route_err("stale-for needs a staleness limit"));
                     }
-                    RouteCondition::StaleFor { n: nanos(*n)? }
+                    RouteCondition::StaleFor {
+                        n: convert::dur_nanos(*n, "n")?,
+                    }
                 }
             };
             // §4 Future facts, §6 Cadence: a condition over a forecast series needs a windowed operator.
@@ -499,7 +496,7 @@ fn operator_in(
     op: &Operator,
     s: &crate::durable::registry::Series,
 ) -> Result<RouteOperator, Error> {
-    let width = nanos(op.width)?;
+    let width = convert::dur_nanos(op.width, "width")?;
     if width > MAX_WIDTH {
         return Err(Error::NotSupportedYet(
             "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",

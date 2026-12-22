@@ -4,7 +4,7 @@
 
 use kvik_model as km;
 
-use crate::backend::convert::{self, dur, dur_nanos, nanos, ts};
+use crate::backend::convert::{self, dur, nanos, ts};
 use crate::backend::{Error, Result};
 use crate::read::{
     Aggregate, Bucket, CalendarPeriod, CalendarWindow, ResultFlags, Window, WindowResult,
@@ -130,13 +130,16 @@ pub(crate) fn auto_step(a: i64, b: i64, max_points: usize) -> i64 {
 
 /// The bucket width of `Resolution::Step`, refused when not positive or above 1,000,000 buckets.
 pub(crate) fn fixed_step(d: std::time::Duration, a: i64, b: i64) -> Result<i64> {
-    let step = dur_nanos(d)?;
-    if step <= 0 || (i128::from(b) - i128::from(a)) / i128::from(step) > 1_000_000 {
-        return Err(Error::InvalidQuery(
-            "a step must be positive and give at most 1,000,000 buckets".into(),
-        ));
-    }
-    Ok(step)
+    i64::try_from(d.as_nanos())
+        .ok()
+        .filter(|step| *step > 0)
+        .filter(|step| (i128::from(b) - i128::from(a)) / i128::from(*step) <= 1_000_000)
+        .ok_or_else(|| {
+            Error::InvalidQuery(
+                "a step must be positive, at most 292 years and give at most 1,000,000 buckets"
+                    .into(),
+            )
+        })
 }
 
 /// The buckets of `[a, b)` at width `step`, aligned to UTC and clipped to the range.

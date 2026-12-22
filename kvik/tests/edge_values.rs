@@ -347,7 +347,7 @@ fn a_calendar_window_outside_the_time_range_is_refused() {
         period(9999, 12, 31),
         period(-9999, 1, 1),
         period(1677, 9, 21),
-        period(2262, 4, 11),
+        period(2262, 4, 12),
         CalendarWindow::Day(100_000),
         CalendarWindow::Day(i32::MIN),
         CalendarWindow::Day(i32::MAX),
@@ -367,7 +367,7 @@ fn a_calendar_window_outside_the_time_range_is_refused() {
             month(1677, 10),
             month(2262, 3),
             period(1677, 9, 22),
-            period(2262, 4, 10),
+            period(2262, 4, 11),
         ] {
             let got = s.reader().window(id, Window::calendar(w), Aggregate::Avg);
             assert_eq!(

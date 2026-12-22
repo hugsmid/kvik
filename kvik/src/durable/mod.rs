@@ -564,8 +564,8 @@ fn interval_of(info: &SeriesInfo, t: Timestamp) -> Result<(Timestamp, Timestamp)
             ..
         } => {
             let (d, phase) = (
-                i128::from(convert::dur_nanos(d)?),
-                i128::from(convert::dur_nanos(phase)?),
+                i128::from(convert::dur_nanos(d, "kind")?),
+                i128::from(convert::dur_nanos(phase, "kind")?),
             );
             let start = (i128::from(t.0) - phase).div_euclid(d) * d + phase;
             let outside = || Error::InvalidQuery("interval outside the time range".into());

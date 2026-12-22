@@ -15281,3 +15281,13 @@ half-open range never holds `i64::MAX` itself: `Reader::at` and `SeriesInfo::lat
 windows and buckets do not. Pinned by `a_reading_at_the_first_instant_is_recorded` and
 `a_reading_at_the_last_instant_is_recorded` in `kvik/tests/edge_values.rs`, on both backends.
 **Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour. The model's nodes with Q-4163.
+
+## Q-13443 — An interval series whose length gives a staleness limit past the time range (lead)
+**Scenario.** An interval series of a fixed length over about 97 years is defined with neither an expected interval
+nor a staleness limit. Its expected interval is its length and its staleness limit 3 times that, which is over 292
+years and no time.
+**Provisional default.** Refused with `DefineError::Invalid { field: "kind", .. }`, the field that holds the length,
+as a long expected interval is refused by its own name. A staleness limit in the definition makes either valid. The
+other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
+Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
+**Settle by.** The 1.0 release.
