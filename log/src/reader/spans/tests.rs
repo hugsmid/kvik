@@ -546,6 +546,22 @@ fn a_saturated_offset_is_unbounded() {
 }
 
 #[test]
+fn times_at_the_ends_of_the_clock_do_not_wrap() {
+    let (least, greatest) = (i64::MIN, i64::MAX);
+    for (base, r) in [
+        (least, rec(1, least, least + 3 * SEC)),
+        (greatest, rec(1, greatest - 3 * SEC, greatest)),
+        (greatest, rec(1, least, least)),
+        (least, rec(1, greatest, greatest)),
+    ] {
+        let mut s = SealedSpans::new();
+        take(&mut s, 1, base, &[r]);
+        assert_eq!(chosen(&s, 1, r.min_t, r.min_t), [0], "{base} {r:?}");
+        assert_eq!(chosen(&s, 1, r.max_t, r.max_t), [0], "{base} {r:?}");
+    }
+}
+
+#[test]
 fn offsets_round_outward_at_push_and_at_a_run_merge() {
     let offsets = |s: &SealedSpans| {
         let of = s.blocks[0].series[0];
