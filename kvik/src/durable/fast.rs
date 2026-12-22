@@ -312,6 +312,8 @@ impl Fast {
     ) -> Stream {
         let series: Option<Arc<HashSet<u32>>> =
             (!o.series.is_empty()).then(|| Arc::new(o.series.iter().map(|s| s.0).collect()));
+        // Read before the cursor is fixed, so that it is below every call the stream can miss.
+        let after = signals.durable();
         let mut r = lock(&self.ring);
         let id = r.next_stream;
         r.next_stream += 1;
@@ -334,7 +336,6 @@ impl Fast {
         self.streams.fetch_add(1, Ordering::SeqCst);
         let cursor = r.next_seq;
         drop(r);
-        let after = signals.durable();
         Stream {
             fast: self.clone(),
             id,

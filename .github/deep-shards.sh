@@ -160,7 +160,7 @@ kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_ta
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
 kvik-live-charts kvik lib        durable::read::live::charts_model::
-kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
+kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_ durable::fast::tests::after::a_lag_never_points_past_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once

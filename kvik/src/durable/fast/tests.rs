@@ -815,3 +815,5 @@ fn frees_outside_the_lock(near: bool, stall: Duration) {
     );
     drop(kept);
 }
+
+mod after;

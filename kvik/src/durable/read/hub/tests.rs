@@ -317,3 +317,66 @@ fn a_collector_takes_no_label_change() {
     c.events(&[ReadEvent::Batch(batch)], &[]);
     assert!(matches!(&c.pieces[..], [Piece::Entry(e)] if *e == alias));
 }
+
+#[test]
+fn a_round_that_took_nothing_but_skipped_ends_not_whole_and_rings_every_subscriber() {
+    let hub = Hub::default();
+    let cap = (100, 1 << 20);
+    let subs: Vec<(u64, Arc<Bell>)> = (0..2).map(|_| hub.subscribe(cap, Duration::ZERO)).collect();
+    for (k, (s, _)) in subs.iter().enumerate() {
+        hub.start(*s, 0, cap);
+        hub.advance(*s, 0, (Reach::Series([k as u32 + 1].into()), Reach::All));
+    }
+    assert!(hub.collector().unwrap().failed().is_none());
+    let c = hub.collector().unwrap().skipped();
+    let seq = hub.finish(Some(c), Duration::ZERO, Duration::MAX);
+    hub.ring_pending();
+    // The seed's own round is whole and does not take the skipped one in.
+    let seed = round(&hub, Vec::new());
+    for (s, bell) in &subs {
+        assert_eq!(bell.rung(), 2);
+        assert!(hub.take(*s, seq, 0, Duration::ZERO).lagged);
+        assert!(hub.take(*s, seed, 0, Duration::ZERO).lagged);
+        hub.advance(*s, seed, (Reach::All, Reach::All));
+    }
+    assert_eq!(hub.held(), (0, 0, 0));
+}
+
+#[test]
+fn a_subscriber_found_idle_at_its_own_poll_releases_its_rounds_and_holds_none_back() {
+    let hub = Hub::default();
+    let cap = (100, 1 << 20);
+    let age = Duration::from_secs(60);
+    let subs: Vec<u64> = (0..2)
+        .map(|_| hub.subscribe(cap, Duration::ZERO).0)
+        .collect();
+    for s in &subs {
+        hub.start(*s, 0, cap);
+    }
+    let first = round(&hub, vec![fact(1, 1)]);
+    round(&hub, vec![fact(1, 2)]);
+    assert!(!hub.polled(subs[1], age, age));
+    hub.advance(subs[1], first, (Reach::All, Reach::All));
+    assert_eq!(hub.held().2, 2);
+    let late = age + Duration::from_nanos(1);
+    assert!(hub.polled(subs[0], late, age));
+    assert!(hub.polled(subs[0], late, age), "it stays idle");
+    assert_eq!(hub.held().2, 1);
+    assert_eq!(hub.lock().holders, 1);
+    assert!(!hub.polled(subs[1], 2 * age, age));
+    assert!(hub.polled(subs[1], 4 * age, age));
+    assert_eq!(hub.held(), (0, 0, 0));
+}
+
+#[test]
+fn a_subscriber_a_refresh_marked_idle_stays_idle_at_its_own_poll_however_lately_it_was_touched() {
+    let hub = Hub::default();
+    let cap = (100, 1 << 20);
+    let age = Duration::from_secs(60);
+    let (sub, _) = hub.subscribe(cap, Duration::ZERO);
+    hub.start(sub, 0, cap);
+    let late = 2 * age;
+    hub.finish(hub.collector(), late, age);
+    hub.touch(sub, late);
+    assert!(hub.polled(sub, late, age));
+}
