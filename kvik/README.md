@@ -46,8 +46,8 @@ last `Store` clone, which acts as a crash) restarts the store as it was left, so
 resyncs can be exercised in tests. `Reader::open` finds a store opened in the same process. It has no threads: its
 calls complete at once, except `Consumer::next`, which waits for a delivery, and `Store::emit`, which waits under
 back-pressure. Timers (window expiry, held-for and stale-for conditions, scheduled values taking effect) advance only
-when the store is called: before every emit and delivery poll, and on `Store::tick`, which is temporary and goes when
-the engine runs its own timers. A waiting call is woken by the next emit, routing change, confirmation or tick.
+when the store is called: before every emit and delivery poll, and on `Store::tick`, which runs due timers now.
+A waiting call is woken by the next emit, routing change, confirmation or tick.
 
 Only std types appear in signatures. The optional feature `jiff` adds conversions between the interface's time types
 and jiff 0.2's; the default feature `bundled-tzdb` embeds the time-zone database (the model backend embeds it in any
@@ -208,7 +208,7 @@ Different from `docs/api.md`:
   stable-shapes principle); its futures are boxed (`SinkFuture`) so that `dyn BackupSink` works, it fails with
   `SinkError`, and `list` returns one page (`ListPage`) at a time. `Verified` (made only by `Verified::check`) is
   the proof of a copy in the deep tier.
-- **Added**: `Store::tick` (temporary), `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
+- **Added**: `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
   `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
   `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and

@@ -240,6 +240,10 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
   drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
   one of the store's own threads, or while unwinding, the threads are not joined there and the lock is released when
   the writer thread ends.
+- `tick(&self)` runs due timers now: window expiry, held-for and stale-for conditions, scheduled values taking effect.
+  The durable backend also closes the losses whose re-send stage ended (Q-12045) and writes the cursor files that are
+  due; it runs the timers itself about once a second unless `Env::background_timers` is off. The model backend runs
+  them only when the store is called: here, and before every emit and delivery poll (Q-12946).
 - A second `Store::open` on the same directory, also in the same process, fails with `OpenError::Locked`; the engine
   keeps an in-process table of open store paths besides the operating-system lock.
 

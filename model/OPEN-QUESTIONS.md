@@ -15187,6 +15187,14 @@ it full again.
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
 
+## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
+**Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend
+now does, but an application or a test on a manual clock turns them off (`Env::background_timers`) and needs a call
+that runs them, the model backend has no thread to run them, and the call also closes the losses whose re-send stage
+ended (Q-12045).
+**Settled.** It stays, documented as "Runs due timers now". Pinned by `tick_runs_a_due_timer_now` in
+`kvik/tests/api.rs`, on both backends.
+
 ## Q-13266 — From which time a new expected interval is taken (lead)
 **Scenario.** A gauge defined at 60 s without a staleness limit (so 180 s) is slowed to one reading every 10 minutes
 from noon. A limit of 30 minutes from noon on would need stored nodes, windows, live state, gates and conditions that

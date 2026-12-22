@@ -51,7 +51,7 @@
 //! [`Consumer::next`], which waits for a delivery, and [`Store::emit`], which
 //! waits under back-pressure; its timers (window expiry, held-for and
 //! stale-for conditions, scheduled values) advance only when the store is
-//! called, and [`Store::tick`] is a temporary way to run them.
+//! called, and [`Store::tick`] runs those due now.
 //!
 //! # Example
 //!

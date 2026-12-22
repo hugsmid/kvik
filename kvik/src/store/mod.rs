@@ -388,15 +388,16 @@ impl Store {
         }
     }
 
-    /// Runs the timer evaluations due by the clock now: window expiry,
-    /// held-for and stale-for conditions, scheduled values taking effect
-    /// (spec §4 Timers, §6 Cadence).
+    /// Runs due timers now: window expiry, held-for and stale-for
+    /// conditions, scheduled values taking effect, by the clock's time (spec
+    /// §4 Timers, §6 Cadence).
     ///
-    /// **Temporary.** With the model backend timers advance only when the
-    /// store is called: here, and before every emit and delivery poll. The
-    /// durable backend runs self-repair's step here (closing a loss whose
-    /// re-send stage ended), as it does at each open and in `repair_done`
-    /// (Q-12045). This call will go.
+    /// The durable backend also closes the losses whose re-send stage ended
+    /// (Q-12045) and writes the cursor files that are due. It runs the timers
+    /// itself about once a second unless
+    /// [`Env::background_timers`](crate::env::Env::background_timers) is off;
+    /// the model backend runs them only when the store is called: here, and
+    /// before every emit and delivery poll.
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
