@@ -581,6 +581,7 @@ impl Writer {
             own_fault,
             store_id: descriptor.store_id,
             decider: Mutex::new(decider),
+            entry_done: Condvar::new(),
             local: Mutex::new(Box::new(keys::chunks::Layered {
                 log: local,
                 chunks: keys::chunks::ChunkFacts::new(

@@ -8,22 +8,63 @@ pub(super) enum Decided<T> {
     Entry(Entry, T),
 }
 
+/// The entry in progress (`Decider::entry`), from its queueing on; however it ends, the calls waiting then decide.
+struct InProgress<'a>(&'a Writer);
+
+impl Drop for InProgress<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.decider).entry = false;
+        self.0.entry_done.notify_all();
+    }
+}
+
 impl Writer {
-    /// Decides one entry under the decision lock, queues it and waits for its acknowledgement with the lock held,
-    /// so no later decision sees an entry that is not yet durable; applies it to the registry once acknowledged.
-    /// While the ingest queue is full it waits for room with no lock held and decides again.
+    /// The decision lock once no entry is in progress, waited for as `call`. Every call that decides against the
+    /// decision state takes it here or in [`Writer::try_decision`]: the lock is free while an entry commits, so
+    /// one taken past the flag would decide without the entry.
+    pub(super) fn decision(&self, call: &mut waiting::Call<'_>) -> MutexGuard<'_, Decider> {
+        let mut d = lock(&self.decider);
+        if d.entry {
+            call.begin(Wait::EntryInProgress);
+            d = self
+                .entry_done
+                .wait_while(d, |d| d.entry)
+                .unwrap_or_else(PoisonError::into_inner);
+            call.end();
+        }
+        d
+    }
+
+    /// The decision lock, or `None` while an entry is in progress. Another call's decision is waited for.
+    pub(super) fn try_decision(&self) -> Option<MutexGuard<'_, Decider>> {
+        Some(lock(&self.decider)).filter(|d| !d.entry)
+    }
+
+    /// Fails on a store that takes no writes, then as [`Writer::commit_change`].
     pub(super) fn commit_entry<T>(
+        &self,
+        decide: impl FnMut(&mut Decider) -> Result<Decided<T>, Error>,
+    ) -> Result<T, Error> {
+        self.writable()?;
+        self.commit_change(decide)
+    }
+
+    /// Decides one entry under the decision lock and queues it, then waits for its acknowledgement with the lock free
+    /// and [`Decider::entry`] raised, so no later decision sees an entry that is not yet durable or is made ahead of
+    /// it. Applied to the registry once acknowledged; a routing change is in the registry file on return (Q-130).
+    /// While the ingest queue is full it waits for room with no lock held and decides again.
+    pub(super) fn commit_change<T>(
         &self,
         mut decide: impl FnMut(&mut Decider) -> Result<Decided<T>, Error>,
     ) -> Result<T, Error> {
         let mut call = self.waiting.call();
         loop {
-            self.writable()?;
-            let mut d = lock(&self.decider);
+            let mut d = self.decision(&mut call);
             let (entry, out) = match decide(&mut d)? {
                 Decided::Done(out) => return Ok(out),
                 Decided::Entry(entry, out) => (entry, out),
             };
+            self.writable()?;
             let rebuild = self
                 .tree
                 .is_some()
@@ -52,35 +93,24 @@ impl Writer {
                 }
                 Err(e) => return Err(self.submit_error(e)),
             };
-            self.entry_acknowledged(&mut d, &entry, pending, rebuild)?;
+            d.entry = true;
+            // Free before the guard exists, which locks it again.
+            drop(d);
+            let _in_progress = InProgress(self);
+            #[cfg(test)]
+            pause::at(&self.dir, pause::Point::EntryQueued);
+            self.entry_acknowledged(&entry, pending, rebuild)?;
+            if matches!(entry, Entry::Routing(_)) {
+                self.write_registry_file()?;
+            }
             return Ok(out);
         }
     }
 
-    /// As [`Self::commit_entry`] for a caller that already holds the decision lock; a full ingest queue is waited
-    /// for with the lock held.
-    pub(super) fn commit_entry_held(&self, d: &mut Decider, entry: Entry) -> Result<LogAck, Error> {
-        self.writable()?;
-        let rebuild = self
-            .tree
-            .is_some()
-            .then(|| tree::dirty::node_changing(&d.registry, &entry))
-            .flatten();
-        if let Some(id) = rebuild {
-            self.dirty.rebuild(id);
-        }
-        let r = {
-            let log = self.log();
-            match log.as_ref() {
-                Some(log) => log.submit(vec![Item::from(entry.clone())]),
-                None => Err(SubmitError::ShutDown),
-            }
-        };
-        let pending = r.map_err(|e| {
-            self.settle_rebuild(rebuild, Ok(None));
-            self.submit_error(e)
-        })?;
-        self.entry_acknowledged(d, &entry, pending, rebuild)
+    /// Commits an entry as it is given.
+    #[cfg(test)]
+    pub(super) fn commit_given(&self, entry: Entry) -> Result<(), Error> {
+        self.commit_change(|_| Ok(Decided::Entry(entry.clone(), ())))
     }
 
     /// Settles the rebuild mark of an entry, as `Dirty::settle_rebuild`.
@@ -96,11 +126,10 @@ impl Writer {
 
     fn entry_acknowledged(
         &self,
-        d: &mut Decider,
         entry: &Entry,
-        pending: kvik_log::writer::Pending,
+        pending: LogPending,
         rebuild: Option<u32>,
-    ) -> Result<LogAck, Error> {
+    ) -> Result<(), Error> {
         let r = pending.wait();
         self.settle_rebuild(
             rebuild,
@@ -110,18 +139,18 @@ impl Writer {
                 Err(_) => Ok(None),
             },
         );
-        let ack = r.map_err(|e| match e {
+        r.map_err(|e| match e {
             CommitError::ShutDown => Error::Closed,
             CommitError::ReadOnly => Error::ReadOnly("the store is read-only".into()),
             CommitError::OutcomeUnknown => Error::SyncFailed,
         })?;
-        d.registry.apply(entry);
-        // Routing sees the entry now, at its position; consumers waiting are woken once the decision lock is
-        // released, by the next call or the `kvik-deliver` thread.
+        lock(&self.decider).registry.apply(entry);
+        // Routing sees the entry now, at its position; consumers waiting are woken once the entry is no longer in
+        // progress, by the next call or the `kvik-deliver` thread.
         if let Some(h) = &self.hub {
             h.run_quiet(|dl, c| dl.pump(c));
         }
-        Ok(ack)
+        Ok(())
     }
 
     /// Waits as `call` for room for `len` entries in the ingest queue, holding neither a lock nor the log.

@@ -13,7 +13,6 @@ use super::job::{
     STOP_READ, capped, near, rest_at,
 };
 use super::tests::{Store, assert_t1, history, later, skew, tree_state};
-use crate::durable::lock;
 use crate::env::{Env, ManualClock, MemFs};
 use crate::types::Intent;
 use kvik_log::entries::{Entry, ParameterChange};
@@ -594,8 +593,7 @@ fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_
             staleness: Some((Some(s * 1_000_000_000), true)),
             ..ParameterChange::default()
         };
-        st.w.commit_entry_held(&mut lock(&st.w.decider), Entry::ParameterChange(change))
-            .unwrap();
+        st.w.commit_given(Entry::ParameterChange(change)).unwrap();
     };
     stale_after(60);
     st.read_now();

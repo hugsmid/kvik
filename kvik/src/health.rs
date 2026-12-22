@@ -41,7 +41,7 @@ pub enum Health {
 pub enum Reason {
     /// A lost range, held until acknowledged.
     DataLost(LossReport),
-    /// An emit is waiting, for this reason.
+    /// Calls wait, for this reason.
     IngestWaiting(Wait),
     /// Free space below the low mark.
     DiskLow {
@@ -633,7 +633,7 @@ pub struct IngestStats {
     /// Why calls wait now, if any does: the log's own reason first, else the first in [`Wait`]'s order of those the
     /// waiting calls have.
     pub waiting: Option<Wait>,
-    /// Calls waiting now, before they are queued: emits, and definitions and routing changes that wait for room.
+    /// Calls waiting now, before they are queued: emits, definitions and other entries (Q-13308).
     pub waiting_calls: usize,
     /// Total time calls have waited, those waiting now included (not measured by the model backend).
     pub waited: Duration,

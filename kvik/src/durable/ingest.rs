@@ -103,6 +103,9 @@ pub(crate) struct Decider {
     pub(crate) history: History,
     /// Ranges found lost while the store is open, merged where they overlap or touch (Q-923).
     lost: Vec<(LogPos, LogPos)>,
+    /// An entry is queued and not yet durable, applied and, for a routing change, in the registry file: nothing is
+    /// decided until it is (Q-202). Read through `Writer::decision` and `Writer::try_decision`.
+    pub(crate) entry: bool,
 }
 
 /// What a read of a series' reference facts found (Q-924).
@@ -136,6 +139,7 @@ impl Decider {
             registry: index.registry().clone(),
             history: History::with_budget(budget),
             lost: Vec::new(),
+            entry: false,
         };
         let mut facts: Vec<_> = index
             .fact_series()
@@ -156,6 +160,7 @@ impl Decider {
             registry: Registry::default(),
             history: History::with_budget(budget),
             lost: Vec::new(),
+            entry: false,
         }
     }
 

@@ -140,13 +140,15 @@ pub(crate) fn wait(w: &km::engine::Wait) -> Wait {
     }
 }
 
-pub(crate) fn mwait(b: Wait) -> km::engine::Wait {
-    match b {
+/// The model's wait for the interface's; it commits an entry in one step, so nothing waits for one there.
+pub(crate) fn mwait(b: Wait) -> Option<km::engine::Wait> {
+    Some(match b {
         Wait::DiskFull => km::engine::Wait::DiskFull,
         Wait::QueueFull => km::engine::Wait::QueueFull,
         Wait::UnsyncedClock => km::engine::Wait::UnsyncedClock,
         Wait::SealBlocked => km::engine::Wait::SealBlocked,
-    }
+        Wait::EntryInProgress => return None,
+    })
 }
 
 /// The longest name (`format.md` A.6 field 2).

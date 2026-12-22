@@ -3,8 +3,8 @@
 use super::*;
 
 impl Writer {
-    /// Decides a call and queues it in the log. With `wait`, waits while the ingest queue is full; without, a
-    /// wait is [`EmitError::Busy`] with nothing queued.
+    /// Decides a call and queues it in the log. With `wait`, waits while the ingest queue is full or an entry is being
+    /// committed; without, a wait is [`EmitError::Busy`] with nothing queued.
     pub(crate) fn emit(
         self: &Arc<Self>,
         readings: &[Reading],
@@ -59,7 +59,13 @@ impl Writer {
         let mut provisional = None;
         let mut marked: Vec<tree::dirty::Key> = Vec::new();
         let (mut d, number, mut plan, refreshes, queued) = loop {
-            let mut d = lock(&self.decider);
+            let mut d = match call.as_deref_mut() {
+                Some(c) => self.decision(c),
+                None => match self.try_decision() {
+                    Some(d) => d,
+                    None => return self.busy(Wait::EntryInProgress, None),
+                },
+            };
             let number = self.next_call.fetch_add(1, Ordering::SeqCst);
             self.settle(&mut d, number);
             let mut plan = {

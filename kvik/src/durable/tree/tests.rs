@@ -775,14 +775,11 @@ fn a_call_whose_outcome_is_unknown_keeps_its_pairs_marked() {
 }
 
 #[test]
-fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
+fn a_node_changing_entry_committed_as_given_marks_its_series() {
     let st = Store::new("held");
     let t_r = st.clock.wall().0;
-    st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
-    )
-    .unwrap();
+    st.w.commit_given(kvik_log::entries::Entry::Retirement { id: st.id.0, t_r })
+        .unwrap();
     assert!(st.w.dirty.take().2.contains(&st.id.0));
     st.w.shutdown().unwrap();
 }
@@ -799,11 +796,8 @@ fn with_the_tree_off_the_dirty_set_stays_empty_and_nothing_is_written_under_tree
     let id = st.id;
     st.w.retire(id, st.clock.wall()).unwrap();
     let t_r = st.clock.wall().0;
-    st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: id.0, t_r },
-    )
-    .unwrap();
+    st.w.commit_given(kvik_log::entries::Entry::Retirement { id: id.0, t_r })
+        .unwrap();
     st.w.reader().unwrap();
     assert_eq!(st.w.dirty.len(), 0);
     assert!(
@@ -843,10 +837,8 @@ fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_throug
         std::io::ErrorKind::Other,
     );
     let t_r = st.clock.wall().0;
-    let r = st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
-    );
+    let r =
+        st.w.commit_given(kvik_log::entries::Entry::Retirement { id: st.id.0, t_r });
     assert!(r.is_err(), "the sync failed");
     let (_, _, series) = st.w.dirty.take();
     let top = kvik_log::writer::Position {

@@ -9,7 +9,7 @@ use kvik_log::entries::{Entry, RouteOp, Routing, Selection, consumer_name_ok};
 
 use super::deliver::Hub;
 use super::routing::{add_change, emits_in, funnel_out};
-use super::{Emitted, Queued, Writer, lock};
+use super::{Decided, Emitted, Queued, Writer, lock};
 use crate::backend::Error;
 use crate::consume::{Delivery, DeliveryId, Funnel, FunnelId, Select, Start};
 use crate::error::EmitError;
@@ -82,7 +82,7 @@ impl Writer {
     /// registry file and the unsealed segments: up to the last synced mark, which the change's acknowledgement
     /// moved past it. From the deliverer's index once it has taken the log that far; the store's own reader
     /// otherwise.
-    fn write_registry_file(&self) -> Result<(), Error> {
+    pub(super) fn write_registry_file(&self) -> Result<(), Error> {
         let mut written = lock(&self.registry_written);
         let Some(st) = self.log().as_ref().map(kvik_log::writer::Log::stats) else {
             return Err(Error::Closed);
@@ -110,16 +110,6 @@ impl Writer {
         )?;
         *written = Some(st.mark_synced);
         Ok(())
-    }
-
-    /// Commits a routing change and writes the registry file after it.
-    pub(super) fn commit_routing(
-        &self,
-        d: &mut super::ingest::Decider,
-        change: Routing,
-    ) -> Result<(), Error> {
-        self.commit_entry_held(d, Entry::Routing(Box::new(change)))?;
-        self.write_registry_file()
     }
 
     /// Writes the cursor files that are due; a failure turns the store read-only.
@@ -157,40 +147,40 @@ impl Writer {
             name,
             held: false,
         };
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Option<Routing>, Error> {
-            dl.pump(c);
-            if dl.is_bound(name) {
-                return Err(Error::ConsumerInUse(name.to_string()));
-            }
-            let view = dl.view();
-            let known = view.consumers.contains_key(name);
-            if view.emits(name) == emits || (!known && emits == Selection::None) {
-                return Ok(None);
-            }
-            let change = Routing {
-                consumer: name.to_string(),
-                op: RouteOp::Emits,
-                funnel: None,
-                selection: None,
-                operator: None,
-                emits: emits.clone(),
-                condition: None,
-                gate: None,
-            };
-            if let Some(cycle) = view.cycle_with(Some(&change), None) {
-                return Err(Error::RouteCycle(cycle.join(" -> ")));
-            }
-            // Nothing the take below refuses may be found once the change is committed.
-            dl.begin_taking(name, start, c)?;
-            Ok(Some(change))
+        self.commit_change(|_| {
+            hub.run(|dl, c| {
+                dl.pump(c);
+                // Decided again after a wait for room.
+                if std::mem::take(&mut taking.held) {
+                    dl.end_taking(name);
+                }
+                if dl.is_bound(name) {
+                    return Err(Error::ConsumerInUse(name.to_string()));
+                }
+                let view = dl.view();
+                let known = view.consumers.contains_key(name);
+                if view.emits(name) == emits || (!known && emits == Selection::None) {
+                    return Ok(Decided::Done(()));
+                }
+                let change = Routing {
+                    consumer: name.to_string(),
+                    op: RouteOp::Emits,
+                    funnel: None,
+                    selection: None,
+                    operator: None,
+                    emits: emits.clone(),
+                    condition: None,
+                    gate: None,
+                };
+                if let Some(cycle) = view.cycle_with(Some(&change), None) {
+                    return Err(Error::RouteCycle(cycle.join(" -> ")));
+                }
+                // Nothing the take below refuses may be found once the change is committed.
+                dl.begin_taking(name, start, c)?;
+                taking.held = true;
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
+            })
         })?;
-        if let Some(change) = change {
-            taking.held = true;
-            self.writable()?;
-            self.commit_routing(&mut d, change)?;
-        }
-        drop(d);
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeCommitted);
         let r = hub.run(|dl, c| {
@@ -211,71 +201,68 @@ impl Writer {
     pub(crate) fn route(&self, name: &str, funnel: &Funnel) -> Result<FunnelId, Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Result<Routing, FunnelId>, Error> {
-            dl.pump(c);
-            if !dl.is_bound(name) {
-                return Err(Error::Closed);
-            }
-            // Before the shortcut below, so that a funnel stored with a pattern the grammar refuses is refused when
-            // routed again (Q-670 (b)).
-            if let Select::Names(p) = &funnel.series {
-                crate::pattern::check(p).map_err(Error::Pattern)?;
-            }
-            let view = dl.view();
-            // The same definition again (a consumer that routes at every start) is the funnel in force, with its
-            // latch (Q-91 (c)).
-            if let Some((id, _)) = view
-                .funnels(name)
-                .find(|(_, f)| funnel_out(f, &view.registry) == *funnel)
-            {
-                return Ok(Err(FunnelId(id)));
-            }
-            let id = view.consumers.get(name).map_or(0, |r| r.max_funnel) + 1;
-            let change = add_change(&view.registry, name, id, funnel, view.emits(name))?;
-            if let Some(cycle) = view.cycle_with(Some(&change), None) {
-                return Err(Error::RouteCycle(cycle.join(" -> ")));
-            }
-            Ok(Ok(change))
+        let id = self.commit_change(|_| {
+            hub.run(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(name) {
+                    return Err(Error::Closed);
+                }
+                // Before the shortcut below, so that a funnel stored with a pattern the grammar refuses is refused when
+                // routed again (Q-670 (b)).
+                if let Select::Names(p) = &funnel.series {
+                    crate::pattern::check(p).map_err(Error::Pattern)?;
+                }
+                let view = dl.view();
+                // The same definition again (a consumer that routes at every start) is the funnel in force, with its
+                // latch (Q-91 (c)).
+                if let Some((id, _)) = view
+                    .funnels(name)
+                    .find(|(_, f)| funnel_out(f, &view.registry) == *funnel)
+                {
+                    return Ok(Decided::Done(FunnelId(id)));
+                }
+                let id = view.consumers.get(name).map_or(0, |r| r.max_funnel) + 1;
+                let change = add_change(&view.registry, name, id, funnel, view.emits(name))?;
+                if let Some(cycle) = view.cycle_with(Some(&change), None) {
+                    return Err(Error::RouteCycle(cycle.join(" -> ")));
+                }
+                Ok(Decided::Entry(
+                    Entry::Routing(Box::new(change)),
+                    FunnelId(id),
+                ))
+            })
         })?;
-        let change = match change {
-            Ok(c) => c,
-            Err(existing) => return Ok(existing),
-        };
-        let id = change.funnel.unwrap_or(0);
-        self.commit_routing(&mut d, change)?;
-        drop(d);
         hub.run(|_, _| ());
-        Ok(FunnelId(id))
+        Ok(id)
     }
 
     /// Removes a funnel: a routing change; its latch is dropped.
     pub(crate) fn unroute(&self, name: &str, funnel: FunnelId) -> Result<(), Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Routing, Error> {
-            dl.pump(c);
-            if !dl.is_bound(name) {
-                return Err(Error::Closed);
-            }
-            let view = dl.view();
-            if !view.funnels(name).any(|(id, _)| id == funnel.0) {
-                return Err(Error::Route("no such funnel".into()));
-            }
-            Ok(Routing {
-                consumer: name.to_string(),
-                op: RouteOp::Remove,
-                funnel: Some(funnel.0),
-                selection: None,
-                operator: None,
-                emits: view.emits(name),
-                condition: None,
-                gate: None,
+        self.commit_change(|_| {
+            hub.run(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(name) {
+                    return Err(Error::Closed);
+                }
+                let view = dl.view();
+                if !view.funnels(name).any(|(id, _)| id == funnel.0) {
+                    return Err(Error::Route("no such funnel".into()));
+                }
+                let change = Routing {
+                    consumer: name.to_string(),
+                    op: RouteOp::Remove,
+                    funnel: Some(funnel.0),
+                    selection: None,
+                    operator: None,
+                    emits: view.emits(name),
+                    condition: None,
+                    gate: None,
+                };
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
             })
         })?;
-        self.commit_routing(&mut d, change)?;
-        drop(d);
         hub.run(|dl, _| dl.forget_latch(name, funnel.0));
         Ok(())
     }
@@ -407,9 +394,9 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use kvik_log::entries::{RouteOp, Routing, Selection};
+    use kvik_log::entries::{Entry, RouteOp, Routing, Selection};
 
-    use super::super::{Emitted, Writer, lock};
+    use super::super::{Emitted, Writer};
     use crate::backend::Error;
     use crate::config::{LogConfig, StoreConfig};
     use crate::consume::{DeliveryKind, Funnel, Select, Start};
@@ -475,10 +462,7 @@ mod tests {
             condition: None,
             gate: None,
         };
-        {
-            let mut d = lock(&w.decider);
-            w.commit_routing(&mut d, change).unwrap();
-        }
+        w.commit_given(Entry::Routing(Box::new(change))).unwrap();
         w.release("c");
         w.shutdown().unwrap();
         drop(w);

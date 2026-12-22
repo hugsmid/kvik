@@ -180,7 +180,7 @@ pub struct ZoneName(String);       // an IANA name; checked against the tzdata r
 pub enum Refusal {                 // per reading, in Ack; each counted per series
     UnknownSeries, Retired, WrongType, StateOutOfRange, TextTooLong, ChangedAtMissing, ChangedAtUnexpected,
     ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared, ExcessPrecision { scale_needed: u8 } }
-pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked }                // back-pressure: not a refusal, not a fault
+pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked, EntryInProgress }   // back-pressure: not a refusal, not a fault
 pub enum EmitError {               // per call
     Busy(Wait),                    // try_emit only: nothing was queued
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
@@ -341,7 +341,7 @@ reader.label_keys()? -> Vec<(Key, u32)>;  reader.label_values(&key)? -> Vec<(Val
 ## Writing (accepted at gate 3.3)
 ```rust
 pub async fn emit(&self, readings: &[Reading]) -> Result<Ack, EmitError>;           // waits under back-pressure
-pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // never waits; Err(Busy(w))
+pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // Err(Busy(w)) for every `Wait` (Back-pressure)
 pub struct Pending;  /* impl Future<Output = Result<Ack, EmitError>> */              // may be dropped
 pub struct Ack { pub outcomes: Vec<Outcome> }                                        // one per reading, by index
 pub enum Outcome { Recorded { position: Position, durability: Durability, outranked: bool, unchecked: bool, rounded: bool, out_of_range: bool },
@@ -376,7 +376,12 @@ store.emit_with(&readings, Intent::Revise).await?;
   §2.2, Q-195).
 - **Back-pressure** is a wait, with its reason: `try_emit` returns `Busy(Wait)`, including `UnsyncedClock` when the
   call holds a host-stamped reading, and `SealBlocked` while 8 segments wait to be sealed (Q-115 (n)); `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
-  no timeout parameter: a caller that must not wait uses `try_emit`.
+  no timeout parameter: a caller that must not wait uses `try_emit`. While a definition, a change of a series or of the
+  site zone, or a routing change is being committed, nothing later is decided: `emit` waits and `try_emit` returns
+  `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
+- `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
+  call's decision and, once the store has a consumer, for the delivery's lock, which is held across the sync of a
+  cursor file; `health()` and `stats()` wait for that lock too.
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
   the call as unacknowledged (it re-sends; the duplicate rule absorbs the repeat).

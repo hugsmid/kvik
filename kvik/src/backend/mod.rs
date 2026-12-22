@@ -838,7 +838,9 @@ impl Slot {
     pub(crate) fn note_wait(&mut self, token: Option<u64>, w: Wait, first: bool) {
         if first {
             *self.waits.entry(w).or_insert(0) += 1;
-            *self.model.counters.waits.entry(mwait(w)).or_insert(0) += 1;
+            if let Some(w) = mwait(w) {
+                *self.model.counters.waits.entry(w).or_insert(0) += 1;
+            }
         }
         if let Some(t) = token {
             self.waiting.insert(t, w);

@@ -15,6 +15,8 @@ pub(crate) enum Point {
     AfterAck,
     /// A call that met a full ingest queue, with the decision lock dropped, before it waits for room.
     WaitingForRoom,
+    /// An entry is queued and in progress, before its acknowledgement is waited for, with no lock held.
+    EntryQueued,
     /// In `take_consumer`, once its routing change is committed, if it has one, with no lock held.
     TakeCommitted,
     /// In `take_consumer`, under the deliverer's lock, before the pump that sets the consumer up.

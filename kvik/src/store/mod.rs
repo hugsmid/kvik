@@ -300,7 +300,8 @@ impl Store {
     /// is committed (synced, with the mark moved past it, with the durable
     /// backend; held in memory only with the model backend).
     ///
-    /// Waits under back-pressure, as long as it lasts; the reason is in
+    /// Waits under back-pressure and while an entry (a definition, a routing
+    /// change) is committed, as long as it lasts; the reason is in
     /// `stats().ingest.waiting` and health. With the model backend a waiting
     /// call is retried whenever the store is called again (an emit, a tick);
     /// a full disk there never clears. A caller that must not wait uses
@@ -344,10 +345,12 @@ impl Store {
         }
     }
 
-    /// Emits without waiting: [`EmitError::Busy`] under back-pressure, with
-    /// nothing queued. The returned [`Pending`] resolves to the call's
-    /// outcomes and may be dropped. With the model backend the batch is
-    /// committed before this returns.
+    /// Emits without waiting for room, for the disk or for an entry being
+    /// committed: [`EmitError::Busy`] with the [`Wait`](crate::Wait), and
+    /// nothing queued. It may still wait briefly for another call's decision
+    /// and for a consumer's delivery work. The returned [`Pending`] resolves
+    /// to the call's outcomes and may be dropped. With the model backend the
+    /// batch is committed before this returns.
     pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError> {
         self.try_emit_with(readings, Intent::Normal)
     }

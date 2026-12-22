@@ -31,6 +31,8 @@ mod derived;
 mod drill;
 mod emit;
 mod entries;
+#[cfg(test)]
+mod entries_tests;
 pub(crate) mod fast;
 mod gates;
 #[cfg(test)]
@@ -97,7 +99,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -334,6 +336,8 @@ pub(crate) struct Writer {
     own_fault: Arc<Mutex<Option<LogFault>>>,
     store_id: [u8; 16],
     decider: Mutex<Decider>,
+    /// Notified when `Decider::entry` is lowered.
+    entry_done: Condvar,
     /// The slow path's reads of local data, taken after the decision lock (roadmap 11.0).
     local: Mutex<Box<dyn keys::LocalFacts>>,
     counters: Arc<Mutex<Counters>>,

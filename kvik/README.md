@@ -121,7 +121,7 @@ Model backend:
 - Never produced: the `Unknown` live and condition states, `approximate_edges`, `displaced`, a trigger's value and
   coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `loss_identities_rebuilt`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
-  `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
+  `SealBlocked`, `Wait::EntryInProgress`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
   time waited, `orphaned_facts`, `scale_raises`, `interval_displaced`, and `evaluations_unknown` and
   `transitions_not_delivered`, which are not reported at all.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
@@ -167,8 +167,9 @@ Durable backend:
   time (`now − t` of the live-state fact), as the model backend does after a restart (Q-16, Q-140).
 - The log's timers (group commit, mark sync, sealing) run on the process's monotonic clock, not on `Env::clock`,
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
-- A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
-  the decision lock, so no later outcome depends on an entry that is not yet durable.
+- A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, and no
+  later call is decided until then, so no later outcome depends on an entry that is not yet durable: `emit` waits and
+  `try_emit` returns `Busy(Wait::EntryInProgress)`.
 - `acknowledge_losses` writes the acknowledgement to the manifest. `losses()` reads the manifest's
   lost-range records and every recovery entry of the kept log.
 - Per-series counts of recorded, late and future facts are rebuilt at every open; duplicates,
