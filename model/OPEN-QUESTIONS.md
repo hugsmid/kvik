@@ -15264,12 +15264,12 @@ other than those first delivered. Measured in three cases:
 
 Gates on a series' value watched before the checkpoint, over readings none of which is ahead of the clock, replayed
 under their first ids over 512 generated histories. Live judgement after the release reads the same history, so the
-transitions, their ids and the states a resync carries all differ, not the ids alone.
+transitions, their ids and the states a resync carries can all differ, not the ids alone.
 **Reach.** Any store with `compaction.enabled` on, which `log.release_after` (7 days by default) then follows. With
 `conditions.replay_max` raised to a week, a consumer away about six and a half days replays from a checkpoint close
-above the released segments, and a gate with a look-back or a window of a day reads below them (from the documented
-defaults, not run). Live, a window wider than `log.release_after`, or a reading whose time is further ahead than that,
-reaches them with no restart.
+above the released segments, and a gate with a look-back or a window of a day reads below them. Live, a window wider
+than `log.release_after`, or a reading whose time is further ahead than that, reaches them with no restart. Both follow
+from the documented defaults and were not run.
 **Provisional default (recommended).** Left as it is, as it was before replays kept their ids, and `spec.md` §6 Gates,
 Resume names it as the limit of the promise. The change that settles it gives the gates' history the compacted files, as
 key lookups have them. Refusing such a replay instead would need the first commit time kept and how far back each gate
