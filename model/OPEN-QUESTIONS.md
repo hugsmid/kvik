@@ -15269,3 +15269,15 @@ let a definition that asks for a new class be taken without effect; making the f
 apart. Pinned by `a_definition_with_the_old_retention_class_is_refused_after_a_change_of_it` in
 `kvik/tests/define_again.rs`, on both backends.
 **Settle by.** The 1.0 release: a change afterwards is one of behaviour or of the field's type.
+
+## Q-13442 — A reading at any time of the range is recorded (lead)
+**Scenario.** A source sends `t = i64::MIN` or `i64::MAX`, by mistake or as a marker. The minute, quarter-hour and
+day that hold either instant do not lie whole in `i64`, so no summary node can name their span.
+**Provisional default.** The reading is recorded, not refused: the durable backend always did, and `Refusal` has no
+variant for a time. A reading near `i64::MIN` is flagged `late` and one near `i64::MAX` `future`, by the usual rules.
+In the reference model a span that does not lie whole in `i64` has no node, no calendar day or month either, and its
+readings are folded raw; the durable tree leaves out whole UTC days there (Q-4163, Q-4200). Answers are the same. A
+half-open range never holds `i64::MAX` itself: `Reader::at` and `SeriesInfo::latest_t` show such a reading, `facts`,
+windows and buckets do not. Pinned by `a_reading_at_the_first_instant_is_recorded` and
+`a_reading_at_the_last_instant_is_recorded` in `kvik/tests/edge_values.rs`, on both backends.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour. The model's nodes with Q-4163.

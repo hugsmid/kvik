@@ -82,6 +82,33 @@ pub fn floor_to(t: Nanos, step: Nanos) -> Nanos {
     t.div_euclid(step).saturating_mul(step)
 }
 
+/// The least multiple of `step` at or after `t`; `None` past `Nanos::MAX`.
+pub fn ceil_to(t: Nanos, step: Nanos) -> Option<Nanos> {
+    let (t, step) = (i128::from(t), i128::from(step));
+    Nanos::try_from((t + step - 1).div_euclid(step) * step).ok()
+}
+
+/// The span `[start, end)` of width `width`, aligned to UTC, that holds `t`; `None` where it does not lie whole in
+/// `Nanos`, so that no summary node covers it (Q-13442).
+pub fn span_of(t: Nanos, width: Nanos) -> Option<(Nanos, Nanos)> {
+    let start = t.div_euclid(width).checked_mul(width)?;
+    Some((start, start.checked_add(width)?))
+}
+
+/// The last instant of the aligned span of width `width` that holds `t`, inclusive so that `Nanos::MAX` is inside
+/// its span. From a start that [`floor_to`] saturated, `start + width` would reach into the next span.
+pub fn last_in(t: Nanos, width: Nanos) -> Nanos {
+    let (t, width) = (i128::from(t), i128::from(width));
+    let last = t.div_euclid(width) * width + width - 1;
+    Nanos::try_from(last).unwrap_or(Nanos::MAX)
+}
+
+/// The greatest lateness reference at which a reading at `t` is not yet out of order (§2.2 `late`: earlier than the
+/// reference by more than 2 × S); `None` when it is not at any.
+pub fn in_order_until(t: Nanos, staleness: Nanos) -> Option<Nanos> {
+    Nanos::try_from(i128::from(t) + 2 * i128::from(staleness)).ok()
+}
+
 /// Series identifier, assigned once by the registry and never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SeriesId(pub u32);
@@ -372,5 +399,59 @@ mod tests {
         assert_eq!(floor_to(Nanos::MIN, 60), Nanos::MIN);
         assert_eq!(floor_to(Nanos::MIN + 1, 60), Nanos::MIN);
         assert_eq!(floor_to(-1, 60), -60);
+    }
+
+    const EDGES: [Nanos; 16] = [
+        Nanos::MIN,
+        Nanos::MIN + 1,
+        Nanos::MIN + MINUTE,
+        Nanos::MIN + QUARTER,
+        Nanos::MIN + DAY,
+        -DAY,
+        -MINUTE,
+        -1,
+        0,
+        1,
+        MINUTE,
+        QUARTER - 1,
+        Nanos::MAX - DAY,
+        Nanos::MAX - MINUTE,
+        Nanos::MAX - 1,
+        Nanos::MAX,
+    ];
+
+    #[test]
+    fn aligned_spans_at_both_ends_follow_the_exact_ones() {
+        for width in [1, 60, MINUTE, QUARTER, DAY, 1 << 40] {
+            for t in EDGES {
+                let start = i128::from(t).div_euclid(i128::from(width)) * i128::from(width);
+                let end = start + i128::from(width);
+                let whole = Nanos::try_from(start).ok().zip(Nanos::try_from(end).ok());
+                assert_eq!(span_of(t, width), whole, "{t} {width}");
+                let last = i128::from(last_in(t, width));
+                assert_eq!(last, (end - 1).min(i128::from(Nanos::MAX)), "{t} {width}");
+                // Its saturated start names the same span.
+                assert_eq!(
+                    i128::from(last_in(floor_to(t, width), width)),
+                    last,
+                    "{t} {width}"
+                );
+                let up = if start == i128::from(t) { start } else { end };
+                assert_eq!(ceil_to(t, width), Nanos::try_from(up).ok(), "{t} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reading_is_out_of_order_past_twice_the_limit_exactly() {
+        for t in EDGES {
+            for s in [1, DAY, Nanos::MAX / 2, Nanos::MAX / 2 + 1, Nanos::MAX] {
+                for reference in EDGES {
+                    let late = i128::from(t) < i128::from(reference) - 2 * i128::from(s);
+                    let got = in_order_until(t, s).is_some_and(|until| until < reference);
+                    assert_eq!(got, late, "{t} {s} {reference}");
+                }
+            }
+        }
     }
 }
