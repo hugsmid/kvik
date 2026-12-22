@@ -376,3 +376,27 @@ fn the_copy_is_on_disk_when_the_start_returns_with_the_maintenance_thread_held()
     assert_eq!(at_return, SeriesDirectory { stamp, ..kept });
     stopped.unwrap();
 }
+
+#[test]
+fn a_start_halted_after_its_recovery_entry_changes_no_derived_file() {
+    let fs = before_the_reset().0.fs.snapshot();
+    // One start under a reset first: a halted start has no stamp, and a directory of none would not be copied.
+    started(recovered(Arc::new(fs.clone()), 2))
+        .shutdown()
+        .unwrap();
+    assert!(newest(&fs).1.stamp.is_some());
+    fs.fail_nth(FaultOp::Sync, "log/MARK", 0, std::io::ErrorKind::Other);
+    let w = recovered(Arc::new(fs.clone()), 3);
+    assert!(w.fault().is_some() && w.start_report().entry.is_some());
+    assert!(w.directory_start().reset_after.is_some());
+    let derived = || {
+        let paths = fs.paths().into_iter();
+        let of = paths.filter(|p| p.starts_with(dir().join(DERIVED_DIR)));
+        of.map(|p| (fs.read(&p).unwrap(), p)).collect::<Vec<_>>()
+    };
+    let before = derived();
+    let log = started(w);
+    assert!(derived() == before, "at the start");
+    let _ = log.shutdown();
+    assert!(derived() == before, "after the shutdown");
+}
