@@ -15024,3 +15024,14 @@ every other read error. A store file a writer replaces or removes under a verify
 Tests: `a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row`,
 `a_log_segment_removed_between_the_listing_and_its_read_is_an_error`.
 **Settle by.** Settled.
+
+## Q-12959 — The latest-values property asserted reaches that 16 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `latest_values_equal_the_models_at_every_check` failed once at 64 cases: "some live value is found in the
+log". It runs a quarter of the configured cases, so 16 histories, and a quarter of those, drawn at random, are aimed at
+that search. By seed, 17 of 300 runs at 64 cases fail: 16 on this assertion, one on the losses compared after damage.
+**Decision.** Fixed histories pin each reach at every size, and the property asserts its generator's own reach from 64
+histories up, as at the default 256 cases. No generated history is dropped.
+Tests: `a_latest_fact_revised_to_bad_is_searched_for_in_the_log`,
+`a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before`.
+**Settle by.** Settled.
