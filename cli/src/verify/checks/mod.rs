@@ -60,7 +60,9 @@ mod tree;
 use chunk::*;
 use control::*;
 use derived::*;
-pub(crate) use loss::{merged_log_ranges, resolve_loss_faults, torn_tail_covered};
+pub(crate) use loss::{
+    merged_bucket_losses, merged_log_ranges, resolve_loss_faults, torn_tail_covered,
+};
 use segment::*;
 use tree::*;
 
