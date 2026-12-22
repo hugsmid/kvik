@@ -15049,6 +15049,14 @@ release property does, which was written without the masks.
 and their pins; not done here, as it is outside this item's scope.
 **Settle by.** The next differential fix round.
 
+## Q-12810 — a possible loss left the report after a power loss over a released prefix (lead)
+Found by the release property; every run of the history shows it. A torn tail leaves a recovery entry, its segment is
+compacted and released, then the machine loses power: the next start reads the kept log with no seed, and
+`Store::losses()` no longer listed the unacknowledged `possible_loss` until a later seeded start. Deliveries were
+right, as the deliverer takes reset points from the registry file.
+**Settled (applied).** An unseeded start gives the loss watch the recovery entries of the compacted files, as it gives
+the registry theirs (Q-4401). Pinned by `a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss`.
+
 ## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
 Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
 3. This item adds releases only; overflow in generated histories (step 2) stays open as well.

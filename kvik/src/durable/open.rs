@@ -168,7 +168,7 @@ impl Writer {
             read_whole,
             passed,
             recorded,
-            watch,
+            mut watch,
         } = kept;
         let restored = if seeded.is_none() {
             unseeded::compacted(
@@ -184,6 +184,7 @@ impl Writer {
         } else {
             deliver::Below::default()
         };
+        watch.restore_below(restored.rows.iter());
         let served_unread = note_served(
             &mut decider,
             &env,

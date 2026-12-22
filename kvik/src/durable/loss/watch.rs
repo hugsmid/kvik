@@ -4,9 +4,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, ReaderError};
+use kvik_log::writer::Position as LogPos;
 
 use super::{Finder, Latch};
 use crate::durable::read::chunks::Chunks;
@@ -41,6 +43,18 @@ impl Watch {
     /// The watch of a reader that has read the log so far, every event of it through `finder`.
     pub(crate) fn from_start(reader: LogReader, finder: Finder) -> Self {
         Watch::with_part(reader, finder, PART)
+    }
+
+    /// Takes the recovery entries compacted files hold below the log this watch reads (Q-12810).
+    pub(crate) fn restore_below<'a>(
+        &mut self,
+        entries: impl Iterator<Item = &'a (LogPos, i64, Entry)>,
+    ) {
+        self.finder
+            .seed_recoveries(entries.filter_map(|(p, _, e)| match e {
+                Entry::Recovery(r) => Some((*p, r.clone())),
+                _ => None,
+            }));
     }
 
     /// A watch that takes `part` items at a time.

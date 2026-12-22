@@ -1,6 +1,7 @@
 //! Releases of log segments in the consumer crash differential (roadmap 5.5 step 3): a consumer whose cursor lies in
 //! a released segment is sent a resync in place of a replay on both backends, over crashes and power losses.
 
+use kvik::{Reader, ReaderConfig};
 use proptest::test_runner::RngSeed;
 
 use super::*;
@@ -220,6 +221,32 @@ fn a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in
     ]);
     let last = out.last().unwrap();
     assert!(last.contains(BEHIND), "no fact follows it: {last}");
+}
+
+/// Q-12810: the recovery entry of a torn tail is in a compacted file only, and the power loss leaves no seed.
+#[test]
+fn a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss() {
+    let mut p = Pair::new("release-possible-loss");
+    let ids = define_all(&p);
+    let r = p.reading(ids[0], 1.0);
+    let told = p.crash(Vec::new(), 1, r, false, 0, &ids);
+    assert!(told.reset, "a torn tail");
+    let losses = p.d().losses();
+    assert_eq!(losses.len(), 1);
+    for v in 0..2 {
+        let r = p.reading(ids[0], f64::from(v));
+        block_on(p.d().emit(std::slice::from_ref(&r))).unwrap();
+        block_on(p.m().emit(&[r])).unwrap();
+        p.release(Vec::new(), &ids);
+    }
+    assert!(p.released_segments() > 0);
+    assert_eq!(p.d().losses(), losses, "after the release");
+    let r = p.reading(ids[0], 2.0);
+    p.crash(Vec::new(), 0, r, true, 0, &ids);
+    assert_eq!(p.d().losses(), losses, "after the power loss");
+    let process = ReaderConfig::new(&p.w.dir).env(p.w.config().env);
+    let process = Reader::open(process).unwrap();
+    assert_eq!(process.losses(), losses, "to a reader process");
 }
 
 /// The bridge restarts the model at a crash without a power loss: a consumer away since the start before resumes over
