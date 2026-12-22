@@ -53,23 +53,26 @@ fn two_takes_racing_for_the_last_slot_leave_one_refused_with_nothing_committed()
 
 #[test]
 fn a_take_whose_change_fails_to_commit_gives_up_its_name_and_slot() {
-    let mut env = Env::test(ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap()));
-    let fs = MemFs::new();
-    env.fs = Arc::new(fs.clone());
-    env.background_timers = false;
-    let mut config = StoreConfig::new(PathBuf::from("durable-unit/failed-take"), "UTC")
-        .create_if_missing(true)
-        .env(env);
-    config.limits.max_consumers = 1;
-    let w = Writer::open(&config).unwrap();
-    fs.fail_syncs(true);
-    let r = w.take_consumer("b", Start::Now, &Select::All);
-    assert!(r.is_err());
-    fs.fail_syncs(false);
-    // With no change to commit a take needs no write to the log.
-    let r = w.take_consumer("c", Start::Now, &Select::None);
-    assert!(
-        !matches!(r, Err(Error::TooManyConsumers(_) | Error::ConsumerInUse(_))),
-        "{r:?}"
-    );
+    for next in ["b", "c"] {
+        let mut env = Env::test(ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap()));
+        let fs = MemFs::new();
+        env.fs = Arc::new(fs.clone());
+        env.background_timers = false;
+        let dir = PathBuf::from(format!("durable-unit/failed-take-{next}"));
+        let mut config = StoreConfig::new(dir, "UTC")
+            .create_if_missing(true)
+            .env(env);
+        config.limits.max_consumers = 1;
+        let w = Writer::open(&config).unwrap();
+        fs.fail_syncs(true);
+        let r = w.take_consumer("b", Start::Now, &Select::All);
+        assert!(r.is_err());
+        fs.fail_syncs(false);
+        // With no change to commit a take needs no write to the log.
+        let r = w.take_consumer(next, Start::Now, &Select::None);
+        assert!(
+            !matches!(r, Err(Error::TooManyConsumers(_) | Error::ConsumerInUse(_))),
+            "{next}: {r:?}"
+        );
+    }
 }

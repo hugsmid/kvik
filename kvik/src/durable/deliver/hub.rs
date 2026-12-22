@@ -168,6 +168,12 @@ impl Hub {
         lock(&self.deliverer)
     }
 
+    /// When the timers last ran, as the `kvik-deliver` thread sees it.
+    #[cfg(test)]
+    pub(crate) fn last_tick(&self) -> Instant {
+        *lock(&self.last_tick)
+    }
+
     /// Records a cursor file fault.
     pub(crate) fn failed(&self, e: &io::Error) {
         let mut f = lock(&self.fault);

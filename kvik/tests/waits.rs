@@ -275,6 +275,23 @@ fn try_emit_is_busy_at_once_while_a_definition_waits_on_a_critical_disk() {
 }
 
 #[test]
+fn health_names_what_the_log_waits_for_and_not_the_full_queue_behind_it() {
+    let w = World::new("waits-named-once");
+    let (s, g) = open_critical(&w);
+    let fill = readings(g, QUEUE - s.stats().ingest.queue_depth);
+    let mut filling = std::pin::pin!(s.emit(&fill));
+    assert!(poll_once(filling.as_mut(), &Arc::new(Flag::default())).is_pending());
+    let emit = thread(&s, move |s| block_on(s.emit(&readings(g, 1))));
+    until("the emit never waited", || {
+        s.stats().ingest.waiting_calls == 1
+    });
+    assert_eq!(s.stats().ingest.waits.get(&Wait::QueueFull), Some(&1));
+    assert_eq!(waiting_health(&s), [Wait::DiskFull]);
+    shut_down(s.clone());
+    assert!(matches!(ended("the emit", emit), Err(EmitError::Closed)));
+}
+
+#[test]
 fn try_emit_is_busy_while_a_routing_change_is_committed() {
     let w = World::new("waits-routing");
     let (s, g) = open(&w);

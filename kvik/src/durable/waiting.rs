@@ -102,3 +102,23 @@ impl Drop for Call<'_> {
         self.end();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_meets_a_reason_again_is_counted_once_for_it() {
+        let waiting = Waiting::default();
+        let mut call = waiting.call();
+        for w in [Wait::QueueFull, Wait::EntryInProgress, Wait::QueueFull] {
+            call.begin(w);
+            let now = waiting.now();
+            assert_eq!((now.calls, now.reasons), (1, BTreeSet::from([w])));
+        }
+        let once = BTreeMap::from([(Wait::QueueFull, 1), (Wait::EntryInProgress, 1)]);
+        assert_eq!(waiting.now().waits, once);
+        waiting.call().begin(Wait::QueueFull);
+        assert_eq!(waiting.now().waits[&Wait::QueueFull], 2);
+    }
+}
