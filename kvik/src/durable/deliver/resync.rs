@@ -363,14 +363,7 @@ impl Deliverer {
         {
             rt.gate = Some(p.part);
         }
-        let handed = match (&d.kind, out.gate) {
-            (DeliveryKind::Transition(_), Some(GatePoint::Transition(id))) => Some(id),
-            _ => None,
-        };
         rt.unconfirmed.push(out);
-        if let Some(id) = handed {
-            self.gate_handed(name, id);
-        }
         Some(d)
     }
 

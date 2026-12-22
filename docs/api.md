@@ -490,7 +490,7 @@ In-store conditions on one stream (spec §6 Gates). The model backend serves the
 the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s is
 refused `NotSupportedYet` (Q-8153, Q-1583). Its cursor file holds the gate cursor
 and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
-receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
+receive the unconfirmed transitions again under their ids, flagged `replayed`, handed out before or not (Q-12815); beyond `conditions.replay_max`, without
 a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
 transition moves the instance, across later restarts too), counted `gates_reseeded` (Q-2080, Q-2087, Q-2160). A
 consumer that watched and stopped before its first cursor write has no cursor file: its gates are rebuilt at the next

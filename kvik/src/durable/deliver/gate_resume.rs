@@ -328,14 +328,9 @@ impl Deliverer {
         >,
         out: Vec<MTransition>,
     ) -> GateRun {
-        let restart = Frontier {
-            at: core_pos(self.head),
-            now: core.frontier().now,
-        };
         let mut run = GateRun::new(core);
         run.pre = Some(held);
         run.reseeded = reseeded;
-        run.restart = Some(restart);
         if let Some(routes) = self.view.consumers.get(name) {
             run.names = routes
                 .gates

@@ -6274,7 +6274,7 @@ Decided by the lead with cond2 step 4, provisional; settle with cond2 step 5.
 **Scenario.** Gates are judged live before the cursor file has a gate cursor field or a checkpoint block.
 **Decision (provisional).** The gate cursor and the held snapshot (the core at or before the oldest unconfirmed
 transition, G5) live in the process. A second take in the same run queues the unconfirmed transitions again under
-their ids (flagged `replayed` if handed out before) as its catch-up passes their positions, then the resync with state
+their ids (flagged `replayed`, Q-12815) as its catch-up passes their positions, then the resync with state
 now: the same transitions a replay from the held snapshot gives, without reading the log. The first take after a start
 reseeds the gates in force at the head by the seed rule, emits no start transitions and reports `set_by` `None`
 (Q-1392), counted `gates_reseeded`; nothing is replayed.
@@ -15065,3 +15065,13 @@ Q-10273 put a partial power loss, deliveries confirmed inside the crash window, 
 3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
 **Provisional default (recommended).** A follow-up item takes the four; roadmap 5.5 is not ticked before it.
 **Settle by.** Roadmap 5.5.
+
+## Q-12815 — A transition judged while its consumer was away in the same run came without `replayed` (lead)
+Found by the alarm benchmark's scorer. A consumer dropped and taken again in one run received the gate transitions
+judged meanwhile as if live, on both backends: only those handed out before the drop were flagged (Q-2000). Spec §6
+Gates, Resume flags every transition after the gate cursor on a resume, and the facts at the same positions came
+flagged. A consumer that acts on what is not `replayed` would have acted on transitions of any age.
+**Settled (applied, provisional until the lead confirms it over Q-2000).** Every transition judged before a take that
+resumes is `replayed`. One judged after the take, while the consumer still catches up, is not, as before. Pinned by
+`a_transition_judged_while_the_consumer_was_away_in_the_same_run_comes_flagged_replayed`.
+**Settle by.** The next review of spec §6 Gates.
