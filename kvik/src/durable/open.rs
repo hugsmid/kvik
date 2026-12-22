@@ -781,10 +781,11 @@ impl Writer {
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.
         lock(&self.watch).close();
         drop(lock(&self.scan).take());
-        // Again when the shutdown returned a fault, which writes no file; consumers waiting are woken.
+        // Again when the shutdown returned a fault, which writes no file: another writer may hold the lock by now, so no
+        // later call may write one either (Q-13298). Consumers waiting are woken.
         if let Some(h) = &self.hub {
             h.close();
-            h.run(|_, _| ());
+            h.run(|d, _| d.close());
         }
         // A call offered before the log shut down is published under the decision lock: once it is free, every
         // such call is in the ring before the streams are told to close.

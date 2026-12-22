@@ -15205,6 +15205,8 @@ every read of the session is at one cut. The facts still in the log above the se
 read statically, as the others can. Pinned by
 `a_live_tail_is_told_what_its_reader_skips_after_a_release` and
 `a_live_tail_is_told_what_its_reader_skips_over_a_removed_covered_segment`.
+A recovery entry in a segment the reader passes over is not read, so a `Tail` that had delivered a fact above that
+entry's `after` is told `Lagged` and no `Reset`; no test pins this.
 **Settle by.** The next change to what a lag carries, or the first consumer that needs the facts above the seed.
 
 ## Q-13297 — The reference model says no `Lagged`, so `after` has no oracle (lead)
@@ -15226,8 +15228,11 @@ its first closed check when the shutdown writes the cursor files and releases th
 `Ok` and lost, be written after the lock is released, over what a second process has written since, or be refused.
 **Provisional default (recommended).** Refused with `Closed` and not kept, so what it confirmed may be delivered again
 (`spec.md` §4 At-least-once). It is checked again once the deliverer is held, so a confirmation answered `Ok` is in
-the files a clean shutdown writes. The take of a consumer is refused in the same way. Pinned as
-`a_confirm_that_meets_a_finished_shutdown_writes_no_cursor_file_and_answers_closed` and
-`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed`
+the files a clean shutdown writes. The take of a consumer is refused in the same way, and may leave its routing change
+committed. A shutdown that returns a fault writes no cursor file, and closes to later writes just after it releases the
+lock; a write already due could still land in between. Pinned as
+`a_confirm_that_meets_a_finished_shutdown_writes_no_cursor_file_and_answers_closed`,
+`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed` and
+`a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer`
 (`kvik/src/durable/open/shutdown/tests.rs`).
 **Settle by.** The next change to what a shutdown waits for.

@@ -232,10 +232,10 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
 - `Store` is `Clone + Send + Sync`; clones share the one writer. `Consumer` is `Send`, not `Clone`, and owns a share
   of the store. `Reader` is `Send + Sync` and owns its files; `store.reader()` gives one in process.
 - `shutdown(&self).await`: new calls on any clone return `Closed`; calls already queued are committed and
-  acknowledged; then the final commit, mark sync and cursor sync; the threads are joined and the lock released. A
-  second open is refused as `Locked` until the cursor files are written. A confirmation that meets a shutdown already
-  begun returns `Closed` and is not kept, so what it confirmed may be delivered again (Q-13298). Consumers' `next()`
-  returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
+  acknowledged; then the final commit and mark sync; the log's threads are joined; the cursor files are written; the
+  lock is released. A second open is refused as `Locked` until the cursor files are written. A confirmation that meets
+  a shutdown already begun returns `Closed` and is not kept, so what it confirmed may be delivered again (Q-13298).
+  Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
 - Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
   drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
