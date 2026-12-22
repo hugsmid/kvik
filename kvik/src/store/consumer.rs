@@ -94,6 +94,12 @@ impl Consumer {
     /// After `None`, call [`Consumer::try_next`]: `Err(ConsumerError::Closed)`
     /// is a clean close, anything else a fault.
     ///
+    /// At most [`Limits::consumer_queue`](crate::Limits::consumer_queue)
+    /// deliveries are handed out and not confirmed: at the bound it waits
+    /// until a confirmation frees room, so confirm at least once every
+    /// `consumer_queue` deliveries, and never from a task that first awaits
+    /// another `next`. The parts of one resync are handed out whole.
+    ///
     /// With the model backend nothing runs in the background: a waiting call
     /// is woken by the next emit, routing change, confirmation or
     /// [`Store::tick`]. With the durable backend it is woken when a batch is
@@ -120,7 +126,9 @@ impl Consumer {
         .await
     }
 
-    /// The next delivery if one is ready, without waiting.
+    /// The next delivery if one is ready, without waiting; `Ok(None)` too at
+    /// the bound on unconfirmed deliveries, until a confirmation frees room
+    /// ([`Consumer::next`]).
     pub fn try_next(&mut self) -> Result<Option<Delivery>, ConsumerError> {
         match &self.inner {
             ConsumerInner::Model(w) => w.shared.with(|s| s.poll_delivery(w.epoch, &self.name)),
@@ -131,6 +139,9 @@ impl Consumer {
 
     /// Confirms a delivery and every delivery received before it. A resync is
     /// confirmed by its last part; nothing further is delivered until then.
+    /// Confirm at least once every
+    /// [`Limits::consumer_queue`](crate::Limits::consumer_queue) deliveries:
+    /// at most that many are handed out and not confirmed.
     pub async fn confirm(&self, id: DeliveryId) -> Result<(), ConsumerError> {
         match &self.inner {
             ConsumerInner::Model(w) => w.shared.with(|s| s.confirm(w.epoch, &self.name, id)),

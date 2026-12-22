@@ -91,6 +91,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
+| `limits.consumer_queue` | `usize` deliveries | 4,096 | ≥ 1. Deliveries a consumer's queue holds before it catches up from the log (spec §4 Overflow), and the most handed out and not confirmed: a consumer that does not confirm at least once every `consumer_queue` deliveries is given nothing more (Consuming) |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
 | `limits.delivery_memory` | `u64` bytes | 64 MiB (`DELIVERY_MEMORY_DEFAULT`) | ≥ 64 KiB. The deliverer's records of the kept log for consumers behind live, counted at 224 bytes a record (Q-12516): taken records past it leave oldest first, and a consumer that needs them reads them from the log again, a part of the bound at a time; delivery order and once-only delivery are unchanged. |
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
@@ -109,7 +110,7 @@ The keys roadmap section 4 needs; all may change between opens.
 they are sent. Bounded by configuration:
 `limits.window_memory` (the counted bytes of window entries and revised-key entries; a window's allocation can hold
 up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
-yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each), and per log reader at most one segment's
+yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each, and at most as many handed out and not confirmed), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
 latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
@@ -445,6 +446,11 @@ enum Live { Value(Fact), None, Unknown }
 - `confirm` is cheap and batched; the cursor is written at most once a second, at once when the confirmation changes
   a latch (it returns once the file is synced, Q-132), on shutdown and when a resync carrying `forget_above` is
   confirmed.
+- At most `limits.consumer_queue` deliveries are handed out and not confirmed. At the bound `try_next` gives
+  `Ok(None)` and `next` waits until a confirmation frees room, so a consumer confirms at least once every
+  `consumer_queue` deliveries, and never from a task that first awaits another `next`. The parts of one resync are
+  handed out whole (Q-13306). Other consumers and their timers are unaffected. `ConsumerStats.unconfirmed` is the
+  count.
 - A resync may carry `forget_above` = X: the consumer must drop every position above X from its de-duplication
   memory, its own last confirmation included, because such a position can now name a different fact (spec §3
   Recovery rule 3, §4 At-least-once). It confirms that resync only when the forgetting is durable wherever that
@@ -1059,6 +1065,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
+pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;  // cursor, catching_up, funnels (in force), unconfirmed (deliveries
+                                                                   // handed out and not confirmed; at `limits.consumer_queue` no more come)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against

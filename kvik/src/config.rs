@@ -626,8 +626,9 @@ pub struct Limits {
     pub future_tolerance: Duration,
     /// Lateness bound of a series that declares none (default 5 minutes).
     pub default_lateness_bound: Duration,
-    /// Deliveries a consumer's queue holds before it switches to catch-up
-    /// (default 4,096; a key of roadmap 5.2).
+    /// Deliveries a consumer's queue holds before it switches to catch-up, and the most handed out and not confirmed:
+    /// at the bound nothing more is delivered until a confirmation frees room (spec §4 Consumer state; default
+    /// 4,096, at least 1; a key of roadmap 5.2).
     pub consumer_queue: usize,
     /// Consumers a store can have; the model backend reserves this many
     /// consumer slots when the store is created (default 64).
