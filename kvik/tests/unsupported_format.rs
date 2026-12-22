@@ -151,7 +151,7 @@ fn refusals(w: &World) -> [(&'static str, OpenError); 2] {
 
 #[test]
 fn a_file_of_another_kind_does_not_claim_a_newer_version() {
-    let (w, _) = unlisted_segment("kind-words", 0, |h| h.kind = kvik_log::header::kind::CURSOR);
+    let (w, _) = unlisted_segment("kind-words", |h| h.kind = kvik_log::header::kind::CURSOR);
     for (who, e) in refusals(&w) {
         let text = e.to_string();
         assert!(matches!(e, OpenError::UnsupportedFormat { .. }), "{who}");
