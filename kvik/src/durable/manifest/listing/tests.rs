@@ -43,8 +43,12 @@ impl Rig {
     }
 
     fn open_with(&self, job: bool, scrub: ScrubConfig) -> Arc<Writer> {
+        Writer::open(&self.config(job, scrub, Arc::new(self.fs.clone()))).unwrap()
+    }
+
+    fn config(&self, job: bool, scrub: ScrubConfig, fs: Arc<dyn Fs>) -> StoreConfig {
         let mut env = Env::test(self.clock.clone());
-        env.fs = Arc::new(self.fs.clone());
+        env.fs = fs;
         let log = LogConfig {
             seal_interval: SEAL,
             ..LogConfig::default()
@@ -55,7 +59,7 @@ impl Rig {
             .log(log)
             .scrub(scrub);
         config.chunk_job = job;
-        Writer::open(&config).unwrap()
+        config
     }
 
     fn kill(&self, w: Arc<Writer>) {
@@ -602,12 +606,13 @@ fn blocked(w: &Writer) -> Vec<(u64, u64)> {
 #[test]
 fn a_segment_still_to_be_described_holds_back_others_but_is_not_named_as_stopping_the_listing() {
     let sealed = BTreeSet::from([(0, 1), (0, 2), (0, 3), (0, 4)]);
-    let u = Unlisted::of(&sealed, |id| id == 1, |_, id| id != 2, |_, id| id * 10);
+    let u = Unlisted::of(&sealed, |id| id == 1, |_, id| id != 2);
     assert_eq!(u.first, BTreeMap::from([(0, (2, 2))]));
     assert_eq!(u.blocked(&[]), []);
     let other = LogReason::SealBlocked { file_id: 2 };
     assert_eq!(u.blocked(&[other]), []);
-    let waiting = u.waiting(&[], |_| panic!("every length is known"));
+    let lens = || (1..=4).map(|id| (id, id * 10)).collect();
+    let waiting = u.waiting(&[], lens);
     assert_eq!((waiting.files, waiting.bytes), (3, 90));
     for r in [
         LogReason::SegmentDamaged { file_id: 2 },
@@ -618,14 +623,15 @@ fn a_segment_still_to_be_described_holds_back_others_but_is_not_named_as_stoppin
             waiting: 2,
         };
         assert_eq!(u.blocked(std::slice::from_ref(&r)), [named]);
-        assert_eq!(u.waiting(&[r], |_| 0).files, 3, "counted once");
+        assert_eq!(u.count(std::slice::from_ref(&r)), 3, "counted once");
+        assert_eq!(u.waiting(&[r], lens), waiting, "counted once");
     }
 }
 
 #[test]
 fn two_generations_that_stop_give_a_reason_each() {
     let sealed = BTreeSet::from([(0, 1), (0, 2), (1, 3), (1, 4), (1, 5)]);
-    let u = Unlisted::of(&sealed, |_| false, |_, id| id != 1 && id != 4, |_, _| 1);
+    let u = Unlisted::of(&sealed, |_| false, |_, id| id != 1 && id != 4);
     let log = [1, 4].map(|file_id| LogReason::SegmentDamaged { file_id });
     let named = [1, 4].map(|file_id| Reason::ListingBlocked {
         file_id,
@@ -779,3 +785,5 @@ fn a_start_beside_kept_damaged_files_and_copies_lists_each_sealed_segment_once()
     );
     w.shutdown().unwrap();
 }
+
+mod once;

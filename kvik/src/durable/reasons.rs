@@ -166,9 +166,7 @@ impl Sources {
                 out.push(r);
             }
         }
-        // No length is read: the reason carries the files only.
-        let waiting = unlisted.waiting(&log, |_| 0);
-        out.extend(self.backup.reason(&*r.env.clock, waiting));
+        out.extend(self.backup.reason(&*r.env.clock, unlisted.count(&log)));
         out
     }
 
@@ -186,10 +184,9 @@ impl Sources {
     /// The sealed segments no record lists, with their bytes (Q-13029).
     pub(crate) fn waiting(&self) -> Waiting {
         let r = &*self.reports;
-        self.unlisted().waiting(&r.log.reasons(), |ids| {
+        self.unlisted().waiting(&r.log.reasons(), || {
             let log = r.dir.join(kvik_log::store::LOG_DIR);
-            let lens = super::manifest::listing::sealed_lens(&*r.env.fs, &log);
-            ids.iter().filter_map(|id| lens.get(id)).sum()
+            super::manifest::listing::sealed_lens(&*r.env.fs, &log)
         })
     }
 
