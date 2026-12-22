@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::durable::lock;
 
 const BAD: &[u8] = b"XXXXXXXX";
 
@@ -174,8 +175,11 @@ fn a_recorded_region_that_read_whole_and_is_lost_in_the_same_run_leaves_no_direc
     region.reads_whole(&w);
     reopen_started(&mut w);
     fill(&w);
-    region.lost(&w);
+    // The store's one reader, which a tree checkpoint may open before the loss, never reads the region twice.
+    w.store().reader().live(SeriesId(1)).unwrap();
     let met = w.store().writer().unwrap().latch.closed_count();
+    region.lost(&w);
+    *lock(&w.store().writer().unwrap().reader) = None;
     w.store().reader().live(SeriesId(1)).unwrap();
     assert!(w.store().writer().unwrap().latch.closed_count() > met);
     w.shut();
