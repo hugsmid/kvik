@@ -15098,7 +15098,9 @@ Lead, defaults. A directory holds an entry of about 120 bytes for every series a
 under a bulk load, where the sealed-bytes rule alone cost 6.0.
 **Decided.** The bound of the position rule (Q-12706) is the larger of 262,144 positions and 16 for each entry of the
 last directory written or kept at the start, so the rule costs at most about 7.5 directory bytes a position at any
-number of series. A store under 16,384 series keeps 262,144; a start of one with 100,000 replays up to 1.6 million
+number of series, beside what the sealed-bytes rule writes, which this leaves as it was. Both together, in three bulk
+loads of 4 million positions: 9 to 12 bytes a position at 100,000 series (24 to 30 with the constant bound) and 0.4 to
+0.5 at 1,000 (0.8). A store under 16,384 series keeps 262,144; a start of one with 100,000 replays up to 1.6 million
 positions, beside reading a directory of 12 MB.
 **Rejected.** The constant bound: the cost above. A directory of the changed entries only: a format change.
 **Pinned by.** `log/tests/directories_tail.rs`
