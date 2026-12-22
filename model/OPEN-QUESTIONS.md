@@ -331,6 +331,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (provisional, lead) |
 | Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
 | Q-12757 | live-54 §9; Q-12756 | A window fold keeps the merge of its middle between evaluations (provisional, lead) |
+| Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
+| Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8886,6 +8888,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12756 | 7.3 | With the tree-backed source: whether the seam is enough for it |
 | Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
 | Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
+| Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
+| Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15053,3 +15057,24 @@ units again, about 0.24 ms at 30 days and 4 ms at 400 days: once a minute, and a
 Merges held per day or per hour of the middle would bound that too; not built, since no caller needs it yet.
 Pinned in `a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset`.
 **Settle by.** The step that builds the tree-backed source (roadmap 7.3), from its operators' measured cost.
+
+## Q-12758 — The bar for building the tree-backed source on the window fold (lead)
+Lead, cost. Open.
+**Scenario.** The tree-backed source would serve funnel operators up to 400 days wide from the window fold. If the
+fold's cost or memory grew with the width, the source would be built on the wrong structure.
+**Provisional default (adopted).** Build on it if the median evaluation at 30 days takes at most twice that at
+24 hours, a fold at 400 days holds at most 8 MiB, and the property against the model's window is green at 1,024 cases.
+Set before the figures were known. All three hold in a container run (`docs/measurements/window-fold-nodes.md`): yes,
+for series that are not interval series. The bar says nothing of the evaluation that crosses a minute, which does grow
+with the width (Q-12757).
+**Settle by.** The step that builds the tree-backed source (roadmap 7.3).
+
+## Q-12759 — Interval series and stored nodes in a window fold (lead)
+Lead, memory. Open.
+**Scenario.** An operator averages 30 days of an interval series with a reading every 5 s. A window apportions the
+intervals its edges cut and waits for each reading to be ready, so the fold keeps every reading of the window and holds
+no units: 16.6 MB for one series at 30 days, 0.55 MB at 24 hours (measured in a container). Stored nodes do not help.
+**Provisional default (recommended).** Operators over interval series keep the 24-hour cap (Q-8112) when it is lifted
+for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own.
+Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node`.
+**Settle by.** The step that lifts the cap (roadmap 7.3).
