@@ -121,9 +121,11 @@ impl Clock for SlowTurns {
 fn each_directory_of_the_position_rule_syncs_the_mark_once_while_the_load_runs_on() {
     let fs = MemFs::new();
     let log = bulk_on(&fs, Arc::new(Current), Arc::new(SlowTurns));
+    // The first commit of a segment syncs the mark itself.
+    load(&log, 0, CALL);
     let before = log.stats().mark_syncs;
     let end = 6 * SERIES_POSITIONS;
-    let calls: Vec<_> = (0..end)
+    let calls: Vec<_> = (CALL..end)
         .step_by(CALL as usize)
         .map(|n| {
             let items = (0..CALL)
