@@ -332,9 +332,9 @@ impl Fold {
     }
 
     /// Asks for the nodes of the dirty units between the first and the last; false when a bounded fold would still
-    /// have to read more than [`SEED_READ_MAX`]. The nodes answered are kept either way. An hour declined is split where
-    /// some of its quarters are answered, as a seed would take it; past the bound none is, so a fold deferred again and
-    /// again does not grow.
+    /// have to read more than [`SEED_READ_MAX`]. The nodes answered are kept either way. An hour declined is split
+    /// where some of its quarters are answered, as a seed would take it; past the bound none is, so a fold deferred
+    /// again and again does not grow.
     fn ask_middle(&mut self, rd: &mut Reader<'_>) -> bool {
         let last = self.units.len() - 1;
         if last < 2 || self.narrow() {
@@ -343,11 +343,8 @@ impl Fold {
         let within = |unread: Nanos| unread <= SEED_READ_MAX;
         let mut unread: Nanos = 0;
         let mut split = Vec::new();
-        for i in 1..last {
-            let u = &mut self.units[i];
-            if !u.dirty() {
-                continue;
-            }
+        let middle = self.units.iter_mut().enumerate().take(last).skip(1);
+        for (i, u) in middle.filter(|(_, u)| u.dirty()) {
             if u.end - u.start > MINUTE {
                 u.node = rd.node(u.start, u.end);
             }
