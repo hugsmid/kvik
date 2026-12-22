@@ -125,7 +125,7 @@ fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
         let sql = runner(|_| ());
         let got = sql.run_with(&r, FOREVER, &handle, |_| Ok(()));
         let next = sql.query(&r, "SELECT 1").map(|a| a.stats.rows);
-        tx.send((got, next))
+        tx.send((got, next)).unwrap();
     });
     let read = || other.facts(f.power, at(0)..at(10), View::Current).map(drop);
     let end = Instant::now() + Duration::from_secs(60);
