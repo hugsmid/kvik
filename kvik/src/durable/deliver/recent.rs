@@ -506,9 +506,9 @@ pub(super) enum Unread {
 }
 
 /// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
-/// generation of the first position kept from `to` on; an error
-/// if a part of the log could not be read before `to` was reached, or the first batch of `at`'s generation starts
-/// above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
+/// generation of the first position kept from `to` on; an error if a part of the log could not be read before `to` was
+/// reached, or the first batch of `at`'s generation starts above a compacted `at`; a gap that no compacted file covers
+/// is damage, read past as before.
 fn read_positions(
     reader: &mut kvik_log::reader::LogReader,
     at: LogPos,
@@ -559,7 +559,6 @@ fn read_positions(
                 }
                 ReadEvent::Void { above, .. } => {
                     out.retain(|s| s.position <= above);
-                    after = after.filter(|_| above >= to);
                 }
                 ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
