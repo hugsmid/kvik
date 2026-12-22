@@ -15083,6 +15083,22 @@ reset stamp. The writer keeps the directory of the stamp before it (A.18 `Direct
 but a reader takes only a directory of the mark's stamp, so until the writer writes the next one every new reader,
 the store's own among them, reads the whole log: 3.3 s in place of 0.9 s for the first chart of a store of seven
 segments. Answers are right. The writer rewrites it only at a clean shutdown or when the cadence next asks (Q-12706
-asks at once when the tail is long). Older than Q-12706. **Provisional default (recommended).** Write the directory
-under the new stamp as soon as the start's first step has found the kept one, as `Directories::finish` does.
-**Settle by.** The next change to the start of the derived files.
+asks at once when the tail is long). Older than Q-12706. **Decided.** The start copies the directory it kept
+under the new stamp as soon as its first step has found it, before the rest of the start's work, on `kvik-maint` and so
+after the open. A copy, not a new fold: the reset is at or above the directory's `through` (`keeps`), so its entries are
+the same function of the kept log, and neither the hook nor a mark sync has to be waited for. The write time is copied
+too: a reader judges the candidates at the later of it and `judged_at`, and a fact that has fallen due since is one the
+entries do not hold. A store killed before the copy has the files as before; one killed after it has either
+generation. A copy that fails is tried again with the wait of any other derived file; none is made once the directories
+are void. A reader that opens before the copy exists reads the whole log, as before.
+**Rejected.** Letting a reader take a directory of the stamp before: it does not know the reset's position, and an older
+stamp may predate another reset (Q-12526). Writing it before the open returns: the open would wait for it.
+**Pinned by.** `log/tests/directories_restamp.rs`; `kvik/src/durable/seed/tests/torn.rs`.
+**Settle by.** Settled.
+
+## Q-12716 — A start did not say how much it replayed above its seed
+Lead, API. Q-12706 bounds the log above the seed, but only a test could see how much a start had read there.
+**Decided.** `IngestStats::positions_above_seed`: the positions between the seed and the end of the kept log at the
+start, a recovery entry's own included; 0 without a seed, with nothing above it and with the model backend.
+**Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_a_start_replayed_above_its_seed`.
+**Settle by.** Settled.

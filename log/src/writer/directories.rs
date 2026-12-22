@@ -11,6 +11,7 @@
 //! them out.
 
 mod pressure;
+mod restamp;
 mod start;
 mod tail;
 
@@ -313,9 +314,10 @@ pub struct Directories {
     floor: Position,
     // The series directory.
     series_through: Option<Position>,
-    /// The kept series directory was written under another reset stamp: the next start keeps it only through this
-    /// start's reset, so a shutdown rewrites it under this stamp.
-    series_restamp: bool,
+    /// The kept series directory and its write time, while the newest one on disk is of another reset stamp than this
+    /// start's: a reader does not take it and the next start may not keep it, so it is copied under this stamp, or
+    /// rewritten by a shutdown that comes first.
+    kept: Option<(i64, SeriesDirectory)>,
     series_removed: bool,
     uncovered: Uncovered,
     seen: Position,
@@ -388,7 +390,7 @@ impl Directories {
             root_dirty: false,
             floor: Position::default(),
             series_through: None,
-            series_restamp: false,
+            kept: None,
             series_removed: false,
             uncovered: Uncovered::default(),
             seen: Position::default(),
@@ -658,6 +660,7 @@ impl Directories {
                 self.write_log_directory(now, wall);
             }
             // As in `finish`, the series directory does not wait for the log directory's start work.
+            self.copy_kept(now);
             self.write_tail(synced, now, wall);
             return Some(self.retry_in(Work::Start, now).unwrap_or(Duration::ZERO));
         }
@@ -672,6 +675,9 @@ impl Directories {
         }
         if !self.remove_void_series() {
             soon(RETRY);
+        }
+        if let Some(d) = self.copy_kept(now) {
+            soon(d);
         }
         if self.opts.hook.is_some() && !self.refused.contains(&Family::Series) {
             let since = self.series_at.map(|t| now.saturating_sub(t));
@@ -708,7 +714,7 @@ impl Directories {
             // The series directory does not depend on the log directory's start work, and without a rewrite the
             // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
             // the start's first step, so a stop before that step runs it.
-            if series && self.begun() && self.series_restamp {
+            if series && self.begun() && self.kept.is_some() {
                 self.write_series(synced, now, wall);
             }
         } else {
@@ -721,7 +727,7 @@ impl Directories {
                     || synced.sequence.saturating_sub(t.sequence)
                         > crate::directory::cadence::SHUTDOWN_POSITIONS
             }) && synced.sequence > crate::directory::cadence::SHUTDOWN_POSITIONS;
-            if series && (behind || self.series_restamp) {
+            if series && (behind || self.kept.is_some()) {
                 self.write_series(synced, now, wall);
             }
         }
@@ -762,7 +768,7 @@ impl Directories {
         }
         if self
             .series_through
-            .is_some_and(|t| s.through < t || (s.through == t && !self.series_restamp))
+            .is_some_and(|t| s.through < t || (s.through == t && self.kept.is_none()))
         {
             // No progress: the hook is behind the seals; tried again after a wait.
             self.back_off(Work::Series, now);
@@ -785,7 +791,7 @@ impl Directories {
             return false;
         }
         self.series_through = Some(s.through);
-        self.series_restamp = false;
+        self.kept = None;
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
         self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);

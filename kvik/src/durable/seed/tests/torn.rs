@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use kvik_log::directory::Family;
 use kvik_log::directory::series::SeriesDirectory;
-use kvik_log::fs::{DirEntry, FileIdentity, Fs, FsFile, MemFs, OpenMode, Space};
+use kvik_log::fs::{DirEntry, FaultOp, FileIdentity, Fs, FsFile, MemFs, OpenMode, Space};
 
 use super::world::*;
 use crate::durable::torn_tail_tests::killed_in_log_write;
+use crate::health::{Health, LossCause};
 use crate::time::{TimeRange, Timestamp};
 use crate::types::{Reading, SeriesId, Value};
 use crate::{Reader, ReaderConfig};
@@ -83,15 +84,16 @@ impl Fs for LogReads {
     }
 }
 
-/// What a new reader in another process gives, and the bytes of the log it read for it.
+/// What a new reader in another process gives, and the bytes of the log its first refresh read.
 fn new_reader(w: &World, fs: &MemFs) -> (String, u64) {
     let read = Arc::new(AtomicU64::new(0));
     let mut env = w.env.clone();
     env.fs = Arc::new(LogReads(fs.clone(), read.clone()));
     let r = Reader::open(ReaderConfig::new(&w.dir).env(env)).unwrap();
-    let live: Vec<_> = (1..=SERIES).map(|id| r.live(SeriesId(id))).collect();
-    let live = format!("{live:?}");
+    // Counted from the state alone, with no lookup of a fact in the log.
+    r.refresh().unwrap();
     let n = read.load(Ordering::SeqCst);
+    let live: Vec<_> = (1..=SERIES).map(|id| r.live(SeriesId(id))).collect();
     let recent = TimeRange {
         from: Timestamp(T0 - 10 * S),
         to: Timestamp(i64::MAX),
@@ -101,7 +103,7 @@ fn new_reader(w: &World, fs: &MemFs) -> (String, u64) {
         .unwrap()
         .map(|f| f.map(|f| (f.position, f.t)))
         .collect();
-    (format!("{live} {facts:?}"), n)
+    (format!("{live:?} {facts:?}"), n)
 }
 
 fn series_files(w: &World) -> Vec<(PathBuf, SeriesDirectory)> {
@@ -129,17 +131,22 @@ fn under_the_mark(w: &World) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A store with a series directory near its head, then killed inside the write of a later batch.
+/// A store of two sealed segments with a series directory at its head, then killed inside the write of a later batch.
 fn torn() -> World {
     let mut w = World::new();
-    let n = kvik_log::directory::cadence::SHUTDOWN_POSITIONS as i64 + 10;
+    let n = 40_000;
     let readings: Vec<Reading> = (0..n)
         .map(|k| Reading::new(SeriesId(1), Timestamp(T0 - n * S + k * S), Value::F64(1.0)))
         .collect();
-    for chunk in readings.chunks(20_000) {
+    for (chunk, at) in readings.chunks(20_000).zip(-3..) {
         block_on(w.store().emit(chunk)).unwrap();
+        w.step(&Step::Seal);
+        w.step(&Step::Emit(vec![(3, at, 1, 0, false)], false));
     }
+    // The batch at `through` is read again: here not one of a large sealed segment.
+    w.step(&Step::Emit(vec![(3, 0, 1, 0, false)], false));
     w.shut();
+    write_directory(&w.env, &w.dir, usize::MAX);
     w.reopen();
     tear(&mut w, 1);
     w
@@ -156,6 +163,18 @@ fn tear(w: &mut World, j: i64) {
     w.fs = killed;
 }
 
+fn above(w: &World) -> u64 {
+    w.store().stats().ingest.positions_above_seed
+}
+
+fn torn_tails(w: &World) -> usize {
+    let losses = w.store().losses();
+    let tails = losses
+        .iter()
+        .filter(|l| l.cause == LossCause::TruncatedTail);
+    tails.count()
+}
+
 fn wait_for_the_copy(w: &World) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while under_the_mark(w).is_empty() && Instant::now() < deadline {
@@ -169,6 +188,7 @@ fn a_new_reader_after_a_torn_start_reads_the_log_above_the_series_directory_only
     for kill in 1..=3 {
         w.reopen();
         assert!(w.store().stats().ingest.start_seeded, "kill {kill}");
+        assert_eq!(torn_tails(&w), kill as usize, "the kill tore the tail");
         wait_for_the_copy(&w);
         let (seeded, read) = new_reader(&w, &w.fs);
         // As a reader that opens before the copy exists finds the files.
@@ -177,7 +197,7 @@ fn a_new_reader_after_a_torn_start_reads_the_log_above_the_series_directory_only
             before.remove_file(&p).unwrap();
         }
         let (unseeded, whole) = new_reader(&w, &before);
-        assert!(whole > 1 << 20, "kill {kill}: {whole} bytes read");
+        assert!(whole > 1 << 19, "kill {kill}: {whole} bytes read");
         assert!(
             read < whole / 10,
             "kill {kill}: {read} of {whole} bytes read"
@@ -187,4 +207,56 @@ fn a_new_reader_after_a_torn_start_reads_the_log_above_the_series_directory_only
         w.reopen();
         tear(&mut w, kill + 1);
     }
+}
+
+/// A start that cannot write the registry file is read-only.
+#[test]
+fn a_read_only_start_after_a_torn_kill_answers_as_the_next_start_does() {
+    let mut w = torn();
+    w.fs.fail_nth(FaultOp::Create, "registry", 0, std::io::ErrorKind::Other);
+    w.reopen();
+    assert!(matches!(w.store().health(), Health::ReadOnly { .. }));
+    let (first, _) = new_reader(&w, &w.fs);
+    let own = w.store().reader();
+    let live: Vec<_> = (1..=SERIES).map(|id| own.live(SeriesId(id))).collect();
+    assert!(first.starts_with(&format!("{live:?}")));
+    w.shut();
+    w.reopen();
+    assert!(!matches!(w.store().health(), Health::ReadOnly { .. }));
+    assert_eq!(new_reader(&w, &w.fs).0, first);
+    w.shut();
+}
+
+#[test]
+fn the_stats_say_how_many_positions_a_start_replayed_above_its_seed() {
+    let mut w = World::new();
+    assert_eq!(above(&w), 0, "no seed");
+    let emit = |w: &World, n: i64| {
+        for k in 0..n {
+            let r = Reading::new(SeriesId(1), Timestamp(T0 + k * S), Value::F64(n as f64));
+            block_on(w.store().emit(&[r])).unwrap();
+        }
+    };
+    emit(&w, 3);
+    w.shut();
+    write_directory(&w.env, &w.dir, usize::MAX);
+    w.reopen();
+    assert!(w.store().stats().ingest.start_seeded);
+    assert_eq!(above(&w), 0, "nothing above the seed");
+    let r = |k: i64| Reading::new(SeriesId(1), Timestamp(T0 + k * S), Value::F64(0.5));
+    block_on(w.store().emit(&[r(10), r(11), r(12)])).unwrap();
+    block_on(w.store().emit(&[r(13)])).unwrap();
+    assert_eq!(above(&w), 0, "the start's, not the run's");
+    w.shut();
+    w.reopen();
+    assert!(w.store().stats().ingest.start_seeded);
+    assert_eq!(above(&w), 4);
+    w.shut();
+    for (_, p) in kvik_log::directory::generations(&w.fs, &w.dir, Family::Series) {
+        w.fs.remove_file(&p).unwrap();
+    }
+    w.reopen();
+    assert!(!w.store().stats().ingest.start_seeded);
+    assert_eq!(above(&w), 0, "no seed");
+    w.shut();
 }

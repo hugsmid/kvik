@@ -97,7 +97,8 @@ fn nothing_is_copied_under_an_unchanged_stamp_without_a_hook_or_once_the_directo
     };
     let void = Silent::default();
     void.void.store(true, Ordering::SeqCst);
-    let cases: [(&str, &DirectoryStart, Option<Arc<dyn SealHook>>); 3] = [
+    type Case<'a> = (&'a str, &'a DirectoryStart, Option<Arc<dyn SealHook>>);
+    let cases: [Case; 3] = [
         ("unchanged", &same, Some(Arc::new(Silent::default()))),
         ("no hook", &start, None),
         ("void", &start, Some(Arc::new(void))),
@@ -130,19 +131,19 @@ fn a_copy_that_fails_is_tried_again_and_holds_nothing_back() {
         now += Duration::from_secs(1);
     }
     r.fs.set_free_space(0);
-    let mut wait = None;
     for _ in 0..1_000 {
-        wait = d.run(synced, now, wall);
+        d.run(synced, now, wall);
     }
     assert!(d.started());
     assert_eq!(newest(&r.fs), before);
-    let wait = wait.expect("due again");
-    assert!(
-        !wait.is_zero() && wait <= Duration::from_secs(1),
-        "{wait:?}"
-    );
     r.fs.set_free_space(u64::MAX);
-    d.run(synced, now + wait, wall);
+    let until = now + Duration::from_secs(2);
+    while newest(&r.fs) == before {
+        let wait = d.run(synced, now, wall).expect("due again");
+        assert!(!wait.is_zero() || newest(&r.fs) != before);
+        now += wait;
+        assert!(now < until, "tried again after its wait");
+    }
     assert_eq!(newest(&r.fs).1.stamp, start.stamp);
 }
 

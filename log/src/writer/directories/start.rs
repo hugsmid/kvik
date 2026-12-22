@@ -175,9 +175,9 @@ impl Directories {
             }
         }
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
-            Some((_, d)) => {
+            Some((f, d)) => {
                 self.series_through = Some(d.through);
-                self.series_restamp = d.stamp != self.start.stamp;
+                self.kept = (d.stamp != self.start.stamp).then_some((f.written_at, d));
             }
             None => {
                 let refused = directory::read_latest(fs, &self.dir, Family::Series, |b| {

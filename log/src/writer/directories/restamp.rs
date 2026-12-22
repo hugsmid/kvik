@@ -1,0 +1,36 @@
+//! The kept series directory copied under the mark's new reset stamp (`format.md` A.18 Cadence, Q-12707): a reader
+//! takes only a directory of the mark's stamp, and would read the whole log until the next one is written.
+
+use std::time::Duration;
+
+use super::{Directories, Family, RETRY, Work};
+
+impl Directories {
+    /// Copies the kept series directory under this start's stamp, once; the wait until it is tried again if that
+    /// failed. The hook is asked for no entries, since a reset at or above `through` changes none of them.
+    pub(super) fn copy_kept(&mut self, now: Duration) -> Option<Duration> {
+        if self.kept.is_none() || self.opts.hook.is_none() {
+            return None;
+        }
+        // Q-952: a void directory is not brought back under a stamp that readers take.
+        if self.series_removed || self.call(|h| Some(h.series_void())) != Some(false) {
+            return None;
+        }
+        let (written_at, mut d) = self.kept.take()?;
+        d.stamp = self.start.stamp;
+        let store_id = self.store_id;
+        // The write time stays the kept one's: the candidates are judged at it (A.18), and a fact that has fallen
+        // due since is one the entries do not hold.
+        let copied = self.write(
+            Family::Series,
+            |f| d.encode(f, store_id).unwrap_or_default(),
+            now,
+            written_at,
+        );
+        if copied {
+            return None;
+        }
+        self.kept = Some((written_at, d));
+        Some(self.retry_in(Work::Series, now).unwrap_or(RETRY))
+    }
+}

@@ -1415,7 +1415,9 @@ largest of the last 16 seals, would pass 32 MiB, once 262,144 positions follow t
 the deliverer took, when more than 65,536 positions follow the last one's `through` or when the last one was written
 under another reset stamp (Q-12456; so the next start's seed is near the head, `spec.md` §3 Order of a start); so
 between writes they stay at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take
-the batches) at most 32 MiB plus the seals since. The position rule forces a mark sync once that many positions are
+the batches) at most 32 MiB plus the seals since. A start whose reset gave the mark a new stamp copies the series
+directory it kept under that stamp at once, the write time (`created_at`) and the rest of the body unchanged (Q-12707):
+a reader takes only a directory of the mark's stamp. The position rule forces a mark sync once that many positions are
 durable, as a listing does, so the log a start reads above its seed stays under 262,144 positions plus what commits
 while `kvik-maint` finishes the step it is on, syncs the mark and writes the file. Segments that seal by size (the
 default 64 MiB) are covered at every seal; small timed seals at the 15-minute rule. A reader whose uncovered sealed
