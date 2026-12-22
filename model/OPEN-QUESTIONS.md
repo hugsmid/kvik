@@ -10762,7 +10762,8 @@ engine clock (origin the process's first clock read), so a lease could age by th
 Lead, durability. Settled (lead ruling).
 **Ruling.** `Released` (3.5), not RC4b's silent `Judged::Released`. A pass that follows a taken or seeded position and
 meets a released gap answers `SegmentMissing` for the segment below, which the refresh turns into `Released` from the
-record. A position of an earlier generation is not such a one (Q-13341). Code: `judge_gap`'s `placed`
+record. In a restored store the first read of the log, taken in parts, is not such a pass while its position is still in
+an earlier generation; a reader that has once read to the mark is (Q-13341). Code: `judge_gap`'s `placed`
 (`log/src/reader/continuity.rs`); RC4b's test is rewritten as
 `a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released`.
 
@@ -15259,6 +15260,10 @@ Lead, durability. Ruled by the lead's default.
 One pass over the log reads on past the released start (Q-7092). A read in parts, whose part ended in the old
 generation, answered `SegmentMissing`: Q-7836's rule took any position held for one below the released segments. A
 store with more than 65,536 items before the restore reads its log in such parts at a start and for a consumer behind.
-**Ruling.** Only a position of the released segments' own generation makes them missed. A read in parts returns what one
-pass does. Pinned as `a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does`.
+**Ruling.** The exception is for a reader that has not yet read to the mark, or to the position it was asked to stop at,
+since it was opened or started again: its read in parts returns what one pass does. A caught-up reader is not one. It
+had read all there was, so the segments released above its position were written after that and it missed them: it is
+told, as Q-7836 has it, and told again at every refresh until it is started again. Pinned as
+`a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does` and
+`a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_released`.
 **Settle by.** The gate of restore (roadmap 8.4).

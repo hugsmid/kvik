@@ -297,18 +297,22 @@ fn a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_rel
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let mut whole = reader(fs.clone(), &set_aside, 2);
     let old = batches(whole.refresh().unwrap().events);
-    let mut parts = reader(fs, &set_aside, 3);
+    let mut parts = reader(fs.clone(), &set_aside, 3);
     while parts.refresh_some(1).unwrap().1 {}
     for s in [&whole, &parts] {
         assert_eq!((s.state().generation, s.state().durable.sequence), (1, 0));
     }
     assert!(old.iter().all(|b| b.first.generation == 0));
     fill(&mut r, 3);
+    let mut bounded = reader(fs, &set_aside, 4);
+    let upto = old.last().unwrap().last;
+    let (u, more) = bounded.refresh_upto(usize::MAX, upto).unwrap();
+    assert!(batches(u.events) == old && !more);
     let first = segments(&r, 1)[0];
     list_sealed(&r, first);
     remove(&r, first);
     // Asked again it answers the same: a refresh that fails leaves the next to find it.
-    for s in [&mut whole, &mut parts] {
+    for s in [&mut whole, &mut parts, &mut bounded] {
         for part in [usize::MAX, 1] {
             match s.refresh_some(part) {
                 Err(ReaderError::SegmentMissing { file_id }) => assert_eq!(file_id, first.file_id),

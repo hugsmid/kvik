@@ -411,6 +411,8 @@ struct View {
     /// Batches whose last position is at or below this are passed over, their recovery entries included: what a
     /// series directory already holds ([`LogReader::start_after`]).
     floor: Position,
+    /// A pass reached its mark or `upto`: what is released above what was taken was written later (Q-13341).
+    caught_up: bool,
 }
 
 /// The bytes of the segment followed up to the mark, kept between refreshes so that a refresh reads and zeroes only
@@ -859,6 +861,7 @@ impl LogReader {
         self.segment = held;
         self.complete = end == pass::End::Mark;
         self.view = view;
+        self.view.caught_up |= !more;
         // A refresh that stopped short of the mark has not read all it shows.
         self.mark_counter = if more { 0 } else { mark.counter };
         if self.lost_stale {
