@@ -15186,6 +15186,25 @@ it full again.
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
 
+## Q-13276 — Which files are kept for good (lead)
+Lead, format tests. The golden files of the crates can be written again on purpose (`KVIK_BLESS_GOLDEN=1`), and some
+were while the format was still changing. If every golden file counted as evidence that old files still read, writing
+one again would silently remove that evidence.
+**Provisional default.** Only the files in `kvik/tests/kept` and `cli/tests/kept` are kept for good: their hashes are
+in the test source, no variable makes a test write them, and a new format gets a new file. The older golden files keep
+their way of being written again, and a deliberate change to one shows in review. Pinned as
+`every_kept_file_has_its_recorded_hash_and_no_other_file_is_there` and `a_changed_byte_in_any_kept_file_is_found`.
+**Settle by.** The release of 1.0.
+
+## Q-13277 — When a whole store is kept (lead)
+Lead, format tests. A store written by 1.0 must open in every later 1.x, and a store made by the current code says
+nothing about that. Keeping one for every change would soon be large.
+**Provisional default.** One store is kept now (`v1-2026-12`) and one more at each release, made from the release's
+commit; none is ever edited. A store's sealed and compacted files, its segment in use and its tree are all in it, each
+file without the zeros at its end, so that one takes about 300 KiB. Pinned as
+`a_kept_store_opens_verifies_appends_and_reopens` and `the_kept_files_are_under_one_mebibyte_together`.
+**Settle by.** The release of 1.0, whose store is the first made at a release.
+
 ## Q-13278 — The versions a refusal reports when the major versions are equal (lead)
 Lead, API. A file of major version 1 holds an element added to version 1 later, such as an unknown critical block
 type. `UnsupportedFormat` has two fields for versions, `found` and `supported`, and no version differs. The refusal of

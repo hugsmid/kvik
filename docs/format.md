@@ -169,7 +169,10 @@ region, or the torn tail, that holds it.
 - Within a major version, additions are new block types, columns, entry types and fields under the critical and
   ignorable rule, and fields in reserved space. Fixed-size record arrays carry their record size, and a reader
   ignores a record's unknown tail (A.8).
-- Every released format version has golden files in the repository, read by the current code in CI.
+- Every released format version has golden files in the repository, read by the current code in CI. The **kept files**
+  are never changed or removed, and CI pins their hashes (Q-13276): single files in `kvik/tests/kept`, and in
+  `cli/tests/kept` one whole store for each release (Q-13277), which the current code opens, verifies, adds to and
+  opens again.
 
 ## A.4 Log segment (`kind = 1`)
 
@@ -594,7 +597,9 @@ while it exists; a new file is created only when none exists.
   inside a segment with a kept batch after it; each seal state of A.4; a sealed segment with series batches (A.8a); a mark with one torn slot; a stale mark below
   acknowledged batches after a power loss; flagged batches beyond a same-boot mark, then an unflagged one (A.7); a block with an unknown ignorable and an unknown critical element; the
   store descriptor; a manifest with a torn tail and one with a corrupt middle record; a registry file; a log
-  directory root and group, a series directory and a status file (A.18).
+  directory root and group, a series directory and a status file (A.18). The store descriptor, a cursor file, a lease,
+  a last-uploaded marker and an uploaded record are kept files (A.3), as is a whole store with sealed segments, a
+  segment in use, compacted files and a tree.
 - A fuzz target for the block reader and for each body decoder, the mark, manifest record, cursor, lease and registry
   file decoders included: no input may cause a panic or an out-of-bounds read; nothing is allocated from a declared count or
   length before it is checked against the body, and decoded output is bounded by the row and entry limits. The
