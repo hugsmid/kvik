@@ -1079,8 +1079,15 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // does not list yet, a damaged one included, also while the sink fails (Q-13029, Q-13230). BackupStalled gives the same
 // count. queued_records is as of the last upload step
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
-                                                                   // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
-                                                                   // rounded, scale_raises, absent_supplied, out_of_range
+                                                                   // refused (per Refusal), outranked_on_arrival, late, future,
+                                                                   // absent_supplied, latest_t, counter_regressions /* the
+                                                                   // model backend's only */ (Q-13234)
+pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
+// ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels }
+// cursor_age: now less the commit time of the batch at the cursor; zero with nothing committed after it; None when that
+// batch cannot be found in the local log (released, lost, or a cursor before the first batch). A consumer whose funnels
+// match little has an old cursor without being behind: `catching_up` tells the two apart. No health reason names a
+// consumer that is behind (Q-13033, Q-13233)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against

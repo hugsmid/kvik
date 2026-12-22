@@ -15189,6 +15189,22 @@ one per funnel short while a consumer is behind. A resync sends a state only whe
 emitted, or, for a consumer taken again, from the last one confirmed.
 **Settle by.** The next public API review.
 
+## Q-13033 — Time behind for a consumer (lead)
+Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
+**Ruled (22 December).** `ConsumerStats.cursor_age`: now less the commit time of the batch at the cursor, zero with
+nothing committed after it. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may match
+little.
+**Settle by.** A health reason for a consumer, after 1.0.
+
+## Q-13233 — The age of a cursor whose batch is not in memory (lead)
+Lead, statistics. A seeded start holds no commit time at or below its seed. The first one it holds is of a later
+batch, so the age taken from it is too small, and most so for a consumer that is stuck. A lost range or a released
+prefix does the same.
+**Provisional default (recommended).** Below the seed the commit time is read from the log once for each value of the
+cursor, an answer of none kept too. Where no batch found holds the cursor the age is `None`, as it is before the first
+batch and for a consumer known and not yet started.
+**Settle by.** The next public API review.
+
 ## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
 Lead, API. A zero that means "not measured" reads as "none".
 **Ruled (22 December).** What no step builds yet is taken out; what the model backend alone sets says so.

@@ -14,9 +14,9 @@ use common::block_on;
 use common::world::{World, drain, gauge, num, ready, resync};
 use kvik::env::{Fs, OpenMode};
 use kvik::{
-    Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery, DeliveryKind,
-    Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause, ResyncPart, SavedPoint,
-    Select, Start, Store, TriggerCause,
+    Backend, Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery,
+    DeliveryKind, Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause,
+    ResyncPart, SavedPoint, Select, Start, Store, TriggerCause,
 };
 
 /// A consumer taken for the first time: it is sent no resync (Q-131).
@@ -796,4 +796,35 @@ fn a_transition_skipped_for_a_funnel_then_removed_is_counted() {
     drain(&mut c);
     assert_eq!(count(), 1);
     block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn the_age_of_a_cursor_grows_until_the_consumer_confirms() {
+    for b in [Backend::Durable, Backend::Model] {
+        let w = World::quiet("cursor-age");
+        let s = block_on(Store::open(w.config().backend(b))).unwrap();
+        let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+        let mut c = new_consumer(&s, "log", Select::None);
+        block_on(c.route(Funnel::facts(Select::All))).unwrap();
+        let age = || s.consumer_stats("log").unwrap().cursor_age;
+        let secs = |n| Some(Duration::from_secs(n));
+        let two = |t| block_on(s.emit(&[num(g, t, 1.0), num(g, t + 1, 1.0)])).unwrap();
+        two(0);
+        drain(&mut c);
+        assert_eq!(age(), secs(0), "{b:?}: at the head");
+        w.clock.advance(Duration::from_secs(5));
+        assert_eq!(age(), secs(0), "{b:?}: still at the head");
+        two(10);
+        assert_eq!(age(), secs(5), "{b:?}: the batch at the cursor is 5 s old");
+        w.clock.advance(Duration::from_secs(3));
+        assert_eq!(age(), secs(8), "{b:?}");
+        let first = c.try_next().unwrap().unwrap();
+        assert_eq!(age(), secs(8), "{b:?}: taken, not confirmed");
+        block_on(c.confirm(first.id)).unwrap();
+        assert_eq!(age(), secs(3), "{b:?}: inside the second batch");
+        w.clock.advance(Duration::from_secs(1));
+        drain(&mut c);
+        assert_eq!(age(), secs(0), "{b:?}: at the head again");
+        block_on(s.shutdown()).unwrap();
+    }
 }

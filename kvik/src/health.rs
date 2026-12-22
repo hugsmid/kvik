@@ -904,6 +904,10 @@ pub struct SeriesStats {
 pub struct ConsumerStats {
     /// The durable cursor (in memory with the model backend).
     pub cursor: Position,
+    /// Now less the commit time of the batch at the cursor; zero with nothing committed after it, `None` when that
+    /// batch cannot be found in the local log (Q-13233). A consumer whose funnels match little has an old cursor
+    /// without being behind; `catching_up` tells the two apart.
+    pub cursor_age: Option<Duration>,
     /// Whether it is catching up from the log.
     pub catching_up: bool,
     /// Funnels in force.

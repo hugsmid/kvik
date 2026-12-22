@@ -18,6 +18,7 @@
 //! Not here yet: starting at a time, timer sequences in the cursor file and the
 //! catch-up statistics (roadmap 5.3).
 
+mod age;
 mod confirm;
 mod folds;
 mod funnels;
@@ -32,8 +33,8 @@ mod recent;
 mod resync;
 mod seeded;
 mod signal;
-mod take;
 mod skipped;
+mod take;
 
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
@@ -260,13 +261,15 @@ struct Rt {
     /// A void changed the funnels in force: the runners are synced at the next evaluation.
     stale_runners: bool,
     emitted: BTreeMap<u32, MState>,
-    /// The `now` of each condition funnel's last evaluation, to tell whether its timer is due.
     /// Per condition funnel, the last transition not queued while behind, not counted yet ([`skipped`]).
     skipped: BTreeMap<u32, MState>,
+    /// The `now` of each condition funnel's last evaluation, to tell whether its timer is due.
     evaluated: BTreeMap<u32, i64>,
     // Durable state.
     has_cursor: bool,
     cursor: LogPos,
+    /// The commit time read from the log for a cursor below the seed, by the cursor's value ([`age`]).
+    age_read: Cell<Option<(LogPos, Option<i64>)>>,
     latches: BTreeMap<u32, Latch>,
     reset: Option<LogPos>,
     file_end: Option<u64>,
@@ -834,10 +837,11 @@ impl Deliverer {
     }
 
     /// Per-consumer statistics.
-    pub(crate) fn stats(&self, name: &str) -> Option<ConsumerStats> {
+    pub(crate) fn stats(&self, name: &str, ctx: &Ctx<'_>) -> Option<ConsumerStats> {
         let rt = self.consumers.get(name)?;
         Some(ConsumerStats {
             cursor: pos(rt.cursor),
+            cursor_age: self.cursor_age(rt, ctx),
             catching_up: rt.behind.is_some(),
             funnels: self.view.funnels(name).count(),
         })
