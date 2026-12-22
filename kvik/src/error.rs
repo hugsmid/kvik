@@ -178,7 +178,8 @@ pub enum OpenError {
         file: PathBuf,
         /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported; equal to `found` when an addition within the major version was refused (Q-13278).
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
@@ -389,7 +390,8 @@ pub enum QueryError {
         file: PathBuf,
         /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported; equal to `found` when an addition within the major version was refused (Q-13278).
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,

@@ -170,9 +170,10 @@ region, or the torn tail, that holds it.
   critical and ignorable rule, or uses reserved space. Fixed-size record arrays carry their record size, and a reader
   ignores a record's unknown tail (A.8).
 - No existing field, column, enumeration or encoding is widened within a major version (Q-13060). 1.0 reads most values
-  outside a known range as invalid content, that is as damage, not as a version refusal. The exceptions are the values
-  this format refuses by name: undefined fact flag bits (A.5), an unknown `op` of a label item (A.6), undefined layout
-  flag bits (A.14), and the flags, class and level that `format-compacted.md` lists as version refusals.
+  outside a known range as invalid content, that is as damage, not as a version refusal. The exceptions, in the log,
+  the manifest and the compacted files, are the values this format refuses by name: undefined fact flag bits (A.5),
+  an unknown `op` of a label item (A.6), undefined layout flag bits (A.14), and the flags, class and level that
+  `format-compacted.md` lists as version refusals.
 - A new critical block type in a log segment also needs that segment's header at `format_major` 2 (A.4). A known valid
   position leads to a refusal at the new block, but damage ahead of the segment's first one would be read as a loss.
 - An addition that carries data is never skippable: a skippable block after the last batch is zeroed as a torn tail.

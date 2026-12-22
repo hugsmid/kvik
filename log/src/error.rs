@@ -128,7 +128,8 @@ pub enum FormatError {
 
 impl FormatError {
     /// The versions found and supported: the file's major versions, or the mark's own for [`Element::MarkVersion`].
-    /// Equal when what was refused is an addition within the major version (Q-13278).
+    /// Equal when what was refused is an addition within the major version, or a file of another kind or store
+    /// (Q-13278).
     pub fn versions(&self) -> (u32, u32) {
         let major = u32::from(crate::FORMAT_MAJOR);
         match self {

@@ -154,8 +154,8 @@ roadmap 8.5) are fixed too:
 |---|---|---|---|
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
-| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | Come later; no such keys yet. the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
-| `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | Comes later; no such key yet. ≥ 1 |
+| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | The scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82). Come later; no such keys yet |
+| `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1. Comes later; no such key yet |
 
 ## Core types (accepted at gate 3.3)
 ```rust
