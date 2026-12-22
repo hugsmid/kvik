@@ -140,6 +140,8 @@ fn a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark
     for (cut, boot) in cuts.into_iter().flat_map(|c| [(c, 1), (c, 2)]) {
         let (mut r, _, p, _) = three_batches();
         let m = r.mark();
+        let mut early = r.reader();
+        refresh(&mut early, &mut BTreeMap::new());
         r.boot = boot;
         match cut {
             Some(len) => r.cut(&p, len),
@@ -149,6 +151,11 @@ fn a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark
         assert_eq!(report.losses, [expected_loss(None, &m)]);
         assert_eq!(report.deleted.len(), usize::from(cut.is_some()));
         r.lose(&report.losses[0]);
+        // A reader that read a batch of the segment before the cut reports it missing (Q-951).
+        assert!(matches!(
+            early.refresh(),
+            Err(ReaderError::SegmentMissing { file_id }) if file_id == m.file_id
+        ));
         // The recovery entry moves the mark to a segment that is there, so a reader opens before any commit.
         let entries = r.recovery_entries();
         assert_eq!(entries.len(), 1, "{cut:?}, boot {boot}");
