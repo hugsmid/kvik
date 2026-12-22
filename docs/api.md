@@ -1334,12 +1334,11 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
   Ingest never waits on the sink. With `log.release_after` set, a sealed segment is released only once it and the
   compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
-  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
-  with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
-  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
-  attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
-  key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
+  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are
+  listed for upload only while `compaction.enabled` is on, so with it off `attach_backup` refuses `NotSupportedYet`
+  before touching the bucket (Q-10520). The last record goes up once a later one is written, so `queued_records` is 1
+  at rest (Q-10521). Compacted files go up from `data/` as segments do (same hash check, envelope and key form), after
+  every queued log segment; a publish record goes up once the files it names are copied. A file
   whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As

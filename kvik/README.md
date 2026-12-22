@@ -95,8 +95,9 @@ same errors):
   `rounded` fact flag are never set, and the `out_of_range` count stays 0.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Backup from the store** (`Store::attach_backup`) and **partial restore** (`RestoreMode::Partial`):
-  `BackupError::NotSupportedYet`, on both backends. `Store::export_set_aside` is built on the durable backend and
+- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`, on both backends. Backup from the
+  store (`Store::attach_backup`) is built on the durable backend with `compaction.enabled` on; the model backend, and
+  a store with it off, answer `NotSupportedYet`. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.

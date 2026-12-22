@@ -26,9 +26,10 @@ installations and edge devices.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
 >   (`compaction.enabled`). Removing compacted log segments is a separate setting, unset by default and not ready
 >   for use; leave it unset.
-> - **Built:** restore from object storage into an empty directory, full or as a drill (`Store::restore`).
-> - **Not built yet:** partial restore and backup from the store (the sink and the drivers exist as crates, tested
->   against a local fake), storage tiers, decimal value types, labels, and durability
+> - **Built:** on the durable store with `compaction.enabled` on, backup to object storage (`Store::attach_backup`);
+>   and restore from it into an empty directory, full or as a drill (`Store::restore`). The sink is tested against a
+>   local fake.
+> - **Not built yet:** partial restore, storage tiers, decimal value types, labels, and durability
 >   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
 >
 > 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates. The
@@ -189,7 +190,7 @@ protocols, user accounts and access control.
 | [`chunk/`](chunk/), [`files/`](files/) | `kvik-chunk`: column encodings and compacted chunk files; `kvik-files`: the manifest and file catalogue |
 | [`cli/`](cli/) | `kvik-cli`: the read-only command-line tool (`series`, `latest`, `tail`, `health`, `info`) |
 | [`export/`](export/) | `kvik-export`: Parquet export of a series' facts |
-| [`sinkapi/`](sinkapi/), [`sink/`](sink/), [`backup/`](backup/) | The backup sink trait, an S3-compatible sink with an in-memory fake, and the backup and restore drivers; restore is wired to the store (`Store::restore`), backup is not |
+| [`sinkapi/`](sinkapi/), [`sink/`](sink/), [`backup/`](backup/) | The backup sink trait, an S3-compatible sink with an in-memory fake, and the backup and restore drivers; both are wired to the durable store (`Store::attach_backup`, `Store::restore`) |
 | [`spikes/`](spikes/) | The encoding and commit spikes behind the first measurements; not part of the engine |
 
 ## Running the checks

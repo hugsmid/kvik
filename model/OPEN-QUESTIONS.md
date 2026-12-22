@@ -11723,11 +11723,14 @@ item that drives the job on a clock.
 **Settle by.** Before the release measurement is cited as a size claim.
 
 ## Q-9562 — The release's backup input
-The release passes `backup: false` while `attach_backup` answers `NotSupportedYet`.
-**Ruled (backup-81d 3.3, lead).** The release passes `backup` true when a backup is attached in this run or the
-catalogue holds a deep copy or a restore record (`Catalogue::has_backup`), so a store with a backup releases nothing
-until the backup release rule lands (`nothing_is_released_with_a_backup_attached`,
-`nothing_is_released_with_a_deep_copy_and_no_attach`).
+The release passed `backup: false` while `attach_backup` answered `NotSupportedYet`.
+**Ruled (backup-81d 3.3, lead).** A store has a backup when one is attached in this run or the catalogue holds a deep
+copy or a restore record (`Catalogue::has_backup`). It releases a segment only by the rule for a store with a backup
+(`spec.md` §7 Release (store with a backup)), and nothing while no backup is attached. Built with that rule
+(`an_attached_store_releases_only_segments_copied_at_or_below_the_marked_epoch`,
+`an_attach_after_the_job_started_holds_the_release_with_no_copy_recorded`,
+`nothing_is_released_with_a_deep_copy_and_no_attach`, `a_restored_store_that_never_attaches_releases_nothing`).
+**Settle by.** Settled.
 
 ## Q-9591 — Release on a platform with no cache drop
 `drop_cache` answers `false` outside Linux, Android and FreeBSD, so compaction on releases nothing there, yet no longer
