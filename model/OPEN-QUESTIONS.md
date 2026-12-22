@@ -15130,11 +15130,12 @@ had taken batches of it found its last batch gone and answered `SegmentMissing` 
 passes over the same gap.
 **Provisional default.** Where recorded losses hold every position from the segment's first to the first of the next
 segment present, the follower gets the `Void` it gets for a segment damaged in place, down to its last remembered batch
-that still reads, and goes on. Batches of an earlier segment still there are read again, so they need no loss. One
-position no loss holds leaves it `SegmentMissing`, and so does the mark's own segment. The alternative is to go on
-without a `Void`: the follower then keeps facts a new reader does not find. Pinned as
-`a_follower_inside_a_segment_taken_away_goes_on_where_losses_cover_it` and
-`a_segment_taken_away_that_losses_cover_only_in_part_is_segment_missing`.
+that still reads, and goes on. Batches of an earlier segment still there are read again, so they need no loss: with one
+left between two taken away, each gap is judged by itself. One position no loss holds leaves it `SegmentMissing`, and so
+does the mark's own segment. The alternative is to go on without a `Void`: the follower then keeps facts a new reader
+does not find. Pinned as `a_follower_inside_a_segment_taken_away_goes_on_where_losses_cover_it`,
+`a_segment_taken_away_that_losses_cover_only_in_part_is_segment_missing` and
+`two_segments_taken_away_with_one_between_are_passed_over`.
 **Settle by.** The change that takes a wholly lost segment away.
 
 ## Q-13147 — A released segment whose positions are also recorded lost (lead)
@@ -15193,9 +15194,11 @@ length changes; it maps the segment afresh only if that end lies past the file. 
 batches may be shorter by less than its seal blocks, so that the old end falls inside the new ones. The lookup then
 takes them for an invalid region no loss covers: it finds the same facts, but calls every range that may lie in the
 segment incomplete, at each call until the map is dropped or the reader is opened again. A new reader's lookup is
-complete, and a refresh is not affected.
+complete, and a refresh is not affected. A start that seals a segment short of a damaged tail does the same to a reader
+that had mapped the segment while the mark was in it.
 **Provisional default.** Left as it is here, as it hides nothing. The lookup should drop its map of a segment before the
 mark's when the length it reached the end at has changed. Pinned, but for the completeness, as
-`a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`.
+`a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks` and
+`a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`.
 **Settle by.** The change that replaces a damaged segment while the store runs; before it, or its readers fail such
 ranges until they are opened again.

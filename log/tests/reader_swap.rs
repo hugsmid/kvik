@@ -5,9 +5,10 @@ mod swap_rig;
 
 use std::collections::BTreeMap;
 
+use kvik_log::FormatError;
 use kvik_log::body::END_MARKER_LEN;
-use kvik_log::fs::{Fs, MemFs};
-use kvik_log::reader::{LogReader, ReadEvent, Wanted};
+use kvik_log::fs::{Fs, MemFs, OpenMode};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderError, Wanted};
 use kvik_log::scan::{ScanLimit, scan};
 use proptest::prelude::*;
 use swap_rig::*;
@@ -175,6 +176,46 @@ fn a_pass_past_the_end_of_an_unrecorded_shorter_segment_reports_the_hole() {
     );
     apply(&mut s.taken, &events);
     assert_eq!(s.taken, read_all(&s.fs, 7));
+}
+
+/// Only a sealed segment is sealed again over a loss: one still open that ends early lost bytes the mark holds.
+#[test]
+fn a_pass_past_the_end_of_an_open_segment_cut_short_is_refused() {
+    let mut rig = Rig::new(false);
+    let mut follower = reader(&rig.fs, 9);
+    rig.commit_into(2, 2, 1);
+    for _ in 0..4 {
+        assert_eq!(rig.commit(2, 1).file_id, 2);
+    }
+    drain(&mut follower);
+    let end = batches(&rig.fs, 2).last().unwrap().end;
+    rig.commit(2, 1);
+    damage(&rig.fs, 2, &batches(&rig.fs, 2)[5..]);
+    let reached = mark(&rig.fs);
+    assert_eq!(reached.file_id, 2);
+    assert!(matches!(
+        drain(&mut follower)[..],
+        [ReadEvent::Corruption { file_id: 2, .. }]
+    ));
+    rig.commit_into(3, 2, 1);
+    let f = rig
+        .fs
+        .open(&segment(2, false), OpenMode::ReadWrite)
+        .unwrap();
+    f.set_len(end).unwrap();
+    for _ in 0..2 {
+        let got = follower.refresh();
+        assert!(
+            matches!(
+                got,
+                Err(ReaderError::Unsupported {
+                    error: FormatError::ScanPoint { offset },
+                    ..
+                }) if offset == reached.offset
+            ),
+            "{got:?}"
+        );
+    }
 }
 
 /// A store whose segments below the mark's, 4, are sealed, and its facts.
@@ -422,6 +463,7 @@ fn swapped_reads_as_damaged(c: &Case) -> Result<(), TestCaseError> {
         step: 0,
     };
     let mut warm = reader(&rig.fs, 2);
+    let mut mapped = 0;
     let mut whole = Facts::new();
     let mut lost = Vec::new();
     for k in 0.. {
@@ -434,6 +476,7 @@ fn swapped_reads_as_damaged(c: &Case) -> Result<(), TestCaseError> {
         if due && lost.is_empty() {
             whole = read_all(&rig.fs, 3);
             look(&mut warm, &rig.fs, &whole);
+            mapped = batches(&rig.fs, c.target).last().unwrap().end;
             lost = hurt(&rig.fs, c);
         } else if c.goes_on
             && let Some(&Batch { end, .. }) = lost.last()
@@ -475,23 +518,25 @@ fn swapped_reads_as_damaged(c: &Case) -> Result<(), TestCaseError> {
             .all(|b| (b.first..=b.last).all(|s| is_lost(&known, s)))
     );
     let facts = read_all(&fs, 3);
+    // Q-13152: such a lookup finds the same facts but may call a range incomplete.
+    let inside_seal = |end: u64| {
+        let len = fs.read(&segment(c.target, true)).unwrap().len() as u64;
+        (seal_start(&fs, c.target) + 1..=len).contains(&end)
+    };
+    let complete = |f: &Found| f.iter().all(|f| f.1.iter().all(|&c| c));
+    let facts_of = |f: &Found| f.clone().map(|f| f.0);
+    let mut excused = inside_seal(mapped);
     let before = [&mut warm, &mut reader(&fs, 4)].map(|r| look(r, &fs, &whole));
-    prop_assert_eq!(&before[0], &before[1]);
-    prop_assert!(before[0].iter().all(|f| f.1.iter().all(|&c| c)));
+    prop_assert_eq!(facts_of(&before[0]), facts_of(&before[1]));
+    prop_assert!(complete(&before[1]) && (excused || complete(&before[0])));
     let old_end = seal_start(&fs, c.target);
-    let new_len = swap(&fs, c.target).len() as u64;
+    swap(&fs, c.target);
+    excused |= inside_seal(old_end);
     prop_assert_eq!(&read_all(&fs, 3), &facts);
-    let mut after = [&mut warm, &mut reader(&fs, 4)].map(|r| look(r, &fs, &whole));
-    if (seal_start(&fs, c.target) + 1..=new_len).contains(&old_end) {
-        // A lookup that had mapped the longer file goes on from its end, inside the new seal blocks: it finds the
-        // same facts but may call a range incomplete (Q-13152).
-        for (after, before) in after[0].iter_mut().zip(&before[0]) {
-            for (a, b) in after.1.iter_mut().zip(&before.1) {
-                *a |= b;
-            }
-        }
-    }
-    prop_assert_eq!(before, after);
+    let after = [&mut warm, &mut reader(&fs, 4)].map(|r| look(r, &fs, &whole));
+    prop_assert_eq!(&after[1], &before[1]);
+    prop_assert_eq!(facts_of(&after[0]), facts_of(&before[1]));
+    prop_assert!(excused || complete(&after[0]));
     loop {
         let events = follower.r.refresh().unwrap().events;
         if events.is_empty() {
@@ -510,4 +555,23 @@ proptest! {
     fn readers_of_a_swapped_segment_read_what_they_read_of_the_damaged_one(c in case()) {
         swapped_reads_as_damaged(&c)?;
     }
+}
+
+#[test]
+fn a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter() {
+    swapped_reads_as_damaged(&Case {
+        sizes: vec![1],
+        series: 8,
+        target: 1,
+        after: 2,
+        seals: false,
+        when: When::Live(6),
+        mask: !0 << 7,
+        hit: 0,
+        kept: 0,
+        goes_on: true,
+        follow: vec![None],
+        stop: 0,
+    })
+    .unwrap();
 }
