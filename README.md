@@ -26,9 +26,10 @@ installations and edge devices.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
 >   (`compaction.enabled`). Removing compacted log segments is a separate setting, unset by default and not ready
 >   for use; leave it unset.
-> - **Built:** restore from object storage into an empty directory, full or as a drill (`Store::restore`).
-> - **Not built yet:** partial restore and backup from the store (the sink and the drivers exist as crates, tested
->   against a local fake), storage tiers, decimal value types, labels, and durability
+> - **Built:** backup to object storage while the store runs (`Store::attach_backup`), and restore from it into an
+>   empty directory, full or as a drill (`Store::restore`).
+> - **Not built yet:** partial restore, storage tiers, decimal value types, interval series with a calendar length (a
+>   local day or month), changes to a series' parameters other than its retention class, labels, and durability
 >   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
 >
 > 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates. The

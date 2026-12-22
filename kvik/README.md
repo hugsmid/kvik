@@ -95,8 +95,8 @@ same errors):
   `rounded` fact flag are never set.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Backup from the store** (`Store::attach_backup`) and **partial restore** (`RestoreMode::Partial`):
-  `BackupError::NotSupportedYet`, on both backends. `Store::export_set_aside` is built on the durable backend and
+- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`, on both backends.
+  `Store::attach_backup` is built on the durable backend and `NotSupportedYet` on the model backend. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
@@ -167,12 +167,11 @@ Durable backend:
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
 - A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
   the decision lock, so no later outcome depends on an entry that is not yet durable.
-- `acknowledge_losses` holds acknowledgements in memory until the store closes: the manifest's acknowledgement
-  record is not written yet. `losses()` reads the manifest's lost-range records and every recovery entry of the kept
+- `acknowledge_losses` writes one manifest record. `losses()` reads the manifest's lost-range records and every recovery entry of the kept
   log.
 - Per-series counts of recorded, late and future facts are rebuilt from the log at every open; duplicates,
-  refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
-  counted.
+  refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps
+  are not measured: `ClockStats` stays at its default (Q-13032).
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
   it), `WriteError::NotFinal`, the `Unknown` condition state, `Reason::ClockSkew` and `counter_regressions`. Orphaned
   facts are left out of every view and returned by `export_orphaned`, but not counted.

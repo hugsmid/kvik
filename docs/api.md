@@ -59,9 +59,9 @@ recorded loss (`data_lost`).
 else `OpenError::SiteZoneMismatch`. The zone is changed by `store.set_site_zone(zone, effective_from).await` (a
 site-zone entry, spec §5.7), and then in the configuration.
 
-**tzdata** (spec §5.7). The writer reads the host's release through `Env::tz` at open, about once a minute and at
-each local midnight. Whenever its release is not the version in force it writes a tzdata entry naming its own, at
-open before it accepts ingest and later without a restart, and rebuilds the affected calendar days. No open is
+**tzdata** (spec §5.7). The writer reads the host's release through `Env::tz` at open only in this version, so a new
+release takes effect at the next open (Q-13031). If it is not the version in force the open writes a tzdata entry
+naming its own, before it accepts ingest, and rebuilds the affected calendar days. No open is
 refused for a tzdata release: a reader, or a restore drill, computes calendar results with its own release from the
 UTC data, using a stored calendar node only where the node's recorded version is its own release. A writer that
 cannot write, and values other than calendar results in a reader of another release, are open (Q-93 in
@@ -81,13 +81,13 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
 | `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592, Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
-| `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
+| `log.max_unsynced` | `Duration` | 1 s | Not built (`Durability`, Series). > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
 | `limits.series_ceiling` | `u32` | 100,000 | |
-| `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
-| `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
-| `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
+| `limits.label_versions_per_series` | `u64` | 1,024 | Not built, as the two below. spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
+| `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | Not built. spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
+| `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | Not built. spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
 | `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
@@ -138,7 +138,7 @@ No tier but hot is built: `StoreConfig::tiers` with a `cold` path is refused wit
 are accepted, whatever their values, and not used in this version (Q-13235).
 
 Keys of later sections (consumer queue, tiers, tree, leases, backup, `mirror_path`) are listed by their items. One is
-fixed already: `manifest.rebuild_wait` (roadmap 6.3), `RebuildWait::After(Duration)` (default 15 minutes) or
+fixed already, though not built: `manifest.rebuild_wait` (roadmap 6.3), `RebuildWait::After(Duration)` (default 15 minutes) or
 `RebuildWait::Never`, how long the store stays read-only while deep cannot say whether it holds a copy of a corrupt
 manifest record before it rebuilds provisionally (spec §7 Manifest). The self-repair keys (spec §8 Self-repair,
 roadmap 8.5) are fixed too:
@@ -255,12 +255,12 @@ let id: SeriesId = store.define_series(
                     "°C")
         .expected_interval(Duration::from_secs(1))
         .excess_precision(ExcessPrecision::Round)    // default; or Refuse, or AutoRaise { max_scale }
-        .durability(Durability::Synced),             // default; or Written (spec §2.1 `durability`)
+        .durability(Durability::Synced),             // not built; default; or Written (spec §2.1 `durability`)
 ).await?;
 store.set_parameters(id, effective_from, ParameterChange::default().staleness(s)).await?;
 store.raise_scale(id, 3).await?;              // from this entry's position on; never lowered
 store.set_excess_precision(id, ExcessPrecision::AutoRaise { max_scale: 6 }).await?;   // from this entry's position on
-store.set_durability(id, Durability::Written).await?;                             // from this entry's position on
+store.set_durability(id, Durability::Written).await?;                             // not built; from this entry's position on
 store.alias(id, "plant/line-1/temp").await?;
 store.retire(id, t_r).await?;
 let info = store.series(id)?;                 // also by name
@@ -279,7 +279,11 @@ retires and defines anew. A higher scale is set with `raise_scale`, which append
 largest magnitude stored so far would overflow `i64` at it. Earlier facts keep their scale and are returned rescaled
 exactly to the current one. `set_excess_precision(id, policy) -> Result<(), DefineError>` appends a parameter change
 that takes effect at its position (spec §2.1 `excess precision`); a maximum scale below the current scale is
-`DefineError::Invalid`. `set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
+`DefineError::Invalid`.
+
+**Durability per series is not built:** every reading is acknowledged after its sync, and neither `Durability`,
+`set_durability` nor `log.max_unsynced` exists. As designed, `set_durability(id, level) -> Result<(), DefineError>`
+appends a parameter change that takes
 effect at its position (spec §2.1 `durability`); `enum Durability { Synced, Written }`, `Synced` by default.
 `Written` acknowledges and delivers a reading once its batch is written, before its sync (after any default-level
 sync already in flight, Q-255). A crash or restart of the process keeps it while the page cache holds it. A power
@@ -1037,7 +1041,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               start_whole /* the start read the log whole into memory, Q-752 */,
 //               start_seeded /* the start continued from the registry file and the series directory, spec §3 Order of a start */,
 //               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */ }
-// LogStats { acknowledged: Position, durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
+// LogStats { acknowledged: Position /* not built, Durability */, durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
 //            open_file_id, sealed_segments, bytes, sync_interval: Duration, sync_time: Option<Duration>,
 //            manifest_rebuilds, orphaned_label_entries /* not built, spec §2.1 Labels */ }
 // ClockStats { jumps, last: Option<ClockJump> /* the model backend's only, Q-13032 */ }
@@ -1189,7 +1193,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   meanwhile the thread sleeps through commits, woken by a seal, a fault, a consumer taken, shutdown or once a second, Q-3270),
   or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
-- Clock jumps are statistics, each with its size; they are not a health reason.
+- Clock jumps are a statistic, not a health reason: their number and the size of the last. The durable backend does not
+  measure them yet and leaves `ClockStats` at its default (Q-13032).
 - Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per
   store, the gate counts of `DeliveryStats` and `transitions_not_delivered`: the transitions of gates and conditions
   judged while their consumer was behind or its queue full, and not delivered (spec §4 Overflow), one total and not a
@@ -1430,8 +1435,8 @@ pub trait FsFile: Send + Sync {
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
-  it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
-  long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).
+  it at open only in this version, as a reader does (spec §5.7): a long-lived `Store` or
+  `Reader` sees a host tzdata update only when it is opened again (accepted).
 - `Clock::synchronised` has no portable source without unsafe code: the system clock reports `true` unless the
   application supplies a probe (`SystemClock::with_sync_probe(impl Fn() -> bool)`); an accepted limit, documented.
 - The test implementations inject crashes at every write and sync, failed syncs, a full disk, clock jumps, a

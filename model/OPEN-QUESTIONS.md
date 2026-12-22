@@ -15189,6 +15189,19 @@ one per funnel short while a consumer is behind. A resync sends a state only whe
 emitted, or, for a consumer taken again, from the last one confirmed.
 **Settle by.** The next public API review.
 
+## Q-13031 — How often the writer reads the tzdata release (lead)
+Lead, time zones. The text said at open, about once a minute and at each local midnight, and a report in health. The
+code reads it at open. The built-in source always answers the embedded release, so only an application with a source
+of its own could see a difference.
+**Ruled (22 December).** The text is amended: at open only in this version. Nothing is built.
+**Settle by.** The first version that reads the host's own tzdata.
+
+## Q-13032 — Clock jumps on the durable store (lead)
+Lead, statistics. The text promised each jump with its size; `ClockStats` of the durable store is always its default,
+and only the model backend raises `Reason::ClockSkew`.
+**Ruled (22 December).** Marked as not measured by the durable store. Nothing is built.
+**Settle by.** The roadmap item that measures them.
+
 ## Q-13033 — Time behind for a consumer (lead)
 Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
 **Ruled (22 December).** `ConsumerStats.cursor_age`: now less the commit time of the batch at the cursor, zero with
