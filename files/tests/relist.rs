@@ -13,8 +13,8 @@ use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::rebuild::{Place, plan};
 use kvik_files::record::{
-    AckedLoss, Acknowledgement, Body, OUTCOME_FROM_COPY, OUTCOME_OPERATOR, OUTCOME_RESEND_ENDED,
-    OUTCOME_RESTORED, Publish, Record,
+    AckedLoss, Acknowledgement, Body, OUTCOME_FROM_COPY, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN,
+    OUTCOME_RESEND_ENDED, OUTCOME_RESTORED, Publish, Record,
 };
 use kvik_files::release::expected_positions;
 
@@ -629,11 +629,42 @@ fn a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live
 
 #[test]
 fn a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored() {
-    let mut b = bodies();
-    b.truncate(LISTED as usize);
-    b[QUARANTINED as usize - 1] = Body::Empty;
-    let c = Catalogue::replay(&records(b)).unwrap();
-    assert!(!c.is_lost_file(comp_ref(102)));
+    let in_bucket = Quarantine {
+        file: merged(),
+        reason: Reason::LostInBucket,
+        copy_tried: CopyTried::None,
+    };
+    for finding in [Body::Empty, in_bucket.to_body()] {
+        let mut b = bodies();
+        b.truncate(LISTED as usize);
+        b[QUARANTINED as usize - 1] = finding;
+        let c = Catalogue::replay(&records(b)).unwrap();
+        assert!(!c.is_lost_file(comp_ref(102)));
+        assert!(restored(&c).is_empty());
+    }
+}
+
+/// Only the swap's own clearing shows a listing: a file read back clean was never replaced.
+#[test]
+fn a_restated_publish_is_no_listing_after_its_finding_was_read_back_clean() {
+    let out = run(100, 1, (1, 10));
+    let clean = Body::Acknowledgement(Acknowledgement {
+        outcome: Some(OUTCOME_READS_CLEAN),
+        seen: vec![Corruption::File {
+            file: comp_ref(100),
+            epoch: 2,
+        }],
+        ..Default::default()
+    });
+    let c = Catalogue::replay(&records(vec![
+        Body::Sealed(vec![segment(1, 1, 10)]),
+        quarantined(&out),
+        file_lost(&out, 1),
+        publish(vec![out], 1, Vec::new()),
+        clean,
+    ]))
+    .unwrap();
+    assert!(c.is_lost_file(comp_ref(100)));
     assert!(restored(&c).is_empty());
 }
 
