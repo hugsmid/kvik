@@ -129,3 +129,42 @@ fn the_writers_reader_serves_the_rebuilt_root_once_settle_ends_a_rebuild_owed_fr
     assert_t7_on(&r, &rig, &ranges(rig.now()));
     assert_eq!(r.tree_counts().root_seq, Some(rebuilt));
 }
+
+#[test]
+fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty() {
+    let mut rig = Rig::new_hand("root-reset-stretch");
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    rig.emit(Intent::Normal, &first);
+    rig.checkpoint();
+    let voided: Vec<(i64, u8)> = (0..5).map(|k| (HOUR + k * 16 * MIN + S, 7)).collect();
+    rig.emit(Intent::Normal, &voided);
+    let r = reader_of(&rig);
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let before = rig.newest_root();
+    let seen = r.with_latest(|v| Ok(v.state().durable)).unwrap();
+
+    rig.fs.crash_after(0);
+    let _ = rig.w.shutdown();
+    rig.fs.power_loss();
+    rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
+    let after = rig.newest_root();
+    assert_ne!(after.reset, before.reset);
+    assert_eq!(after.checkpoint, before.checkpoint);
+    // In quarter-hours the voided readings were not in, from below the position the reader had read to.
+    let new: Vec<(i64, u8)> = (0..20).map(|k| (3 * HOUR + k * 16 * MIN + S, 90)).collect();
+    rig.emit(Intent::Normal, &new);
+    assert!(rig.w.log().as_ref().unwrap().stats().durable > seen);
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+}
+
+#[test]
+fn a_root_given_the_number_of_a_held_one_of_another_stamp_is_read_from_disk() {
+    let mut rig = Rig::new_hand("root-number-again");
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    let mut held = rig.newest_root();
+    held.reset.nonce ^= 1;
+    r.hold_tree_root(held);
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+}

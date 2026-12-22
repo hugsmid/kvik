@@ -25,6 +25,7 @@ type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 #[derive(Debug)]
 struct HookFs {
     inner: Arc<dyn Fs>,
+    opens: Arc<AtomicU64>,
     reads: Arc<AtomicU64>,
     at: u64,
     hook: HookCell,
@@ -78,6 +79,7 @@ impl FsFile for HookFile {
 
 impl Fs for HookFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
         let f = self.inner.open(path, mode)?;
         if !path.ends_with("MARK") {
             return Ok(f);
@@ -113,17 +115,18 @@ impl Fs for HookFs {
 pub(crate) fn hooked(inner: Arc<dyn Fs>, at: u64, hook: Box<dyn FnOnce() + Send>) -> Arc<dyn Fs> {
     Arc::new(HookFs {
         inner,
-        reads: Arc::new(AtomicU64::new(0)),
+        opens: Arc::default(),
+        reads: Arc::default(),
         at,
         hook: HookCell(Arc::new(Mutex::new(Some(hook)))),
     })
 }
 
 /// A `Tail` from the origin caught up in a reader process at `rows` a batch, with a power loss and a start (the
-/// mark unsynced, the newest batch torn) landed at the `at`-th mark read of its reader; returns whether that turn's
-/// log read was discarded.
-fn case(at: u64, rows: usize) -> bool {
-    let mut w = World::new(&format!("discard-{at}-{rows}"));
+/// mark unsynced, the newest batch torn) and `after` facts landed at the `at`-th mark read of its reader; returns
+/// whether that turn's log read was discarded.
+fn case(at: u64, rows: usize, after: i64) -> bool {
+    let mut w = World::new(&format!("discard-{at}-{rows}-{after}"));
     w.log = LogConfig {
         segment_size: 16 << 20,
         mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
@@ -161,7 +164,7 @@ fn case(at: u64, rows: usize) -> bool {
                     .log(log),
             ))
             .unwrap();
-            for k in 0..3 {
+            for k in 0..after {
                 let r = crate::types::Reading::new(
                     id,
                     Timestamp(clock.wall().0 + k),
@@ -175,7 +178,8 @@ fn case(at: u64, rows: usize) -> bool {
     let mut env = w.env.clone();
     env.fs = Arc::new(HookFs {
         inner: Arc::new(w.fs.clone()),
-        reads: Arc::new(AtomicU64::new(0)),
+        opens: Arc::default(),
+        reads: Arc::default(),
         at,
         hook: HookCell(hook),
     });
@@ -223,7 +227,7 @@ fn a_catch_up_read_discarded_by_a_reset_inside_its_call_gives_no_batch_and_loses
     let mut discarded = 0;
     for rows in [1, 3] {
         for at in 1..=24 {
-            discarded += usize::from(case(at, rows));
+            discarded += usize::from(case(at, rows, 3));
         }
     }
     assert!(discarded > 0, "no injection reached a discarded read");
@@ -231,5 +235,58 @@ fn a_catch_up_read_discarded_by_a_reset_inside_its_call_gives_no_batch_and_loses
 
 #[test]
 fn a_reset_at_the_fourteenth_mark_read_of_a_catch_up_of_one_row_a_batch_skips_no_fact() {
-    case(14, 1);
+    case(14, 1, 3);
+}
+
+#[test]
+fn a_tail_sees_a_reset_whose_mark_lands_on_the_counter_last_read_at_its_next_poll() {
+    // With 7 facts after the start the new mark's counter is the one the last poll read (Q-12961).
+    for (rows, cuts) in [(1, 40..=42), (3, 23..=25)] {
+        for at in cuts {
+            case(at, rows, 7);
+        }
+    }
+}
+
+#[test]
+fn a_poll_of_an_idle_tail_within_a_second_of_its_refresh_reads_the_mark_once_and_opens_nothing() {
+    let w = World::new("idle-mark-reads");
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    note(&w, &s, id, 0, "IM-0");
+    let (opens, reads) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let mut env = w.env.clone();
+    env.fs = Arc::new(HookFs {
+        inner: Arc::new(w.fs.clone()),
+        opens: opens.clone(),
+        reads: reads.clone(),
+        at: 0,
+        hook: HookCell(Arc::default()),
+    });
+    let r = Reader::open(ReaderConfig::new(&w.dir).env(env)).unwrap();
+    let mut session = r.session();
+    let q = Query::Tail {
+        sel: Selection::all(),
+        start: Start::Time(Timestamp(0)),
+    };
+    session.open(q, LiveOptions::default()).unwrap();
+    while session.next(Duration::ZERO).unwrap().is_some() {
+        w.clock.advance(TICK);
+    }
+    // Two spans of a second, each one full refresh, which opens the manifest, and four polls of the mark alone.
+    let count = || (reads.load(Ordering::SeqCst), opens.load(Ordering::SeqCst));
+    let polls: Vec<(u64, u64)> = (0..10)
+        .map(|_| {
+            w.clock.advance(TICK);
+            let (m, o) = count();
+            assert!(session.next(Duration::ZERO).unwrap().is_none());
+            (count().0 - m, count().1 - o)
+        })
+        .collect();
+    assert!(
+        polls.iter().all(|p| p.0 == 1),
+        "mark reads, opens: {polls:?}"
+    );
+    assert_eq!(polls.iter().filter(|p| p.1 == 0).count(), 8, "{polls:?}");
+    block_on(s.shutdown()).unwrap();
 }
