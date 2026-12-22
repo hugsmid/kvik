@@ -6,6 +6,7 @@ use std::time::Instant;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
 use kvik_files::image::read as read_image;
+use kvik_files::release::Backup;
 use kvik_log::fs::MemFs;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MANIFEST};
@@ -484,9 +485,12 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         gaps: Default::default(),
     };
     r.fs.set_free_space(1_201);
-    assert!(job.room(&[seg(400)], None), "1,201 less 100 is above 1,100");
     assert!(
-        !job.room(&[seg(404)], None),
+        job.room(run_output(&[seg(400)]), None),
+        "1,201 less 100 is above 1,100"
+    );
+    assert!(
+        !job.room(run_output(&[seg(404)]), None),
         "1,201 less 101 is not above 1,100"
     );
 }
@@ -525,25 +529,24 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
             size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
-    let none: &[super::super::plan::Candidate] = &[];
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(4_999);
-    assert!(!job.room(none, None), "5 % of 100,000 is 5,000");
+    assert!(!job.room(0, None), "5 % of 100,000 is 5,000");
     r.fs.set_free_space(5_000);
-    assert!(job.room(none, None), "at the mark, not below it");
+    assert!(job.room(0, None), "at the mark, not below it");
     r.fs.set_total_space(0);
     r.fs.set_free_space(1_999);
     assert!(
-        !job.room(none, None),
+        !job.room(0, None),
         "an unknown total leaves the 2,000 bytes"
     );
     r.fs.set_free_space(2_000);
-    assert!(job.room(none, None));
+    assert!(job.room(0, None));
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(1_201);
     job.settings.release_after = Some(Duration::from_secs(1));
     assert!(
-        job.room(none, None),
+        job.room(0, None),
         "with release on, only the critical mark plus a segment holds it (Q-8160)"
     );
     let up = Backup {
@@ -552,7 +555,7 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
         stalled: false,
     };
     assert!(
-        job.room(none, Some(up)),
+        job.room(0, Some(up)),
         "a backup that uploads lets release free space"
     );
     for held in [
@@ -565,14 +568,11 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
             ..up
         },
     ] {
-        assert!(
-            !job.room(none, Some(held)),
-            "Q-11541: {held:?} frees nothing"
-        );
+        assert!(!job.room(0, Some(held)), "Q-11541: {held:?} frees nothing");
     }
     r.fs.set_free_space(5_000);
     assert!(job.room(
-        none,
+        0,
         Some(Backup {
             attached: false,
             ..up
@@ -1319,7 +1319,7 @@ fn a_run_made_clears_the_last_halt() {
         if job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Run(_))
+        matches!(job.state, State::Run(..))
     });
     assert_eq!(lock(&job.report).halt, None);
     w.shutdown().unwrap();

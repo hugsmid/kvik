@@ -9468,13 +9468,11 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
 
 ## Q-4250 — A merge runs whole in one step
-Lead, compaction. Open.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`. The first merge reads its inputs whole and
-writes and verifies its outputs in one step of the chunk job, reusing the run's in-memory writer: a day of one
-partition at home is a few MiB, but one step then takes as long as the merge. **Provisional default
-(recommended).** Keep the whole merge until C4d1 adds the week and ladder levels, whose inputs can exceed the cap;
-that item steps the merge as the run is stepped and measures its peak.
-**Settle by.** C4d1.
+Lead, compaction. Settled: built.
+The first merge read its inputs whole and wrote and verified its outputs in one step of the chunk job.
+**Decision.** A merge is a task of the job, stepped as a run is: one device call or one block a step, within
+`maintenance.memory` (Q-7672). The repair of a compacted file runs on the same task. Pinned by
+`each_step_of_a_merge_declares_at_most_one_piece_of_device_work` and `a_merge_runs_in_steps_and_publishes_once`.
 
 ## Q-4251 — Series names in a merged file
 Lead, format. Open.
@@ -10797,15 +10795,13 @@ its own item before C4d3 turns the upper merges on.
 
 
 ## Q-7672 — A merge holds its decoded rows whole
-Lead, code. Open; ruled a release-on gate for C4d3, not a hold for C4d1 or C4d2.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`; `merge::take` reads every input whole and
-holds its decoded rows for the whole merge. Memory is linear in rows, about 660 bytes a row: a week merge of one
-series in 350,000 rows allocates 230 MB (measured), the doubled shape 460 MB, one 1 Hz series a week about
-400 MB (inferred). The hour and day merges share the code (Q-7742).
-**Provisional default (recommended).** A streaming merge within `maintenance.memory` lands before C4d3 turns the
-upper merges on; its test is the doubled shape staying flat. `merge_memory` pins the test shape as a regression
-line, not a property of the code. Until then the switch stays off.
-**Settle by.** C4d3.
+Lead, code. Settled: built.
+The first merge held its inputs' decoded rows, about 660 bytes a row: 230 MB for a week of one series in 350,000
+rows, twice that for twice the rows.
+**Decision.** A merge reads its inputs a block at a time and holds one group of series, or one range of `t` of a
+large series, as a run does; its bytes do not depend on the memory or the number of passes, so a repair makes the
+same file again. The heavy shapes stay within the 32 MiB of the minimal class and twice the rows take no more
+(`a_week_merge_stays_within_maintenance_memory_when_its_rows_double`). What still grows with the input is Q-12873.
 
 ## Q-7673 — Late data goes ahead of the hour trigger
 Lead, defaults. Open.
@@ -10842,9 +10838,7 @@ takes the lone file and the late files together once they are two or more.
 **Settle by.** C4d2.
 
 ## Q-7742 — Q-7672 is a release-on gate
-Lead, code. Open. See Q-7672: memory linear in rows, about 660 bytes a row.
-**Provisional default (recommended).** A streaming merge before C4d3; the doubled shape is its test.
-**Settle by.** C4d3.
+Lead, code. Settled with Q-7672.
 
 ## Q-7743 — Who fills `weeks_merged` in the job
 Lead, code. Open.
@@ -10860,12 +10854,7 @@ and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of 
 **Settle by.** C4d3.
 
 ## Q-7676 — The size cap measures a trial encoding
-Lead, code. Open. The split halves a period's series in name order until each part's outputs encode within the cap,
-so a split output is encoded about twice and held in memory meanwhile (adds to Q-7742's peak); each trial clones
-the part's rows, and every merge with the switch on pays one trial encoding even when nothing splits.
-**Provisional default (recommended).** Keep the trial encoding until the streaming merge (Q-7742); then cut parts
-as the writer passes the cap.
-**Settle by.** C4d3.
+Lead, code. Settled: the trial encoding is gone; the cut is Q-12867's.
 
 ## Q-7677 — Parts of a split period in the late-data overlap count
 Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
@@ -15010,3 +14999,42 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12867 — Where the size cap cuts a merge
+Lead, code. Open.
+A streamed merge writes a file's description, which holds its name range and positions, before its rows, so it must
+know the cut before it encodes anything.
+**Provisional default (recommended).** As built: a part takes series in name order until the next would bring the
+sum of the inputs' chunk bytes above the cap; current and revision are cut at the same series and the entries go to
+the first part. A part's file is then near the cap rather than at most the cap: indexes and commit times are not
+counted, and rows of many small chunks encode smaller together. A series larger than the cap is a part of its own.
+The cut depends only on the inputs, their names and the cap, so a repair makes the same parts.
+**Settle by.** The first store with a period above 256 MiB.
+
+## Q-12868 — A merge with no room for its output
+Lead, durability. Open.
+Runs waited for free space (Q-807) and merges did not, though a merge writes as much as it reads before it retires
+anything.
+**Provisional default (recommended).** As built: a merge passes the same check as a run, with the bytes of all its
+inputs as its output, and is looked at again after a minute. While a run or a merge waits so, the removal of files
+retired earlier goes on, which frees room. Repairs are not checked: they replace one file.
+**Settle by.** Compaction on by default.
+
+## Q-12872 — A merge is not interrupted by a run
+Lead, compaction. Open.
+Compaction design 7.1 lets runs go ahead of an open merge. Both take their file ids from the manifest's highest, so
+two open at once would name the same files.
+**Provisional default (recommended).** One task at a time: a segment listed during a merge waits for its end, and the
+lag counts it. `MaintenanceStats.longest_merge` reports the longest. Reserve ids for an open merge if it shows
+`CompactionBehind` on a reference machine.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12873 — A merge's memory grows with its batches
+Lead, code. Open.
+A compacted file lists the commit time of every batch it holds rows of. The merge collects those rows before it
+writes and each writer keeps its own, so a merge holds memory for each batch of its inputs whatever
+`maintenance.memory` says; a run does the same for its segments. Measured, the allocator counts about 250 bytes a
+batch: 25 MB for a week of 100,000 batches of one row, 50 MB for 200,000.
+**Provisional default (recommended).** Keep: by that figure a merge passes the 32 MiB of the minimal class above
+about 130,000 batches in its period, one every five seconds for a week. Write the commit-time blocks from a second reading of the inputs if a real store passes it.
+**Settle by.** The 30-day measurement on a reference machine.

@@ -88,9 +88,16 @@ struct Held {
 
 /// The most positions the bits cover; inputs whose ranges are unknown or wider are checked by counts and digests.
 const MAX_HELD: u64 = 1 << 28;
+/// Positions the bits cover under any `maintenance.memory`.
+const MIN_HELD: u64 = 1 << 23;
+
+/// The most positions the bits cover within an eighth of `memory` (a merge's inputs span a week of positions).
+pub(super) fn held_within(memory: u64) -> u64 {
+    memory.clamp(MIN_HELD, MAX_HELD)
+}
 
 impl Held {
-    fn new(ranges: &[(Position, Position)]) -> Option<Self> {
+    fn new(ranges: &[(Position, Position)], most: u64) -> Option<Self> {
         let mut r = ranges.to_vec();
         r.sort();
         let mut spans: Vec<(Position, Position, usize)> = Vec::new();
@@ -104,7 +111,7 @@ impl Held {
         for s in &mut spans {
             s.2 = usize::try_from(total).ok()?;
             total = total.checked_add(s.1.1.checked_sub(s.0.1)?.checked_add(1)?)?;
-            if total > MAX_HELD {
+            if total > most {
                 return None;
             }
         }
@@ -145,18 +152,29 @@ const KEPT: usize = 2;
 /// The device call this step declared (`None` for CPU only, taken once it is made), and the read that last waited
 /// for the next step to declare it; shared by a check's sources (compaction design §4, Q-1990).
 #[derive(Debug, Default)]
-struct Allowance {
+pub(super) struct Allowance {
     left: Mutex<Option<u64>>,
     wanted: Mutex<Option<u64>>,
 }
 
-type Budget = Arc<Allowance>;
+pub(super) type Budget = Arc<Allowance>;
 
 fn would_block() -> io::Error {
     io::ErrorKind::WouldBlock.into()
 }
 
 impl Allowance {
+    /// Starts a step, which may make the call the last one asked for.
+    pub(super) fn begin(&self) {
+        let wanted = self.wanted.lock().expect("not poisoned").take();
+        *self.left.lock().expect("not poisoned") = wanted;
+    }
+
+    /// The read that waits for the next step.
+    pub(super) fn wanted(&self) -> Option<u64> {
+        *self.wanted.lock().expect("not poisoned")
+    }
+
     /// Takes the step's call for a read of `n` bytes, or, when none is left or it is declared smaller, records `n`
     /// for the next step to declare.
     fn take(&self, n: u64) -> io::Result<()> {
@@ -186,7 +204,11 @@ pub(super) struct Src {
 impl Src {
     fn open(input: &RunInput<'_>, w: &Written, budget: &Budget) -> io::Result<Self> {
         budget.take(0)?;
-        let file: Arc<dyn FsFile> = input.fs.open(&w.path, OpenMode::Read)?.into();
+        Self::over(input.fs.open(&w.path, OpenMode::Read)?.into(), budget)
+    }
+
+    /// Over an open file, its reads taken from `budget`.
+    pub(super) fn over(file: Arc<dyn FsFile>, budget: &Budget) -> io::Result<Self> {
         let len = file.len()?;
         Ok(Self {
             file,
@@ -197,12 +219,13 @@ impl Src {
     }
 
     /// Bytes its windows hold.
-    fn held(&self) -> u64 {
+    pub(super) fn held(&self) -> u64 {
         let w = self.windows.lock().expect("not poisoned");
         w.iter().map(|(_, b)| b.capacity() as u64).sum()
     }
 
-    fn settle(&self) {
+    /// Drops the windows a completed step no longer needs.
+    pub(super) fn settle(&self) {
         self.windows.lock().expect("not poisoned").truncate(KEPT);
     }
 }
@@ -384,11 +407,11 @@ pub(super) struct Check {
 }
 
 impl Check {
-    /// Checks `files`, the outputs of a run over inputs with these position ranges.
-    pub(super) fn new(files: Vec<Written>, ranges: &[(Position, Position)]) -> Self {
+    /// Checks `files`, the outputs of a run over inputs with these position ranges, within `memory`.
+    pub(super) fn new(files: Vec<Written>, ranges: &[(Position, Position)], memory: u64) -> Self {
         Self {
             files,
-            held: Held::new(ranges),
+            held: Held::new(ranges, held_within(memory)),
             j: 0,
             phase: Phase::Open,
             budget: Budget::default(),
@@ -427,7 +450,7 @@ impl Check {
     pub(super) fn next_bytes(&self) -> Option<u64> {
         match &self.phase {
             Phase::Hash { src, .. } => Some(src.len.min(PIECE as u64)),
-            _ => *self.budget.wanted.lock().expect("not poisoned"),
+            _ => self.budget.wanted(),
         }
     }
 

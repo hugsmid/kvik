@@ -1037,8 +1037,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
-//               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
-//               repairs_failed, repair_error: Option<String> /* quarantined files whose repair failed in this process,
+//               Duration, longest_merge: Duration /* no run starts meanwhile, Q-12872 */, creation_waits: Waits,
+//               seal_waits: Waits /* the commit path's waits on a maintenance step */, repairs_failed,
+//               repair_error: Option<String> /* quarantined files whose repair failed in this process,
 //               and why the last did, Q-7639 */, repairs_unavailable /* live quarantined files no repair can be formed
 //               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */

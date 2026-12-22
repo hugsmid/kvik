@@ -801,6 +801,8 @@ pub struct MaintenanceStats {
     pub lag: Duration,
     /// The longest step.
     pub longest_step: Duration,
+    /// The longest merge, during which no run starts (Q-12872).
+    pub longest_merge: Duration,
     /// Segment creations ahead of use that waited for a maintenance step.
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.
