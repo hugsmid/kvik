@@ -333,6 +333,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
 | Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
+| Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8890,6 +8891,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
 | Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
 | Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
+| Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15079,3 +15081,19 @@ no units: 16.6 MB for one series at 30 days, 0.55 MB at 24 hours (measured in a 
 for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own.
 Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node`.
 **Settle by.** The step that lifts the cap (roadmap 7.3).
+
+## Q-12926 — How much of a wide window one evaluation may read as readings (lead)
+Lead, memory and cost. Open.
+**Scenario.** An operator over 400 days evaluates once a second. The stored tree is discarded, or a storm has marked the
+series, so no node is answered. Seeding the fold from readings takes 1.6 s and a heap peak of 694 MB, 111 ms and 48 MB at
+30 days (`docs/measurements/window-fold-nodes.md`), and every incomplete answer repeats it.
+**Provisional default (adopted).** An evaluation of a funnel's fold reads at most 24 hours of window time as readings:
+the hours and quarters its source answered no node for. The minutes and part quarters at the window's edges are not
+counted. The nodes are asked for first; past the bound the evaluation is deferred: it reads nothing, has no value, is
+counted among the unchecked evaluations, and the next one tries again, so it recovers by itself once the nodes are back.
+A fold already held keeps its units and the nodes it was given. 24 hours is what a 24-hour operator reads at its seed
+today, 4.1 ms and a 1.6 MB peak. Live rolling windows and gate windows are not bounded by this.
+Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
+`a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred` and
+`a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
+**Settle by.** Wide operators in use (roadmap 7.3).

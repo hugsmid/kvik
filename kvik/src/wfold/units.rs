@@ -150,12 +150,8 @@ impl Default for Coalesce {
     }
 }
 
-/// Coalesces `middle`, whose units are all clean nodes without readings.
+/// Coalesces `middle`, whose clean units are nodes without readings; a run holding a dirty unit stays as it is.
 pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
-    debug_assert!(
-        middle.iter().all(|u| u.node.is_some()),
-        "the middle is folded"
-    );
     for (from, len, limit) in [(MINUTE, QUARTER, c.minutes), (QUARTER, HOUR, c.quarters)] {
         let size = |u: &Unit| u.end - u.start == from;
         if middle.iter().filter(|u| size(u)).count() <= limit {
@@ -169,7 +165,7 @@ pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
             let run = &middle[i..(i + per).min(middle.len())];
             let whole = u.start.rem_euclid(len) == 0
                 && run.len() == per
-                && run.iter().all(size)
+                && run.iter().all(|u| size(u) && u.node.is_some())
                 && run
                     .last()
                     .is_some_and(|l| l.end == u.start.saturating_add(len));

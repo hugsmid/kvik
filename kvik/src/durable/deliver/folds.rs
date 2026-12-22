@@ -172,7 +172,7 @@ impl Deliverer {
             None => {
                 let sp = self.series_params(series);
                 Held {
-                    fold: Fold::new(series, sp.params, op.width),
+                    fold: Fold::new(series, sp.params, op.width).bounded(),
                     sp,
                 }
             }
