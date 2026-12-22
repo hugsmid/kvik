@@ -106,6 +106,7 @@ impl Shared {
     }
 
     /// The repair's state of `f` for health (Q-10862): why its copy has not replaced it, and what is left of the wait.
+    /// Of a file no longer marked it names no wait: [`Shared::refuses_loss`] alone says when that one begins.
     pub(crate) fn status(&self, f: FileRef, now: Duration) -> Option<String> {
         match self.driver.copy_answer(f) {
             CopyAnswer::NoBackup => return None,
@@ -116,7 +117,7 @@ impl Shared {
             }
             CopyAnswer::MayCome => {}
         }
-        let since = self.latch.damaged_since(f.file_id).unwrap_or(now);
+        let since = self.latch.damaged_since(f.file_id)?;
         let s = self.lock();
         Some(match s.left(f, since, now) {
             Left::Unbegun => {
