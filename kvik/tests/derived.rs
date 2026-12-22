@@ -53,6 +53,24 @@ fn wait_for(w: &World, seq: u64) -> SeriesDirectory {
     }
 }
 
+/// Waits for a status file: one looked for before the open has shared the store's state is looked for again only a
+/// poll later (`STATUS_POLL`), which a shutdown does not wait for.
+fn wait_status(w: &World) -> StatusFile {
+    let id = store_id(w);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
+            StatusFile::decode(b, &id)
+        })
+        .unwrap();
+        if let Some((_, st)) = st {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "no status file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Waits until at least `n` segments are sealed.
 fn wait_sealed(w: &World, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -148,6 +166,7 @@ fn the_series_directory_agrees_with_the_store_and_continues_after_a_reopen() {
         let d = wait_for(&w, 1);
         check(&s, &d, &ids);
     }
+    wait_status(&w);
     block_on(s.shutdown()).unwrap();
     let id = store_id(&w);
     let dir = Path::new(&w.dir);
@@ -179,19 +198,7 @@ fn an_idle_store_gets_a_status_file() {
     for k in 0..3 {
         let w = World::new(&format!("derived-idle-{k}"));
         let s = open(&w);
-        let id = store_id(&w);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let st = loop {
-            let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
-                StatusFile::decode(b, &id)
-            })
-            .unwrap();
-            if let Some(st) = st {
-                break st.1;
-            }
-            assert!(Instant::now() < deadline, "no status file on an idle store");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let st = wait_status(&w);
         assert_eq!(st.health, health::OK);
         assert_eq!(st.flags, kvik_log::directory::status::flag::PARTIAL);
         block_on(s.shutdown()).unwrap();
