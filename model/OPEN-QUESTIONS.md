@@ -313,6 +313,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
 | Q-13287 | §5.6, §3 Corrupt block | A loss found while running and not yet recorded, and the tree (provisional) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
+| Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
+| Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
+| Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15219,3 +15222,37 @@ before the tree is next compared. The nodes may then differ from the facts while
 **Provisional default.** Accepted: it needs two faults below one K with no checkpoint or start between them. The
 alternative is a hash of the records, which does fit four bytes but turns a harmless rewrite of a record into a rebuild.
 **Settle by.** The next change to the tree root's format, or a run that shows it.
+
+## Q-13289 — A running reader after a loss is recorded over a released prefix (lead)
+Lead, reads. Found with Q-13286, not caused by the tree. A loss recorded below what a running reader has folded breaks
+its latest state, and it answers from a fact index read from the kept log (Q-1006). Where the segments with the series'
+definitions are released, that index has no definitions: they are only in the compacted files, and unlike the start and
+the deliverer (Q-4401) the reader does not take them from there. Scenario: a store of one series, its first two segments
+compacted, released and removed; one compacted file is recorded lost with `record_file_lost`. From then on the store's
+own reader answers every window with `UnknownSeries`, and settling the tree fails with the same error, until a restart.
+A reader opened after the record answers.
+**Provisional default (recommended).** Left as it is here: the read is refused, not wrong. The fix is to give the
+reader's fact index the entries of the compacted files below the kept log, as the other two do, in a change of its own.
+`a_window_after_a_recorded_file_loss_equals_the_fact_path_before_any_checkpoint` holds the running reader's answer equal
+with and without the tree, in either state.
+**Settle by.** Before a release that offers `record_file_lost` on a store with released segments.
+
+## Q-13290 — A file recorded lost inside a range already recorded: what the call returns (lead)
+Lead, API. Found with Q-13286. Scenario: a compacted file of a released prefix is recorded lost and the store restarts;
+the start records the whole released range as a log loss under the same identity, though live files still serve the
+rest. A second file of the same run is then recorded lost. Its record is written and the file retired, but the reports
+fold it into the wider loss, so the call finds none that names the file and returns `OutcomeUnknown` with a failed sync
+that did not happen.
+**Provisional default (recommended).** Left as it is here: the loss is recorded and every read leaves the file out. The
+call should return the report that absorbed the loss, in a change of its own; the same change should say whether the
+start is right to record positions live files serve. The second loss is met in
+`a_second_lost_file_over_the_same_positions_makes_the_tree_stale_again`.
+**Settle by.** The next change to `record_file_lost` or to its report.
+
+## Q-13291 — Settling a store whose tree is stale after a loss, with nothing new to write (lead)
+Lead, reads. Settling returns at once when the root's K is at the cut. After a loss recorded while the store runs, with
+no fact since, it therefore leaves the stale root on disk.
+**Provisional default (recommended).** Accepted: readers take facts from the moment the loss is recorded (§5.6), and the
+next checkpoint that has a fact to write, or the next start, discards the tree. The cost is charts read from facts until
+then. The alternative is to count a root whose `lost` differs as not settled.
+**Settle by.** The next change to settling.
