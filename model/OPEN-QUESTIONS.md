@@ -14999,3 +14999,14 @@ followed by the next start refuses the old-stamp root (with no reset of its own,
 tree is rebuilt; reads stay correct. Pinned in
 `a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
 **Settle by.** Settled.
+
+## Q-12641 — A machine suspended inside a maintenance step charges the suspend as work (lead)
+Lead, scheduling. The governor (Q-1531, `log/src/writer/share.rs` `Governor::worked`) charges a step the movement of
+the log's monotonic clock and puts the next one off by a multiple of it, three times at the default share. Where that
+clock counts time suspended, as the performance counter of one supported platform is documented to, a suspend of eight
+hours inside a step would put compaction, listing and release off for a day after the resume, unless a settle steps
+them. Inferred from the code, not measured; a step lasts milliseconds, so it needs an unlucky suspend. Nothing is lost:
+the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
+which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
+**Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
+**Settle by.** The next change to the governor.
