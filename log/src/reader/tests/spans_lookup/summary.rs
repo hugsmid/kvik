@@ -102,6 +102,36 @@ fn a_vanished_segment_fails_only_the_calls_that_could_need_it() {
     }
 }
 
+/// The summary chooses by whole seconds, an index to the nanosecond.
+#[test]
+fn a_chosen_segment_its_held_index_rules_out_is_not_opened() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    look(&mut r, &[all_of(9)]);
+    let last = times_of(&w, all[3]).iter().map(|x| x.to).max().unwrap();
+    let near = [Wanted {
+        from: last + 1,
+        to: last + 1_000,
+        ..all_of(1)
+    }];
+    let chosen = r.caches.spans().unwrap().candidates(&near, None, None);
+    assert_eq!(chosen, [3]);
+    seen.take();
+    let reads = look(&mut r, &[all_of(9)]).segments_read;
+    let none = seen.take();
+    for removed in [false, true] {
+        if removed {
+            remove(&w, &all[3..4]);
+        }
+        let got = look(&mut r, &near);
+        assert!(whole(&got) && got.facts.is_empty());
+        assert_eq!((got.segments_read, got.vanished), (reads, 0));
+        assert_eq!(seen.take(), none);
+    }
+}
+
 /// Q-1066, Q-8100: nothing was taken from it, so only its gap counts, between the nearest that are there.
 #[test]
 fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
