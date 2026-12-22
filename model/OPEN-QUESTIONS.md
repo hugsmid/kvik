@@ -15257,7 +15257,7 @@ distance. Each now starts in the segment that holds its first position, and stil
 chunks of 4,096 positions, 18 reads took 26.6 MB before and 5.5 MB after, each about two and a half segments.
 **Provisional default (recommended).** Accept it. The alternatives are a reader kept open from chunk to chunk, whose
 lease would hold back a release while the consumer is behind, and an offset taken from the segment's index. Pinned as
-`a_day_behind_reads_each_chunk_from_its_own_segment`.
+`a_consumer_segments_behind_reads_each_chunk_from_its_own_segment`.
 **Settle by.** The gate of delivery (roadmap 5.6).
 
 ## Q-13340 — The log from before a restore is never released (lead)
@@ -15266,7 +15266,9 @@ Lead, storage. Open, given a default.
 store those of earlier generations stay in the local log for good, compacted or not.
 **Provisional default (recommended).** Leave it: it costs space and loses nothing. Releasing them must keep the log's
 highest sealed segment, as within a generation: with nothing written since the restore that is one of the old
-generation, which the store's own reader has read into, and the reader finds it missing at the next fact.
+generation, which the store's own reader has read into, and the reader finds it missing at the next fact. It must
+also have `Deliverer::facts_between` decide `placed` under a lease, or again after its read: a segment released between
+the two would let the read enter the next generation without telling the consumer it is behind the log.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13341 — A read in parts that enters the released start of a generation (lead)
