@@ -15090,3 +15090,11 @@ rebuild may stand in for several.
 `ManifestRecord { epoch }` with the identity epoch `Reason::ManifestRebuilt` gives. `acknowledge_manifest_rebuild` or
 `acknowledge_corruptions` names it seen; only the former ends `ManifestRebuilt`.
 **Settle by.** The next public API review.
+
+## Q-13029 — What the backup's queue counts (lead)
+Lead, statistics. A failed `put` ended the step before the queue was counted, so a stalled backup said that nothing
+waited; and a sealed segment no manifest record lists was in no queue.
+**Ruled (22 December).** Every file with no copy, listed or not, counted while the sink fails too. During a retry's
+wait a manifest record written since counts the queue again; the wait is not shortened and nothing else is published.
+`queued_records` is as of the last step, whose read of the manifest it needs.
+**Settle by.** Settled: pinned in `backup/tests/upload.rs` and the backup's unit tests.

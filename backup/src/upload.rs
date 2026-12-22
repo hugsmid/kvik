@@ -33,6 +33,8 @@ pub trait BackupDriver: Send {
     fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, Step>;
     /// Where the uploads stand.
     fn progress(&self) -> Progress;
+    /// Counts the queue of [`BackupDriver::progress`] again without calling the sink.
+    fn recount(&mut self) {}
 }
 
 /// What one [`BackupDriver::step`] did.

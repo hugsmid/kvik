@@ -896,6 +896,40 @@ fn a_wake_does_not_shorten_a_back_off() {
 }
 
 #[test]
+fn a_segment_listed_during_a_retry_wait_is_counted_before_the_next_try() {
+    let r = Rig::new();
+    let s = open(&r);
+    lock(&w(&s).backup.tuning).retry_first = Duration::from_secs(3_600);
+    lock(&w(&s).backup.tuning).retry_max = Duration::from_secs(3_600);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    sink.kill_at(Some(sink.ops()));
+    let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
+    emit(&s, a, 0, 0.0);
+    r.seal(&s, SRC);
+    let shared = w(&s).backup.shared().unwrap();
+    until("uploads never failed", || {
+        lock(&shared).progress.failing_since.is_some()
+    });
+    let (steps, failing) = {
+        let g = lock(&shared);
+        (g.steps, g.progress.failing_since)
+    };
+    let before = s.stats().backup.queued_files;
+    emit(&s, a, 1, 1.0);
+    r.seal(&s, SRC);
+    until("the queue never grew", || {
+        s.stats().backup.queued_files > before
+    });
+    let g = lock(&shared);
+    assert_eq!((g.steps, g.progress.failing_since), (steps, failing));
+    assert!(!g.idle);
+    drop(g);
+    shut(s);
+}
+
+#[test]
 fn a_stop_ends_a_back_off_at_once() {
     let (run, shared, stop, bell) = run_with();
     let mut d = ScriptedDriver::default();

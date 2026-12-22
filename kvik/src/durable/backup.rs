@@ -552,22 +552,34 @@ impl Run {
         f(&mut s);
     }
 
-    /// Waits `d` of real time or until stopped; a wake of the bell does not shorten it.
-    fn sleep(&self, d: Duration) {
+    /// Publishes the queue counted again, and nothing else of the driver's (Q-13029).
+    fn recount(&self, driver: &mut dyn BackupDriver) {
+        driver.recount();
+        let p = driver.progress();
+        let mut s = lock(&self.shared);
+        s.progress.queued_files = p.queued_files;
+        s.progress.queued_bytes = p.queued_bytes;
+        s.progress.queued_records = p.queued_records;
+    }
+
+    /// Waits `d` of real time or until stopped; a ring of the bell after `seen` counts the queue again and does not
+    /// shorten the wait.
+    fn sleep(&self, driver: &mut dyn BackupDriver, mut seen: u64, d: Duration) {
         let start = std::time::Instant::now();
-        loop {
-            // The count before the flag: a stop rung after it ends the wait.
-            let seen = self.bell.seen();
-            if self.stopped() || start.elapsed() >= d {
-                return;
+        // A stop is set before its ring, so one rung after the flag is read ends the wait.
+        while !self.stopped() && start.elapsed() < d {
+            if self.bell.wait(seen, d.saturating_sub(start.elapsed())) {
+                seen = self.bell.seen();
+                if !self.stopped() {
+                    self.recount(driver);
+                }
             }
-            self.bell.wait(seen, d.saturating_sub(start.elapsed()));
         }
     }
 
     fn steps(&self, driver: &mut dyn BackupDriver) {
         loop {
-            // The count before the flag, as in `sleep`.
+            // The count before the flag: a stop rung after it ends the wait.
             let seen = self.bell.seen();
             if self.stopped() {
                 break;
@@ -590,7 +602,7 @@ impl Run {
                 }
                 Step::Retry { after, .. } => {
                     self.publish(driver, |s| s.idle = false);
-                    self.sleep(after);
+                    self.sleep(driver, seen, after);
                 }
                 Step::Failed(UploadError::Superseded { by }) => {
                     self.publish(driver, |s| s.idle = false);
@@ -605,11 +617,11 @@ impl Run {
                             s.stuck = stuck;
                         }
                     });
-                    self.sleep(self.tuning.fail_retry);
+                    self.sleep(driver, seen, self.tuning.fail_retry);
                 }
                 _ => {
                     self.publish(driver, |s| s.idle = false);
-                    self.sleep(self.tuning.fail_retry);
+                    self.sleep(driver, seen, self.tuning.fail_retry);
                 }
             }
         }

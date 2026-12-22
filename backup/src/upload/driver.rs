@@ -240,7 +240,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    /// [`Uploader::run_once`], with the queue counted however it ends (Q-13029).
     async fn run(&mut self, now: Duration) -> Step {
+        let step = self.run_once(now).await;
+        if !matches!(step, Step::Progress | Step::Idle) {
+            self.count_queue(&self.manifest.snapshot());
+        }
+        step
+    }
+
+    async fn run_once(&mut self, now: Duration) -> Step {
         if let Some(by) = self.superseded {
             return Step::Failed(UploadError::Superseded { by });
         }
@@ -644,7 +653,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         n.unwrap_or(0)
     }
 
-    fn update_progress(&mut self, snap: &Catalogue) {
+    fn count_queue(&mut self, snap: &Catalogue) {
         let q: Vec<FileDescription> = queue(snap).iter().map(|e| e.description.clone()).collect();
         self.sizes
             .retain(|f, _| q.iter().any(|d| d.file_ref() == *f));
@@ -653,11 +662,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
         self.progress.queued_files = q.len() as u64;
         self.progress.queued_bytes = bytes;
-        let Some(c) = self.cursor.as_ref() else {
-            return;
-        };
-        self.progress.queued_records = c.pending.len() as u64;
-        self.progress.backed_up_through = backed_up_through(c, snap);
+        if let Some(c) = self.cursor.as_ref() {
+            self.progress.queued_records = c.pending.len() as u64;
+        }
+    }
+
+    fn update_progress(&mut self, snap: &Catalogue) {
+        self.count_queue(snap);
+        if let Some(c) = self.cursor.as_ref() {
+            self.progress.backed_up_through = backed_up_through(c, snap);
+        }
     }
 }
 
@@ -734,6 +748,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
 
     fn progress(&self) -> Progress {
         self.progress.clone()
+    }
+
+    fn recount(&mut self) {
+        self.count_queue(&self.manifest.snapshot());
     }
 }
 
