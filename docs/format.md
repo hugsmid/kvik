@@ -480,7 +480,8 @@ the rule for every fixed-size record array. A reader that is catching up, and co
 of its series is listed **and** `has_entries` is clear; otherwise they read at least its entries blocks.
 
 `min_t` is the least `t`. `max_t` is the greatest *reach* of a reading and does not depend on tzdata: `t` for kinds
-other than interval, `t + d` for a fixed interval, `t + 50 h` for `day`, `t + 33 days` for `month`.
+other than interval, `t + d` for a fixed interval, `t + 50 h` for `day`, `t + 33 days` for `month`. `kvik verify` holds
+a record's `min_t` only to at or below the least `t`, and its `max_t` only to at or above the greatest `t` (Q-13397).
 A reader does not check the segment index against the batches; it is a hint for skipping and estimates, so a sealer must compute it from the rows it wrote.
 
 ### A.8a Series batches body (written at seal; Q-1150)
@@ -945,8 +946,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
-  18 are reserved for a partial restore (`roadmap.md`): 1.0 writes neither and refuses both as unsupported. In every range
-  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
+  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
+  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000

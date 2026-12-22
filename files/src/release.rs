@@ -65,7 +65,7 @@ pub enum Held {
     LossOpen(RecordPosition),
     /// Item 8: no checked registry seed at or above the segment's last position.
     NoSeed,
-    /// Item 9: the segment holds a label change and no label part in force covers it (`spec.md` §7 Release; Q-9986).
+    /// Item 9: the segment holds a label change and no label part covers it (`spec.md` §7 Release; Q-9986).
     NoLabelPart,
     /// Backup row 1 (precondition 1): no backup is attached in this run (Q-10246).
     BackupDetached,

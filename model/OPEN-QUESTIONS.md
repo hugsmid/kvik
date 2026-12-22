@@ -15285,6 +15285,24 @@ Lead, format. `format.md` A.14 says that no record names a file of kind 18. The 
 parser limits. A restated file (`0x24` field 6) and a quarantine record (`0x26`) with an unknown kind are refused when
 read as such, not when encoded.
 **Provisional default.** The parsers stay as they are and A.14's sentence covers every one of these fields: no writer has
-a file of kind 18 to name. `a_manifest_record_naming_kind_18_is_never_written` claims the encoder's refusal only where
-there is one, and says nothing of the bare bytes.
+a file of kind 18 to name. `a_manifest_record_naming_kind_18_is_never_written` pins which fields the encoder refuses and
+which only the reader does, and says nothing of the bare bytes.
 **Settle by.** The build of label parts.
+
+## Q-13397 — What `kvik verify` holds a segment index's `min_t` to (lead)
+Lead, format and `verify`. `format.md` A.8 says that `min_t` is the least `t`, and a reader skips a segment by it. An
+index whose `min_t` lies above the least `t` hides a reading from every read that trusts it; one whose `min_t` lies
+below costs a read that finds nothing. `kvik verify` held `min_t` only to at or below `max_t`, so it passed the first.
+**Provisional default.** `min_t` above the least `t` of the series' facts in the segment is an A.8 error. A lower one is
+clean, as a `max_t` above the greatest `t` is. A sealer still writes the least `t` itself. Pinned as
+`a8_an_index_min_t_above_the_segments_least_t_is_an_a8_error` and
+`a8_an_index_min_t_below_the_segments_least_t_is_clean`.
+**Settle by.** The release of 1.0: a later `verify` may be stricter only if no released writer wrote a lower bound.
+
+## Q-13398 — Fields 17 and 18 of the restore record are kept for a partial restore (lead)
+Lead, format. A partial restore comes after 1.0 and will have to record in `0x25` what it left out. If another addition
+took the next field ids first, or a reader skipped them, a 1.x binary could take a partly restored store for a whole one.
+**Provisional default.** `format.md` A.14 reserves fields 17 and 18 of `0x25` for it, without a layout. 1.0 writes
+neither and refuses both as a version refusal, as any unknown critical field. Pinned as
+`the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
+**Settle by.** The build of partial restore, which lays them out.

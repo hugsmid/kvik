@@ -1153,8 +1153,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
   names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
   `durable` is the last synced position ("durable up to"). `acknowledged`, the last position acknowledged at either
-  level, comes later with the `written` level (roadmap 5.5b), and no such field exists yet; they differ only while flagged batches wait for their sync (spec §3 Commit). A recovery entry written while
-  a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
+  level, comes later with the `written` level (roadmap 5.5b) and will differ from `durable` only while flagged batches
+  wait for their sync (spec §3 Commit); no such field exists yet. A recovery entry written while a series is at
+  `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also

@@ -453,11 +453,12 @@ fn a_manifest_record_naming_kind_18_is_never_written() {
             let block = Record::new(2, 0, T0, valid).encode().unwrap();
             assert_eq!(read_back(&block), Ok(()), "{what}");
             let written = Record::new(2, 0, T0, naming).encode();
-            if refuses == Refuses::Encoder {
-                assert!(
+            match refuses {
+                Refuses::Encoder => assert!(
                     matches!(written, Err(EncodeError::Invalid(_))),
                     "{what}: {written:?}"
-                );
+                ),
+                Refuses::Reader => assert!(written.is_ok(), "{what}: {written:?}"),
             }
             let read = read_back(&with_description(&block, good, &bad));
             assert!(

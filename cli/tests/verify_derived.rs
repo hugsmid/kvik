@@ -210,10 +210,11 @@ fn a19_a_part_over_a_recorded_loss_is_a_note_not_an_error() {
     .unwrap();
     man.extend_from_slice(&loss_rec);
     g2.write("MANIFEST", &man);
-    let (out, _) = g2.run("verify --no-lease --format jsonl");
+    let (out, res) = g2.run("verify --no-lease --format jsonl");
     let row = find_row(&out, rel);
     assert_eq!((row.1.as_str(), row.2.as_str()), ("ok", "A.19"), "{out}");
     assert!(row.3.contains("overlaps recorded lost range"), "{out}");
+    assert!(res.is_ok(), "{out}");
 }
 
 fn manifest_blocks(m: &[u8]) -> Vec<(usize, BlockHeader)> {

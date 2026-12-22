@@ -125,7 +125,7 @@ export key; a label never replaces a segment.
   holding the label changes of the sealed log of one generation in a range of sequences. They are built after 1.0
   (`roadmap.md`): a 1.0 store writes none and leaves those it finds alone. They are local only: no manifest record names
   one and none is uploaded (Q-13177). A sealed segment records
-  whether it holds any label change (`has_labels`, `format.md` A.8), so the label state is the label parts in force,
+  whether it holds any label change (`has_labels`, `format.md` A.8), so the label state is the valid label parts,
   the flagged sealed segments above the last of them, and the label changes of the unsealed segments above those. Label parts are derived from the kept log: one that
   is missing, fails its checks or differs from the local log is rebuilt from what is kept, and until the rebuild ends label calls fail with `LabelError::Unavailable` and label
   reads and selections with `QueryError::LabelsUnavailable` (`api.md`), while reads without them are unaffected. They are not in the registry file, the series directory, the chunk index

@@ -238,10 +238,11 @@ fn an_entries_block_the_log_decoder_refuses_is_an_a6_error_not_a_has_labels_one(
     assert!(!row.3.contains("has_labels"), "{out}");
 }
 
-/// A segment with facts of series 1 at two times in two batches, and `min_t` of its index record moved by `by` from the
-/// least of them.
+/// A segment with facts of series 1 in two batches, the least `t` neither first in its batch nor the batch's only one,
+/// and `min_t` of its index record moved by `by` from it.
 fn with_index_min_t_moved(by: i64) -> Vec<u8> {
-    let (first, second) = (T0 + 25 * S, T0 + 26 * S);
+    let at = |s| T0 + s * S;
+    let (least, greatest) = (at(25), at(28));
     let fact = |t| {
         Item::Fact(FactRow {
             series_id: 1,
@@ -256,15 +257,15 @@ fn with_index_min_t_moved(by: i64) -> Vec<u8> {
         0,
         7,
         &[
-            (6, first, first, vec![fact(first)]),
-            (7, second, second, vec![fact(second)]),
+            (6, at(27), at(27), [at(26), least, at(27)].map(fact).into()),
+            (9, greatest, greatest, vec![fact(greatest)]),
         ],
     );
     with_index(kvl, |body| {
         assert_eq!(body[8..12], 1u32.to_le_bytes());
-        assert_eq!(body[16..24], first.to_le_bytes());
-        assert_eq!(body[24..32], second.to_le_bytes());
-        body[16..24].copy_from_slice(&(first + by).to_le_bytes());
+        assert_eq!(body[16..24], least.to_le_bytes());
+        assert_eq!(body[24..32], greatest.to_le_bytes());
+        body[16..24].copy_from_slice(&(least + by).to_le_bytes());
     })
 }
 
