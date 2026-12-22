@@ -11,9 +11,9 @@
 summaries for charts in one library, with no database service.**
 
 kvik sits inside the application that talks to the devices. Readings go into a checksummed, append-only log and are
-synced to disk before anything reacts to them. The same library then pushes them to in-process consumers, evaluates
+synced to disk before they are acknowledged. The same library then pushes them to in-process consumers, evaluates
 conditions on them, keeps per-series summaries for charts over long ranges, and lets other processes read the files
-directly. It is meant for home and building automation, energy monitoring, small industrial or laboratory
+directly. Code that cannot wait for the disk can ask for readings as they arrive, marked as not yet saved. It is meant for home and building automation, energy monitoring, small industrial or laboratory
 installations and edge devices.
 
 > [!IMPORTANT]
@@ -42,32 +42,32 @@ installations and edge devices.
   <tr>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-durable-dark.svg"><img src="docs/assets/icon-durable.svg" width="40" height="40" alt=""></picture><br>
-      <b>Durable before anything reacts</b><br>
-      A batch is synced to disk before it is acknowledged, summarised, delivered or read.
+      <b>On disk before it counts</b><br>
+      A reading is synced to disk before it is acknowledged, summarised, read or delivered to a consumer.
     </td>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-push-dark.svg"><img src="docs/assets/icon-push.svg" width="40" height="40" alt=""></picture><br>
-      <b>Pushed, and resumed without a gap</b><br>
-      Consumers get readings and condition changes as they land; a durable cursor resumes after a restart.
+      <b>Fast path, if you ask for it</b><br>
+      A <a href="docs/api.md#provisional-streams-q-1109">provisional stream</a> hands over a reading before the sync, marked as such, then says whether it was saved or withdrawn.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-history-dark.svg"><img src="docs/assets/icon-history.svg" width="40" height="40" alt=""></picture><br>
-      <b>Nothing edited, nothing deleted</b><br>
-      A correction is a new fact; the old one stays as a revision. There is no purge.
+      <b>Readings are never edited or purged</b><br>
+      A correction is a new fact; the old one stays as a revision. Log files go only once chunk files hold all their readings.
     </td>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-losses-dark.svg"><img src="docs/assets/icon-losses.svg" width="40" height="40" alt=""></picture><br>
-      <b>Losses reported, not hidden</b><br>
-      Anything refused, repeated, delayed or lost is counted and reported.
+      <b>Damage is reported, not hidden</b><br>
+      Checksums find damaged data. kvik reports which range was lost and keeps the rest readable.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-drilldown-dark.svg"><img src="docs/assets/icon-drilldown.svg" width="40" height="40" alt=""></picture><br>
-      <b>Years to seconds</b><br>
-      A summary tree serves charts over old data; results carry their coverage.
+      <b>Charts from years to seconds</b><br>
+      Stored summaries answer long ranges without reading every fact, and each result says how much of its range had data.
     </td>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-embedded-dark.svg"><img src="docs/assets/icon-embedded.svg" width="40" height="40" alt=""></picture><br>
@@ -124,6 +124,7 @@ The futures need no particular async runtime. This block is compiled with the `k
 flowchart TB
     A["Adapters (devices, APIs)"] -->|emit| I["Ingest: validate, stamp, de-duplicate"]
     I --> L[("Log: arrival batches, checksummed")]
+    I -.->|"before the sync, only if asked for"| P["Provisional streams: accepted, then durable or withdrawn"]
     L -->|"sync, then move the durable mark"| M{{"Durable mark"}}
     M --> T["Summary tree and live state"]
     M --> D["Delivery to consumers: live, catch-up, resync"]
@@ -135,8 +136,9 @@ flowchart TB
 
 Each batch is one commit and one sync; while a sync is in flight, new readings form the next batch. Only after the
 sync and the durable mark do the summary tree and live state update and consumers receive the batch. A consumer
-that falls behind catches up from the log without blocking the writer or other consumers; one that was away too
-long receives a `resync` with the present state instead of a stale replay. Readers open the same files without a
+keeps a durable cursor, so after a restart it goes on from where it was. One that falls behind catches up from the log
+without blocking the writer or other consumers; if the log it needs is gone, it receives a `resync` with the present
+state. Readers open the same files without a
 lock and see everything up to the durable mark. [`docs/design.md`](docs/design.md) gives the design and
 [`docs/format.md`](docs/format.md) the bytes.
 
@@ -156,13 +158,12 @@ These are single machines and synthetic loads, not comparisons with other stores
 
 ## Who it is for
 
-kvik is designed for places where the principles above are requirements. The engine is partly built, so this is
-what it is designed for, not what has been shown.
+These are the uses kvik is designed for. It has not been proven in them yet.
 
-- **Automations and alarms that must not be missed.** Conditions (levels with a separate clear level, hold times,
+- **Automations and alarms that must survive a restart.** Conditions (levels with a separate clear level, hold times,
   staleness) are evaluated by the store. One that became true while a consumer was down, and still holds, is
-  delivered when the consumer resumes; history replayed during catch-up is flagged `replayed`, so a consumer can
-  tell it from live data.
+  delivered when the consumer resumes; one that came and went in that time is not, though its readings are kept.
+  History replayed during catch-up is flagged `replayed`, so a consumer can tell it from live data.
 - **Unattended, power-fragile edge sites.** There is no database service to install or keep alive, and recovery
   after a power loss follows fixed, ordered rules and reports a truncated tail as `possible_loss` and a corrupt
   range as `data_lost`.
@@ -206,12 +207,12 @@ cargo test --locked                           # the default crates
 cargo run -p kvik --example quickstart        # a tour of the interface, on the in-memory model
 ```
 
-CI runs the tests on Linux, macOS and Windows, and the property tests with 10,000 cases on every change and 40,000
-nightly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made and [SECURITY.md](SECURITY.md) for
+CI runs the tests on Linux, macOS and Windows. The deep property tests run with up to 10,000 random cases each on
+every change and up to 40,000 nightly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made and [SECURITY.md](SECURITY.md) for
 reporting vulnerabilities.
 
 ## Licence
 kvik is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). It is free for personal,
 hobby, research, education and other non-commercial use, as the licence defines. Commercial use needs a separate
-commercial licence: open an issue on this repository to ask. Everything published before this change,
-including tag v0.2, was released under MIT OR Apache-2.0 and remains available under those terms.
+commercial licence: open an issue on this repository to ask. Everything published before the licence changed on
+14 November 2026, including tag v0.2, was released under MIT OR Apache-2.0 and remains available under those terms.

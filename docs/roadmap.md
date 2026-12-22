@@ -3,7 +3,7 @@
 Each item is one pull request. An item is done when its tests pass on Linux, macOS and Windows and its box is
 ticked in the same pull request. A **gate** is a point where work stops until the design has been looked at
 again; nothing after a gate starts before it is passed. Status at this head: the durable log, delivery to consumers, the manifest and file catalogue, the chunk job, the
-summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, backup from the store, query beyond static reads at one cut (9.0c) and the scale and comparative
+summary tree files, the backup sink, backup from the store (`Store::attach_backup`) and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, query beyond static reads at one cut (9.0c) and the scale and comparative
 benchmarks are not (unticked items below); partial restore is after 1.0. Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
 
 ## 1. Specification settled
