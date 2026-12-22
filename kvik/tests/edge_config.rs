@@ -2,6 +2,8 @@
 //! error that names its key, alike on both backends. Run in both builds, as `edge_values.rs`.
 
 mod common;
+#[path = "edge_config/property.rs"]
+mod property;
 
 use std::time::Duration;
 
@@ -51,9 +53,9 @@ fn used(what: &str, s: &Store, clock: &ManualClock) -> SeriesId {
     id
 }
 
-#[test]
-fn each_configuration_key_out_of_range_is_refused_by_its_key() {
-    let table: Vec<(&str, Vec<Set>)> = vec![
+/// Keys with values each out of range.
+fn out_of_range() -> Vec<(&'static str, Vec<Set>)> {
+    vec![
         (
             "log.segment_size",
             of(
@@ -191,9 +193,13 @@ fn each_configuration_key_out_of_range_is_refused_by_its_key() {
                 &[Duration::ZERO, PAST, Duration::MAX],
             ),
         ),
-    ];
+    ]
+}
+
+#[test]
+fn each_configuration_key_out_of_range_is_refused_by_its_key() {
     let mut wrong = Vec::new();
-    for (key, sets) in &table {
+    for (key, sets) in &out_of_range() {
         for (i, set) in sets.iter().enumerate() {
             for b in BACKENDS {
                 let got = open(b, &format!("edge-key-{key}-{i}"), set);
@@ -207,10 +213,10 @@ fn each_configuration_key_out_of_range_is_refused_by_its_key() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-#[test]
-fn each_configuration_key_at_its_largest_value_opens_and_takes_a_reading() {
+/// Keys with their least and largest values.
+fn in_range() -> Vec<(&'static str, Vec<Set>)> {
     let most = Some(Duration::MAX);
-    let table: Vec<(&str, Vec<Set>)> = vec![
+    vec![
         (
             "seal_interval",
             of(|c, v| c.log.seal_interval = v, &[LONGEST]),
@@ -352,8 +358,12 @@ fn each_configuration_key_at_its_largest_value_opens_and_takes_a_reading() {
                 &[Duration::ZERO, Duration::MAX],
             ),
         ),
-    ];
-    for (key, sets) in &table {
+    ]
+}
+
+#[test]
+fn each_configuration_key_at_its_largest_value_opens_and_takes_a_reading() {
+    for (key, sets) in &in_range() {
         for (i, set) in sets.iter().enumerate() {
             for b in BACKENDS {
                 let name = format!("edge-most-{key}-{i}");
@@ -532,4 +542,23 @@ fn each_reader_key_out_of_range_is_refused_by_its_key() {
         assert!(wrong.is_empty(), "{wrong:#?}");
         block_on(s.shutdown()).unwrap();
     }
+}
+
+#[test]
+fn a_read_told_to_wait_for_ever_for_a_slot_has_it_once_it_is_free() {
+    let one: Set = Box::new(|c| c.query_slots = Some(1));
+    let (s, clock) = open(Backend::Durable, "edge-wait", &one).unwrap();
+    let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
+    block_on(s.emit(&[num(id, 0, 1.0)])).unwrap();
+    let config = reader_on(Backend::Durable, "edge-wait", &clock);
+    let r = Reader::open(config.admission_wait(Duration::MAX)).unwrap();
+    let held = r.statement().unwrap();
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| r.statement().map(drop));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!second.is_finished());
+        drop(held);
+        second.join().unwrap().unwrap();
+    });
+    block_on(s.shutdown()).unwrap();
 }
