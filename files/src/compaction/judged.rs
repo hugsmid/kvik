@@ -164,6 +164,24 @@ impl JudgedCatalogue {
         self.apply_step(r, step)
     }
 
+    /// Applies `records` in order and gives what each changed, or `None` where one took the full judge, which then runs
+    /// once, after the last. After an error the catalogue is of no use.
+    pub fn apply_all(&mut self, records: &[Record]) -> Result<Option<Vec<Change>>, CatalogueError> {
+        let mut changes = Vec::with_capacity(records.len());
+        for (i, r) in records.iter().enumerate() {
+            let step = self.step(r);
+            if matches!(step, Step::Full) {
+                for r in &records[i..] {
+                    self.catalogue.apply(r)?;
+                }
+                self.judge_in_full();
+                return Ok(None);
+            }
+            changes.push(self.apply_step(r, step)?);
+        }
+        Ok(Some(changes))
+    }
+
     /// Applies `r`, for which [`JudgedCatalogue::step`] gave `step` on this state.
     pub(crate) fn apply_step(&mut self, r: &Record, step: Step) -> Result<Change, CatalogueError> {
         self.catalogue.apply(r)?;

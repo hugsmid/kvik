@@ -648,6 +648,11 @@ impl Catalogue {
         self.left_out.get(&(g, file_id)).copied()
     }
 
+    /// Every log segment compactions left positions out of, as `(generation, file_id)`, with how many.
+    pub fn left_out_segments(&self) -> impl Iterator<Item = ((u32, u64), u64)> + '_ {
+        self.left_out.iter().map(|(s, n)| (*s, *n))
+    }
+
     /// The wall time of the quarantine or lost-range record of `epoch`.
     pub fn found_at(&self, epoch: u64) -> Option<i64> {
         self.found_at.get(&epoch).copied()

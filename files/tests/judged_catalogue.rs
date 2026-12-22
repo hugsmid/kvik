@@ -170,12 +170,15 @@ proptest! {
     fn the_verdict_c_g_and_the_input_index_equal_the_full_judge_and_a_scan_after_every_record(
         steps in steps(any_op()),
         restore in prop::bool::weighted(0.3),
+        at_once in 1usize..8,
     ) {
+        let mut kept = Vec::new();
         let mut j = JudgedCatalogue::new(Catalogue::new());
         let mut epoch = 1;
         let generation = u32::from(restore);
         if restore {
             prop_assert_eq!(j.apply(&restored()).unwrap(), Change::JudgedInFull);
+            kept.push((restored(), Change::JudgedInFull));
             assert_as_judged_in_full(&j);
             epoch = 2;
         }
@@ -199,8 +202,17 @@ proptest! {
             epoch += 1;
             if before.verdict() == &Judgement::Holds && j.verdict().holds_compaction() && !keep {
                 j = before;
+            } else {
+                kept.push((r, change));
             }
         }
+        let mut several = JudgedCatalogue::new(Catalogue::new());
+        for part in kept.chunks(at_once) {
+            let (records, changes): (Vec<_>, Vec<_>) = part.iter().cloned().unzip();
+            let want = (!changes.contains(&Change::JudgedInFull)).then_some(changes);
+            prop_assert_eq!(several.apply_all(&records).unwrap(), want);
+        }
+        prop_assert!(several == j);
     }
 
     #[test]
