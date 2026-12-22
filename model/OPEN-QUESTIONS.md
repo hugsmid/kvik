@@ -15017,17 +15017,19 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 ## Q-12806 — `forget_above` of a consumer behind the kept log: the text against the rulings (lead)
 Spec §4 Resync gave the resync of a cursor older than the oldest local segment `forget_above` = the cursor; the
 engine, `api.md`, Q-8090 and Q-10448 give none unless a reset point lies above the cursor, then the lowest of theirs.
-The rulings are plain for a cursor and a start, so the sentence and the model now follow them. The Overflow row still
-says `forget_above` = the last position enqueued where a catch-up after overflow meets a released segment; the
-engine sends the same resync there as for a cursor, and no test reaches that case.
-**Provisional default (recommended).** The engine stands there too: positions below the head are not reused without a
-reset point, so there is nothing to forget. Correct the Overflow row when this is ruled.
+The rulings are plain for a cursor and a start, so the sentence and the model follow them. The same section gave
+`forget_above` = the last position enqueued where a catch-up after overflow meets a released segment; the engine
+sends the same resync there as for a cursor.
+**Provisional default (recommended, applied).** The engine stands there too: positions below the head are not reused
+without a reset point, so there is nothing to forget. §4 Resync and Overflow, §8 Behind consumers and the model say so;
+pinned in the model by `s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces`.
 **Settle by.** The next review of spec §4.
 
 ## Q-12807 — cost of releases in the crash differential (lead)
 A history with two or three releases takes about 0.9 s, most of it waits for real-clock seals and release turns.
 **Decision (provisional).** The property runs at most 1,024 cases, in four parts of 256 on streams of their own, in a
-deep shard of its own (`kvik-consumer-crashes-release`).
+deep shard of its own (`kvik-consumer-crashes-release`). The ordinary test job runs all four too, so the target has a
+part of kvik's tests to itself there (`kvik-f`).
 
 ## Q-12808 — a fact committed between a take and the first poll of a consumer behind the kept log (lead)
 The engine sends `CursorBehindLog` at the first poll, at the head of that moment. A fact committed after the take and
@@ -15079,8 +15081,11 @@ a miss.
 **Provisional default (recommended).** Lost is: a condition true by the acknowledged readings at the resume and not
 reported as a transition; one that became true live and was not reported; or any gate transition or fact not delivered.
 Counted in rows of their own: a condition true and cleared before the resume or during its catch-up, one between its
-levels at the resume (spec §6), and a gate level seeded again at a reset point (Q-2170). The process is killed 200
-times a run; power losses are left to the crash differential and the power-cut runs.
+levels at the resume (spec §6), and a gate level seeded again at a reset point (Q-2170). A held-for or stale-for
+funnel is judged live at each reading of its series, whose arrival runs the timers first, and at the end; a rise or
+fall within 5 ms of its limit may be told either way. One that came and went during a resume's catch-up is not
+counted, and nothing told to a consumer's first handle is judged for funnels before its first trigger. The process is
+killed 200 times a run; power losses are left to the crash differential and the power-cut runs.
 **Settle by.** Preview 2 of `docs/benchmarks.md`.
 
 ## Q-12814 — the funnel budget is missed with many funnels, and what it covers (lead)

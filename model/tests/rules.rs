@@ -3356,9 +3356,7 @@ fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseEr
                 .into_iter()
                 .flatten()
                 .filter(|r| r.session == s)
-                .filter_map(|r| r.delivery.resync())
-                .filter(|r| r.cause == kvik_model::engine::ResyncCause::CursorBehindLog)
-                .filter_map(|r| r.replaced)
+                .filter_map(|r| r.delivery.resync()?.replaced)
                 .collect();
             let (first, last) = (ps[0], ps[ps.len() - 1]);
             let want: Vec<Position> = dur
@@ -3405,9 +3403,14 @@ fn s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces() {
         .iter()
         .filter_map(|r| r.delivery.resync())
         .filter(|r| r.cause == kvik_model::engine::ResyncCause::CursorBehindLog)
-        .map(|r| r.replaced)
+        .map(|r| (r.replaced, r.forget_above))
         .collect();
-    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    let at = |sequence| Position {
+        generation: 0,
+        sequence,
+    };
+    // Its reset point was passed before, so there is nothing to forget (Q-12806).
+    assert_eq!(replaced, [(Some((at(6), at(9))), None)]);
     facts_without_gaps(&m).unwrap();
 }
 
