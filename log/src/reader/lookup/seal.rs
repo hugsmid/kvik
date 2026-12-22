@@ -2,6 +2,7 @@
 //! where the series batches block lies (A.8a).
 
 use super::*;
+use crate::header::FileHeader;
 use crate::reader::named::Refused;
 use crate::sealed_check::Named;
 
@@ -47,6 +48,9 @@ impl LogReader {
         match self.named(n, &head[..got]).map_err(Refused::Error)? {
             Named::Own => _ = self.keep_base(n, &head[..got]),
             Named::Copy => return Err(Refused::Copy),
+            Named::Unreadable if FileHeader::decode(&head).is_none() => {
+                return Err(Refused::Undecodable);
+            }
             Named::Unreadable | Named::Refused(_) => return Err(Refused::Unreadable),
         }
         let (trailer, trailer_offset) = trailer_of(&*f).ok_or(Refused::Unreadable)?;
@@ -84,7 +88,7 @@ fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<S
 }
 
 /// The trailer at the end of `f` and its offset; `None` if it does not read.
-fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
+pub(in crate::reader) fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
     let len = f.len().ok()?;
     let tail = (BLOCK_HEADER_LEN + TRAILER_LEN + END_MARKER_LEN) as u64;
     let start = len.checked_sub(tail)?;

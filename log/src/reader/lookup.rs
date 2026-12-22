@@ -880,4 +880,5 @@ use append::{scan_new, void_above};
 use estimate::note;
 pub use listed::{Planned, Ran};
 use seal::SealIndex;
+pub(super) use seal::trailer_of;
 pub(in crate::reader) use wanted::BySeries;
