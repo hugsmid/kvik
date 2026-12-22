@@ -39,6 +39,10 @@ the same rule (format A.4, A.9; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-1
 gaps below the mark, and its torn tail when the mark lies inside it (a lost last batch, which also leaves the mark off
 a commit boundary), pass on the same terms (Q-11533).
 
+A sealed segment the manifest lists and the disk lacks is an error, unless recorded losses of cause 3 (lost in the
+bucket) alone cover its whole range: the row is then `ok` with a detail that names it (Q-13548). Any other listed file
+that is missing is an error.
+
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
 runs. `lost-check` runs as a reader, beside a live writer: it writes only its lease under `leases/`, and is a preview
@@ -98,7 +102,13 @@ kvik range --store <new empty dir> <series> --from <t> --to <t>
 rm -r <new empty dir>
 ```
 
-The drill passes when `restore` and `verify` both exit `0` and the rows read are those expected. After a disaster the
+This has been tested only against a local stand-in for object storage, not a real service; what is said of AWS here
+follows its documentation.
+
+The drill passes when `restore` and `verify` both exit `0` and the rows read are those expected. `restore` alone tells
+of files the bucket no longer holds, or holds damaged: it restores the rest, prints a `lost` line for each range of
+positions and exits `1`, and `verify` then passes, as the loss is recorded. Losses the source had recorded itself are
+in `kvik health`. After a disaster the
 same commands without `--drill` bring the store back.
 
 | Setting | Read from, first match wins | When absent |
@@ -116,8 +126,8 @@ same commands without `--drill` bring the store back.
   loopback host. Without an endpoint the bucket is part of the host name, unless its name holds a dot (Q-12986).
 - Proxies named in the environment are not used: the host must be reachable directly.
 - A drill lists and reads: it needs `s3:ListBucket` on the bucket and `s3:GetObject` on its objects. A full restore
-  also needs `s3:PutObject`, for its probe of the bucket, its claim and its record. Neither deletes. Objects under an
-  encryption key of your own also need the use of that key.
+  also needs `s3:PutObject`, for its probe of the bucket, its claim, its record and the marker after it. Neither
+  deletes. Objects under an encryption key of your own also need the use of that key.
 - A fault while the restore is being prepared ends it with exit `75` after a few attempts. One while files are being
   fetched is retried for as long as it lasts, and nothing is printed meanwhile (Q-12990); stop the command and run it
   again to resume. Each object must arrive within ten minutes, or it is fetched again without end: that takes about
@@ -131,7 +141,9 @@ same commands without `--drill` bring the store back.
 - `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
   running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, and
-  refused credentials, a wrong region or a missing bucket need the setting the `next:` line names.
+  refused credentials, a wrong region or a missing bucket need the setting the `next:` line names. Also a restore or
+  drill that ended without every file of the backup: the `lost` lines on stdout name the positions, and running it
+  again gives the same answer.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
   For `restore` also: a credential or the region is missing, or the bucket, endpoint or key file is unusable; nothing
   was contacted or written.

@@ -165,9 +165,9 @@ These are single machines and synthetic loads, not comparisons with other stores
 These are the uses kvik is designed for. It has not been proven in them yet.
 
 - **Automations and alarms that must survive a restart.** Conditions (levels with a separate clear level, hold times,
-  staleness) are evaluated by the store. One that became true while a consumer was down, and still holds, is
-  delivered when the consumer resumes. What came and went in that time is replayed, for up to 24 hours by default,
-  and flagged `replayed`, so a consumer can tell history from live data.
+  staleness) are evaluated by the store. One that became true while a consumer was down, and still holds, is delivered
+  when the consumer resumes. What came and went in that time is replayed, for up to 24 hours and 1,000,000 facts by
+  default, and flagged `replayed`, so a consumer can tell history from live data.
 - **Unattended, power-fragile edge sites.** There is no database service to install or keep alive, and recovery
   after a power loss is automatic and reports a truncated tail as `possible_loss` and a corrupt
   range as `data_lost`.

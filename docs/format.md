@@ -711,9 +711,10 @@ while it exists; a new file is created only when none exists.
 - **`BUCKET-CHECK`** (spec §8 Hashes; Q-12779) is local state as `SCRUB` is, of the scheduled check of the bucket. 44
   bytes, little-endian: magic `KVBCHECK`, version u16 = 1, `pass_start` i64 (wall nanoseconds), `last_complete` i64
   (`i64::MIN` for none; a pass is under way while it is before `pass_start`), `sampled` u8 (1 once this pass has
-  downloaded its object and recorded any finding of it, else 0), the last such file (kind u8, generation u32, `file_id` u64; all zero for none),
-  then CRC-32C of everything before it. Written as `BUCKET-CHECK.tmp`, synced, renamed and the directory synced. A
-  missing, short, torn or unknown-version file starts a new pass; the thresholds of Q-82 are in memory only.
+  downloaded its object and recorded any finding of it, else 0), the last such file (kind u8, generation u32, `file_id`
+  u64; all zero for none), then CRC-32C of everything before it. Written as `BUCKET-CHECK.tmp`, synced, renamed and the
+  directory synced. A missing, short, torn or unknown-version file starts a new pass; the thresholds of Q-82 are in
+  memory only.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of

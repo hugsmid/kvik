@@ -15237,12 +15237,15 @@ reach an eighth of the base's (`tree/src/set/plan.rs` `overlaid`): never sooner 
 6.4 over 52, unchanged over a day and a week; without the floor a week part costs five times as much as before. Late
 days that hold the minute level gain little or nothing: those of four series reach an eighth of even a 52-week part
 within five. The price is up to 32 parts over a settled period at rest, against four, and so as many more for a read of
-it to open. A reader holds every part it has opened, so up to 33 descriptors for each settled period it reads, about
-330 over ten settled years against about 50 before (inferred, not run), where Q-3071 has a limit of 256 open
-descriptors.
+it to open. A reader holds every part it has opened, so up to 33 descriptors for each settled period it reads: about
+330 over ten settled years against about 50 before (inferred, not run). A chart of the latest year crosses more
+periods, as weeks and days there are not yet merged into longer ones: 34, with 1,110 parts at rest when late data fell
+on every one, against 170 before (counted on hand-built roots; no read was timed). Q-3071 has a limit of 256 open
+descriptors. At the process's limit a part that does not open is taken as damaged by that reader and its period is read
+from facts: right and slow.
 Tests: `tree/tests/plan/overlaid.rs`, and `a_year_of_late_data_ends_equal_to_a_rebuild`.
-**Settle by.** The next reference machine run with late data on the tree: reads over an overlaid year, their time
-and the descriptors held.
+**Settle by.** The next reference machine run with late data on the tree: reads over an overlaid year, settled and the
+latest one with late data on each of its periods, their time and the descriptors held.
 
 ## Q-12767 — The base of a period with several parts (lead)
 Decided with the late-data merge trigger, provisional.
@@ -15326,8 +15329,8 @@ older binary start its pass over, and a store with no backup would carry fields 
 **Proposed (lead, provisional).** A file of its own, `BUCKET-CHECK` (`format.md` A.12), written when a pass starts,
 when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified, or
 once the record of its finding is appended, so a stop before that repeats it rather than leave a damaged object
-unrecorded. The first pass starts only once
-a copy is recorded, so an empty bucket does not put the first real check off by a period.
+unrecorded. The first pass starts only once a copy is recorded, so an empty bucket does not put the first real check
+off by a period.
 **Settle by.** The format freeze.
 
 ## Q-12780 — A bucket that answers and has lost many objects at once (lead)
@@ -15609,3 +15612,31 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 **Provisional default (recommended).** Documented (`cli/README.md` Restore drill): stop it and run it again to resume. A
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-13548 — A missing segment whose positions are lost for more than one cause (lead)
+Durability. `kvik verify` fails a segment the manifest lists as live and the disk lacks. The check of the bucket records
+the positions of a file that is on no disk and lost in the bucket as a lost range of cause 3 (Q-12783); no command
+clears the row, so `verify` would fail for ever over a loss the store has recorded.
+**Provisional default (recommended).** The row passes, with a detail, when log-scoped losses of cause 3 alone, merged
+where they touch, cover the segment's whole range. Any other missing listed file fails. A segment that had a damaged
+region recorded under cause 1 before it was lost fails still: cause 1 says what was wrong inside a file, not that the
+file is gone.
+Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verify_bucket_loss.rs`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13549 — What `kvik restore` says of files the backup lost (lead)
+API. A restore records what the bucket no longer holds as lost ranges and completes (spec §8 Restore, Failures and
+end), and `Store::restore` returns its end alone. The tool printed `done` and exited 0 over a hole in the log.
+**Provisional default (recommended).** The tool reads the lost ranges the restore recorded from the new manifest, prints
+each and exits 1, for a drill and a full restore, and again when run again. Losses the source had recorded itself are
+carried and not reported: they say nothing against the backup. A report of the losses in what `Store::restore` returns
+would let every caller do this.
+Test: `cli/tests/restore_binary.rs`
+`a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when_run_again`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13550 — A sampled verdict no longer owed when its record is due (lead)
+Durability. A sample counts as made once the record of its finding is appended (Q-12779). Between the third bad download
+and the record the file may be retired or rebuilt in place, and then no finding is owed.
+**Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
+**Settle by.** The format freeze, with Q-12779.
