@@ -30,9 +30,9 @@ use crate::crc::crc32c;
 use crate::directory::CheckedRead;
 use crate::entries::{EntriesBlock, Entry, entry_len};
 use crate::error::{Element, EncodeError, FormatError};
+use crate::fs::read_file;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
-use crate::store::read_all;
 
 /// The directory registry files live in (`format.md` A.12).
 pub const REGISTRY_DIR: &str = "registry";
@@ -40,6 +40,8 @@ pub const REGISTRY_DIR: &str = "registry";
 pub const EXTENSION: &str = "reg";
 /// The block type of the summary that ends a registry file (A.16).
 pub const SUMMARY: u8 = 0x40;
+/// The longest registry file read; its format sets no length (Q-13158).
+pub const MAX_REGISTRY_FILE: u64 = 1 << 30;
 /// The summary body's length.
 pub const SUMMARY_LEN: usize = 24;
 
@@ -359,7 +361,7 @@ fn latest_of(
 ) -> Result<Option<(u64, RegistryFile)>, Latest> {
     found.sort_by_key(|(_, id, _)| std::cmp::Reverse(*id));
     for (generation, id, path) in found {
-        let bytes = match read_all(fs, &path) {
+        let bytes = match read_file(fs, &path, MAX_REGISTRY_FILE) {
             Ok(b) => b,
             Err(_) if checked => return Err(Latest::Unsettled),
             Err(_) => continue,

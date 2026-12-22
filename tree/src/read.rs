@@ -5,7 +5,8 @@
 use std::io;
 use std::path::Path;
 
-use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::block::MAX_BLOCK_FILE;
+use kvik_log::fs::{Fs, OpenMode, read_whole};
 
 use crate::frame::FileError;
 use crate::level::{ceil, floor_or_least};
@@ -54,7 +55,7 @@ pub fn newest_root_from(
         if let Some(h) = held.filter(|h| h.seq == seq) {
             return usable(h).then(|| (h.clone(), false));
         }
-        let r = Root::decode(&read_file(fs, &dir.join(name)).ok()?).ok()?;
+        let r = Root::decode(&read_file(fs, &dir.join(name), MAX_BLOCK_FILE).ok()?).ok()?;
         usable(&r).then_some((r, true))
     })
 }
@@ -74,10 +75,11 @@ pub fn read_part(
     let path = store_dir
         .join(DIR)
         .join(part_name(root.header.generation, file_id));
-    let bytes = read_file(fs, &path)?;
-    if bytes.len() as u64 != r.byte_len {
+    let f = fs.open(&path, OpenMode::Read)?;
+    if f.len()? != r.byte_len {
         return Err(PartError::Mismatch);
     }
+    let bytes = read_whole(&*f, r.byte_len)?;
     let part = Part::decode(&bytes)?;
     if part_ref(&part, &bytes) != *r {
         return Err(PartError::Mismatch);

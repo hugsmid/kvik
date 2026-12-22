@@ -14034,7 +14034,7 @@ current-thread runtime, one core per statement (Q-740). Registered in a caller's
 
 ## Q-11168 — The engine's memory pool
 **Provisional default (recommended).** 64 MiB (`SqlOptions::memory_pool`), a fail-fast pool counted beside the
-reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills.
+reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills (Q-13045).
 **Settle by.** 9.1b's measurements under load.
 
 ## Q-11169 — The shapes of `buckets` and `window`
@@ -15803,6 +15803,64 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
 
+## Q-13040 — A file inside a store that is not a regular file (lead)
+Lead, durability. What an open does when a name inside a store is a link, a pipe, a device or a directory.
+**Ruled (lead).** Files inside a store are opened without following links (Unix) and anything but a regular file is
+refused, with one error that gives the file's name, "MARK: not a regular file", and that no caller takes for an absent
+file (`format.md` A.13). Hard links are regular files. The key file of `kvik restore` is outside a store: a link to it is resolved first. Pinned in
+`log/src/fs/std_fs.rs`, `kvik/tests/store_files.rs` and `a_key_file_that_is_a_link_is_read`.
+**Settle by.** Settled.
+
+## Q-13041 — The modes of the files a store creates (lead)
+Lead, defaults. Which modes new files and directories take, and how a store read under another account is served.
+**Ruled (lead).** On Unix files are created 0600 and directories 0700. One option, `Env::shared_files`, leaves both to
+the umask, for a store read under another account; it is set on the writer and on every reader, since the writer must
+read their leases. No existing file's mode is changed. The commands of `kvik` that only read make their lease under
+the option (it holds no readings); the ones that write create private files. Pinned in `log/src/fs/std_fs.rs`,
+`kvik/tests/store_files.rs`, `every_file_of_a_restored_store_is_private` and
+`only_the_commands_that_write_run_with_private_files`.
+**Settle by.** Settled.
+
+## Q-13042 — The memory a file's length may take (lead)
+Lead, limits. Whole-file reads and some section reads took memory for the length a file gave before judging it.
+**Ruled (lead).** A length is checked against what the format allows before anything is allocated, and every
+allocation sized by a file is reserved so that a failure is an error (`format.md` A.13, `kvik_log::fs::read_file`,
+`read_whole`, `read_exact`). A canonical check of a compacted file holds the positions of a batch wider than 2^20
+sequences by the rows it reads, not by the range: any span stays legal. Pinned in `log/src/fs/whole.rs`,
+`a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort`,
+`a_directory_longer_than_a_block_is_refused_before_it_is_read` and
+`a_batch_wider_than_its_rows_is_checked_in_the_memory_its_rows_take`.
+The work a file asks for is bounded the same way: the log directory's root and groups are judged by one ordered index of
+their lost ranges and restored ends (`log/src/directory/joins.rs`,
+`a_root_at_the_body_limit_is_judged_within_the_restart_budget`), and a reader looks by name for a limited number of
+unlisted segments (Q-13159).
+**Settle by.** Settled; the limits themselves are Q-13158 and Q-13159.
+
+## Q-13043 — A calendar period outside the time range (lead)
+Lead, API. A timestamp holds 1677-09-21T00:12:43Z to 2262-04-11T23:47:16Z; a date can name any day of 9999 years.
+**Ruled (lead).** A calendar day, month or window with an edge outside the range is `QueryError::Invalid`, on every read
+path and in both backends; no edge is moved inward, so a day partly in the range is refused too. A `CalendarWindow`
+counted past the calendar's last year is refused the same way. Pinned in `kvik/tests/calendar_range.rs`,
+`a_day_whose_edge_does_not_fit_is_an_error` and `a_calendar_day_past_the_time_range_is_an_error`.
+**Settle by.** Settled.
+
+## Q-13044 — When a SQL statement stops, and how many grouping sets it may have (lead)
+Lead, API. A statement had no time limit, and one that hands over no batch gave its caller no point to stop it; the
+engine plans every grouping set of a `CUBE` before it counts any memory.
+**Ruled (lead).** `SqlOptions::deadline`, counted from the call, and `Cancel`, a handle given to `Sql::run_with`; either
+ends the statement with an error of its own, and its plans are dropped and its slot given up before the call returns
+(Q-11280). A statement of more than `SqlOptions::max_grouping_sets` (4,096) is refused on the parsed statement, before
+it is planned. Pinned in `sql/tests/limits.rs`.
+**Settle by.** Settled; the default deadline is Q-13160, how promptly a statement stops Q-13161.
+
+## Q-13045 — Temporary files of a SQL statement (lead)
+Lead, defaults. The engine wrote a sort above the memory pool to the system's temporary directory, though Q-11168 says
+that nothing spills.
+**Ruled (lead).** No temporary file: a statement whose operators need more than `SqlOptions::memory_pool` fails. A caller
+that registers the tables on its own context (`kvik_sql::register`) sets this itself. Pinned in
+`a_sort_above_the_pool_fails_and_writes_no_file` and `a_statements_context_makes_no_temporary_file`.
+**Settle by.** Settled.
+
 ## Q-13058 — Ids reserved for a later smaller batch (lead)
 Lead, format. A batch of a few readings costs far more bytes in the log than its readings, and a later 1.x may write a
 smaller block for it and leave out unchanged readings. If 1.0 did not name the ids, another addition could take them,
@@ -15835,6 +15893,56 @@ or encoding is widened; a new critical block type in a log segment also needs th
 **Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
 Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
 **Settle by.** Decided for 1.0.
+
+## Q-13156 — A directory inside a store that is a link (lead)
+Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
+keep `log/` on another disk behind a link.
+**Provisional default.** Directories are followed as before, the store's own and those inside it; only files are
+refused. Windows follows links to files too.
+**Settle by.** The API freeze.
+
+## Q-13157 — The modes of new files in an existing store with wider modes (lead)
+Lead, defaults. A store made before Q-13041 has files the umask left readable to others; the files it makes from then
+on are private, so a reader under another account stops seeing the newest segments after an upgrade until the option
+is set.
+**Provisional default.** Private unless `Env::shared_files` is set, whatever the modes beside it; existing files are
+not touched; `docs/api.md` says to set the option on writer and reader. Alternative: follow the mode of `STORE`.
+**Settle by.** The API freeze.
+
+## Q-13158 — The limit of a file whose format sets no length (lead)
+Lead, limits. The manifest grows by a record at a time, a registry file by an entry, and a compacted file with its
+rows; no format rule bounds them, and a limit below what a writer can produce would refuse a good store.
+**Provisional default.** The manifest and a registry file are read up to 1 GiB, room for a million records of 1 KiB.
+A tree part is read at the length its root records. A compacted file, whose manifest record gives no length, a chunk
+index object and a label part are limited only by the memory that can be had.
+**Settle by.** The format freeze: a length in the publish record would bound a compacted file.
+
+## Q-13159 — How many unlisted segments a reader looks for by name (lead)
+Lead, limits. A reader looks by name for every file id a listing lacks below the mark's (RC-19), under each generation
+it may have; a mark far past the listed segments made that walk as long as the mark says.
+**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for; a reader already
+caught up counts the absent ids it passes over. Above it the read fails as damage (`ReaderError::GapTooLong`,
+`Corrupt`), the same at every call. Segments are removed as a prefix, and the walk starts at the lowest listed, so the
+gaps of a store the writer made stay far below. A reader whose followed segment was removed is told so first, as before.
+**Settle by.** The API freeze.
+
+## Q-13160 — The default deadline of a SQL statement (lead)
+Lead, defaults. Q-13044 gives a statement a deadline; the default decides what an application gets that sets none.
+**Provisional default.** None: a report over years of facts may rightly run for minutes, and no figure fits both a small
+device and a server. The README tells an application that runs its users' SQL to set one. `kvik sql` sets none: its user
+stops it from the terminal.
+**Settle by.** The API freeze.
+
+## Q-13161 — How promptly a SQL statement stops (lead)
+Lead, limits. The engine's operators are not interruptible; a statement can be stopped only where one is polled.
+**Provisional default.** The deadline and the handle are checked before each batch of every operator and before each
+native call. Work inside one batch is not interrupted: the dearest found is a join on a condition beyond equality,
+which compares one batch with every row of its other side. Measured on a 4-core cloud machine, release build, under a
+deadline of 100 ms: 13 s against 1,000,000 rows and 106 s against 7,000,000 at 8,192 rows a batch, 3 s and 21 s at
+1,024; with an equality of few values beside the condition, 23 s against 1,000,000. A recursion, a cross join and a
+window stopped within 5 ms. Nor is planning interrupted, nor the wait for a query slot, which `admission_wait` bounds.
+Alternatives: a smaller `SqlOptions::batch_rows`, which stops sooner; or a check inside the join's condition.
+**Settle by.** The API freeze.
 
 ## Q-13177 — Label parts are in no manifest record and are never uploaded (lead)
 Lead, format. `format.md` A.19 promised that label parts would arrive under a new critical record type, be uploaded and

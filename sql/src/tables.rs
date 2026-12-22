@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
@@ -15,27 +16,36 @@ use crate::SqlError;
 use crate::convert;
 use crate::exec::{self, Batches, Counters, Scan, native};
 use crate::filters::{self, Columns, Pushed};
+use crate::stop::Stop;
 
-/// What every provider of a statement shares: its one snapshot and its counters.
+/// What every provider of a statement shares: its one snapshot, its counters and when it stops.
 #[derive(Clone, Debug)]
 pub(crate) struct Ctx {
     pub(crate) snap: Snapshot,
     pub(crate) counters: Arc<Counters>,
+    pub(crate) stop: Stop,
 }
 
 impl Ctx {
+    /// Counts one native call about to be made, unless the statement has stopped.
+    pub(crate) fn call(&self) -> Result<()> {
+        self.stop.check_engine()?;
+        self.counters.call();
+        Ok(())
+    }
+
     /// The series `p` selects, as `Snapshot::select` gives them (Q-11164): retired series are never members.
-    fn selected(&self, p: &Pushed) -> Result<Vec<SeriesId>, QueryError> {
+    fn selected(&self, p: &Pushed) -> Result<Vec<SeriesId>> {
         let by_name = match &p.names {
             None => None,
             Some(names) => {
                 let mut ids = Vec::new();
                 for n in names {
-                    self.counters.call();
+                    self.call()?;
                     match self.snap.series(SeriesKey::Name(n.clone())) {
                         Ok(i) => ids.push(i.id.0),
                         Err(QueryError::UnknownSeries) => {}
-                        Err(e) => return Err(e),
+                        Err(e) => return Err(native(e)),
                     }
                 }
                 Some(ids)
@@ -55,16 +65,16 @@ impl Ctx {
             }
             None => Selection::all(),
         };
-        self.counters.call();
-        self.snap.select(&sel)
+        self.call()?;
+        self.snap.select(&sel).map_err(native)
     }
 
     /// Display names of `ids`.
-    fn names(&self, ids: &[SeriesId]) -> Result<BTreeMap<SeriesId, String>, QueryError> {
+    fn names(&self, ids: &[SeriesId]) -> Result<BTreeMap<SeriesId, String>> {
         ids.iter()
             .map(|id| {
-                self.counters.call();
-                Ok((*id, self.snap.series(*id)?.name))
+                self.call()?;
+                Ok((*id, self.snap.series(*id).map_err(native)?.name))
             })
             .collect()
     }
@@ -129,7 +139,7 @@ fn facts(
 ) -> Batches {
     let ids = match ctx.selected(p) {
         Ok(ids) => ids,
-        Err(e) => return exec::once(Err(native(e))),
+        Err(e) => return exec::once(Err(e)),
     };
     let range = p.range();
     ctx.counters.scan(Scan {
@@ -147,12 +157,14 @@ fn facts(
     };
     let names = match ctx.names(&ids) {
         Ok(n) => n,
-        Err(e) => return exec::once(Err(native(e))),
+        Err(e) => return exec::once(Err(e)),
     };
-    ctx.counters.call();
-    let stream = match ctx.snap.facts_of(&ids, range, view) {
+    let facts = ctx
+        .call()
+        .and_then(|()| ctx.snap.facts_of(&ids, range, view).map_err(native));
+    let stream = match facts {
         Ok(s) => s,
-        Err(e) => return exec::once(Err(native(e))),
+        Err(e) => return exec::once(Err(e)),
     };
     let counters = ctx.counters.clone();
     let mut stream = stream.take(limit.unwrap_or(usize::MAX));
@@ -223,21 +235,12 @@ impl TableProvider for PerSeries {
         let p = filters::pushed(filters, SERIES_COLS);
         let (ctx, latest) = (self.ctx.clone(), self.latest);
         exec::plan(self.schema(), projection, limit, move || {
-            exec::once(
-                per_series(&ctx, &p, latest, limit)
-                    .map_err(native)
-                    .and_then(|b| b),
-            )
+            exec::once(per_series(&ctx, &p, latest, limit))
         })
     }
 }
 
-fn per_series(
-    ctx: &Ctx,
-    p: &Pushed,
-    latest: bool,
-    limit: Option<usize>,
-) -> Result<Result<datafusion::arrow::record_batch::RecordBatch>, QueryError> {
+fn per_series(ctx: &Ctx, p: &Pushed, latest: bool, limit: Option<usize>) -> Result<RecordBatch> {
     let mut ids = ctx.selected(p)?;
     ids.truncate(limit.unwrap_or(usize::MAX));
     ctx.counters.scan(Scan {
@@ -249,19 +252,68 @@ fn per_series(
     if latest {
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            ctx.counters.call();
-            let name = ctx.snap.series(id)?.name;
-            ctx.counters.call();
-            rows.push((id, name, ctx.snap.live(id)?));
+            ctx.call()?;
+            let name = ctx.snap.series(id).map_err(native)?.name;
+            ctx.call()?;
+            rows.push((id, name, ctx.snap.live(id).map_err(native)?));
         }
-        return Ok(convert::latest(&rows));
+        return convert::latest(&rows);
     }
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        ctx.counters.call();
-        let info = ctx.snap.series(id)?;
-        ctx.counters.call();
-        rows.push((info, ctx.snap.fact_count(id)?));
+        ctx.call()?;
+        let info = ctx.snap.series(id).map_err(native)?;
+        ctx.call()?;
+        rows.push((info, ctx.snap.fact_count(id).map_err(native)?));
     }
-    Ok(convert::series(&rows))
+    convert::series(&rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use kvik::{Backend, Store, StoreConfig, Timestamp};
+
+    use super::*;
+    use crate::stop::Cancel;
+
+    #[test]
+    fn a_stopped_statement_makes_no_native_call() {
+        let config = StoreConfig::new("kvik-sql-unit/stopped", "Etc/UTC")
+            .create_if_missing(true)
+            .backend(Backend::Model)
+            .env(kvik::env::Env::test(kvik::env::ManualClock::new(
+                Timestamp(0),
+            )));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let store = runtime.block_on(Store::open(config)).unwrap();
+        let cancel = Cancel::new();
+        let on = |stop| Ctx {
+            snap: store.reader().snapshot().unwrap(),
+            counters: Arc::new(Counters::default()),
+            stop,
+        };
+        let calls = |c: &Ctx| c.counters.native_calls.load(Ordering::Relaxed);
+        let all = Pushed::default();
+        let running = on(Stop::new(Some(&cancel), Some(Duration::from_secs(3_600))));
+        assert!(per_series(&running, &all, true, None).is_ok());
+        assert!(calls(&running) > 0);
+
+        cancel.cancel();
+        for stop in [
+            Stop::new(Some(&cancel), None),
+            Stop::new(None, Some(Duration::ZERO)),
+        ] {
+            let c = on(stop);
+            assert!(per_series(&c, &all, true, None).is_err());
+            assert!(c.names(&[SeriesId(1)]).is_err());
+            let read = facts(&c, &all, View::Current, "facts", None, 1).next();
+            assert!(read.is_some_and(|b| b.is_err()));
+            assert_eq!(calls(&c), 0);
+        }
+    }
 }

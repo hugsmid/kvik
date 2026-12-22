@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use super::Output;
 use super::plan::candidates;
-use super::run::{DATA_DIR, RunInput, read_whole, run};
+use super::run::{DATA_DIR, RunInput, run};
+use kvik_log::fs::read_whole;
 
 /// Why a run's outputs were not published.
 #[derive(Debug, thiserror::Error)]
@@ -243,7 +244,10 @@ impl Recompaction<'_> {
             return Ok(Verdict::CannotSay);
         }
         let path = final_path(self.dir, d.generation, d.file_id);
-        let bytes = read_whole(&*self.fs.open(&path, OpenMode::Read)?)?;
+        let bytes = read_whole(
+            &*self.fs.open(&path, OpenMode::Read)?,
+            kvik_log::fs::NO_LIMIT,
+        )?;
         let id = Identity {
             store_id: self.store_id,
             generation: d.generation,
@@ -289,10 +293,13 @@ impl Recompaction<'_> {
             let d = &o.description;
             let same = match again.iter().find(|a| a.id.file_id == d.file_id) {
                 Some(a) => {
-                    let found = read_whole(&*self.fs.open(
-                        &final_path(self.dir, d.generation, d.file_id),
-                        OpenMode::Read,
-                    )?)?;
+                    let found = read_whole(
+                        &*self.fs.open(
+                            &final_path(self.dir, d.generation, d.file_id),
+                            OpenMode::Read,
+                        )?,
+                        kvik_log::fs::NO_LIMIT,
+                    )?;
                     a.sha256 == <[u8; 32]>::from(Sha256::digest(&found))
                 }
                 None => false,

@@ -806,6 +806,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 | After creation, length change, seal | `sync_all` | `sync_all` | `sync_all` |
 | Mark, manifest, cursor | `sync_data` | `sync_data` | `sync_data` |
 | Directory sync | open the directory, `sync_all` | the same (works on APFS, roadmap 2.2) | no directory handle: the created or renamed file itself is flushed (`sync_all`) after the create or rename |
+| Opening a file | `O_NOFOLLOW`, `O_NONBLOCK`; a regular file only | the same | links are followed; a regular file only |
 | Positional I/O | `FileExt::read_at` / `write_at` | the same | `FileExt::seek_read` / `seek_write` |
 | Lock | `File::try_lock` | the same | the same |
 | Free space (`Fs::space`: free and total) | a dependency (`statvfs`) | the same | none: free space is unknown and neither disk mark applies (Q-115 (e)) |
@@ -820,6 +821,21 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   of space at a batch write on a copy-on-write file system (Q-86 (b)), are checked on Linux
   (`docs/measurements/4.9-fault-trials.md`); they are not checked on macOS or Windows, which have no device that fails
   writes on demand.
+- **Opening.** A file inside a store is a regular file: opening anything else (a link, a pipe, a device, a directory)
+  is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
+  makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
+  platform, so the store directory, or one inside it, may be a link (Q-13156).
+- **Creating.** On Unix a new file is 0600 and a new directory 0700, or both as the umask leaves them where the
+  application asks for it (`api.md` Environment seams, Q-13041). Nothing changes the mode of a file or directory that
+  exists, and no reader or writer judges one.
+- **Lengths.** A file longer than its format allows is refused before memory is taken for it: a header and one 16 MiB
+  block for `STORE`, the derived files (A.18) and the tree root; a header and two for a cursor file; 1 GiB and 32 MiB
+  for a log segment. A manifest and a registry file, whose formats set no length, are read up to 1 GiB; a compacted file
+  up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
+  block inside a file is checked against the 16 MiB a body may have before it is read, and memory that cannot be had
+  is an error of that read, never the end of the process (Q-13042).
+- **Gaps.** A reader looks by name for the file ids below the mark's that a listing lacks, at most 65,536 names in one
+  pass; a longer gap is damage, reported without looking (Q-13159).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health

@@ -31,11 +31,11 @@ use crate::directory::logdir::{
 use crate::directory::series::{SeriesDirectory, SeriesEntry};
 use crate::directory::status::{StatusFile, counter, flag};
 use crate::directory::{self, DerivedError, Family, Frame, read_latest};
-use crate::fs::Fs;
-use crate::manifest::read_manifest;
+use crate::fs::{Fs, read_file};
+use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
 use crate::mark::ResetStamp;
 use crate::setaside::RestoredEnd;
-use crate::store::{MANIFEST, read_all};
+use crate::store::MANIFEST;
 
 use super::Position;
 
@@ -227,7 +227,7 @@ pub fn kept_series(
     if directory::series_voided(fs, dir) {
         return None;
     }
-    let lost = read_all(fs, &dir.join(MANIFEST))
+    let lost = read_file(fs, &dir.join(MANIFEST), MAX_MANIFEST_FILE)
         .ok()
         .and_then(|b| read_manifest(&b, store_id).ok())
         .map(|m| lost_of(&m))
@@ -845,7 +845,7 @@ pub fn writer_catalogue(
     store_id: &[u8; 16],
     generation: u32,
 ) -> std::io::Result<Catalogue> {
-    let bytes = read_all(fs, &dir.join(MANIFEST)).ok();
+    let bytes = read_file(fs, &dir.join(MANIFEST), MAX_MANIFEST_FILE).ok();
     let manifest = bytes.as_ref().and_then(|b| read_manifest(b, store_id).ok());
     logdir::catalogue_from_disk(fs, dir, generation, manifest.as_ref().zip(bytes.as_deref()))
 }

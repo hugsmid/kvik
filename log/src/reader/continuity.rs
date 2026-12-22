@@ -9,9 +9,11 @@ use super::files::read_at_full;
 use super::lookup::trailer_of;
 use super::named::Refused;
 use super::{LogReader, ReaderError, View, io_err};
-use crate::fs::{FsFile, OpenMode};
+use crate::fs::{FsFile, read_file};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{
+    LostRange, MAX_MANIFEST_FILE, listed_segments, read_manifest, released_segments,
+};
 use crate::name::SegmentName;
 use crate::sealed_check::Named;
 use crate::setaside::SetAside;
@@ -327,14 +329,8 @@ impl LogReader {
         last: u64,
     ) -> Result<Judged, ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
-        let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
-            Ok(f) => {
-                let len = f.len().map_err(io_err(&path))?;
-                let mut b = vec![0u8; usize::try_from(len).unwrap_or(0)];
-                let got = read_at_full(&*f, &mut b, 0).map_err(io_err(&path))?;
-                b.truncate(got);
-                b
-            }
+        let bytes = match read_file(&*self.cfg.fs, &path, MAX_MANIFEST_FILE) {
+            Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io_err(&path)(e)),
         };

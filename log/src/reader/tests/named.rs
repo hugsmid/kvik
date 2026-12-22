@@ -321,6 +321,41 @@ fn a_length_that_cannot_be_read_fails_the_sum_of_the_bytes_ahead() {
 }
 
 #[test]
+fn the_sum_of_the_bytes_ahead_ends_at_the_limit_of_absent_segments() {
+    let mut w = world(4);
+    let all = w.sealed();
+    let (first, _) = w.sequences(all[1]);
+    let mut r = w.reader();
+    let after = Position {
+        generation: 0,
+        sequence: first,
+    };
+    assert!(r.start_after(after).unwrap());
+    let whole = r.sealed_bytes_ahead().unwrap();
+    let near = r.read_mark().unwrap();
+    r.probe_limit = 3;
+    let path = Path::new("s")
+        .join(crate::store::LOG_DIR)
+        .join(crate::store::MARK);
+    let last = all.last().unwrap().file_id;
+    for (counter, file_id, fits) in [(1, last + 3, true), (2, u64::MAX, false)] {
+        let mark = crate::mark::MarkSlot {
+            counter: near.counter + counter,
+            file_id,
+            ..near
+        };
+        w.fs.poke(&path, 0, &crate::mark::encode_mark_file([Some(mark), None]));
+        match r.sealed_bytes_ahead() {
+            Ok(bytes) => assert!(fits && bytes == whole),
+            Err(ReaderError::GapTooLong { from, to }) => {
+                assert!(!fits && (from, to) == (last + 1, last + 4));
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_copy_under_the_marks_name_is_incomplete_not_left_out() {
     let mut w = world(4);
     std::mem::replace(&mut w.log, World::new().log)

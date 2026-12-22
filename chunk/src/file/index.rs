@@ -3,7 +3,7 @@
 
 use kvik_log::block::encode_block;
 use kvik_log::body::encode_end_marker;
-use kvik_log::crc::crc32c;
+use kvik_log::crc::{Crc32c, crc32c};
 use kvik_log::header::{FileHeader, HEADER_LEN};
 
 use super::access::{Index, check_entry, check_times, read_bound, read_header, read_tail};
@@ -129,7 +129,7 @@ impl<S: ReadAt> IndexObject<S> {
         read_header(&src, KIND_INDEX, id)?;
         let (trailer_offset, body) = read_tail(&src)?;
         let own = IndexTrailer::decode(&body).map_err(|b| b.at(trailer_offset))?;
-        if crc32c(&src.read_at(0, trailer_offset as usize)?) != own.file_crc32c {
+        if crc_to(&src, trailer_offset)? != own.file_crc32c {
             return Err(FileError::invalid(trailer_offset, Fault::FileChecksum));
         }
         let at = HEADER_LEN as u64;
@@ -282,4 +282,17 @@ impl<S: ReadAt> IndexObject<S> {
         }
         Ok(out)
     }
+}
+
+/// The checksum of the first `end` bytes, read a piece at a time: `end` comes from the file.
+fn crc_to<S: ReadAt>(src: &S, end: u64) -> Result<u32, FileError> {
+    const PIECE: u64 = 1 << 20;
+    let mut crc = Crc32c::new();
+    let mut at = 0;
+    while at < end {
+        let n = PIECE.min(end - at);
+        crc.update(&src.read_at(at, n as usize)?);
+        at += n;
+    }
+    Ok(crc.finish())
 }

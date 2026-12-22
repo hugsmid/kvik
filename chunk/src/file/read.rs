@@ -207,8 +207,16 @@ impl<S: ReadAt> CompactedFile<S> {
         self.index.records.len()
     }
 
+    /// An empty list with room for the entries the root lists: exact when the root is honest, and none reserved in
+    /// advance where the memory cannot be had, since a file's length may be mostly holes.
+    pub(crate) fn room_for_index(&self) -> Vec<IndexEntry> {
+        let mut v = Vec::new();
+        let _ = v.try_reserve_exact(self.listed_entries());
+        v
+    }
+
     /// The entries the root lists, bounded by the room the file has for them.
-    pub(crate) fn listed_entries(&self) -> usize {
+    fn listed_entries(&self) -> usize {
         let listed: u64 = self
             .index
             .records
@@ -250,8 +258,7 @@ impl<S: ReadAt> CompactedFile<S> {
 
     /// Every index entry, in index order.
     pub fn index(&self) -> Result<Vec<IndexEntry>, FileError> {
-        // Exact when the root is honest; never more entries than the file has room for.
-        let mut out = Vec::with_capacity(self.listed_entries());
+        let mut out = self.room_for_index();
         for i in 0..self.index.records.len() {
             out.extend(self.index_block(i)?);
         }
@@ -474,7 +481,8 @@ impl<S: ReadAt> CompactedFile<S> {
             .checked_sub(base)
             .filter(|&n| n <= self.src.len())
             .ok_or(FileError::invalid(base, Fault::Mismatch("trailer offsets")))?;
-        let section = self.src.read_at(base, len as usize)?;
+        let len = usize::try_from(len).map_err(std::io::Error::other)?;
+        let section = self.src.read_at(base, len)?;
         if crc32c(&section) != t.entries_crc32c {
             return Err(FileError::invalid(base, Fault::Binding));
         }

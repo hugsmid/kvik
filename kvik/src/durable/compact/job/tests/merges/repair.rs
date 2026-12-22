@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
     use kvik_log::fs::OpenMode;
     let f = r.fs.open(&r.dir.join(MANIFEST), OpenMode::Read).unwrap();
-    let bytes = crate::durable::compact::run::read_whole(&*f).unwrap();
+    let bytes = kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT).unwrap();
     read_image(&bytes, id)
         .unwrap()
         .records

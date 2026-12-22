@@ -11,7 +11,7 @@ pub(super) fn verify_tree_part(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), NO_LIMIT) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "T.11", format!("cannot read {rel}: {e}"));
@@ -52,7 +52,7 @@ pub(super) fn verify_tree_root(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_BLOCK_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "T.12", format!("cannot read {rel}: {e}"));

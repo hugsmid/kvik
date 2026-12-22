@@ -14,24 +14,28 @@ use kvik_files::record::{RecordError, record_type};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::CopyVerified;
 use kvik_log::batch::SegmentIdentity;
-use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
+use kvik_log::block::{
+    BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BLOCK_FILE, MAX_BODY_LEN, block_type,
+};
 use kvik_log::body::{
     COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex, undefined_commit_flags,
 };
 use kvik_log::content::BatchContent;
 use kvik_log::crc::crc32c;
-use kvik_log::cursor::{CursorError, decode as decode_cursor};
+use kvik_log::cursor::{CursorError, MAX_CURSOR_FILE, decode as decode_cursor};
 use kvik_log::directory::{
     DerivedError, Family, logdir::Group as LogDirGroup, logdir::Root as LogDirRoot,
     series::SeriesDirectory, status::StatusFile,
 };
 use kvik_log::entries::{EntriesBlock, Entry};
 use kvik_log::facts::FactsBlock;
-use kvik_log::fs::Fs;
+use kvik_log::fs::{Fs, NO_LIMIT, OpenMode, read_file, read_span};
 use kvik_log::header::{FileHeader, HEADER_LEN, kind as hdr_kind};
 use kvik_log::lease::{LEASE_LEN, LeaseSlot};
+use kvik_log::manifest::MAX_MANIFEST_FILE;
 use kvik_log::mark::{MARK_LEN, MarkSlot, SLOT_LEN, SLOT_OFFSETS, SlotRead};
-use kvik_log::registry::{RegistryError, decode as decode_registry};
+use kvik_log::reader::MAX_SEGMENT_FILE;
+use kvik_log::registry::{MAX_REGISTRY_FILE, RegistryError, decode as decode_registry};
 use kvik_log::scan::{HeaderState, ScanLimit, Seal, SealState, Tail, scan};
 use kvik_log::series_batches::{BatchRef, SeriesBatches};
 use kvik_log::store::{StoreDescriptor, StoreError};
@@ -46,7 +50,7 @@ use super::labels::{segment_labels, verify_label_part};
 use super::{
     ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, LossFault, ManifestInfo,
     RegistryInfo, ResultKind, ScannedBatchInfo, SeriesFactStats, StoreSummary, TreePartInfo,
-    VerifyRow, hex16, read_file_bytes, sha256,
+    VerifyRow, hex16, sha256,
 };
 
 mod chunk;
@@ -72,7 +76,7 @@ const KNOWN_INDEX_FLAGS: u16 = 0x03;
 /// Reads and verifies `STORE` first to extract `store_id`.
 pub(crate) fn verify_store(fs: &dyn Fs, store: &Path, summary: &mut StoreSummary) -> VerifyRow {
     let mut row = VerifyRow::ok("STORE", "store");
-    let bytes = match read_file_bytes(fs, &store.join("STORE")) {
+    let bytes = match read_file(fs, &store.join("STORE"), MAX_BLOCK_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.12", format!("cannot read STORE: {e}"));
@@ -129,7 +133,7 @@ pub(crate) fn verify_label_part_file(
     summary: &mut StoreSummary,
 ) -> VerifyRow {
     let mut row = VerifyRow::ok(rel, "label-part");
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), NO_LIMIT) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.19", format!("cannot read {rel}: {e}"));

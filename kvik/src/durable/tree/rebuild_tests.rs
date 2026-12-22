@@ -61,7 +61,10 @@ pub(super) fn newest_root(fs: &MemFs, dir: &Path) -> Root {
         .filter(|n| is_root(n))
         .max()
         .unwrap();
-    Root::decode(&kvik_tree::write::read_file(fs, &tree.join(name)).unwrap()).unwrap()
+    Root::decode(
+        &kvik_tree::write::read_file(fs, &tree.join(name), kvik_log::fs::NO_LIMIT).unwrap(),
+    )
+    .unwrap()
 }
 
 fn model_params(st: &Store) -> km::summary::Params {

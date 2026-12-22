@@ -5,10 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::directory::catalogue::read_exact_at;
-use crate::fs::{Fs, FsFile, OpenMode};
+use crate::fs::{Fs, FsFile, OpenMode, read_file};
 use crate::header::{FileHeader, HEADER_LEN};
+use crate::manifest::MAX_MANIFEST_FILE;
 use crate::mark::{MarkSlot, read_mark};
 use crate::name::SegmentName;
+use crate::reader::MAX_PROBES;
 use crate::store::StoreError;
 
 /// What the check found for the sealed segments of a store.
@@ -169,7 +171,8 @@ fn identical(fs: &dyn Fs, a: &Path, b: &Path) -> bool {
         (Some(x), Some(y)) if x == y => {}
         _ => return false,
     }
-    match (crate::store::read_all(fs, a), crate::store::read_all(fs, b)) {
+    let read = |p: &Path| crate::fs::read_file(fs, p, crate::reader::MAX_SEGMENT_FILE);
+    match (read(a), read(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }
@@ -181,7 +184,7 @@ pub(crate) fn listed_on_disk(
     dir: &Path,
     store_id: &[u8; 16],
 ) -> std::collections::BTreeSet<(u32, u64)> {
-    crate::store::read_all(fs, &dir.join(crate::store::MANIFEST))
+    read_file(fs, &dir.join(crate::store::MANIFEST), MAX_MANIFEST_FILE)
         .ok()
         .and_then(|b| {
             crate::manifest::read_manifest(&b, store_id)
@@ -225,7 +228,8 @@ const ABSENT_ABOVE: u32 = 4;
 
 /// The check of a reader's open (`format.md` A.12): [`check_sealed`]'s rules, by name and with no listing, for the
 /// sealed segments of the [`NEAR`] file ids up to the mark's and those just above it. The others are checked at
-/// first use. Without a readable mark it checks nothing: the open then fails by itself.
+/// first use, as are those left once it has looked for [`MAX_PROBES`] names (Q-13159). Without a readable mark it
+/// checks nothing: the open then fails by itself.
 pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     let store_id = crate::store::read_descriptor(fs, dir)?.store_id;
     let log_dir = dir.join(crate::store::LOG_DIR);
@@ -258,9 +262,14 @@ pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     };
     let mut generation = mark.generation;
     let lowest = mark.file_id.saturating_sub(NEAR - 1).max(1);
+    let mut looked = 0;
     for file_id in (lowest..=mark.file_id).rev() {
         // File ids rise with the generation: below a segment of one, none of a later one lies.
         for g in (0..=generation).rev() {
+            if looked == MAX_PROBES {
+                return Ok(());
+            }
+            looked += 1;
             if check(g, file_id)? {
                 generation = g;
                 break;
@@ -286,7 +295,7 @@ pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
 fn readable_mark(fs: &dyn Fs, log_dir: &Path, store_id: &[u8; 16]) -> Option<MarkSlot> {
     let path = log_dir.join(crate::store::MARK);
     for _ in 0..=crate::reader::MARK_RETRIES {
-        let bytes = crate::store::read_all(fs, &path).unwrap_or_default();
+        let bytes = crate::mark::read_file(fs, &path).unwrap_or_default();
         if let Some((_, m)) = read_mark(&bytes, store_id).ok()? {
             return Some(m);
         }
@@ -411,6 +420,27 @@ mod tests {
             Ok(()) => false,
             Err(StoreError::SegmentMisnamed { .. }) => true,
             Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn a_mark_of_a_far_generation_ends_the_check_at_the_names_a_pass_looks_for() {
+        for (above, met) in [(MAX_PROBES - 1, true), (MAX_PROBES, false)] {
+            let fs = marked(10);
+            segment(&fs, 1, 10, (1, 99));
+            let mark = MarkSlot {
+                generation: 1 + u32::try_from(above).unwrap(),
+                ..read_mark(&fs.read(&mark_path()).unwrap(), &STORE)
+                    .unwrap()
+                    .unwrap()
+                    .1
+            };
+            fs.poke(
+                &mark_path(),
+                0,
+                &crate::mark::encode_mark_file([Some(mark), None]),
+            );
+            assert_eq!(refused(&fs), met, "{above}");
         }
     }
 

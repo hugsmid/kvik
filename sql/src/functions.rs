@@ -109,7 +109,7 @@ fn series(ctx: &Ctx, args: &TableFunctionArgs, f: &str, i: usize) -> Result<Seri
         (None, Some(n)) => SeriesKey::Name(n.to_owned()),
         _ => return Err(arg_err(f, "the series is an id or a name")),
     };
-    ctx.counters.call();
+    ctx.call()?;
     ctx.snap.series(key).map(|i| i.id).map_err(native)
 }
 
@@ -254,7 +254,7 @@ fn native_call(ctx: &Ctx, id: SeriesId, range: TimeRange, call: &Call) -> Result
         range: Some(range),
         limit: None,
     });
-    ctx.counters.call();
+    ctx.call()?;
     match call {
         Call::Window(a) => {
             let w = ctx

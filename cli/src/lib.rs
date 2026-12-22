@@ -253,6 +253,17 @@ pub fn run(
 }
 
 /// `kvik rebuild`: one of the commands that open the store as its writer, so it fails while another writer runs.
+/// The environment the binary runs `args` in. A reading command's only new file is its lease, which the writer must
+/// read even under another account, so it is created as the umask allows (Q-13041); what a writing command creates is
+/// private.
+pub fn environment(args: &[String], store: Option<PathBuf>) -> kvik::env::Env {
+    let env = kvik::env::Env::system();
+    match Args::parse(args, store).map(|a| a.command) {
+        Ok(Command::Rebuild | Command::RecordLost(_) | Command::Restore { .. }) => env,
+        _ => env.shared_files(),
+    }
+}
+
 fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
     let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
     let store = open_writer(a, env).map_err(Error::Rebuild)?;

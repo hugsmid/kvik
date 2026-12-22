@@ -137,6 +137,7 @@ impl Planned {
         let path = self.log_dir.join(job.name.to_string());
         let file = self.fs.open(&path, OpenMode::Read).ok()?;
         let (at, len) = job.lists;
+        // At most one block: `read_header_at` checked it.
         let mut b = vec![0u8; usize::try_from(len).ok()?];
         if read_at_full(&*file, &mut b, at).ok()? != b.len() {
             return None;

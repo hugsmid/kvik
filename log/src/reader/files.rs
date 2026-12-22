@@ -107,13 +107,14 @@ impl LogReader {
 
     /// The bytes of the sealed segments the reader reads from where it starts. Placed by [`LogReader::start_after`]:
     /// from that segment to the mark's, by name in the mark's generation, the only one it starts in. Otherwise every
-    /// sealed segment, by a listing.
+    /// sealed segment, by a listing. Past the names a pass looks for in vain (Q-13159) it is `GapTooLong`.
     pub fn sealed_bytes_ahead(&self) -> Result<u64, ReaderError> {
         if self.view.generation.is_none() {
             return Ok(self.sealed_lens()?.fold(0, u64::saturating_add));
         }
         let mark = self.read_mark_held()?;
         let mut bytes = 0u64;
+        let mut absent: Option<(u64, u64)> = None;
         for file_id in self.view.file_id..=mark.file_id {
             let name = SegmentName {
                 generation: mark.generation,
@@ -123,7 +124,13 @@ impl LogReader {
             let path = self.log_dir.join(name.to_string());
             match self.cfg.fs.file_len(&path) {
                 Ok(len) => bytes = bytes.saturating_add(len),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let (from, n) = absent.map_or((file_id, 1), |(f, n)| (f, n + 1));
+                    if n > self.probe_limit {
+                        return Err(ReaderError::GapTooLong { from, to: file_id });
+                    }
+                    absent = Some((from, n));
+                }
                 Err(e) => return Err(io_err(&path)(e)),
             }
         }

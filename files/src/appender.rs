@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kvik_log::fs::{Fs, FsFile, OpenMode};
+use kvik_log::fs::{Fs, FsFile, OpenMode, read_file};
+use kvik_log::manifest::MAX_MANIFEST_FILE;
 
 use crate::catalogue::{Catalogue, CatalogueError};
 use crate::compaction::{Breach, Judgement, judge, publish_shape};
@@ -201,22 +202,6 @@ pub struct Appender {
     unlocated: BTreeSet<FileRef>,
 }
 
-pub(crate) fn read_file(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = f.len()?;
-    let mut b = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        let n = f.read_at(&mut b[at..], at as u64)?;
-        if n == 0 {
-            b.truncate(at);
-            break;
-        }
-        at += n;
-    }
-    Ok(b)
-}
-
 /// Removes a `MANIFEST.new` left by a crash, then syncs the directory (`format.md` A.12).
 pub(crate) fn remove_leftover(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
     let present = fs.read_dir(dir)?.iter().any(|e| e.name == MANIFEST_NEW);
@@ -262,7 +247,7 @@ impl Appender {
         fs.sync_dir(dir)?;
         remove_leftover(fs, dir)?;
         let path = dir.join(MANIFEST);
-        let bytes = read_file(fs, &path)?;
+        let bytes = read_file(fs, &path, MAX_MANIFEST_FILE)?;
         let image = read(&bytes, &store_id)?;
         if image.is_corrupt() || image.missing_restore_record().is_some() {
             return Ok(Opened::Corrupt(Box::new(image)));

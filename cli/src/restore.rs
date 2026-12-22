@@ -202,7 +202,9 @@ fn refused(reason: &str) -> Option<&'static str> {
 fn key(fs: &dyn Fs, path: &Path) -> Result<[u8; 32], Error> {
     let unreadable =
         |e: &dyn std::fmt::Display| Error::Usage(format!("key file {}: {e}", path.display()));
-    let f = fs.open(path, OpenMode::Read).map_err(|e| unreadable(&e))?;
+    // `Fs::open` follows no link, and a key file may be one; a path the system does not know is `fs`'s to judge.
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let f = fs.open(&real, OpenMode::Read).map_err(|e| unreadable(&e))?;
     let len = usize::try_from(f.len().map_err(|e| unreadable(&e))?)
         .ok()
         .filter(|n| *n <= 256)

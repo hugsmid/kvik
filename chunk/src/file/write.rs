@@ -385,7 +385,7 @@ impl<W: Write> FileWriter<W> {
             .get(i)
             .filter(|b| b.holds(p.0, p.1))
             .ok_or(content("a position no batch holds"))?;
-        let size = b.last_sequence - b.first_sequence + 1;
+        let size = (b.last_sequence - b.first_sequence).saturating_add(1);
         self.held[i] += 1;
         if self.held[i] > size {
             return Err(content("more positions than a batch holds"));

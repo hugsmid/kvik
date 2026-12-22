@@ -186,3 +186,24 @@ fn verify_no_lease_works_on_a_read_only_store() {
         "a lease that cannot be written is one error row (Q-7725), got {err:?}"
     );
 }
+
+/// Q-13041: a reading command's lease must be readable by a writer under another account.
+#[test]
+fn only_the_commands_that_write_run_with_private_files() {
+    let fs = |c: &str| {
+        let args: Vec<String> = c.split_whitespace().map(String::from).collect();
+        let env = kvik_cli::environment(&args, Some("store".into()));
+        kvik_cli::Args::parse(&args, Some("store".into())).unwrap();
+        format!("{:?}", env.fs)
+    };
+    for c in COMMANDS.iter().chain(&["lost-check 1 1"]) {
+        assert_eq!(fs(c), "SharedFs", "{c}");
+    }
+    for c in [
+        "rebuild",
+        "record-lost 1 1",
+        "restore --bucket mem --key-file key",
+    ] {
+        assert_eq!(fs(c), "StdFs", "{c}");
+    }
+}

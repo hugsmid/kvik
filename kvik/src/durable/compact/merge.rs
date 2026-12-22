@@ -8,9 +8,10 @@ use kvik_log::entries::Entry;
 use kvik_log::fs::OpenMode;
 
 use super::reference::{Inputs, Row, Taken, place, verified_or_removed, write};
-use super::run::{RunInput, read_whole};
+use super::run::RunInput;
 use super::verify::Anchors;
 use super::{Cause, Output, RunError, Stall, final_path};
+use kvik_log::fs::read_whole;
 
 /// The compacted kind of a description's inputs (`files` crate, `kind::COMPACTED`).
 pub(crate) const KIND_COMPACTED: u8 = 2;
@@ -73,7 +74,10 @@ pub(super) fn take(
     let mut ranges = Vec::new();
     for f in files {
         let path = final_path(input.dir, f.generation, f.file_id);
-        let bytes = read_whole(&*input.fs.open(&path, OpenMode::Read)?)?;
+        let bytes = read_whole(
+            &*input.fs.open(&path, OpenMode::Read)?,
+            kvik_log::fs::NO_LIMIT,
+        )?;
         let id = Identity {
             store_id: input.store_id,
             generation: f.generation,

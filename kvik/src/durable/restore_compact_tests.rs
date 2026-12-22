@@ -56,9 +56,11 @@ fn compacted_in(fs: &MemFs, dir: &str, g: u32, series: u32) -> Vec<i64> {
             let name = p.file_name()?.to_str()?.to_owned();
             let id = name.strip_prefix(&prefix)?.strip_suffix(".kvc")?;
             let file_id = u64::from_str_radix(id, 16).ok()?;
-            let bytes =
-                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).ok()?)
-                    .ok()?;
+            let bytes = kvik_log::fs::read_whole(
+                &*fs.open(&p, OpenMode::Read).ok()?,
+                kvik_log::fs::NO_LIMIT,
+            )
+            .ok()?;
             let identity = Identity {
                 store_id,
                 generation: g,

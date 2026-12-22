@@ -115,7 +115,7 @@ fn listed(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> io::Result<Listed> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(e),
     };
-    let bytes = super::run::read_whole(&*f)?;
+    let bytes = kvik_log::fs::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE)?;
     let mut out: Listed = read_manifest(&bytes, store_id)
         .map(|read| listed_segments(&bytes, &read))
         .unwrap_or_default()

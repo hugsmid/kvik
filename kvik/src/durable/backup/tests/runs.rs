@@ -74,9 +74,11 @@ fn an_attached_store_releases_only_segments_copied_at_or_below_the_marked_epoch(
 fn residences(r: &Rig) -> Vec<u8> {
     use kvik_log::block::FLAG_SKIPPABLE;
     let path = Path::new(SRC).join(kvik_log::store::MANIFEST);
-    let bytes =
-        crate::durable::compact::run::read_whole(&*r.fs.open(&path, OpenMode::Read).unwrap())
-            .unwrap();
+    let bytes = kvik_log::fs::read_whole(
+        &*r.fs.open(&path, OpenMode::Read).unwrap(),
+        kvik_log::fs::NO_LIMIT,
+    )
+    .unwrap();
     let id = kvik_log::store::read_descriptor(&r.fs, Path::new(SRC))
         .unwrap()
         .store_id;
@@ -141,7 +143,7 @@ fn copy_dir(fs: &kvik_log::fs::MemFs, from: &str, to: &str) {
         let Ok(f) = fs.open(&p, OpenMode::Read) else {
             continue;
         };
-        let bytes = crate::durable::compact::run::read_whole(&*f).unwrap();
+        let bytes = kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT).unwrap();
         let dst = Path::new(to).join(rel);
         fs.create_dir_all(dst.parent().unwrap()).unwrap();
         let g = fs.open(&dst, OpenMode::CreateNew).unwrap();

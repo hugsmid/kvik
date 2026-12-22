@@ -224,7 +224,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
                                    // nothing was taken from it; the call fails again until the file is put right
-    Corrupt { file },
+    Corrupt { file },              // damage, a mark whose file is more than 65,536 unlisted segments ahead among it (Q-13159)
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
@@ -708,7 +708,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   across the bucket's start.
 - Data is stored in UTC; a zone only defines calendar days and months. `calendar` takes site-zone days as spec §5.7
   defines them, also across a zone change; `calendar_in` and calendar windows that name a zone use that zone
-  throughout, evaluated as a window over the UTC data (spec §5.7).
+  throughout, evaluated as a window over the UTC data (spec §5.7). A period or calendar window with an edge outside the
+  range of `Timestamp` (whole UTC days: 1677-09-22 to 2262-04-10) is `QueryError::Invalid`, in both backends (Q-13043).
 - `interval` is an error for a displaced reading (spec §5.4).
 - Every result type carries the flag `restoring` while a restore is bringing detail back (spec §8 Restore);
   `WindowResult.flags` also carries `approximate_edges`, with `from` and `to` giving the span evaluated (spec §6
@@ -1444,6 +1445,17 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.
+- `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
+  directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
+  the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is
+  itself a link is followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
+- **Modes (Unix).** `StdFs`, and so `Env::system()`, creates files 0600 and directories 0700, a restore's included, so
+  a store is private to its account whatever the umask allows. An existing file or directory keeps its mode: an older
+  store opens unchanged, and only the files made from then on are private (Q-13157). For a store read under another
+  account, `Env::shared_files(self) -> Env` puts `SharedFs` in `fs`, which leaves the modes to the process's umask; set
+  it on the writer (`StoreConfig::env`, or the `Env` of `Store::restore_in`) **and** on every reader
+  (`ReaderConfig::env`), since the writer reads each reader's lease: one it cannot read holds every file until it
+  expires, and is then removed. Windows gives new files their directory's access rules under either (Q-13041).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
   long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).

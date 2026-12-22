@@ -10,6 +10,37 @@ use crate::fs::OpenMode;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
 
+/// Names one pass looks for of segments no listing has (Q-13159). Segments are released as a prefix, so the gaps of a
+/// store the writer wrote stay far below it.
+pub(crate) const MAX_PROBES: u64 = 1 << 16;
+
+/// The first and last file id [`LogReader::fill`] would look for, up to the end of the gap at which it would have
+/// looked for more than `limit` names; `None` within the limit. Counted from the names alone, so the answer does not
+/// depend on what [`Gone`] holds.
+fn over_limit(names: &[SegmentName], mark: &MarkSlot, limit: u64) -> Option<(u64, u64)> {
+    let mut first = None;
+    let mut probes = 0u64;
+    for (k, n) in names.iter().enumerate() {
+        let next = names.get(k + 1);
+        let end = next.map_or(mark.file_id, |n| n.file_id.min(mark.file_id));
+        let missing = end.saturating_sub(n.file_id).saturating_sub(1);
+        if missing == 0 {
+            continue;
+        }
+        let above = next.map_or(mark.generation, |n| n.generation);
+        let tried = match above.checked_sub(n.generation) {
+            Some(d) => u64::from(d) + 1,
+            None => 2,
+        };
+        let from = *first.get_or_insert(n.file_id + 1);
+        probes = probes.saturating_add(missing.saturating_mul(tried));
+        if probes > limit {
+            return Some((from, end - 1));
+        }
+    }
+    None
+}
+
 /// `(generation, file_id)` of segments found absent under both names, each below the mark's file id when probed:
 /// such an id is in recovery's maximum and is never issued again; one at the mark's may be after a crash.
 #[derive(Debug, Default)]
@@ -74,7 +105,7 @@ impl LogReader {
 
     /// Adds to the sorted, deduplicated `names` every id from the lowest listed to below `mark`'s that the listing lacks
     /// and a probe finds (RC-19). An id between two listed generations is probed under each from the lower to the upper,
-    /// the two neighbours first.
+    /// the two neighbours first. Past [`MAX_PROBES`] names it probes none: `GapTooLong`.
     pub(super) fn fill(
         &self,
         names: &mut Vec<SegmentName>,
@@ -83,6 +114,9 @@ impl LogReader {
         let Some(low) = names.first().map(|n| n.file_id) else {
             return Ok(());
         };
+        if let Some((from, to)) = over_limit(names, mark, self.probe_limit) {
+            return Err(ReaderError::GapTooLong { from, to });
+        }
         let mut found = Vec::new();
         let mut k = 0;
         for file_id in low..mark.file_id {

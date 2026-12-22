@@ -304,7 +304,7 @@ pub(crate) fn catalogue(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<
             kvik_log::fs::OpenMode::Read,
         )
         .ok()?;
-    let bytes = super::compact::read_whole(&*f).ok()?;
+    let bytes = super::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE).ok()?;
     let image = kvik_files::image::read(&bytes, store_id).ok()?;
     Catalogue::replay(image.records()).ok()
 }
