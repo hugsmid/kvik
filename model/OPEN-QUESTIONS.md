@@ -15117,3 +15117,33 @@ degraded, until the finding is seen (Q-7030).
 closed as re-send ended or restored in full as acknowledged. The model then takes an `acknowledge_losses` naming it as
 the operator's close, which the store does not, so no case names one.
 **Settle by.** The model following Q-10425.
+
+## Q-13112 — A damage mark made while the chunk job waits (lead)
+Lead, scheduling. A read or the scheduled check marks a compacted file damaged; its quarantine record and its repair
+are the chunk job's, whose wait ends with the next listed segment or its own deadline, not with a mark. In a store that
+seals nothing the finding stays unrecorded, raises no alert, and a restart forgets it.
+**Provisional default (recommended).** The matrix steps the job by hand and pins the wait. A new mark should wake it.
+**Settle by.** Before self-repair is announced.
+
+## Q-13113 — What says that a compacted file was made again (lead)
+Lead, API. A compacted file made again from its inputs is retired with its finding uncleared, so by Q-7341 its alert
+never says `repaired`. Its damage mark lasts for the process run (Q-7857), so `CompactedFileDamaged` names the retired
+file until a restart, although its replacement serves every read.
+**Provisional default (recommended).** The matrix pins both. A finding whose file is retired and not lost should read as
+repaired, and the publish that retires a marked file should drop its mark.
+**Settle by.** With Q-13112.
+
+## Q-13114 — A new reader over a damaged file that is not recorded lost (lead)
+Lead, API. A recorded loss voids the series directory, so the next reader seeds its definitions from the compacted
+files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost no new reader reads anything,
+the losses included.
+**Provisional default (recommended).** The matrix allows that refusal, naming a file it damaged, and no other.
+**Settle by.** The next review of a reader's start.
+
+## Q-13115 — The repair turn and a loss whose finding is already seen (lead)
+Lead, durability. Naming a lost file's finding seen acknowledges its part of the loss in the catalogue (Q-7030,
+Q-10425), so `Acks::due` leaves the loss out, although it has no closing record, reads `AwaitingResend` and degrades
+health. The maintenance thread then never closes it; a `tick`, `repair_done` or an open does.
+**Provisional default (recommended).** The matrix pins it. `Acks::due` should ask what the reports ask, whether a
+closing record covers the loss.
+**Settle by.** Before self-repair is announced.

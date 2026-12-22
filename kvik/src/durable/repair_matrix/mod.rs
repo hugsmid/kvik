@@ -157,6 +157,8 @@ struct Pair {
     twin: Twin,
     /// The tail's texts, each alone in its batch, with their positions.
     notes: Vec<(String, Position)>,
+    /// The roles damaged and not recorded lost.
+    damaged: BTreeSet<usize>,
 }
 
 impl Pair {
@@ -175,6 +177,7 @@ impl Pair {
             tasks,
             twin,
             notes: Vec::new(),
+            damaged: BTreeSet::new(),
         };
         p.opened();
         p
@@ -218,6 +221,7 @@ impl Pair {
         let f = self.file(role);
         let path = final_path(Path::new(DIR), f.generation, f.file_id);
         self.fs.poke(&path, 64, b"XXXXXXXX");
+        self.damaged.insert(role);
         self.compare();
     }
 
@@ -249,6 +253,7 @@ impl Pair {
             abandon_sources: false,
         };
         self.twin.model.record_file_lost(call).unwrap();
+        self.damaged.remove(&role);
         self.compare();
         lost.report.identity
     }
@@ -331,11 +336,37 @@ impl Pair {
         self.compare();
     }
 
+    /// Damages the batch of the tail's text `k` in the open segment of a stopped store.
+    fn damage_tail(&mut self, k: usize) {
+        let (text, position) = &self.notes[k];
+        let log = Path::new(DIR).join(LOG_DIR);
+        let open = |p: &std::path::PathBuf| {
+            p.starts_with(&log) && p.extension().is_some_and(|e| e == "open")
+        };
+        let holds = |p: std::path::PathBuf| {
+            let b = self.fs.read(&p)?;
+            let at = b.windows(text.len()).position(|x| x == text.as_bytes())?;
+            Some((p, at))
+        };
+        let mut found = self.fs.paths().into_iter().filter(open).filter_map(holds);
+        let (path, at) = found.next().unwrap();
+        self.fs.poke(&path, at, b"X");
+        let batch = self.twin.batch_of(self.twin.of(*position));
+        self.twin.model.corrupt_open_batch(batch).unwrap();
+    }
+
     /// The state of the only `data_lost`.
     fn state(&self) -> LossState {
         let states: Vec<_> = self.w.losses().iter().filter_map(|l| l.state).collect();
         assert_eq!(states.len(), 1, "{states:?}");
         states[0]
+    }
+
+    fn suspect(&self) -> Option<u32> {
+        self.w.attention().iter().find_map(|a| match a {
+            Alert::StorageSuspect { corruptions, .. } => Some(*corruptions),
+            _ => None,
+        })
     }
 
     /// How many corruptions alert.
@@ -487,6 +518,9 @@ impl Pair {
 
     /// A reader opened now, with the writer's `repair` keys, gives each loss the writer's state and asks for the same.
     fn compare_reader(&self) {
+        if self.refused() {
+            return;
+        }
         let losses = settled(|| {
             let r = self.reader()?;
             Ok::<_, String>((r.losses().map_err(|e| e.to_string())?, r.attention()))
@@ -503,6 +537,22 @@ impl Pair {
             "a reader's losses"
         );
         assert_eq!(attention, self.w.attention(), "a reader's attention");
+    }
+
+    /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114): only once a loss is recorded,
+    /// and naming the file.
+    fn refused(&self) -> bool {
+        let first = |r: DurableReader| r.losses().map_err(|e| e.to_string());
+        let Err(e) = self.reader().and_then(first) else {
+            return false;
+        };
+        let lost = !self.twin.model.disk.lost_records().is_empty();
+        lost && e.contains("could not be read over a released prefix")
+            && self.damaged.iter().any(|&role| {
+                let f = self.file(role);
+                let path = final_path(Path::new(DIR), f.generation, f.file_id);
+                e.contains(&*path.to_string_lossy())
+            })
     }
 
     fn reader(&self) -> Result<DurableReader, String> {

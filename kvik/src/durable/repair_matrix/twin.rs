@@ -140,6 +140,16 @@ impl Twin {
         });
     }
 
+    /// The batch of the open segment holding `p`.
+    pub(super) fn batch_of(&self, p: P) -> usize {
+        let d = &self.model.disk;
+        let batches = &d.files[&d.active.unwrap()].batches;
+        batches
+            .iter()
+            .position(|b| b.iter().any(|e| e.position == p))
+            .unwrap()
+    }
+
     /// The role of the model's file `f`.
     pub(super) fn role_of(&self, f: FileId) -> usize {
         self.files.iter().position(|x| x.twin == f).unwrap()

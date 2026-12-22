@@ -50,6 +50,7 @@ pub(super) struct Built {
     kept: (MemFs, Twin),
     released: (MemFs, Twin),
     pub(super) wall: Timestamp,
+    pub(super) power: SeriesId,
     pub(super) note: SeriesId,
 }
 
@@ -255,6 +256,7 @@ fn build() -> Option<Built> {
         kept,
         released: (fs.snapshot(), b.twin),
         wall,
+        power: rig.ids[0],
         note: rig.ids[1],
     })
 }

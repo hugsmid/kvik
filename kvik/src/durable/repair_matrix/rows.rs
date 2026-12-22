@@ -2,6 +2,15 @@
 
 use super::base::{LOWER, ONE, TWO, UPPER};
 use super::*;
+use crate::durable::reader::facts::facts;
+use crate::error::{QueryError, WriteError};
+use crate::lost::RecordLostError;
+use crate::read::View;
+use crate::time::TimeRange;
+use crate::types::Fact;
+use kvik_files::desc::FileDescription;
+use kvik_log::writer::{Fault, FaultOp};
+use std::path::PathBuf;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
@@ -30,6 +39,99 @@ fn the_projection_refuses_a_reason_it_does_not_know() {
     let p = Pair::new(Base::Released, quiet());
     let reasons = vec![Reason::SealBlocked { file_id: 6 }];
     projected(&Health::Degraded { reasons }, &p.twin);
+}
+
+/// The file made again: compacted from the inputs of `old`, over its range.
+fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
+    let after = base::live_files(&p.fs, &p.w.store_id);
+    let gone: Vec<_> = before.iter().filter(|d| !after.contains(d)).collect();
+    let new: Vec<_> = after.iter().filter(|d| !before.contains(d)).collect();
+    let ([gone], [new]) = (&gone[..], &new[..]) else {
+        panic!("one file for one: {gone:?} {new:?}");
+    };
+    assert_eq!(gone.file_id, old.file_id);
+    assert_ne!(new.file_id, old.file_id);
+    assert_eq!((&new.inputs, new.range), (&gone.inputs, gone.range));
+    let report = lock(&p.tasks.job.report()).clone();
+    assert_eq!((report.repaired, report.repairs_failed), (1, 0));
+}
+
+/// No loss, and one corruption that alerts until it is seen. Its alert does not say repaired, and health names the
+/// retired file of `role` until the process restarts (Q-13113).
+fn repaired_without_loss(p: &mut Pair, role: usize) {
+    let alerts = |p: &Pair| -> Vec<(bool, Option<Position>)> {
+        let of = |a: &Alert| match a {
+            Alert::Corruption(c) => (c.repaired, c.loss),
+            a => panic!("{a:?}"),
+        };
+        p.w.attention().iter().map(of).collect()
+    };
+    let lossless = |p: &Pair| p.w.losses().is_empty() && p.w.resend_requests().is_empty();
+    assert!(lossless(p));
+    assert_eq!(alerts(p), [(false, None)]);
+    let (_, raised) = projected(&p.w.health(), &p.twin);
+    assert_eq!(raised, BTreeSet::from([Raised::Damaged(role)]));
+    p.w.shutdown().unwrap();
+    p.w = base::open(&p.config);
+    p.tasks = Tasks::new(&p.w, &p.config);
+    p.tasks.job_turn();
+    assert!(lossless(p) && matches!(p.w.health(), Health::Ok));
+    assert_eq!(alerts(p), [(false, None)]);
+    let every = lock(&p.w.acks).every_corruption();
+    let ids: Vec<CorruptionId> = every.iter().map(|(c, _)| c.id).collect();
+    p.w.acknowledge_corruptions(&ids).unwrap();
+    assert!(p.w.attention().is_empty() && matches!(p.w.health(), Health::Ok));
+}
+
+/// Rows 1 and 2 have no twin: the model makes no file again from its inputs (Q-13010).
+#[test]
+fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_loss() {
+    let mut p = Pair::new(Base::Kept, quiet());
+    p.damage(ONE);
+    let before = base::live_files(&p.fs, &p.w.store_id);
+    let old = p.file(ONE);
+    p.tasks.check(old.file_id);
+    let (_, raised) = projected(&p.w.health(), &p.twin);
+    assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
+    // Nothing wakes a waiting job for a new mark (Q-13112).
+    p.clock.advance(DAY);
+    assert_eq!(p.tasks.job.next(), Next::Idle);
+    p.tasks.job_turn();
+    made_again(&p, &before, old);
+    repaired_without_loss(&mut p, ONE);
+}
+
+/// Every fact of the gauge `r` reads.
+fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
+    let all = TimeRange::new(Timestamp(0), Timestamp(i64::MAX));
+    facts(r.clone(), Built::get().power, all, View::History)?.collect()
+}
+
+#[test]
+fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss() {
+    let mut p = Pair::new(Base::Kept, quiet());
+    let hour = Duration::from_secs(3_600);
+    let ages = (hour, hour);
+    let (clocks, latch) = (p.w.clocks.clone(), p.w.latch.clone());
+    let r = DurableReader::open_with(Path::new(DIR), &p.config.env, ages, clocks, latch, None);
+    let follower = Arc::new(r.unwrap());
+    let whole = power(&follower).unwrap();
+    assert!(!whole.is_empty());
+    p.damage(TWO);
+    let before = base::live_files(&p.fs, &p.w.store_id);
+    let old = p.file(TWO);
+    let Err(QueryError::Corrupt { file }) = power(&follower) else {
+        panic!("the damaged file served a read");
+    };
+    let path = final_path(Path::new(DIR), old.generation, old.file_id);
+    assert_eq!(file, path);
+    let (_, raised) = projected(&p.w.health(), &p.twin);
+    assert_eq!(raised, BTreeSet::from([Raised::Damaged(TWO)]));
+    p.tasks.job_turn();
+    made_again(&p, &before, old);
+    assert_eq!(power(&follower).unwrap(), whole);
+    repaired_without_loss(&mut p, TWO);
+    assert_eq!(power(&follower).unwrap(), whole);
 }
 
 #[test]
@@ -95,4 +197,140 @@ fn row_6_with_no_wait_the_loss_closes_at_the_first_step() {
     p.repair_turn();
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
     assert_eq!(p.alerting(), 1);
+}
+
+/// The marks a start leaves off (Q-13110): the finding still alerts, health does not name the file.
+#[test]
+fn a_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_plans() {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.damage(ONE);
+    p.check(ONE);
+    p.w.shutdown().unwrap();
+    p.w = base::open(&p.config);
+    p.tasks = Tasks::new(&p.w, &p.config);
+    p.w.tick();
+    p.tasks.repair_turn();
+    assert_eq!(p.alerting(), 1);
+    assert!(matches!(p.w.health(), Health::Ok));
+    p.tasks.job_turn();
+    let (_, raised) = projected(&p.w.health(), &p.twin);
+    assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
+}
+
+#[test]
+fn row_10_a_damaged_batch_of_the_open_tail_is_recorded_by_the_start_and_closes_at_the_wait() {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.tail(&["TAIL-BELOW", "TAIL-DAMAGED", "TAIL-ABOVE"]);
+    p.restart_after(quiet(), |p| p.damage_tail(1));
+    let at = p.notes[1].1;
+    let losses = p.w.losses();
+    let lost: Vec<_> = losses.iter().filter(|l| l.state.is_some()).collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!((lost[0].first, lost[0].last), (Some(at), Some(at)));
+    assert!(lost[0].recorded);
+    assert!(matches!(p.state(), LossState::AwaitingResend { .. }));
+    p.advance(DAY - TICK);
+    p.repair_turn();
+    assert!(matches!(p.state(), LossState::AwaitingResend { .. }));
+    p.advance(TICK);
+    p.repair_turn();
+    assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
+    assert_eq!(p.alerting(), 1);
+    p.restart_after(quiet(), |_| ());
+    assert_eq!(p.alerting(), 1);
+}
+
+#[test]
+fn row_12_two_corruptions_in_the_window_make_the_storage_suspect_until_one_ages_out() {
+    for seen in [false, true] {
+        let mut p = Pair::new(Base::Released, RepairConfig::default());
+        p.lose(ONE);
+        assert_eq!(p.suspect(), None);
+        p.advance(5 * DAY);
+        p.repair_turn();
+        p.lose(TWO);
+        assert_eq!(p.suspect(), Some(2));
+        if seen {
+            p.acknowledge_corruptions(ONE);
+            p.acknowledge_corruptions(TWO);
+            assert_eq!((p.alerting(), p.suspect()), (0, Some(2)));
+        }
+        // 30 days after the first, a corruption still counts. A `tick` closes the second loss (Q-13115).
+        p.advance(25 * DAY);
+        p.tick();
+        assert_eq!(p.suspect(), Some(2));
+        p.restart_after(RepairConfig::default(), |_| ());
+        assert_eq!(p.suspect(), Some(2));
+        p.advance(TICK);
+        assert_eq!(p.suspect(), None);
+        assert!(matches!(p.w.health(), Health::Ok));
+    }
+}
+
+/// The turn passes over a loss whose file's finding is seen (Q-13115): only a `tick`, `repair_done` or an open ends it.
+#[test]
+fn a_loss_whose_finding_is_seen_before_the_wait_ends_stays_open_until_a_tick() {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.lose(ONE);
+    p.acknowledge_corruptions(ONE);
+    p.advance(DAY);
+    p.tasks.repair_turn();
+    let until = p.clock.wall();
+    assert_eq!(p.state(), LossState::AwaitingResend { until });
+    assert!(matches!(p.w.health(), Health::Degraded { .. }));
+    p.tick();
+    assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
+}
+
+#[test]
+fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let lost = p.lose(ONE);
+    p.damage(TWO);
+    p.check(TWO);
+    p.advance(DAY);
+    *lock(&p.w.own_fault) = Some(Fault {
+        op: FaultOp::Sync,
+        path: DIR.into(),
+        kind: std::io::ErrorKind::Other,
+        message: "the disk is gone".into(),
+    });
+    let files = |p: &Pair| -> Vec<(PathBuf, Vec<u8>)> {
+        let dir = Path::new(DIR);
+        let kept =
+            |f: &PathBuf| *f == dir.join(kvik_files::MANIFEST) || f.starts_with(dir.join("data"));
+        let paths = p.fs.paths().into_iter().filter(kept);
+        paths.map(|f| (f.clone(), p.fs.read(&f).unwrap())).collect()
+    };
+    let before = files(&p);
+    assert!(before.len() > 5);
+    let read_only = |e: &WriteError| matches!(e, WriteError::ReadOnly(_));
+    let every = lock(&p.w.acks).every_corruption();
+    let ids: Vec<CorruptionId> = every.iter().map(|(c, _)| c.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(read_only(&p.w.repair_done(lost).unwrap_err()));
+    assert!(read_only(&p.w.acknowledge_losses(&[lost]).unwrap_err()));
+    assert!(read_only(&p.w.acknowledge_corruptions(&ids).unwrap_err()));
+    let f = p.file(TWO);
+    let call = RecordLost {
+        file: CompactedFile {
+            generation: f.generation,
+            file_id: f.file_id,
+        },
+        accept_unreadable: false,
+        abandon_sources: false,
+    };
+    let refused = p.w.record_file_lost(call).unwrap_err();
+    assert!(
+        matches!(&refused, RecordLostError::Write(e) if read_only(e)),
+        "{refused:?}"
+    );
+    p.w.tick();
+    p.w.drive_repair();
+    p.tasks.repair_turn();
+    assert!(files(&p) == before, "a read-only store wrote");
+    // The loss was due all along: writable again, the same step closes it.
+    *lock(&p.w.own_fault) = None;
+    p.w.drive_repair();
+    assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
 }
