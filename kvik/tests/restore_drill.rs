@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use common::durable::{gauge, num};
 use kvik::{
-    BackupError, BackupRefusal, Consumer, DefineError, Delivery, DeliveryKind, EmitError,
-    Encryption, Fault, Funnel, Health, Position, QueryError, Reader, ReaderConfig, Reason,
-    RestoreMode, ResyncCause, Select, SeriesId, SinkError, Start, Store, View, WriteError,
+    BackupError, BackupRefusal, BackupStats, Consumer, ConsumerError, DefineError, Delivery,
+    DeliveryKind, EmitError, Encryption, Fault, Funnel, Health, Position, QueryError, Reader,
+    ReaderConfig, Reason, RestoreMode, ResyncCause, Select, SeriesId, SinkError, Start, Store,
+    View, WriteError,
 };
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_files::desc::kind;
@@ -22,7 +23,7 @@ use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault as Injected};
 
 use support::{
     Fed, KEY, RELEASES, Reads, Rig, assert_same, at_rest, attach, block_on, contents, copies,
-    healthy, price, read, state, wait,
+    healthy, price, read, state, uploaded, wait,
 };
 
 #[test]
@@ -56,6 +57,25 @@ fn the_environment_clock_seals_nothing() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(r.sealed("a").is_empty(), "{}", state(&s));
     block_on(s.shutdown()).unwrap();
+}
+
+/// What `at_rest` waits for: its two still seconds would hide a condition gone missing.
+#[test]
+fn a_store_with_a_file_or_a_position_to_upload_is_not_at_rest() {
+    let p = |sequence| Position {
+        generation: 0,
+        sequence,
+    };
+    let mut rest = BackupStats::default();
+    rest.backed_up_through = Some(p(5));
+    rest.queued_records = 1;
+    assert!(uploaded(&rest, p(5)));
+    assert!(!uploaded(&rest, p(6)));
+    let mut queued = rest.clone();
+    queued.queued_files = 1;
+    assert!(!uploaded(&queued, p(5)));
+    rest.queued_records = 2;
+    assert!(!uploaded(&rest, p(5)));
 }
 
 /// A round of ingest and the timed seal after it: a gauge, a versioned series with corrections, a gauge defined
@@ -132,6 +152,7 @@ fn superseded_by_the_first_restore(s: &Store) -> bool {
 
 fn assert_retired(s: &Store, id: SeriesId) {
     assert!(superseded_by_the_first_restore(s), "{}", state(s));
+    assert!(!healthy(s));
     let e = block_on(s.emit(&[num(id, 9_000, 1.0)]));
     assert!(
         matches!(
@@ -315,26 +336,35 @@ fn a_store_made_backup_restores_end_to_end() {
     }
 }
 
-/// Shuts `a` down while the bucket holds a request of a round's upload, then lets the request land and starts the store
-/// again on its directory.
+/// Shuts `a` down while the bucket holds a round's put under `prefix`, then lets the put land unseen by the store and
+/// starts the store again on its directory.
 fn killed_in_upload(
     fed: &mut Fed<'_>,
     a: Store,
     round: i64,
     bucket: &FakeBucket,
+    prefix: &str,
     sink: &Arc<S3Sink>,
 ) -> Store {
-    bucket.hold();
+    bucket.hold_puts(prefix);
     ingest_round(fed, &a, round);
     wait(
-        "a held request",
+        "a held put",
         || state(&a),
         || (bucket.waiting() > 0).then_some(()),
     );
     block_on(a.shutdown()).unwrap();
     assert!(bucket.waiting() > 0);
     drop(a);
+    let (keys, puts) = (bucket.keys(), bucket.count(FakeOp::Put));
     bucket.release();
+    let landed = wait(
+        "the held put in the bucket",
+        || format!("{keys:?}"),
+        || bucket.keys().into_iter().find(|k| !keys.contains(k)),
+    );
+    assert!(landed.starts_with(prefix), "{landed}");
+    assert!(bucket.count(FakeOp::Put) > puts);
     let a = fed.rig.open("a");
     attach(&a, sink).unwrap();
     a
@@ -381,7 +411,9 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
     assert_eq!(bucket.pending_faults(), 0);
     assert!(a.stats().backup.retries > 0);
 
-    a = killed_in_upload(&mut fed, a, 2, &bucket, &sink);
+    // A record that landed unknown to the store, then a segment that landed with no record.
+    let keys = Keys::new(r.store_id("a"));
+    a = killed_in_upload(&mut fed, a, 2, &bucket, &keys.records_prefix(0), &sink);
     for (op, fault) in [
         (FakeOp::List, Injected::TimeoutBefore),
         (FakeOp::Get, Injected::TruncatedBody),
@@ -389,7 +421,7 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
     ] {
         bucket.inject(op, fault);
     }
-    a = killed_in_upload(&mut fed, a, 3, &bucket, &sink);
+    a = killed_in_upload(&mut fed, a, 3, &bucket, &keys.log_prefix(0), &sink);
     ingest_round(&mut fed, &a, 4);
     at_rest(&a, fed.acked());
     assert_eq!(bucket.pending_faults(), 0);
@@ -455,6 +487,14 @@ fn assert_drill(s: &Store, id: SeriesId, end: Position) {
         matches!(
             e,
             Err(DefineError::Write(WriteError::ReadOnly(Fault::Drill)))
+        ),
+        "{e:?}"
+    );
+    let e = block_on(s.consumer("watch", Start::Now, Select::None)).err();
+    assert!(
+        matches!(
+            e,
+            Some(ConsumerError::Write(WriteError::ReadOnly(Fault::Drill)))
         ),
         "{e:?}"
     );

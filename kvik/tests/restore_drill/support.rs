@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use kvik::env::{Env, FixedEntropy, ManualClock, StdFs};
 use kvik::{
-    Ack, Aggregate, Backend, BackupConfig, BackupError, ChangedAtKind, CompactionConfig,
-    Encryption, Fact, FillLevel, Health, LogConfig, LossReport, MaintenanceConfig, Outcome,
-    Position, QueryError, Reader, Reading, Reason, RestoreMode, ScrubConfig, SeriesId, SeriesInfo,
-    SeriesSpec, Store, StoreConfig, View, Window, WindowResult,
+    Ack, Aggregate, Backend, BackupConfig, BackupError, BackupStats, ChangedAtKind,
+    CompactionConfig, Encryption, Fact, FillLevel, Health, LogConfig, LossReport,
+    MaintenanceConfig, Outcome, Position, QueryError, Reader, Reading, Reason, RestoreMode,
+    ScrubConfig, SeriesId, SeriesInfo, SeriesSpec, Store, StoreConfig, View, Window, WindowResult,
 };
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::name::SegmentName;
@@ -30,8 +30,11 @@ use crate::common::{at, start};
 
 pub const KEY: [u8; 32] = [7; 32];
 
-/// The longest any wait lasts: a release is tried again only every 60 s of real time, and one may take several tries.
-pub const PATIENCE: Duration = Duration::from_secs(420);
+/// The longest a wait lasts that no release is part of.
+pub const PATIENCE: Duration = Duration::from_secs(120);
+
+/// The longest wait for a release, which is tried again only every 60 s of real time and may take several tries.
+const RELEASE_PATIENCE: Duration = Duration::from_secs(420);
 
 /// Whether the platform can drop a file's cached pages, without which nothing is released (spec §7 Release, Q-4531).
 pub const RELEASES: bool = cfg!(any(
@@ -66,8 +69,17 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 /// Waits until `f` gives a value, `on_failure` naming what stood in the way.
-pub fn wait<T>(what: &str, on_failure: impl Fn() -> String, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + PATIENCE;
+pub fn wait<T>(what: &str, on_failure: impl Fn() -> String, f: impl FnMut() -> Option<T>) -> T {
+    wait_for(PATIENCE, what, on_failure, f)
+}
+
+fn wait_for<T>(
+    patience: Duration,
+    what: &str,
+    on_failure: impl Fn() -> String,
+    mut f: impl FnMut() -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + patience;
     loop {
         if let Some(v) = f() {
             return v;
@@ -230,7 +242,8 @@ impl Rig {
         if !RELEASES {
             return BTreeSet::new();
         }
-        wait(
+        let gone = wait_for(
+            RELEASE_PATIENCE,
             "a released segment",
             || state(s),
             || {
@@ -238,9 +251,15 @@ impl Rig {
                 // clock goes on: more than an hour between two tries of the release.
                 self.clock.advance(Duration::from_secs(2));
                 let gone: BTreeSet<_> = before.difference(&self.sealed(name)).copied().collect();
-                (s.stats().maintenance.released_segments > 0 && !gone.is_empty()).then_some(gone)
+                (!gone.is_empty()).then_some(gone)
             },
-        )
+        );
+        wait(
+            "the release in the statistics",
+            || state(s),
+            || (s.stats().maintenance.released_segments > 0).then_some(()),
+        );
+        gone
     }
 }
 
@@ -248,8 +267,13 @@ pub fn attach(s: &Store, sink: &Arc<S3Sink>) -> Result<(), BackupError> {
     block_on(s.attach_backup(sink.clone(), Encryption::Key(KEY)))
 }
 
+/// Whether nothing through `p` is left to upload. One record stays queued at rest (Q-10521).
+pub fn uploaded(st: &BackupStats, p: Position) -> bool {
+    st.queued_files == 0 && st.queued_records <= 1 && st.backed_up_through >= Some(p)
+}
+
 /// Waits until everything through `p` is backed up and neither the uploads nor the chunk job have moved for two
-/// seconds. One record stays queued at rest (Q-10521).
+/// seconds.
 pub fn at_rest(s: &Store, p: Position) {
     let mut since = Instant::now();
     let mut last = None;
@@ -271,10 +295,7 @@ pub fn at_rest(s: &Store, p: Position) {
                 last = Some(now);
                 since = Instant::now();
             }
-            let done = st.backup.queued_files == 0
-                && st.backup.queued_records <= 1
-                && st.backup.backed_up_through >= Some(p);
-            if !done {
+            if !uploaded(&st.backup, p) {
                 since = Instant::now();
             }
             (since.elapsed() >= Duration::from_secs(2)).then_some(())
