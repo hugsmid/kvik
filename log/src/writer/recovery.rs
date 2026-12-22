@@ -381,6 +381,7 @@ fn plan(
     let mut kept: Vec<usize> = segs.iter().map(|s| s.batches.len()).collect();
     let mut zero = Vec::new();
     let mut reset = false;
+    let mut mark_gone = false;
     // Complete batches beyond a readable mark of the current boot.
     // Rule 1: a recovery entry beyond the mark written by an earlier start that stopped before its mark (Q-117).
     let mut adopt_beyond: Option<(usize, usize)> = None;
@@ -467,7 +468,12 @@ fn plan(
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
+                // So is a mark whose segment is neither in use nor sealed: the entry moves the mark to a segment that
+                // is there, since a reader refuses a mark that names none (Q-13592).
+                mark_gone = slot.file_id > sealed_last.map_or(0, |s| s.0)
+                    && !in_use.iter().any(|&i| segs[i].id.file_id == slot.file_id);
                 reset = n == 1
+                    || mark_gone
                     || !unused_dirty.is_empty()
                     || targets.iter().any(|&i| {
                         segs[i].id.file_id >= slot.file_id && segs[i].last_nonzero > from_of(i)
@@ -644,7 +650,10 @@ fn plan(
     }
     // Where writing resumes: the last segment in use, after its kept bytes, and after a lost region at its tail
     // below the mark, which is never overwritten.
-    let resume_in = last_in_use;
+    // An entry that moves a mark whose segment is gone goes past that segment, never into an earlier one: there the
+    // next start would not find it beyond the mark, nor adopt it (Q-13593).
+    let resume_in = last_in_use
+        .filter(|&i| !mark_gone || mark_slot.is_some_and(|m| segs[i].id.file_id > m.file_id));
     let mut write_offset = match (resume_in, last_kept) {
         (Some(r), Some((i, j))) if r == i => segs[i].batches[j].end,
         _ => HEADER_LEN as u64,
@@ -1206,9 +1215,8 @@ pub(super) fn start(
     match p.rule {
         StartRule::SameBoot => {
             // Step 2: truncate after the mark; sync the truncated segments, those holding a lost range, and the
-            // directory. At a reset point (a complete batch or any non-zero byte beyond the mark) nothing is zeroed
-            // before the recovery entry is written (steps 5 and 6); an adopted entry is written again in place
-            // (Q-117).
+            // directory. At a reset point nothing is zeroed before the recovery entry is written (steps 5 and 6); an
+            // adopted entry is written again in place (Q-117).
             if !p.reset {
                 for &(i, from, to) in &p.zero {
                     if let Err(e) = zero_fill(&*files[&i], from, to) {

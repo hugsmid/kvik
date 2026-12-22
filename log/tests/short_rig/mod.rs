@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::content::{BatchContent, Item};
-use kvik_log::entries::Entry;
+use kvik_log::entries::{Entry, Recovery};
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::header::HEADER_LEN;
@@ -329,6 +329,17 @@ impl Rig {
             .map(|b| b.content)
             .collect();
         by_position(&contents)
+    }
+
+    /// Every recovery entry, with the segment it is in.
+    pub fn recovery_entries(&self) -> Vec<(u64, Recovery)> {
+        let mut out = Vec::new();
+        for (n, p) in self.segments() {
+            let batches = batches_of(&self.fs.read(&p).unwrap(), &n);
+            let entries = batches.iter().filter_map(|b| b.content.recovery());
+            out.extend(entries.map(|e| (n.file_id, e.clone())));
+        }
+        out
     }
 
     pub fn records(&self) -> Vec<LostRange> {

@@ -16001,13 +16001,15 @@ Rule 2 defines the range by the mark, a start on another boot records the same, 
 how much was cut.
 **Settle by.** The release of 1.0.
 
-## Q-13590 — Old seal bytes past new batches after the mark's segment is lost (lead)
+## Q-13590 — Seal bytes past the kept batches after the mark's segment is lost (lead)
 Lead, durability. Segment 1 awaits its seal and segment 2 holds the mark; segment 2 is lost, or cut inside its header, after
-the seal of segment 1 wrote its seal blocks and before it cut the file. A same-boot start resumes in segment 1 and writes
-over the seal blocks. When they are longer than what is written, the next start finds bytes past the mark.
-**Provisional default.** Leave it: no reading is lost and none is wrong, but that next start reports a `possible_loss` of
-a few bytes. Zeroing the seal blocks at the first start would need the exception of `format.md` A.4 for seal blocks
-turned round for this case.
+the seal of segment 1 wrote its seal blocks and before it cut the file. A start on the same boot puts its entry in a new
+segment (Q-13593) and seals segment 1 again, so it reports only the `data_lost`. A start on another boot takes segment 1
+as the open segment under rule 3 and the seal blocks as its torn tail.
+**Provisional default.** Leave it: no reading is lost and none is wrong, but that start on another boot also reports a
+`possible_loss` of the seal blocks' length, once. To tell them from a torn batch would need the rule of `format.md`
+A.4, that a seal in the last segment in use is read as tail bytes, turned round for this case. Pinned as
+`seal_bytes_left_beside_a_lost_mark_segment_are_a_possible_loss_on_a_new_boot_only`.
 **Settle by.** After 1.0.
 
 ## Q-13591 — A reader returns a batch that lost only zero bytes until the next commit (lead)
@@ -16019,13 +16021,34 @@ the next segment; it then voids the batch.
 **Settle by.** After 1.0.
 
 ## Q-13592 — A mark whose segment is gone, on the same boot (lead)
-Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start deletes what is left
-and records the loss, with no reset point, and the mark names the missing segment until the first commit. The log's writer
-takes readings, but a reader refuses such a mark, the store's own included, so the store does not open until the machine
-has started again.
-**Provisional default.** Leave it: the loss is recorded, no reading that is there is lost, and a start on another boot
-opens the store. The proposed change is to make it a reset point of rule 1, whose recovery entry moves the mark to a
-segment that is there, as on another boot. It changes what
-`a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut` pins (no recovery entry), so it needs
-a ruling first.
+Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start that deletes what is
+left, records the loss and writes nothing else leaves the mark on a missing segment until the first commit. A reader
+refuses such a mark, the store's own included, so the store would not open until the machine had started again.
+**Provisional default.** The start treats it as a reset point of rule 1: one recovery entry in a segment that is there, and
+the mark moved to it, as on another boot. Its tail is empty, so only the `data_lost` is reported, with the range it had.
+Pinned as `a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut`,
+`a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark` and, on the whole store,
+`a_store_opens_without_its_open_segment_on_the_same_and_a_new_boot` with the tests of every length beside it.
+**Settle by.** The release of 1.0.
+
+## Q-13593 — Where the entry goes when an earlier segment is still in use (lead)
+Lead, durability. The mark's segment 2 is gone, and segment 1 is still in use, awaiting its seal. The recovery entry of
+Q-13592 could go into segment 1, after its last batch, or into a new segment.
+**Provisional default.** A new segment. Segment 1 lies before the mark's, so a start that wrote the entry there and stopped
+before it moved the mark would leave an entry that the next start does not see beyond the mark: it is not adopted, and a
+second one is written after it. Segment 1 is then sealed as usual. The cost: with no segment created ahead and a full
+disk, that start stays read-only (`spec.md` §3 Order of a start, step 5). Pinned as
+`a_start_over_a_lost_mark_segment_beside_an_earlier_one_cut_at_every_operation_leaves_one_entry`.
+**Settle by.** The release of 1.0.
+
+## Q-13594 — A series defined in a batch that lost only zero bytes (lead)
+Lead, durability. The case of Q-13591, on the same boot, where the batch cut inside its last 4 bytes holds the definition of a
+series. The start records its positions as lost, but the store's own reader still returns the batch, so the store takes
+the series as defined: `define_series` returns the old id and writes nothing. The first commit voids the batch. Every
+reading emitted under that id from then on is acknowledged, and a query for it answers `UnknownSeries`; after a restart
+`define_series` gives the name a new id, and the readings under the old one stay out of reach.
+**Provisional default.** Leave it here: it needs a file cut at one of 4 lengths. A reader that stops taking bytes past a file's
+end as zeros would settle this and Q-13591 together: the batch is then void from the start, and the definition is written
+again. Until then the tests of every length in `kvik/tests/short_segment.rs` check no reading at those 4 lengths once
+the first commit is made.
 **Settle by.** The release of 1.0.

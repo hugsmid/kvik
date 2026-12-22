@@ -115,6 +115,27 @@ fn a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark
         assert_eq!(report.losses, [expected_loss(None, &m)]);
         assert_eq!(report.deleted.len(), usize::from(cut.is_some()));
         r.lose(&report.losses[0]);
+        // The recovery entry moves the mark to a segment that is there, so a reader opens before any commit.
+        let entries = r.recovery_entries();
+        assert_eq!(entries.len(), 1, "{cut:?}, boot {boot}");
+        assert_eq!(
+            (entries[0].1.after, entries[0].1.tail_bytes),
+            (m.last_sequence, 0)
+        );
+        assert_eq!(entries[0].0, r.mark().file_id);
+        assert_eq!(r.read_all(), r.acked);
+        let records = r.records();
+        r.kill();
+        let again = r.open().losses;
+        assert_eq!(again.len(), 1);
+        assert_eq!(
+            (again[0].first, again[0].last),
+            (Some(1), Some(m.last_sequence))
+        );
+        assert!(certain(&again[0]) && again[0].recorded);
+        assert_eq!(r.records(), records);
+        assert_eq!(r.recovery_entries(), entries);
+        assert_eq!(r.read_all(), r.acked);
         r.write_facts(2);
         r.shutdown();
         r.open();
@@ -353,6 +374,8 @@ fn a_mark_segment_cut_to_nothing_beside_an_earlier_one_awaiting_its_seal_keeps_b
         r.lose(&l);
         let mut reader = r.reader();
         let mut held = BTreeMap::new();
+        refresh(&mut reader, &mut held);
+        assert_eq!(held, r.acked, "{seal_ops:?}");
         r.write_facts(1);
         r.assert_no_fault();
         refresh(&mut reader, &mut held);
@@ -361,13 +384,8 @@ fn a_mark_segment_cut_to_nothing_beside_an_earlier_one_awaiting_its_seal_keeps_b
             r.boot = boot;
             r.kill();
             let again = r.open();
-            // A batch written over old seal bytes leaves some past the mark, reported as a torn tail (Q-13590).
-            assert!(
-                again
-                    .losses
-                    .iter()
-                    .all(|x| !certain(x) || x.first == l.first)
-            );
+            let first: Vec<_> = again.losses.iter().map(|x| (x.kind, x.first)).collect();
+            assert_eq!(first, [(l.kind, l.first)], "{seal_ops:?}, boot {boot}");
             assert_eq!(r.positions(), r.acked, "{seal_ops:?}");
             assert_eq!(r.read_all(), r.acked, "{seal_ops:?}");
             assert_eq!(r.records().len(), 1, "{seal_ops:?}");
@@ -375,6 +393,140 @@ fn a_mark_segment_cut_to_nothing_beside_an_earlier_one_awaiting_its_seal_keeps_b
         }
         r.shutdown();
         assert_eq!(r.positions(), r.acked, "{seal_ops:?}");
+        let (sealed, sp) = r.segment(earlier);
+        assert!(sealed.sealed, "{seal_ops:?}");
+        let last = batches_of(&r.fs.read(&sp).unwrap(), &sealed).pop().unwrap();
+        assert_eq!(last.content.last_sequence(), 5, "{seal_ops:?}");
+    }
+}
+
+/// Segment 1 awaiting its seal and three batches, two of them in segment 2, which holds the mark; the process killed.
+fn mark_segment_beside_one_awaiting_its_seal() -> Rig {
+    let mut r = Rig::new();
+    r.open();
+    r.write_facts(3);
+    r.write_facts(2);
+    r.pass_seal_interval();
+    let earlier = r.mark().file_id;
+    r.write_facts(4);
+    r.kill();
+    assert_eq!((earlier, r.mark().file_id), (1, 2));
+    assert!(!r.segment(earlier).0.sealed);
+    r
+}
+
+#[test]
+fn a_start_over_a_lost_mark_segment_beside_an_earlier_one_cut_at_every_operation_leaves_one_entry()
+{
+    for missing in [false, true] {
+        let mut base = mark_segment_beside_one_awaiting_its_seal();
+        let m = base.mark();
+        let (_, p) = base.segment(m.file_id);
+        if missing {
+            base.fs.remove_file(&p).unwrap();
+        } else {
+            base.cut(&p, 0);
+        }
+        base.acked.retain(|&k, _| k <= 5);
+        let (mut ops, mut adopted) = (0, 0);
+        loop {
+            let mut r = Rig::on(base.fs.snapshot());
+            r.acked = base.acked.clone();
+            r.next = 100;
+            r.fs.crash_after(ops);
+            let finished = r.try_open().is_some();
+            r.kill();
+            let report = r.open();
+            adopted += usize::from(!finished && report.entry.is_some_and(|e| e.adopted));
+            let at = format!("missing {missing}, stopped after {ops}");
+            let entries = r.recovery_entries();
+            assert_eq!(entries.len(), 1, "{at}: {entries:?}");
+            assert_eq!(
+                (entries[0].1.after, entries[0].1.tail_bytes),
+                (9, 0),
+                "{at}"
+            );
+            assert_eq!(entries[0].0, r.mark().file_id, "{at}");
+            assert_eq!(lost_positions(&r), [(6, 9)], "{at}");
+            assert_eq!(r.positions(), r.acked, "{at}");
+            assert_eq!(r.read_all(), r.acked, "{at}");
+            r.write_facts(1);
+            r.seal();
+            r.assert_no_fault();
+            assert!(r.segment(1).0.sealed, "{at}");
+            assert_eq!(r.positions(), r.acked, "{at}");
+            assert_eq!(r.read_all(), r.acked, "{at}");
+            if finished {
+                break;
+            }
+            ops += 1;
+        }
+        assert!(ops > 10, "{ops} operations");
+        assert!(adopted > 0);
+    }
+}
+
+fn lost_positions(r: &Rig) -> Vec<(u64, u64)> {
+    let records = r.records();
+    records.iter().map(|l| (l.first.1, l.last.1)).collect()
+}
+
+#[test]
+fn a_lost_mark_segment_before_one_in_use_by_its_header_alone_puts_the_entry_in_the_later_one() {
+    for boot in [1, 2] {
+        let mut r = Rig::new();
+        r.open();
+        r.write_facts(3);
+        r.pass_seal_interval();
+        r.kill();
+        let m = r.mark();
+        assert_eq!(m.file_id, 1);
+        r.cut(&r.segment(1).1, 0);
+        r.boot = boot;
+        let report = r.open();
+        assert!(matches!(&report.losses[..], [l] if certain(l) && l.recorded));
+        assert_eq!(lost_positions(&r), [(1, 3)]);
+        r.lose(&report.losses[0]);
+        let entries = r.recovery_entries();
+        assert!(matches!(&entries[..], [(2, e)] if e.after == 3 && e.tail_bytes == 0));
+        assert_eq!(r.mark().file_id, 2);
+        r.write_facts(1);
+        r.kill();
+        r.open();
+        assert_eq!(r.positions(), r.acked);
+        assert_eq!(r.read_all(), r.acked);
+        assert_eq!(r.recovery_entries(), entries);
+    }
+}
+
+#[test]
+fn seal_bytes_left_beside_a_lost_mark_segment_are_a_possible_loss_on_a_new_boot_only() {
+    for (boot, seal_ops) in [
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (2, 3),
+    ] {
+        let mut r = mark_segment_beside_one_awaiting_its_seal();
+        r.open();
+        r.fs.crash_after(seal_ops);
+        r.seal();
+        r.kill();
+        r.cut(&r.segment(2).1, 0);
+        r.boot = boot;
+        let first = r.open().losses;
+        let possible = first.iter().filter(|l| !certain(l));
+        // The seal blocks are written by the seal's first operation (Q-13590).
+        assert_eq!(possible.count(), usize::from(boot == 2 && seal_ops > 0));
+        r.kill();
+        assert!(r.open().losses.iter().all(certain));
+        r.lose(first.iter().find(|l| certain(l)).unwrap());
+        assert_eq!(r.positions(), r.acked);
+        assert_eq!(r.read_all(), r.acked);
     }
 }
 
@@ -467,6 +619,7 @@ proptest! {
         at in any::<u16>(),
         new_boot in any::<bool>(),
         seal_early in any::<bool>(),
+        missing in proptest::bool::weighted(0.1),
     ) {
         let mut r = Rig::new();
         r.open();
@@ -506,11 +659,17 @@ proptest! {
             Beyond::Torn => r.fs.poke(&p, m.offset as usize, &bytes[..bytes.len() - 32]),
             Beyond::Whole => r.fs.poke(&p, m.offset as usize, &bytes),
         }
-        let cut = cut_length(place, which, at, &written, m.offset);
         let image = r.fs.read(&p).unwrap();
-        r.cut(&p, cut);
+        let cut = if missing {
+            r.fs.remove_file(&p).unwrap();
+            0
+        } else {
+            let cut = cut_length(place, which, at, &written, m.offset);
+            r.cut(&p, cut);
+            cut
+        };
         if cut < HEADER {
-            // The segment is deleted: a reader that read a batch of it reports it missing (Q-951).
+            // The segment is gone: a reader that read a batch of it reports it missing (Q-951).
             readers.clear();
         }
 
@@ -543,8 +702,7 @@ proptest! {
         prop_assert_eq!(&ranges, &named);
         prop_assert_eq!(&r.positions(), &r.acked);
 
-        // A segment cut inside its header is deleted, and the mark names it until the first commit (Q-13592).
-        if !new_boot && cut >= HEADER {
+        if !new_boot {
             // A reader takes what the file ends before as zeros, so until then it returns a batch that lost only
             // zero bytes, such as a commit block's flags (Q-13591).
             let mut seen = r.acked.clone();
