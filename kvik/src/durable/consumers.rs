@@ -170,6 +170,8 @@ impl Writer {
             self.commit_routing(&mut d, change)?;
         }
         drop(d);
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
         let r = hub.run(|dl, c| {
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
@@ -286,7 +288,10 @@ impl Writer {
 
     /// Confirms a delivery and those handed out before it.
     pub(crate) fn confirm(&self, name: &str, id: DeliveryId) -> Result<(), Error> {
-        let r = self.hub()?.run(|dl, c| dl.confirm(name, id, c))?;
+        let hub = self.hub()?;
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
+        let r = hub.run(|dl, c| dl.confirm(name, id, c))?;
         self.flush(r)
     }
 

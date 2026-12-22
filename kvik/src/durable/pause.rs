@@ -31,6 +31,10 @@ pub(crate) enum Point {
     ManifestOpened,
     /// In a settle's batch, under the tree job's state lock.
     SettleBatch,
+    /// In a confirmation and in the take of a consumer, past the closed check, before the deliverer is held.
+    BeforeDeliverer,
+    /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
+    ShutdownCursors,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;

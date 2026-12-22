@@ -809,6 +809,8 @@ impl Writer {
             h.close();
             if shut.is_ok()
                 && let Err(e) = h.run(|d, c| {
+                    #[cfg(test)]
+                    super::pause::at(&self.dir, super::pause::Point::ShutdownCursors);
                     let r = d.flush_all(c);
                     d.close();
                     r
@@ -956,5 +958,7 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
     }
 }
 
+#[cfg(test)]
+mod shutdown_tests;
 #[cfg(test)]
 mod tests;
