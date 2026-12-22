@@ -7,6 +7,16 @@ use crate::record::Record;
 use crate::residence::{RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, Residence};
 use crate::tier::{CopyVerified, TierGone};
 
+/// The move that set a file's residence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Placed {
+    /// Its identity epoch, which orders moves (Q-10161).
+    identity: u64,
+    /// Its epoch in this manifest.
+    pub(super) epoch: u64,
+    tier: Tier,
+}
+
 fn refused(file: FileRef, why: &'static str) -> CatalogueError {
     CatalogueError::Tier {
         file: Some(file),
@@ -85,10 +95,17 @@ impl Catalogue {
         let identity = r.identity_epoch();
         for d in &v.segments {
             let f = d.file_ref();
-            if self.placed.get(&f).is_some_and(|(e, _)| *e >= identity) {
+            if self.placed.get(&f).is_some_and(|p| p.identity >= identity) {
                 continue;
             }
-            self.placed.insert(f, (identity, to));
+            self.placed.insert(
+                f,
+                Placed {
+                    identity,
+                    epoch: r.epoch,
+                    tier: to,
+                },
+            );
             if let Some(e) = self.files.get_mut(&f) {
                 e.tier = to;
             }
@@ -106,7 +123,7 @@ impl Catalogue {
 
     /// The tier a file a record lists takes: the latest move's, else hot.
     pub(super) fn placed_tier(&self, f: FileRef) -> Tier {
-        self.placed.get(&f).map_or(Tier::Hot, |(_, t)| *t)
+        self.placed.get(&f).map_or(Tier::Hot, |p| p.tier)
     }
 
     fn damage(&mut self, f: FileRef, identity: u64) {
@@ -132,7 +149,7 @@ impl Catalogue {
         let placed: Vec<FileRef> = self
             .placed
             .iter()
-            .filter(|(_, (e, t))| *t == g.tier && *e <= g.through)
+            .filter(|(_, p)| p.tier == g.tier && p.identity <= g.through)
             .map(|(f, _)| *f)
             .collect();
         for f in placed {

@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use kvik_model::condition::{Condition, ConditionState};
 use kvik_model::engine::{
     CompactionCrash, Config, ConsumerDecl, ConsumerId, CrashPoint, DeliveryKind, EntryBody,
-    Envelope, Fault, Funnel, FunnelId, Model, Operator, RouteChange, Selection, WriteOutcome,
+    Envelope, Fault, FileId, Funnel, FunnelId, Model, Operator, RouteChange, Selection,
+    WriteOutcome,
 };
 use kvik_model::oracle;
 use kvik_model::registry::{ChangedAtKind, Durability, RetentionClass, SeriesOptions, Timing};
@@ -214,6 +215,8 @@ pub enum Op {
     Upload,
     Bucket(bool),
     CopyCold,
+    /// The cold tier goes away, or comes back.
+    ColdAway(bool),
     Housekeeping,
     /// A reader process takes a lease (§7 Readers).
     OpenReader,
@@ -364,9 +367,11 @@ pub fn arb_files_op() -> impl Strategy<Value = Op> {
         6 => arb_emit(),
         3 => Just(Op::Commit(None)),
         2 => Just(Op::Seal),
-        2 => arb_compaction_crash().prop_map(Op::Compact),
-        2 => arb_compaction_crash().prop_map(Op::Merge),
+        3 => arb_compaction_crash().prop_map(Op::Compact),
+        3 => arb_compaction_crash().prop_map(Op::Merge),
         2 => Just(Op::Upload),
+        2 => Just(Op::CopyCold),
+        1 => proptest::bool::weighted(0.3).prop_map(Op::ColdAway),
         2 => Just(Op::Housekeeping),
         1 => Just(Op::Advance(2 * HOUR)),
         1 => (0usize..=VERSIONED, proptest::bool::weighted(0.7))
@@ -488,6 +493,25 @@ pub fn inv12_unverified_departure(before: &Model, after: &Model) -> Option<Strin
         }
     }
     None
+}
+
+/// Copies every sealed file on the fast disk to cold.
+pub fn copy_sealed_to_cold(m: &mut Model) {
+    for f in m.disk.hot.clone() {
+        if m.disk.files[&f].sealed {
+            m.copy_to_cold(f);
+        }
+    }
+}
+
+/// Moves what the tier rules let go to cold, then takes cold away: outside a
+/// restore, the only way a file leaves every local tier (Q-12800). Returns the
+/// files moved.
+pub fn move_to_cold_and_take_it_away(m: &mut Model) -> Vec<FileId> {
+    copy_sealed_to_cold(m);
+    let moved = m.housekeeping().unwrap();
+    m.set_cold_away(true);
+    moved
 }
 
 /// Durable facts (any tier), by position.
@@ -623,13 +647,9 @@ pub fn apply(m: &mut Model, ids: &[SeriesId], op: &Op) -> Result<(), String> {
         }
         Op::Bucket(r) => m.disk.bucket.reachable = *r,
         Op::CopyCold => {
-            let files: Vec<_> = m.disk.hot.iter().copied().collect();
-            for f in files {
-                if m.disk.files[&f].sealed {
-                    m.copy_to_cold(f);
-                }
-            }
+            copy_sealed_to_cold(m);
         }
+        Op::ColdAway(away) => m.set_cold_away(*away),
         Op::Housekeeping => {
             let _ = m.housekeeping();
         }
@@ -684,14 +704,11 @@ pub fn resync_replaced(m: &Model, c: u32) -> Vec<(Position, Position)> {
 
 /// Positions held by log segments on a local tier (hot, or cold), now.
 pub fn local_segment_positions(m: &Model) -> BTreeSet<Position> {
-    use kvik_model::engine::{FileClass, Locality};
+    use kvik_model::engine::FileClass;
     m.disk
         .published()
         .into_iter()
-        .filter(|f| {
-            m.disk.files[f].class == FileClass::Segment
-                && (m.disk.locality(*f) == Locality::Hot || m.disk.cold.contains(f))
-        })
+        .filter(|f| m.disk.files[f].class == FileClass::Segment && m.disk.is_local(*f))
         .flat_map(|f| {
             m.disk.files[&f]
                 .entries()
@@ -932,6 +949,9 @@ pub enum DOp {
     Compact,
     Upload,
     Housekeeping,
+    /// Files move to cold, which then goes away.
+    MoveOffMachine,
+    ColdBack,
 }
 
 pub const D_STALENESS: Nanos = 5 * SECOND;
@@ -992,6 +1012,8 @@ pub fn arb_delivery_op() -> impl Strategy<Value = DOp> {
         1 => Just(DOp::Compact),
         1 => Just(DOp::Upload),
         1 => Just(DOp::Housekeeping),
+        2 => Just(DOp::MoveOffMachine),
+        1 => Just(DOp::ColdBack),
     ]
 }
 
@@ -1144,6 +1166,12 @@ pub fn apply_delivery(m: &mut Model, ids: &[SeriesId], op: &DOp) -> Result<(), S
         DOp::Upload => {
             m.upload();
         }
+        DOp::MoveOffMachine => {
+            if m.is_up() {
+                move_to_cold_and_take_it_away(m);
+            }
+        }
+        DOp::ColdBack => m.set_cold_away(false),
         DOp::Housekeeping => {
             let _ = m.housekeeping();
         }

@@ -304,6 +304,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10161 | `kvik-files` catalogue; `format.md` A.14 | Residence by identity epoch; TIER GONE covers field 3 and below (provisional) |
 | Q-10162 | `kvik-files` rebuild | A rebuild restates residence 2 for a file found only on cold (provisional) |
 | Q-10186 | `kvik-files` rebuild | A file found only on hot whose fold puts it on cold (provisional) |
+| Q-12796 | `kvik-files` moves; §8 Eviction, Retention class | What the move planner is told about each file (provisional) |
+| Q-12797 | `kvik-files` moves | The planner with hot and cold on one device (provisional) |
+| Q-12798 | `kvik-files` moves; §12 D4 | A file cold has no room for (provisional) |
+| Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
+| Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
+| Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -12054,7 +12060,7 @@ would then be looked for on hot. That is the false loss Q-3611 rules out.
 value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
 (measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
 `cold-tier.manifest`).
-**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+**Settle by.** The verified move (roadmap 8.1f), before anything writes residence 2.
 
 ## Q-10001 — The TIER GONE record's fields
 Lead, format. Open, given a default.
@@ -15079,6 +15085,71 @@ way the start gives the same answers. The loss is still reported as recorded, so
 not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
 voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+
+## Q-12796 — What the move planner is told about each file (lead)
+Lead, API. Open, given a default.
+**Scenario.** `move_plan` (`files/src/moves.rs`, roadmap 8.1e) needs each file's length, its seal time and
+the age and retention period of its series. The catalogue holds none of them, and a compacted file holds several
+series whose ages and periods differ.
+**Provisional default (recommended).** The caller passes them by file (`PlanFacts`, `FileFacts`): the longest age and
+the longest period over the file's series, and no period when any series is long-term, so a file never leaves hot
+before the last of its series would. A file with no facts is not planned. A segment with no known seal time does not
+move by age; under fill, segments leave in log order, which needs none.
+**Settle by.** The verified move (roadmap 8.1f), the first caller.
+
+## Q-12797 — The planner with hot and cold on one device (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** An operator points cold at another directory of the hot device and allows it
+(`cold_same_device`). Moving files there frees nothing. The plan could turn off fill moves only, or every move.
+**Provisional default (recommended).** The plan is empty on one device, allowed or not: a move by age would cost two
+copies of the bytes for the grace period and gain nothing.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12798 — A file cold has no room for (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** The next file of a plan would take cold below its low mark, and a smaller, later
+one would fit.
+**Provisional default (recommended).** The plan stops at the first file that does not fit. Skipping it would move
+current detail before older log segments (`spec.md` §12 D4) and leave the large file behind for ever. A file already
+copied to cold takes no new room, but one behind the stop waits too. `Move::copied` is a hint: a file returned to hot
+may have lost its cold copy, so a failed read-back means a fresh copy, and the mover checks cold's room itself then.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12799 — When the second read-back counts, and a held manifest (lead)
+Lead, durability. Open, given a default.
+**Scenario.** The hot copy goes after a second read-back of the cold copy in the same run. Read at the
+start of the grace period, it says little more than the first one did; timed on the system clock, a clock jump could
+place it wrongly. The plan for `MoveHeld` also had no answer for a provisional rebuild, under which the store removes
+no file (`spec.md` §7).
+**Provisional default (recommended).** The read-back counts only if it matched, the file's cached pages were dropped
+first, and it started once the grace period had passed, all on the monotonic clock. `MoveHeld::Manifest` holds every
+unlink while the manifest is provisional or the catalogue is held. The read-back has no maximum age: any from this run
+and after the grace period counts, where a release asks for one within 24 hours (`release_check`).
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12800 — Detail that is not local, when moves go to cold only (lead)
+Lead, model. Open, given a default.
+**Scenario.** The model let a file leave hot on a verified upload alone, which took its facts off the machine against
+invariant 29 (`spec.md` §10). With a cold copy required, no tier rule makes detail not local, yet rows 2b, 15 and
+29 and invariants 2, 15 and 19 speak of such detail.
+**Provisional default (recommended).** Every move needs a cold copy. A fault injection takes the cold tier away and
+back (`Model::set_cold_away`): outside a restore, the only way to detail that is not local. While away, its copies are on
+no local tier, take no new copy, let no file leave hot and repair nothing; they still count as verified copies and as
+content the store holds, as an unreachable bucket's do, and the bucket check judges no file lost that cold still holds.
+A retired file leaves hot only when it and its replacements each have a copy in the bucket or on a cold tier that is
+there. A file that left hot before cold went away still reads as not local at an older epoch: what a reader gets then
+is left to the readers' cold path.
+**Settle by.** The readers' cold path (8.1, the local cold-tier mover).
+
+## Q-12801 — The seven-day floor under fill pressure (lead)
+Lead, model. Open, given a default.
+**Scenario.** Under fill, `move_plan` keeps current detail reaching into the last seven days on hot (`spec.md` §8 Fill
+pressure); the model's `housekeeping` moves current detail of any age once it has a cold copy, so the two can differ
+on a full disk.
+**Provisional default (recommended).** The floor is a pacing rule of the planner, pinned in
+`files/tests/move_plan.rs`; the model keeps the order (log before current detail) and the cold copy, which are what a
+promise rests on. A comparison of the store's moves with the model must allow for the floor.
+**Settle by.** The verified move (roadmap 8.1f).
 
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
