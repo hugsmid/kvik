@@ -180,3 +180,31 @@ fn roots_at_an_unchanged_k_keep_the_count() {
     w.files.as_mut().unwrap().discard(wall, now).unwrap();
     assert_eq!(newest(&w).lost, 1);
 }
+
+#[test]
+fn a_loss_below_k_discards_a_tree_that_covers_everything_and_has_no_part() {
+    let mut w = World::new();
+    w.synced = pos(2);
+    w.checkpoint().unwrap();
+    let before = newest(&w);
+    assert!(before.parts.is_empty() && !before.covered.is_empty());
+    assert!(meet(&mut w, &[lost(1)], false).unwrap());
+    let root = newest(&w);
+    assert!(empty(&root) && root.floor > before.seq, "{root:?}");
+    assert_eq!(root.lost, 1);
+}
+
+#[test]
+fn a_loss_below_k_discards_the_parts_of_a_tree_that_covers_nothing_yet() {
+    let mut w = started(&[]);
+    assert!(meet(&mut w, &[], true).unwrap());
+    w.append(&[(0, 60 * S, Some(3.0))]);
+    w.sync();
+    w.checkpoint().unwrap();
+    let before = newest(&w);
+    assert!(!before.parts.is_empty() && before.covered.is_empty());
+    assert!(meet(&mut w, &[lost(1)], false).unwrap());
+    let root = newest(&w);
+    assert!(empty(&root) && root.floor > before.seq, "{root:?}");
+    assert_eq!(root.lost, 1);
+}
