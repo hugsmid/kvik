@@ -184,7 +184,10 @@ impl LogReader {
                             continue 'pass;
                         }
                     }
-                    pending = self.judge_gap(gap, n, prev, first != 0)?;
+                    // A position held in an earlier generation places nothing in this one: a bounded read enters its
+                    // released start as one pass does (Q-13341).
+                    let held = view.taken.max(view.floor).generation;
+                    pending = self.judge_gap(gap, n, prev, first != 0 && held == n.generation)?;
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).

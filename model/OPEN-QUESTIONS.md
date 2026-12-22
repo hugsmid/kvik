@@ -10757,7 +10757,8 @@ engine clock (origin the process's first clock read), so a lease could age by th
 Lead, durability. Settled (lead ruling).
 **Ruling.** `Released` (3.5), not RC4b's silent `Judged::Released`. A pass that follows a taken or seeded position and
 meets a released gap answers `SegmentMissing` for the segment below, which the refresh turns into `Released` from the
-record. Code: `judge_gap`'s `placed` (`log/src/reader/continuity.rs`); RC4b's test is rewritten as
+record. A position of an earlier generation is not such a one (Q-13341). Code: `judge_gap`'s `placed`
+(`log/src/reader/continuity.rs`); RC4b's test is rewritten as
 `a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released`.
 
 ## Q-7837 — A range read or `position_at` over a segment released under it
@@ -15213,3 +15214,13 @@ start of the readers. Recording segment losses found by self-repair may close it
 does for a file it could not fetch, is passed over: pinned as
 `a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory`.
 **Settle by.** The recording of segment losses by self-repair (roadmap 8.5), or the gate of restore (8.4).
+
+## Q-13341 — A read in parts that enters the released start of a generation (lead)
+Lead, durability. Ruled by the lead's default.
+**Scenario.** In a restored store the new generation's first segments are released and the old generation's log is kept.
+One pass over the log reads on past the released start (Q-7092). A read in parts, whose part ended in the old
+generation, answered `SegmentMissing`: Q-7836's rule took any position held for one below the released segments. A
+store with more than 65,536 items before the restore reads its log in such parts at a start and for a consumer behind.
+**Ruling.** Only a position of the released segments' own generation makes them missed. A read in parts returns what one
+pass does. Pinned as `a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does`.
+**Settle by.** The gate of restore (roadmap 8.4).

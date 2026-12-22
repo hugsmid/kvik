@@ -206,8 +206,8 @@ impl LogReader {
     }
 
     /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands. `placed`:
-    /// the pass follows a position already taken or seeded, so a released gap is positions it needed: the segment
-    /// below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
+    /// the pass follows a position of `n`'s generation already taken or seeded, so a released gap is positions it
+    /// needed: the segment below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
     pub(super) fn judge_gap(
         &self,
         (first, last): (u64, u64),

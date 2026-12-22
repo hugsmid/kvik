@@ -1,9 +1,12 @@
-//! A reader started at a position of an earlier generation (`LogReader::start_from`).
+//! A reader started at a position of an earlier generation (`LogReader::start_from`), and a bounded read's way from one
+//! generation into the next (Q-13341).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use kvik_log::block::encode_block;
 use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode, Space};
+use kvik_log::manifest::{RECORD_SEALED, read_manifest};
 use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReadBatch, ReadEvent, ReaderConfig};
 use kvik_log::setaside::SetAside;
@@ -124,6 +127,30 @@ fn spoil_header(r: &Rig, n: SegmentName) {
     r.fs.poke(&log_path(&n.to_string()), 0, &[0xff; 64]);
 }
 
+/// Records `n` as sealed in the manifest, the last sequence of its description left 0.
+fn list_sealed(r: &Rig, n: SegmentName) {
+    let path = dir().join("MANIFEST");
+    let bytes = r.fs.read(&path).unwrap();
+    let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
+    let mut description = [0u8; 80];
+    description[0] = 1;
+    description[2] = 1;
+    for at in [4, 16, 28] {
+        description[at..at + 4].copy_from_slice(&n.generation.to_le_bytes());
+    }
+    description[8..16].copy_from_slice(&n.file_id.to_le_bytes());
+    let mut body = epoch.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0; 16]);
+    body.extend_from_slice(&1u16.to_le_bytes());
+    body.extend_from_slice(&80u16.to_le_bytes());
+    body.extend_from_slice(&description);
+    let mut block = Vec::new();
+    encode_block(RECORD_SEALED, 0, &body, &mut block).unwrap();
+    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    f.write_at(&block, bytes.len() as u64).unwrap();
+    f.sync_all().unwrap();
+}
+
 #[test]
 fn a_reader_started_in_an_older_generation_returns_what_a_whole_read_does_above_it() {
     for aside in [0, 3] {
@@ -236,4 +263,21 @@ fn a_start_from_a_position_in_a_segment_with_a_damaged_header_starts_below_it_an
     spoil_header(&r, old[1]);
     let mut s = reader(fs, &set_aside, 3);
     assert!(!s.start_from(first.last).unwrap());
+}
+
+#[test]
+fn a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does() {
+    let (r, set_aside) = restored_log(0);
+    let first = segments(&r, 1)[0];
+    list_sealed(&r, first);
+    remove(&r, first);
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let whole = rest(reader(fs.clone(), &set_aside, 1), usize::MAX);
+    let new = whole.iter().find(|b| b.first.generation == 1).unwrap();
+    assert!(new.first.sequence > 1, "the released start is not read");
+    assert!(rest(reader(fs.clone(), &set_aside, 2), 1) == whole);
+    let last_old = whole.iter().rfind(|b| b.first.generation == 0).unwrap();
+    let mut s = reader(fs, &set_aside, 3);
+    assert!(s.start_from(last_old.first).unwrap());
+    assert_eq!(rest(s, 1).first(), Some(last_old));
 }
