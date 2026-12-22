@@ -513,6 +513,13 @@ pub(super) struct SideSlot {
     read: SideRead,
 }
 
+#[cfg(test)]
+impl SideSlot {
+    pub(super) fn holds(&self, p: LogPos) -> bool {
+        self.read.0.contains_key(&p)
+    }
+}
+
 /// Records `bytes` of `limits.delivery_memory` hold.
 pub(super) fn cap_of(bytes: u64) -> usize {
     usize::try_from(bytes / RECORD_BYTES)
