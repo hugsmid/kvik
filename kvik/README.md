@@ -18,13 +18,15 @@ the same process or another, reads up to the durable mark. It supports series de
 retirement, a change of retention class, site-zone and tzdata entries), writing (`emit`, `emit_with`, `try_emit`
 with every outcome the model backend gives) and reading facts in every view, the fact at a time, the interval of a
 fixed-length interval series and series lookup, with `refresh`, health, statistics and losses, and live state,
-windows, chart buckets and calendar results computed from the kept facts (roadmap 5.4). Differential property tests
-compare its outcomes, facts, live state and window, bucket and calendar results with the model backend's. Some of
+windows, chart buckets and calendar results (roadmap 5.4), and gates and provisional streams (`docs/api.md`).
+Differential property tests compare its outcomes, facts, live state and window, bucket and calendar results with the model backend's. Some of
 the read path is the model's own code, so those tests cannot catch a fault in it, which only the model's own tests
 cover: the node arithmetic and aggregates (`kvik_model::summary`), calendar spans (`kvik_model::calendar`), and the
 rules in `src/rules.rs` (a window's result from its node, refused aggregates, window spans, bucket steps, spans and
-contents). What is the durable backend's own is which facts are read, from the log, for each call. Every start rebuilds the registry from the kept
-log and writes the registry file (`format.md` A.16) again where it does not match; clean shutdown writes it too.
+contents). What is the durable backend's own is which facts are read, from the log and compacted
+files, for each call, and the summary tree's stored nodes that windows and chart buckets take in place of facts. A
+start continues from the registry file (`format.md` A.16) and the series directory where they match the kept log, else it reads the whole log
+(`spec.md` §3 Order of a start); clean shutdown writes the registry file too.
 Consumers (roadmap 5.2): routing changes are log entries (`format.md` A.6 type 5) and the routing table is rebuilt
 from the log at every start; fact funnels by ids, name pattern or all; condition funnels, with or without a rolling operator,
 evaluated as the model evaluates them (an operator wider than 24 hours, up to 400 days, is served from the summary
@@ -95,8 +97,9 @@ same errors):
   `rounded` fact flag are never set, and the `out_of_range` count stays 0.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Backup from the store** (`Store::attach_backup`) and **partial restore** (`RestoreMode::Partial`):
-  `BackupError::NotSupportedYet`, on both backends. `Store::export_set_aside` is built on the durable backend and
+- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`. **Backup from the store**
+  (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`, without which it is
+  `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
@@ -153,10 +156,9 @@ Durable backend:
 - A consumer's own `try_emit` refuses a reading on a series outside its `emits` with `Refusal::NotDeclared`, and
   emits the others without waiting.
 
-- `Reader::facts` collects a query's facts before it returns, as the model backend does, rather than streaming
-  block by block.
-- Live state, windows, chart buckets and calendar results are evaluated from the kept facts at every call, in the
-  model's exact arithmetic. Calendar results
+- `Reader::facts` streams a query's facts, where the model backend collects them before it returns.
+- Windows, chart buckets and calendar results are evaluated at every call in the model's exact arithmetic, from the
+  facts in their range or the summary tree's stored nodes. Calendar results
   take local days from the time-zone rules the model embeds, not from the release `Env::tz` reports (Q-93 (c)).
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller
@@ -166,15 +168,13 @@ Durable backend:
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
 - A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
   the decision lock, so no later outcome depends on an entry that is not yet durable.
-- `acknowledge_losses` holds acknowledgements in memory until the store closes: the manifest's acknowledgement
-  record is not written yet. `losses()` reads the manifest's lost-range records and every recovery entry of the kept
-  log.
-- Per-series counts of recorded, late and future facts are rebuilt from the log at every open; duplicates,
+- `acknowledge_losses` writes the acknowledgement to the manifest. `losses()` reads the manifest's
+  lost-range records and every recovery entry of the kept log.
+- Per-series counts of recorded, late and future facts are rebuilt at every open; duplicates,
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
   counted.
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `ManifestRebuilt`, `loss_identities_rebuilt`, `WriteError::NotFinal`, `Outcome::Recorded.unchecked` and
-  `duplicates_unchecked` (all detail is local), the `Unknown` condition state, `scale_raises`,
+  it), `loss_identities_rebuilt`, the `Unknown` condition state, `scale_raises`,
   `interval_displaced`, `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
   view and returned by `export_orphaned`, but not counted yet).
 
@@ -187,8 +187,8 @@ Different from `docs/api.md`:
   result struct is `#[non_exhaustive]`, built with `new`, the setters, or `default()` and field assignment.
 - **Errors**: the backend adds `NotSupportedYet` to `DefineError`, `ConsumerError::NotSupportedYet`,
   `QueryError::Invalid` (a malformed query) and `QueryError::Closed`. `ConsumerError` carries the funnel-compilation
-  errors (`Route`, `Pattern` with its `RouteError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle` refuses an alias that closes a cycle; `BackupError`
-  stands in for the backup errors that roadmap 8.2 settles.
+  errors (`Route`, `Pattern` with its `RouteError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle`
+  refuses an alias that closes a cycle; the backup errors are `BackupError`.
 - **`Health::Closed`** after the writer shuts down, and **`Reason::ClockSkew`** (spec §9 row 5).
 - **`Backend`**, `StoreConfig::backend` and `ReaderConfig::backend` choose the backend.
 - **`Live::Value` carries a `LiveValue`** (the fact and whether it is stale), where `docs/api.md` shows the fact alone

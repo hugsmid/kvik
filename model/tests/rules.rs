@@ -2,6 +2,8 @@
 //! the section they check.
 
 mod common;
+#[path = "rules/tiers.rs"]
+mod tiers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -258,11 +260,7 @@ fn s2_4_current_fact_in_cold_tier_is_checked() {
     }
     m.seal_active();
     m.compact(None).unwrap();
-    for f in m.disk.hot.clone() {
-        if m.disk.files[&f].sealed {
-            m.copy_to_cold(f);
-        }
-    }
+    copy_sealed_to_cold(&mut m);
     m.advance(2 * HOUR);
     assert!(
         !m.housekeeping().unwrap().is_empty(),
@@ -1447,9 +1445,11 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     assert!(m.reset_points().iter().any(|r| r.id > cursor));
     m.ingest(vec![Reading::num(s, T0 + 2, 3.0)]).unwrap();
     m.seal_active();
-    m.upload();
     m.advance(91 * DAY);
-    assert!(!m.housekeeping().unwrap().is_empty(), "segments left hot");
+    assert!(
+        !move_to_cold_and_take_it_away(&mut m).is_empty(),
+        "segments left hot"
+    );
     m.reconnect(C).unwrap();
     let live = m
         .ingest(vec![Reading::num(s, T0 + 3, 4.0)])
@@ -2909,10 +2909,9 @@ fn s4_resync_replaces_replay_when_cursor_too_far_behind() {
     put(&mut m, a, 2.0);
     let p3 = put(&mut m, a, 3.0);
     m.seal_active();
-    assert!(m.upload() > 0);
     m.advance(91 * DAY);
     assert!(
-        !m.housekeeping().unwrap().is_empty(),
+        !move_to_cold_and_take_it_away(&mut m).is_empty(),
         "the segment left hot"
     );
     m.reconnect(C).unwrap();
@@ -4129,7 +4128,7 @@ fn s3_low_mark_pauses_compaction_not_tiering() {
         .unwrap();
     m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
     m.seal_active();
-    m.upload();
+    copy_sealed_to_cold(&mut m);
     m.disk.other_bytes = 85_000;
     assert_eq!(m.compact(None), Err(Error::Paused));
     m.advance(91 * DAY);
@@ -4195,13 +4194,12 @@ fn s3_low_mark_pauses_compaction_with_release_on_while_a_backup_holds_release() 
     assert!(m.compact(None).is_ok(), "at or above the low mark it runs");
 }
 
-/// §8 Eviction at 90 days: "Revision chunks (age per series, 'never'
-/// allowed) and sealed log segments leave hot only after they are verified in
-/// cold or deep. Current detail and the stored tree stay." §7: "Tier moves
-/// keep the file's identity and change its location"; one record may move
-/// files atomically.
+/// §8 Eviction at 90 days: revision chunks (age per series, "never" allowed)
+/// and sealed log segments move to cold once a verified copy is there; an
+/// upload alone moves none. Current detail and the stored tree stay. §7: a
+/// move keeps the file's identity.
 #[test]
-fn s8_eviction_at_90_days_with_revision_age_per_series() {
+fn s8_files_move_to_cold_at_90_days_with_revision_age_per_series() {
     let (mut m, a) = model(10 * SECOND);
     let b = m
         .define_with(
@@ -4236,35 +4234,38 @@ fn s8_eviction_at_90_days_with_revision_age_per_series() {
         m.housekeeping().unwrap().is_empty(),
         "nothing verified elsewhere"
     );
-    m.copy_to_cold(ra);
     m.upload();
+    m.copy_to_cold(ra);
     let segment = m.disk.compacted_segments().into_iter().next().unwrap();
-    let mut gone = m.housekeeping().unwrap();
-    gone.sort();
+    assert!(m.disk.in_bucket(segment));
     assert_eq!(
-        gone,
-        vec![segment, ra],
+        m.housekeeping().unwrap(),
+        vec![ra],
+        "an uploaded segment without a cold copy stays"
+    );
+    copy_sealed_to_cold(&mut m);
+    assert_eq!(
+        m.housekeeping().unwrap(),
+        vec![segment],
         "never for series b; current detail stays"
     );
     assert!(m.disk.hot.contains(&rb));
     assert_eq!(
         moves(&m),
-        vec![vec![(segment, Tier::Deep), (ra, Tier::Cold)]]
+        vec![vec![(ra, Tier::Cold)], vec![(segment, Tier::Cold)]]
     );
     let before = durable(&m);
     m.restart();
     assert_eq!(durable(&m), before);
 }
 
-/// §8 Retention class: "For a diagnostic series (§2.1), raw detail (current
-/// and revision chunks) whose span ends more than the retention period before
-/// `now` leaves hot once verified in cold or deep … The stored tree stays hot.
-/// Nothing is deleted: such detail is fetched on demand like moved current
-/// detail, so … the duplicate check for it is unchecked (§2.4)." §2.1: "A
-/// change of class is a registry entry that takes effect at its position, not
-/// by event time; it moves no detail back."
+/// §8 Retention class: a diagnostic series' raw detail whose span ends more
+/// than the retention period before `now` moves to cold once a verified copy
+/// is there, and the stored tree stays hot. The duplicate check runs over cold
+/// and is unchecked only while cold is away (§2.4). §2.1: a change of class
+/// moves no detail back.
 #[test]
-fn s8_retention_class_moves_diagnostic_detail_after_its_period() {
+fn s8_retention_class_moves_diagnostic_detail_to_cold_after_its_period() {
     let (mut m, s) = model(10 * SECOND);
     let g = m
         .define_with(
@@ -4285,7 +4286,7 @@ fn s8_retention_class_moves_diagnostic_detail_after_its_period() {
     }
     m.seal_active();
     m.compact(None).unwrap();
-    m.upload();
+    copy_sealed_to_cold(&mut m);
     let p = m.registry().unwrap().get(s).unwrap().retention;
     assert_eq!(p, RetentionClass::LongTerm);
     m.set_retention(s, RetentionClass::diagnostic()).unwrap();
@@ -4304,10 +4305,12 @@ fn s8_retention_class_moves_diagnostic_detail_after_its_period() {
         m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap().duplicates,
         1
     );
-    // Once the segment has left too, it is unchecked for the diagnostic
-    // series only.
+    // Once the segment has moved too and cold is away, it is unchecked for
+    // the diagnostic series only.
     m.advance(60 * DAY);
     m.housekeeping().unwrap();
+    assert!(moves(&m).iter().flatten().all(|(_, to)| *to == Tier::Cold));
+    m.set_cold_away(true);
     let r = m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
     assert_eq!((r.positions.len(), m.counters.duplicates_unchecked), (1, 1));
     let r = m.ingest(vec![Reading::num(g, T0, 1.0)]).unwrap();
@@ -4323,11 +4326,11 @@ fn s8_retention_class_moves_diagnostic_detail_after_its_period() {
     );
 }
 
-/// §8 Fill pressure: "Above 70 % fill, verified sealed log segments leave
-/// first, then the oldest current raw detail (verified first, fetched on
-/// demand)" (§12 D4). The registry's chunk stays.
+/// §8 Fill pressure: above 70 % fill, sealed log segments with a verified cold
+/// copy move to cold first, then the oldest current raw detail (§12 D4). The
+/// registry's chunk stays.
 #[test]
-fn s8_fill_pressure_moves_log_segments_before_current_detail() {
+fn s8_fill_pressure_moves_log_segments_to_cold_before_current_detail() {
     let cfg = Config {
         disk_bytes: 64 * 12,
         low_mark: 0,
@@ -4363,7 +4366,7 @@ fn s8_fill_pressure_moves_log_segments_before_current_detail() {
         );
     }
     let segments = m.disk.compacted_segments();
-    m.upload();
+    copy_sealed_to_cold(&mut m);
     // 9 facts in segments, 9 in chunks, 1 registry entry twice: 20 entries;
     // 70 % of the disk holds 7. The segments leave (10 remain), then one
     // chunk of 3.
@@ -4383,6 +4386,7 @@ fn s8_fill_pressure_moves_log_segments_before_current_detail() {
     assert_eq!(rest, vec![chunks[0]]);
     assert!(m.disk.used_bytes(64) <= 64 * 12 / 100 * 70);
     assert_eq!(moves(&m).len(), 1, "one record");
+    assert!(moves(&m)[0].iter().all(|(_, to)| *to == Tier::Cold));
     assert!(
         m.disk
             .hot
@@ -4484,7 +4488,7 @@ fn s8_merge_keeps_the_age_of_its_oldest_input() {
         .iter()
         .find(|f| m.disk.files[*f].class == FileClass::Revision)
         .unwrap();
-    m.upload();
+    copy_sealed_to_cold(&mut m);
     m.advance(29 * DAY);
     assert!(!m.housekeeping().unwrap().contains(&revision));
     m.advance(DAY);

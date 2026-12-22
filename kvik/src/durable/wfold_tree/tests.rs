@@ -624,6 +624,7 @@ fn a_stale_entry_is_not_answered_with_or_without_a_node() {
         header: header(kvik_tree::root::KIND),
         seq: 1,
         checkpoint: Default::default(),
+        lost: 0,
         reset: Default::default(),
         next_file_id: listed.file_id + 1,
         floor: 0,

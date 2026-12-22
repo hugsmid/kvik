@@ -481,9 +481,17 @@ fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
 }
 
 /// Records a log-scoped loss over the whole of `d`; returns its identity.
-fn log_loss_over(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
+pub(super) fn log_loss_over(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
+    let l = log_loss(d);
+    let first = l.first;
+    a.append(Body::LostRange(l), 13).unwrap();
+    first
+}
+
+/// A log-scoped loss of segment `d`, whole.
+pub(super) fn log_loss(d: &FileDescription) -> LostRange {
     let (first, last) = d.range.unwrap();
-    let l = LostRange {
+    LostRange {
         identity: first,
         first,
         last,
@@ -498,9 +506,7 @@ fn log_loss_over(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
         extends: false,
         stamp: None,
         positions: None,
-    };
-    a.append(Body::LostRange(l), 13).unwrap();
-    first
+    }
 }
 
 /// Q-11331: a recorded log-scoped loss a compacted copy serves is left out of `losses()`, and acknowledging its

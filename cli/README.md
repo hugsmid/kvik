@@ -1,19 +1,21 @@
 # kvik-cli
 
-`kvik`, the read-only command-line tool for a kvik store directory. It opens a reader, never the store: in the
-store directory it writes only its lease under `leases/`, released when it ends. Without write access to `leases/`
-it refuses with the reason (spec §7 Readers).
+`kvik`, the command-line tool for a kvik store directory. Every command but `rebuild`, `record-lost` and `restore`
+opens a reader, never the store: in the store directory it writes only its lease under `leases/`, released when it
+ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). `rebuild` and `record-lost`
+open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory.
 
 ```text
 kvik series  --store <dir> [pattern...]
 kvik latest  --store <dir> [pattern...] [--live] [--for 10s]
-kvik tail    --store <dir> [pattern...] [--interval 200ms] [--for 10s]
+kvik tail    --store <dir> [pattern...] [--since 10m|<t>] [--once] [--interval 200ms] [--for 10s]
 kvik range   --store <dir> <series> --from <t> --to <t> [--view v] [--limit n]
 kvik at      --store <dir> <series> <t> [--view v]
 kvik summary --store <dir> [pattern...] --from <t> --to <t> [--points n | --every 15m | --calendar day|month] [--agg a]
 kvik health  --store <dir>
 kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
+kvik rebuild --store <dir>
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
 kvik restore --store <dir> --bucket <url> --key-file <path> [--drill]
@@ -21,7 +23,8 @@ kvik restore --store <dir> --bucket <url> --key-file <path> [--drill]
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
 in for `--store`. A pattern has three `/`-separated segments, each a literal or `*`. A tail opens at the newest
-durable position; a tail from a time waits for the as-of time of roadmap 9.0f. `verify` checks every file against the
+durable position, or with `--since` at the facts committed at or after a time or that long ago, and `--once` stops it
+once they are sent. `rebuild` recomputes the summary trees from the facts. `verify` checks every file against the
 format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that cannot list the store or
 write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
 and `--no-lease` makes no writes so it works on a read-only store.

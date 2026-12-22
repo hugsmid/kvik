@@ -186,9 +186,8 @@ fn row_02b_repeat_whose_current_fact_is_off_every_local_tier() {
     }
     m.seal_active();
     m.compact(None).unwrap();
-    m.upload();
     m.advance(2 * HOUR);
-    m.housekeeping().unwrap();
+    move_to_cold_and_take_it_away(&mut m);
     // An identical repeat is recorded, not dropped: the check never reads
     // off-machine data (§2.4, §12 D5).
     let r = m.ingest(vec![num(s, T0 + 1, 1.0)]).unwrap();
@@ -1747,8 +1746,8 @@ fn row_15_consumer_down_for_a_day() {
             .all(|d| d.replayed && d.fact().is_some())
     );
     assert!(stream[24].resync().is_some_and(|r| r.replaced.is_none()));
-    // Down for 91 days, with the log of that time uploaded and gone from
-    // the fast disk: `resync` only.
+    // Down for 91 days, with the log of that time on a cold tier that is
+    // away: `resync` only.
     let cursor = m.disk.cursors[&C];
     for _ in 0..3 {
         m.advance(DAY);
@@ -1756,9 +1755,8 @@ fn row_15_consumer_down_for_a_day() {
         m.ingest(vec![num(s, now, 1.0)]).unwrap();
     }
     m.seal_active();
-    m.upload();
     m.advance(91 * DAY);
-    m.housekeeping().unwrap();
+    move_to_cold_and_take_it_away(&mut m);
     m.reconnect(C).unwrap();
     m.drain().unwrap();
     let stream = session_stream(&m, C, 3);
@@ -2588,9 +2586,8 @@ fn row_29_late_fact_for_span_without_local_detail() {
     }
     m.seal_active();
     m.compact(None).unwrap();
-    m.upload();
     m.advance(2 * HOUR);
-    let removed = m.housekeeping().unwrap();
+    let removed = move_to_cold_and_take_it_away(&mut m);
     assert!(
         removed
             .iter()
@@ -2600,6 +2597,7 @@ fn row_29_late_fact_for_span_without_local_detail() {
     m.ingest(vec![num(s, T0 + SECOND / 2, 99.0)]).unwrap();
     assert!(m.tree(s).unwrap().is_stale(0, T0));
     assert!(m.tree(s).unwrap().is_stale(1, floor_to(T0, QUARTER)));
+    m.set_cold_away(false);
     m.fetch_detail(s, T0).unwrap();
     assert!(!m.tree(s).unwrap().is_stale(0, T0));
     leaf_ok(&m, s, T0);

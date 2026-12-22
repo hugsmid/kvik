@@ -295,16 +295,13 @@ impl Job {
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
         let files = st.files.as_mut().expect("started");
-        let root = files.root();
-        let mut discarded = false;
-        if (!root.covered.is_empty() || !root.parts.is_empty())
-            && self.lost_below(root.checkpoint, &st.answered)
-        {
-            let answered = self.found_ranges();
-            let files = st.files.as_mut().expect("started");
-            files.discard(wall, now).map_err(|e| e.to_string())?;
+        let answered = self.found_ranges();
+        let unrecorded = self.lost_below(files.root().checkpoint, &st.answered);
+        let discarded = files
+            .meet_losses(cut.v().lost_ranges(), unrecorded, wall, now)
+            .map_err(|e| e.to_string())?;
+        if discarded {
             st.answered = answered;
-            discarded = true;
         }
         // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.
         if discarded

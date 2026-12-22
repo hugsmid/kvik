@@ -13,6 +13,8 @@ use crate::time::Timestamp;
 use crate::types::{Reading, SeriesId, Value};
 use crate::{Store, StoreConfig};
 
+mod generation;
+
 const T0: i64 = 1_767_225_600_000_000_000;
 const S: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
@@ -328,5 +330,51 @@ fn two_consumers_far_behind_apart_each_get_every_fact_once_in_order_at_half_a_qu
         reads <= 2 * N as u64 / (QUEUE / 2),
         "{reads} reads of the log for {N} facts to each of two consumers"
     );
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-12596: a rewrite drops the kept side read: a route it voids, held in that read, never applies.
+#[test]
+fn a_rewrite_while_far_behind_past_the_bound_drops_the_kept_read_and_the_voided_route_in_it() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-void", |c| c.limits.consumer_queue = 16);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
+    emit(&s, 0, 40);
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(2)])))).unwrap();
+    emit(&s, 40, 1_000);
+    let hub = s.writer().unwrap().hub.clone().unwrap();
+    // Taken until a kept read holds the second route.
+    let mut got = Vec::new();
+    let route = loop {
+        let d = c.try_next().unwrap().expect("far behind");
+        if let DeliveryKind::Fact(f) = &d.kind {
+            got.push((f.series, (f.t.0 - T0) / S));
+        }
+        block_on(c.confirm(d.id)).unwrap();
+        let kept = hub.run_quiet(|d, _| {
+            let last = d.entries.keys().next_back().copied().unwrap();
+            let side = d.side.as_ref()?;
+            side.holds(last).then_some(last)
+        });
+        if let Some(p) = kept {
+            break p;
+        }
+    };
+    hub.run_quiet(|d, _| d.void(before(route)));
+    // Taken past the bound before the next poll, so the consumer's position is again read from the log.
+    emit(&s, 1_000, 2_000);
+    hub.run_quiet(|d, c| {
+        d.pump(c);
+        assert!(d.items_from > route, "the bound let go of the rewrite");
+    });
+    while let Some(d) = c.try_next().unwrap() {
+        if let DeliveryKind::Fact(f) = &d.kind {
+            got.push((f.series, (f.t.0 - T0) / S));
+        }
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    let want: Vec<_> = (0..2_000).map(|k| (SeriesId(1), k)).collect();
+    assert_eq!(got, want);
     block_on(s.shutdown()).unwrap();
 }

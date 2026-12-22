@@ -502,6 +502,7 @@ impl GoldenStore {
                 generation: 0,
                 sequence: 5,
             },
+            lost: 0,
             reset: ResetStamp::default(),
             next_file_id: 2,
             floor: 1,

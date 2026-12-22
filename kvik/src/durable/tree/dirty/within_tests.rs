@@ -16,6 +16,7 @@ fn root(seq: u64, k: LogPos) -> Root {
         header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 1, seq, 0, [7; 16]),
         seq,
         checkpoint: k,
+        lost: 0,
         reset: kvik_log::mark::ResetStamp::default(),
         next_file_id: 1,
         floor: 0,

@@ -19,6 +19,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
 use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent, Watch};
 
+use super::index::log_pos;
 use super::loss::Latch;
 use crate::health::LossKind;
 use state::State;
@@ -45,8 +46,11 @@ struct Fold {
     defined: BTreeMap<u32, bool>,
     /// The fold's `now`: the latest receive time or write time it has seen.
     horizon: i64,
-    /// A void or a lost range reached what was folded: the state no longer follows the log.
+    /// A void or a lost range reached what was folded, or a batch a recorded one: no directory is made from it.
     broken: bool,
+    /// The lost ranges the manifest held at the start. A find that one holds is passed over (Q-12631), as no fact of
+    /// one is folded: a batch that reaches into one, read whole again, breaks the fold (Q-12661).
+    recorded: Vec<LostRange>,
     /// The last synced mark known.
     synced: LogPos,
     /// The latch's closed ranges already looked at.
@@ -126,11 +130,19 @@ impl SeriesFold {
         }
     }
 
-    /// Breaks the fold on every range the latch takes from now on that reaches what it took, folded or waiting.
-    pub(crate) fn watch_losses(&self, latch: Arc<Latch>) {
+    /// Breaks the fold on every range the latch takes from now on that reaches what it took, folded or waiting, unless
+    /// a lost range of `recorded`, the manifest's at the start, holds it.
+    pub(crate) fn watch_losses(&self, latch: Arc<Latch>, recorded: &[LostRange]) {
+        self.recorded(recorded);
         let mut f = lock(&self.fold);
         let _ = latch.closed_since(&mut f.closed_seen);
         let _ = self.latch.set(latch);
+    }
+
+    /// Gives the fold the manifest's lost ranges at the start, before its first batch: it breaks on a batch that
+    /// reaches into one.
+    pub(crate) fn recorded(&self, recorded: &[LostRange]) {
+        lock(&self.fold).recorded = recorded.to_vec();
     }
 
     /// Whether a lost range reached what the fold took, as of now.
@@ -145,8 +157,8 @@ impl SeriesFold {
             return;
         };
         let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
-        for (first, _) in latch.closed_since(&mut f.closed_seen) {
-            if first <= taken {
+        for (first, last) in latch.closed_since(&mut f.closed_seen) {
+            if first <= taken && !positions_recorded(&f.recorded, first, last) {
                 f.broken = true;
             }
         }
@@ -193,6 +205,9 @@ impl SeriesFold {
         let synced = self.synced.get().map(|f| f());
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
+        if reaches_recorded(&f.recorded, b.first, b.last) {
+            f.broken = true;
+        }
         if let Some(s) = synced {
             f.synced = f.synced.max(s);
         }
@@ -521,7 +536,7 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     if lost_since(&latch.found(), recorded, END) {
         lock(&hook.fold.fold).broken = true;
     }
-    hook.fold.watch_losses(latch.clone());
+    hook.fold.watch_losses(latch.clone(), recorded);
 }
 
 /// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
@@ -553,15 +568,27 @@ pub(crate) fn lost_since(
     recorded: &[LostRange],
     through: LogPos,
 ) -> bool {
-    let at = |p: crate::types::Position| (p.generation, p.sequence);
     found
         .iter()
         .filter(|l| l.kind == LossKind::DataLost)
-        .filter_map(|l| Some((at(l.first?), at(l.last?))))
-        .any(|(first, last)| {
-            first <= (through.generation, through.sequence)
-                && !recorded.iter().any(|r| r.first <= first && last <= r.last)
-        })
+        .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
+        .any(|(first, last)| first <= through && !positions_recorded(recorded, first, last))
+}
+
+/// Whether a lost range of `recorded` holds every position of `first..=last`; lost positions are never reused.
+fn positions_recorded(recorded: &[LostRange], first: LogPos, last: LogPos) -> bool {
+    let at = |p: LogPos| (p.generation, p.sequence);
+    recorded
+        .iter()
+        .any(|r| r.first <= at(first) && at(last) <= r.last)
+}
+
+/// Whether a lost range of `recorded` holds any position of `first..=last`.
+fn reaches_recorded(recorded: &[LostRange], first: LogPos, last: LogPos) -> bool {
+    let at = |p: LogPos| (p.generation, p.sequence);
+    recorded
+        .iter()
+        .any(|r| r.first <= at(last) && at(first) <= r.last)
 }
 
 /// The options `kvik-maint` writes the derived files with.
