@@ -328,11 +328,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
-| Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (provisional, lead) |
+| Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (settled, lead) |
 | Q-12757 | live-54 §9; Q-12756 | A window fold keeps the merge of its middle between evaluations (provisional, lead) |
 | Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
-| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
+| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (settled, lead) |
 | Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (provisional, lead) |
 | Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
@@ -8887,11 +8887,11 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1630 | 5.3 step 5 | Provisional: the durable backend sends no resync for a lost range at the tail to a consumer at the position before it |
 | Q-1631 | 5.3 step 5, before it compares whole histories | Open: the model is wrong on the last position (no recovery entry on another boot after a lost entry, against §3 Recovery rule 3), and the history cuts a batch the mark was synced past; until ruled the history property stops restarting and comparing deliveries once an entry is lost |
 | Q-2010 | 5.3 step 2 | Decided by the lead: a point that answered unknown may later answer void above |
-| Q-12756 | 7.3 | With the tree-backed source: whether the seam is enough for it |
+| Q-12756 | 7.3 | Settled with the tree-backed source: the seam was enough for it |
 | Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
 | Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
 | Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
-| Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
+| Q-12760 | 7.3 | Settled with the tree-backed source: no version covers the prior reading, and nothing is keyed by one |
 | Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
 | Q-12932 | 7.3 | With wide operators in use: whether anything else in the process should read the tree this way |
 
@@ -15026,28 +15026,31 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 **Settle by.** The next change to the governor.
 
 ## Q-12756 — Stored nodes reach a window fold through its source (lead)
-Lead, structure. Open.
+Lead, structure. Settled.
 **Scenario.** A funnel operator over 30 days needs its window at every evaluation. The window fold (`kvik/src/wfold/`)
 holds quarters and hours already, and gets them by reading their facts. Stored nodes could reach it through a second
 fold type with its own request protocol, or through the source it has.
-**Provisional default (adopted).** One fold. `Source` has a provided method `node(series, from, to)`, asked for the
+**Decision.** One fold. `Source` has a provided method `node(series, from, to)`, asked for the
 aligned hours and quarters of a wide fold's middle at a seed and for a dirty one later; `None`, the default, means the
 readings are asked for as before. The answer is the bare fold over the unit's readings. A window evaluation, which has
 edge stretches and may hold a value from before its start, must not be given: the fold adds the stretches itself. The
 minutes holding the window's edges are always read. A source as of an older position (a replay's, a gate's) never
 overrides the method.
-Pinned in `a_fold_fed_nodes_equals_the_models_window_at_every_step`.
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3).
+The seam was enough for the stored tree. Its source (`kvik/src/durable/wfold_tree.rs`) wraps the deliverer's source of
+facts, passes every call for readings through, and answers `node` from one cut an evaluation (Q-12932). Only the
+funnels' window folds are given it.
+Pinned in `a_fold_fed_nodes_equals_the_models_window_at_every_step`,
+`the_tree_backed_fold_equals_the_fact_backed_fold_and_the_model_at_every_evaluation` and `a_replay_never_asks_the_tree`.
 
 ## Q-12760 — The version of a prior reading behind a stored node (lead)
-Lead, correctness of caches. Open.
+Lead, correctness of caches. Settled.
 **Scenario.** (Raised as Q-8682.) A span's version (spec §5.6) does not cover the reading before the span, which the
 edge stretch uses. A cache keyed by the version would serve a stale window after a late fact replaced that reading.
-**Provisional default (adopted).** Nothing changes in the window fold: `Source::node` carries no version, the fold
-keeps the prior reading itself and is told of every change by `touched`, so no stale answer can come of it. The step
-that builds the tree-backed source decides whether a span's version covers the prior reading, before anything is keyed
-by it.
-**Settle by.** That step (roadmap 7.3).
+**Decision.** A span's version does not cover the prior reading, and nothing is keyed by a version. `Source::node`
+carries none. The stored nodes an evaluation takes are dropped with it, and the fold keeps the prior reading itself and
+is told of every change by `touched`, so no stale answer can come of it. A cache that outlives an evaluation must not be
+keyed by the version alone.
+Pinned in `the_tree_backed_fold_equals_the_fact_backed_fold_and_the_model_at_every_evaluation`.
 
 ## Q-12757 — A window fold keeps the merge of its middle between evaluations (lead)
 Lead, cost and memory. Open.

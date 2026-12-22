@@ -98,7 +98,7 @@ type Bucket = (Eval, Vec<Piece>);
 /// version of its stored nodes and the highest position among the facts it folded (Q-8287, Q-8431).
 pub(crate) struct Spanned {
     pub(crate) node: kt::Node,
-    // Read by the window cache of 73-2 (Q-8430); pinned by tests until then.
+    // No caller keys anything by it: it does not cover the reading before the span (Q-12760). Pinned by tests.
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) version: Version,
 }
