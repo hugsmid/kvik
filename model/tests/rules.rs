@@ -3342,6 +3342,75 @@ fn s4_overflow_catch_up_with_conditions_and_route_changes() {
     );
 }
 
+fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
+    let dur = durable(m);
+    for d in delivery_consumers() {
+        let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
+        for o in m.observed.get(&d.id).into_iter().flatten() {
+            by_session.entry(o.session).or_default().push(o.position);
+        }
+        for (s, ps) in by_session {
+            let replaced: Vec<(Position, Position)> = m
+                .received
+                .get(&d.id)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.session == s)
+                .filter_map(|r| r.delivery.resync())
+                .filter(|r| r.cause == kvik_model::engine::ResyncCause::CursorBehindLog)
+                .filter_map(|r| r.replaced)
+                .collect();
+            let (first, last) = (ps[0], ps[ps.len() - 1]);
+            let want: Vec<Position> = dur
+                .range(first..=last)
+                .filter(|(p, f)| routed_at(m, &d, **p, f.series))
+                .map(|(p, _)| *p)
+                .filter(|p| !replaced.iter().any(|(after, to)| after < p && p <= to))
+                .collect();
+            proptest::prop_assert_eq!(&ps, &want, "consumer {} session {}", d.id.0, s);
+        }
+    }
+    Ok(())
+}
+
+/// §4 Resync, §8 Behind consumers: an overflowed consumer whose catch-up needs a released position is sent one resync
+/// naming what it replaces, then the facts after it.
+#[test]
+fn s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces() {
+    let put = |series, value| DOp::Put {
+        series,
+        value,
+        fault: None,
+    };
+    let ops = [
+        DOp::Put {
+            series: 0,
+            value: 0.0,
+            fault: Some(Fault::Crash(CrashPoint::AfterSync)),
+        },
+        put(0, 60.0),
+        put(0, 10.0),
+        put(1, 0.0),
+        put(0, 0.0),
+        DOp::Receive { c: 1, n: 3 },
+        put(0, 45.0),
+        DOp::Advance(7_862_400_000_000_000),
+        DOp::Upload,
+        DOp::Housekeeping,
+        DOp::Receive { c: 1, n: 1 },
+        put(0, 0.0),
+    ];
+    let m = delivery_history(&ops).unwrap();
+    let replaced: Vec<_> = m.received[&ConsumerId(1)]
+        .iter()
+        .filter_map(|r| r.delivery.resync())
+        .filter(|r| r.cause == kvik_model::engine::ResyncCause::CursorBehindLog)
+        .map(|r| r.replaced)
+        .collect();
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    facts_without_gaps(&m).unwrap();
+}
+
 fn delivery_history(ops: &[DOp]) -> Result<Model, proptest::test_runner::TestCaseError> {
     let (mut m, ids) = delivery_machine();
     for op in ops {
@@ -3408,28 +3477,14 @@ proptest::proptest! {
     /// §4 Overflow and row 14: catch-up resumes "after the last position
     /// already enqueued for it in the current session … no gap, no repeat":
     /// within a session, the facts delivered are exactly the routed durable
-    /// positions between the first and the last one delivered.
+    /// positions between the first and the last one delivered, less those a
+    /// `CursorBehindLog` resync of the session names as replaced (§8 Behind
+    /// consumers).
     #[test]
     fn s4_no_gap_no_repeat_within_a_session(
         ops in proptest::collection::vec(arb_delivery_op(), 1..100)
     ) {
-        let m = delivery_history(&ops)?;
-        let dur = durable(&m);
-        for d in delivery_consumers() {
-            let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
-            for o in m.observed.get(&d.id).into_iter().flatten() {
-                by_session.entry(o.session).or_default().push(o.position);
-            }
-            for (s, ps) in by_session {
-                let (first, last) = (ps[0], ps[ps.len() - 1]);
-                let want: Vec<Position> = dur
-                    .range(first..=last)
-                    .filter(|(p, f)| routed_at(&m, &d, **p, f.series))
-                    .map(|(p, _)| *p)
-                    .collect();
-                proptest::prop_assert_eq!(&ps, &want, "consumer {} session {}", d.id.0, s);
-            }
-        }
+        facts_without_gaps(&delivery_history(&ops)?)?;
     }
 }
 
