@@ -13,7 +13,7 @@ use super::world::*;
 use crate::durable::torn_tail_tests::killed_in_log_write;
 use crate::health::{Health, LossCause};
 use crate::time::{TimeRange, Timestamp};
-use crate::types::{Reading, SeriesId, Value};
+use crate::types::{Position, Reading, SeriesId, Value};
 use crate::{Reader, ReaderConfig};
 
 /// Counts the bytes read of the files in `log/`.
@@ -220,7 +220,7 @@ fn a_read_only_start_after_a_torn_kill_answers_as_the_next_start_does() {
 }
 
 #[test]
-fn the_stats_say_how_many_positions_a_start_replayed_above_its_seed() {
+fn the_stats_say_how_many_positions_follow_the_seed_of_a_start() {
     let mut w = World::new();
     assert_eq!(above(&w), 0, "no seed");
     let emit = |w: &World, n: i64| {
@@ -251,4 +251,42 @@ fn the_stats_say_how_many_positions_a_start_replayed_above_its_seed() {
     assert!(!w.store().stats().ingest.start_seeded);
     assert_eq!(above(&w), 0, "no seed");
     w.shut();
+}
+
+#[test]
+fn the_positions_above_the_seed_include_those_recorded_as_lost() {
+    for (what, rebooted) in [("the same boot", false), ("another boot", true)] {
+        let mut w = World::new();
+        let emit = |w: &World, k: i64, n: i64| {
+            let r = |k: i64| Reading::new(SeriesId(1), Timestamp(T0 + k * S), Value::F64(k as f64));
+            block_on(w.store().emit(&(k..k + n).map(r).collect::<Vec<_>>())).unwrap();
+        };
+        emit(&w, 0, 3);
+        w.shut();
+        write_directory(&w.env, &w.dir, usize::MAX);
+        w.reopen();
+        let seed = w.store().stats().log.durable.sequence;
+        emit(&w, 3, 2);
+        emit(&w, 5, 4);
+        w.step(&Step::SyncMark);
+        w.kill();
+        damage(&w.fs, &w.env, &w.dir, newest_batch(&w.env, &w.dir));
+        if rebooted {
+            w.boot += 1;
+        }
+        w.reopen();
+        assert!(w.store().stats().ingest.start_seeded, "{what}");
+        let losses = w.store().losses();
+        let ranges: Vec<_> = losses.iter().map(|l| (l.first, l.last)).collect();
+        let at = |sequence| {
+            Some(Position {
+                generation: 0,
+                sequence,
+            })
+        };
+        assert_eq!(ranges, [(at(seed + 3), at(seed + 6))], "{what}");
+        // Two kept, four lost, and the recovery entry a start in another boot writes.
+        assert_eq!(above(&w), 6 + u64::from(rebooted), "{what}");
+        w.shut();
+    }
 }

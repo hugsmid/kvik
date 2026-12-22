@@ -1416,8 +1416,9 @@ a clean shutdown, after the last mark sync, through what the deliverer took, whe
 last one's `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is
 near the head, `spec.md` §3 Order of a start); so between writes they stay at most 32 MiB, and while a due write waits
 for the mark sync (or for the deliverer to take the batches) at most 32 MiB plus the seals since. A start whose reset
-gave the mark a new stamp copies the series directory it kept under that stamp at once, the write time (`created_at`)
-and the rest of the body unchanged (Q-12707): a reader takes only a directory of the mark's stamp. The position rule
+gave the mark a new stamp copies the series directory it kept under that stamp before the open returns, the write time
+(`created_at`) and the entries unchanged (Q-12707): a reader takes only a directory of the mark's stamp. None is copied
+without a hook, once the directories are void, or in a start that ended read-only on a log fault. The position rule
 forces a mark sync once that many positions are durable, as a listing does, and writes only once what the deliverer took
 reaches the position the rule fell due at: until then it writes nothing and asks again after 100 ms, doubling up to 60
 s. So the log a start reads above its seed stays under that bound plus what commits while `kvik-maint` finishes the step

@@ -15097,18 +15097,29 @@ directory's `through` (`keeps`), so its entries are the same function of the kep
 sync has to be waited for. The write time is copied too: a reader judges the candidates at the later of it and
 `judged_at`, and a fact that has fallen due since is one the entries do not hold. A store killed before the copy has the
 files as before; one killed after it has either generation. A copy that fails is tried again on `kvik-maint` with the
-wait of any other derived file; none is made once the directories are void. A reader in another process that opens
+wait of any other derived file; a clean shutdown before the start's work is done does not wait it out, or the directory
+would stay under the old stamp. None is made without a hook, once the directories are void (the kept one is then
+dropped, as neither changes back in a run; a hook that panics has not said so), or in a start that ended read-only on a
+log fault, which writes nothing. A reader in another process that opens
 before the copy exists reads the whole log or, past its allowance, fails with `DirectoryUnavailable`, as before.
 **Rejected.** Letting a reader take a directory of the stamp before: it does not know the reset's position, and an older
 stamp may predate another reset (Q-12526).
-**Pinned by.** `log/tests/directories_restamp.rs`; `kvik/src/durable/seed/tests/torn.rs`.
+**Pinned by.** `log/tests/directories_restamp.rs`, among them
+`the_copy_is_on_disk_when_the_start_returns_with_the_maintenance_thread_held`,
+`a_shutdown_inside_the_wait_of_a_failed_copy_leaves_a_directory_of_the_new_stamp`,
+`a_start_halted_after_its_recovery_entry_changes_no_derived_file` and
+`a_kept_directory_is_not_copied_once_the_directories_were_void`; `kvik/src/durable/seed/tests/torn.rs`. Not pinned: that
+a start without a hook drops the kept directory, which frees memory only.
 **Settle by.** Settled.
 
-## Q-12716 — A start did not say how much it replayed above its seed
+## Q-12716 — A start did not say how much of the log follows its seed
 Lead, API. Q-12706 bounds the log above the seed, but only a test could see how much a start had read there.
-**Decided.** `IngestStats::positions_above_seed`: the positions between the seed and the end of the kept log at the
-start, a recovery entry's own included; 0 without a seed, with nothing above it and with the model backend.
-**Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_a_start_replayed_above_its_seed`.
+**Decided.** `IngestStats::positions_above_seed`: the positions between the last start's seed and the end of its log,
+those recorded as lost and a recovery entry's own included, so an upper bound on what it replayed; 0 without a seed,
+with nothing above it and with the model backend. A plain torn tail loses no numbered position: its entry takes the
+next one.
+**Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_follow_the_seed_of_a_start`,
+`the_positions_above_the_seed_include_those_recorded_as_lost`.
 **Settle by.** Settled.
 
 ## Q-12896 — A series directory written by position count costs a large store more a position

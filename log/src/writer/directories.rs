@@ -1,8 +1,9 @@
-//! The derived files on `kvik-maint` (`format.md` A.18): the log directory at each seal, the series directory on
-//! the byte- and position-bounded cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is
-//! written naming a position above the last synced mark (`spec.md` §3 Durable mark), and `through` never passes a
-//! sealed segment that is not listed (A.18 Contiguity). A failed write is counted and tried again with a growing
-//! wait; it never stops the writer, since every reader treats a missing file as absent.
+//! The derived files on `kvik-maint` (`format.md` A.18), but for the copy a start with a reset makes before the open
+//! returns ([`restamp`]): the log directory at each seal, the series directory on the byte- and position-bounded
+//! cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is written naming a position
+//! above the last synced mark (`spec.md` §3 Durable mark), and `through` never passes a sealed segment that is not
+//! listed (A.18 Contiguity). A failed write is counted and tried again with a growing wait; it never stops the writer,
+//! since every reader treats a missing file as absent.
 //!
 //! The start's work (reading the files there are, describing the segments no valid group lists) runs in bounded
 //! steps ([`start`]), each a few trailers or a few MiB hashed, between the thread's other duties.
