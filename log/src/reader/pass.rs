@@ -220,6 +220,7 @@ impl LogReader {
                                 events.push(ReadEvent::Corruption {
                                     file_id,
                                     generation: n.generation,
+                                    earlier: n.generation < mark.generation,
                                     region,
                                     through: (n.generation < mark.generation)
                                         .then(|| self.in_force_through(n))

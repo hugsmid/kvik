@@ -216,6 +216,7 @@ impl Rig {
             &[ReadEvent::Corruption {
                 file_id: SEG,
                 generation: 1,
+                earlier: false,
                 region,
                 through: None,
             }],
@@ -582,6 +583,7 @@ fn a_finder_takes_the_latchs_withdrawal_once_and_forgets_only_that_segment() {
     let region = |file_id| ReadEvent::Corruption {
         file_id,
         generation: 1,
+        earlier: false,
         region: InvalidRegion {
             start: 64,
             end: 128,

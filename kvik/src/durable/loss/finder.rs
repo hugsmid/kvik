@@ -36,6 +36,8 @@ pub(crate) struct Find {
 struct Met<'a> {
     file_id: u64,
     generation: u32,
+    /// The generation is before the mark's, whatever the read's own end.
+    earlier: bool,
     region: &'a InvalidRegion,
     /// In a generation before the mark's, the last sequence it can have lost, where one is known.
     through: Option<u64>,
@@ -91,16 +93,17 @@ impl Finder {
                 ReadEvent::Corruption {
                     file_id,
                     generation,
+                    earlier,
                     region,
                     through,
                 } => {
-                    let earlier = through.is_some() || *generation < durable.generation;
                     let next = next_of(&events[i + 1..], *generation)
-                        .filter(|_| earlier)
+                        .filter(|_| *earlier)
                         .map(|s| s.saturating_sub(1));
                     let met = Met {
                         file_id: *file_id,
                         generation: *generation,
+                        earlier: *earlier,
                         region,
                         through: through.iter().copied().chain(next).min(),
                     };
@@ -162,6 +165,7 @@ impl Finder {
         let Met {
             file_id,
             generation: g,
+            earlier,
             region,
             through,
         } = met;
@@ -172,11 +176,7 @@ impl Finder {
             .map_or(1, |s| s.saturating_add(1));
         let last = match region.first_sequence_after {
             Some(s) => s.saturating_sub(1).min(through.unwrap_or(u64::MAX)),
-            None => through.unwrap_or(if g < durable.generation {
-                first
-            } else {
-                durable.sequence
-            }),
+            None => through.unwrap_or(if earlier { first } else { durable.sequence }),
         };
         if last < first {
             return None;

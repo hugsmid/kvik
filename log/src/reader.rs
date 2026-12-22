@@ -337,6 +337,8 @@ pub enum ReadEvent {
         file_id: u64,
         /// The segment's generation, which every position lost in the region is of.
         generation: u32,
+        /// The segment is of a generation before the mark's.
+        earlier: bool,
         /// The region.
         region: InvalidRegion,
         /// In a segment of a generation before the mark's, the last sequence it can hold that is in force: its last

@@ -44,7 +44,8 @@ fn batch(generation: u32, first: u64, last: u64) -> ReadEvent {
     })
 }
 
-/// A region of segment 1 between the sequences `before` and `after`, its segment holding none past `through`.
+/// A region of segment 1 between the sequences `before` and `after`, its segment holding none past `through`; the
+/// mark is in generation 1.
 fn region(
     generation: u32,
     (before, after): (Option<u64>, Option<u64>),
@@ -53,6 +54,7 @@ fn region(
     ReadEvent::Corruption {
         file_id: 1,
         generation,
+        earlier: generation == 0,
         region: InvalidRegion {
             start: 100,
             end: 164,
@@ -187,6 +189,19 @@ fn an_open_ended_region_of_an_older_generation_with_no_known_end_is_closed_at_th
         None,
         "the next batch follows on: no position is lost"
     );
+}
+
+/// The mark's generation is the region's to say: a part of a read may end before it (Q-13337).
+#[test]
+fn a_part_of_a_read_that_ends_in_the_older_generation_reports_an_open_ended_region_as_one_of_an_older_generation()
+ {
+    let part = [
+        batch(0, 1, 10),
+        region(0, (Some(10), None), None),
+        batch(0, 15, 20),
+    ];
+    assert_eq!(ranges(found(&part, at(0, 20))), exact(0, 11, 14));
+    assert_eq!(ranges(found(&part[..2], at(0, 10))), exact(0, 11, 11));
 }
 
 /// Q-13337.
