@@ -3,12 +3,14 @@
 
 mod common;
 
-use std::os::unix::fs::symlink;
+use std::collections::BTreeMap;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::block_on;
 use common::durable::{gauge, history, num};
+use kvik::env::Env;
 use kvik::{Fact, OpenError, Reader, ReaderConfig, SeriesId, Store, StoreConfig};
 
 struct Dir(PathBuf);
@@ -111,4 +113,109 @@ fn a_store_directory_that_is_a_link_opens_writes_and_reopens() {
     emit(&s, 2);
     shut(s);
     assert_eq!(facts(&d.store(), id).len(), 2);
+}
+
+fn mode(p: &Path) -> u32 {
+    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+/// The mode of `dir` and of everything under it, by path.
+fn modes(dir: &Path) -> BTreeMap<PathBuf, u32> {
+    let mut out = BTreeMap::from([(dir.to_path_buf(), mode(dir))]);
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(modes(&p));
+        } else {
+            // A file the writer renames or removes meanwhile is not there to judge.
+            if let Ok(m) = std::fs::symlink_metadata(&p) {
+                out.insert(p, m.permissions().mode() & 0o777);
+            }
+        }
+    }
+    out
+}
+
+/// The modes of a store made in `env`, with a sealed segment, a reader's lease and the query slots.
+fn modes_of_a_new_store(dir: &Path, env: Env) -> BTreeMap<PathBuf, u32> {
+    let mut c = config(dir).env(env.clone());
+    c.log.seal_interval = Duration::from_millis(20);
+    let s = open(c).unwrap();
+    let sealed = |d: &Path| {
+        std::fs::read_dir(d.join("log"))
+            .unwrap()
+            .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "kvl"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut secs = 0;
+    while !sealed(dir) {
+        assert!(Instant::now() < deadline, "no segment was sealed");
+        secs += 1;
+        emit(&s, secs);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = Reader::open(ReaderConfig::new(dir).env(env)).unwrap();
+    let out = modes(dir);
+    drop(r);
+    shut(s);
+    for ext in ["kvl", "lease", "slot"] {
+        let mut names = out.keys().filter_map(|p| p.extension());
+        assert!(names.any(|x| x == ext), "no .{ext} file");
+    }
+    out
+}
+
+#[track_caller]
+fn all_are(got: &BTreeMap<PathBuf, u32>, dir: u32, file: u32) {
+    for (p, m) in got {
+        let want = if p.is_dir() { dir } else { file };
+        assert_eq!(*m, want, "{} is {m:o}", p.display());
+    }
+}
+
+#[test]
+fn every_file_and_directory_of_a_new_store_is_private() {
+    let d = Dir::new("private");
+    all_are(
+        &modes_of_a_new_store(&d.store(), Env::system()),
+        0o700,
+        0o600,
+    );
+}
+
+#[test]
+fn a_store_opened_with_shared_files_is_readable_as_the_umask_allows() {
+    let d = Dir::new("shared");
+    let (dir, file) = (d.0.join("control"), d.0.join("control-file"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&file, b"").unwrap();
+    let got = modes_of_a_new_store(&d.store(), Env::system().shared_files());
+    all_are(&got, mode(&dir), mode(&file));
+}
+
+#[test]
+fn a_store_with_wider_modes_opens_unchanged_and_keeps_them() {
+    let d = Dir::new("wider");
+    let id = filled(&d.store());
+    let before = facts(&d.store(), id);
+    for p in modes(&d.store()).into_keys() {
+        let m = if p.is_dir() { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m)).unwrap();
+    }
+    let widened = modes(&d.store());
+    let kept = |now: BTreeMap<PathBuf, u32>| {
+        for (p, m) in now {
+            assert!(widened.get(&p).is_none_or(|w| *w == m), "{}", p.display());
+        }
+    };
+    let s = open(config(&d.store())).unwrap();
+    assert_eq!(facts(&d.store(), id), before);
+    emit(&s, 2);
+    kept(modes(&d.store()));
+    shut(s);
+    shut(open(config(&d.store())).unwrap());
+    let after = facts(&d.store(), id);
+    assert_eq!((&after[..1], after.len()), (&before[..], 2));
+    assert_eq!(mode(&d.store().join("STORE")), 0o644);
+    assert_eq!(mode(&d.store()), 0o755);
 }

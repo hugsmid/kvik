@@ -171,7 +171,7 @@ impl Clock for ManualClock {
 
 // ----- file system -----
 
-pub use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode, StdFs};
+pub use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode, SharedFs, StdFs};
 
 // ----- boot identity -----
 
@@ -444,6 +444,14 @@ impl Env {
             delivery_records: None,
             set_aside: Arc::default(),
         }
+    }
+
+    /// This environment on the operating system's file system with new files and directories left to the process's
+    /// umask ([`SharedFs`]) instead of private to its account: for a store read under another account, set on the
+    /// writer and on every reader (Q-13041).
+    pub fn shared_files(mut self) -> Self {
+        self.fs = Arc::new(SharedFs);
+        self
     }
 
     /// A test environment: the given manual clock, an in-memory file system,

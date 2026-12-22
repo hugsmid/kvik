@@ -1401,6 +1401,13 @@ pub trait FsFile: Send + Sync {
   directory gives an `io::Error` of kind `InvalidInput`, "not a regular file", which the open or the read reports as any
   other I/O error; what a link leads to is neither read nor written. A store directory that is itself a link is
   followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
+- **Modes (Unix).** `StdFs`, and so `Env::system()`, creates files 0600 and directories 0700, a restore's included, so
+  a store is private to its account whatever the umask allows. An existing file or directory keeps its mode: an older
+  store opens unchanged, and only the files made from then on are private (Q-13157). For a store read under another
+  account, `Env::shared_files(self) -> Env` puts `SharedFs` in `fs`, which leaves the modes to the process's umask; set
+  it on the writer (`StoreConfig::env`, or the `Env` of `Store::restore_in`) **and** on every reader
+  (`ReaderConfig::env`), since the writer reads each reader's lease: one it cannot read holds every file until it
+  expires, and is then removed. Windows gives new files their directory's access rules under either (Q-13041).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
   long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).

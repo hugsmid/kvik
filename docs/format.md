@@ -725,6 +725,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
   makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
   platform, so the store directory, or one inside it, may be a link (Q-13156).
+- **Creating.** On Unix a new file is 0600 and a new directory 0700, or both as the umask leaves them where the
+  application asks for it (`api.md` Environment seams, Q-13041). Nothing changes the mode of a file or directory that
+  exists, and no reader or writer judges one.
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health

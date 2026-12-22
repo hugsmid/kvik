@@ -5,6 +5,7 @@
 //! | Implementation | Use |
 //! |---|---|
 //! | [`StdFs`] | the operating system's file system through `std::fs` |
+//! | [`SharedFs`] | [`StdFs`] with new files' modes left to the umask |
 //! | [`MemFs`] | in memory, for tests: injected faults, an operation log and a durable image per file |
 
 use std::fmt;
@@ -18,7 +19,7 @@ mod mem;
 mod std_fs;
 
 pub use mem::{FaultOp, MemFs, MemOp};
-pub use std_fs::StdFs;
+pub use std_fs::{SharedFs, StdFs};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)

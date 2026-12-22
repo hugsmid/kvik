@@ -17,8 +17,23 @@ use super::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space, same_file};
 /// (`format.md` A.13).
 ///
 /// [`Fs::open`] opens regular files only: anything else, and on Unix a link, is [`io::ErrorKind::InvalidInput`].
+/// On Unix new files are 0600 and new directories 0700, whatever the umask allows; [`SharedFs`] leaves them to it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdFs;
+
+/// [`StdFs`] with the modes of new files and directories left to the process's umask, for a store read under another
+/// account (`format.md` A.13).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SharedFs;
+
+/// The modes of new files and directories on Unix (A.13); nothing changes the mode of one that exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Created {
+    /// 0600 and 0700.
+    Private,
+    /// As the process's umask leaves them.
+    Umask,
+}
 
 #[cfg(unix)]
 fn flags(o: &mut OpenOptions, f: OFlags) {
@@ -26,7 +41,7 @@ fn flags(o: &mut OpenOptions, f: OFlags) {
 }
 
 /// The regular file at `path`; on Unix a link is not followed and a special file is not waited for (A.13).
-fn open_regular(path: &Path, mode: OpenMode) -> io::Result<File> {
+fn open_regular(path: &Path, mode: OpenMode, created: Created) -> io::Result<File> {
     let mut o = OpenOptions::new();
     match mode {
         OpenMode::Read => o.read(true),
@@ -34,7 +49,12 @@ fn open_regular(path: &Path, mode: OpenMode) -> io::Result<File> {
         OpenMode::CreateNew => o.read(true).write(true).create_new(true),
     };
     #[cfg(unix)]
-    flags(&mut o, OFlags::NOFOLLOW | OFlags::NONBLOCK);
+    {
+        flags(&mut o, OFlags::NOFOLLOW | OFlags::NONBLOCK);
+        if created == Created::Private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        }
+    }
     let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
     match o.open(path) {
         Ok(f) if f.metadata()?.is_file() => Ok(f),
@@ -63,19 +83,27 @@ fn open_regular(path: &Path, mode: OpenMode) -> io::Result<File> {
     }
 }
 
+fn open_file(path: &Path, mode: OpenMode, created: Created) -> io::Result<Box<dyn FsFile>> {
+    let f = open_regular(path, mode, created)?;
+    if cfg!(windows) && mode == OpenMode::CreateNew {
+        f.sync_all()?;
+    }
+    Ok(Box::new(StdFile(f)))
+}
+
 #[derive(Debug)]
 struct StdFile(File);
 
 impl Fs for StdFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
-        let f = open_regular(path, mode)?;
-        if cfg!(windows) && mode == OpenMode::CreateNew {
-            f.sync_all()?;
-        }
-        Ok(Box::new(StdFile(f)))
+        open_file(path, mode, Created::Private)
     }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(path)
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(path)
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
         let mut out = Vec::new();
@@ -149,6 +177,36 @@ impl Fs for StdFs {
             let _ = path;
             Ok(None)
         }
+    }
+}
+
+impl Fs for SharedFs {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        open_file(path, mode, Created::Umask)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        StdFs.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        StdFs.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        StdFs.remove_file(path)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        StdFs.hard_link(from, to)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        StdFs.sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> io::Result<Space> {
+        StdFs.space(path)
+    }
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        StdFs.device(path)
     }
 }
 
@@ -423,6 +481,50 @@ mod tests {
             rx.recv_timeout(std::time::Duration::from_secs(10))
                 .expect("the sync waits")
                 .unwrap_err();
+        }
+
+        fn mode(p: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+        }
+
+        fn made(fs: &dyn Fs, d: &Dir) -> [u32; 3] {
+            let (dir, file) = (d.0.join("a/b"), d.0.join("a/b/f"));
+            fs.create_dir_all(&dir).unwrap();
+            fs.create_dir_all(&dir).unwrap();
+            fs.open(&file, OpenMode::CreateNew).unwrap();
+            [mode(&d.0.join("a")), mode(&dir), mode(&file)]
+        }
+
+        #[test]
+        fn files_are_created_0600_and_directories_0700() {
+            assert_eq!(made(&StdFs, &Dir::new("private")), [0o700, 0o700, 0o600]);
+        }
+
+        #[test]
+        fn shared_files_take_the_modes_the_umask_gives() {
+            let d = Dir::new("shared");
+            let (dir, file) = (d.0.join("control"), d.0.join("control-file"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(&file, b"").unwrap();
+            let control = [mode(&dir), mode(&dir), mode(&file)];
+            assert_eq!(made(&SharedFs, &d), control);
+        }
+
+        #[test]
+        fn opening_a_file_or_making_a_directory_again_keeps_its_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let d = Dir::new("kept-modes");
+            let (dir, file) = (d.0.join("d"), d.0.join("f"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(&file, b"").unwrap();
+            for (p, m) in [(&dir, 0o755), (&file, 0o644)] {
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+            }
+            StdFs.create_dir_all(&dir).unwrap();
+            let f = StdFs.open(&file, OpenMode::ReadWrite).unwrap();
+            f.write_at(b"x", 0).unwrap();
+            assert_eq!([mode(&dir), mode(&file)], [0o755, 0o644]);
         }
     }
 }

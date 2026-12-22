@@ -15012,12 +15012,21 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 **Settle by.** The next change to the governor.
 
 ## Q-13040 — A file inside a store that is not a regular file (lead)
-Lead, durability. `StdFs::open` followed a link and waited on a pipe, so what a name inside a store led to was read and
-written as if it were the store's.
+Lead, durability. What an open does when a name inside a store is a link, a pipe, a device or a directory.
 **Ruled (lead).** Files inside a store are opened without following links (Unix) and anything but a regular file is
 refused, with one error, "not a regular file", that no caller takes for an absent file (`format.md` A.13). Hard links
 are regular files. The key file of `kvik restore` is outside a store: a link to it is resolved first. Pinned in
 `log/src/fs/std_fs.rs`, `kvik/tests/store_files.rs` and `a_key_file_that_is_a_link_is_read`.
+**Settle by.** Settled.
+
+## Q-13041 — The modes of the files a store creates (lead)
+Lead, defaults. Which modes new files and directories take, and how a store read under another account is served.
+**Ruled (lead).** On Unix files are created 0600 and directories 0700. One option, `Env::shared_files`, leaves both to
+the umask, for a store read under another account; it is set on the writer and on every reader, since the writer must
+read their leases. No existing file's mode is changed. The commands of `kvik` that only read make their lease under
+the option (it holds no readings); the ones that write create private files. Pinned in `log/src/fs/std_fs.rs`,
+`kvik/tests/store_files.rs`, `every_file_of_a_restored_store_is_private` and
+`only_the_commands_that_write_run_with_private_files`.
 **Settle by.** Settled.
 
 ## Q-13156 — A directory inside a store that is a link (lead)
@@ -15025,4 +15034,12 @@ Lead, compatibility. Q-13040 refuses links to files. A store directory that is a
 keep `log/` on another disk behind a link.
 **Provisional default.** Directories are followed as before, the store's own and those inside it; only files are
 refused. Windows follows links to files too.
+**Settle by.** The API freeze.
+
+## Q-13157 — The modes of new files in an existing store with wider modes (lead)
+Lead, defaults. A store made before Q-13041 has files the umask left readable to others; the files it makes from then
+on are private, so a reader under another account stops seeing the newest segments after an upgrade until the option
+is set.
+**Provisional default.** Private unless `Env::shared_files` is set, whatever the modes beside it; existing files are
+not touched; `docs/api.md` says to set the option on writer and reader. Alternative: follow the mode of `STORE`.
 **Settle by.** The API freeze.

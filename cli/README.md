@@ -2,7 +2,9 @@
 
 `kvik`, the read-only command-line tool for a kvik store directory. It opens a reader, never the store: in the
 store directory it writes only its lease under `leases/`, released when it ends. Without write access to `leases/`
-it refuses with the reason (spec §7 Readers).
+it refuses with the reason (spec §7 Readers). The lease takes the mode your umask gives, so that a writer under another
+account can read it; it holds no readings. What the writing commands (`rebuild`, `record-lost`, `restore`) create is
+private to your account (`docs/api.md` Environment seams).
 
 ```text
 kvik series  --store <dir> [pattern...]
