@@ -69,6 +69,24 @@ fn fill(w: &World) {
     }
 }
 
+fn status_file(w: &World) -> Option<u64> {
+    kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Status)
+        .first()
+        .map(|(id, _)| *id)
+}
+
+/// Opens the store and waits for the derived files' start work, without which a shutdown writes no series directory:
+/// the run's first status file follows it.
+fn reopen_started(w: &mut World) {
+    let before = status_file(w);
+    w.reopen();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while status_file(w) <= before {
+        assert!(std::time::Instant::now() < deadline, "no status file");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn seeded(w: &World) -> bool {
     w.store().stats().ingest.start_seeded
 }
@@ -91,7 +109,7 @@ fn the_loss_leaves_no_stale_directory(w: &mut World) {
     };
     // Not `assert_eq`: an answer lists every position of `fill`.
     assert!(at(true).out == at(false).out, "a stale directory");
-    w.reopen();
+    reopen_started(w);
     assert!(!seeded(w));
     w.shut();
     w.reopen();
@@ -106,7 +124,7 @@ fn a_whole_start_over_a_recorded_region_that_reads_whole_writes_no_directory() {
     one(&mut w, 2);
     let region = Region::record(&mut w, 0);
     region.reads_whole(&w);
-    w.reopen();
+    reopen_started(&mut w);
     assert!(!seeded(&w));
     fill(&w);
     w.shut();
@@ -135,7 +153,7 @@ fn a_seeded_start_below_a_recorded_region_that_reads_whole_writes_no_directory()
     }
     write_directory(&w.env, &w.dir, through);
     region.reads_whole(&w);
-    w.reopen();
+    reopen_started(&mut w);
     assert!(seeded(&w));
     fill(&w);
     w.shut();
@@ -154,7 +172,7 @@ fn a_recorded_region_that_read_whole_and_is_lost_in_the_same_run_leaves_no_direc
     one(&mut w, 2);
     let region = Region::record(&mut w, 0);
     region.reads_whole(&w);
-    w.reopen();
+    reopen_started(&mut w);
     fill(&w);
     region.lost(&w);
     let met = w.store().writer().unwrap().latch.closed_count();
