@@ -10,7 +10,8 @@ use crate::time::Timestamp;
 pub(crate) struct StageFacts<'a> {
     /// How the closing records close it, if they do.
     pub(crate) closing: Option<Closed>,
-    /// Whether a copy of a quarantined file holding it may still be swapped in; never so before C1b (Q-11587).
+    /// Whether a copy is being swapped in: the bucket answers for a file still lost under it (Q-12877), or every file
+    /// is listed again and only the closing record is missing (Q-249).
     pub(crate) copy_pending: bool,
     /// The latest `written_at` of a lost-range record of its identity or one it absorbed, or of a later record that
     /// judged the copy of a file lost under it lost in the bucket (Q-10377).
@@ -21,6 +22,19 @@ pub(crate) struct StageFacts<'a> {
     pub(crate) guarded: bool,
     /// Whether `repair_done` ended its stage 2 in this process.
     pub(crate) done: bool,
+}
+
+/// What the writer's process knows of a loss beside its records; a reader knows none of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Held {
+    /// [`StageFacts::guarded`].
+    pub(crate) guarded: bool,
+    /// [`StageFacts::done`].
+    pub(crate) done: bool,
+    /// Whether the bucket answers for a file still lost under it (Q-12877).
+    pub(crate) copying: bool,
+    /// When this run judged the copy of a file still lost under it lost, with no record (Q-10377).
+    pub(crate) judged: Option<i64>,
 }
 
 /// The model's state of `l` (repair-85c I-5); `None` for a possible loss.

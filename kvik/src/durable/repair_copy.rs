@@ -29,7 +29,10 @@ use super::side_names::{copy_tmp, kept, kept_may_go, parse_kept};
 use super::*;
 use kvik_files::name::parse_compacted as parse_final;
 
+mod lost;
 mod swap;
+
+pub(crate) use lost::StillLost;
 
 /// `repair.copy_wait`'s default (A.4 S4).
 pub(crate) const COPY_WAIT: Duration = Duration::from_secs(3_600);
@@ -65,6 +68,10 @@ struct Tries {
     fetch: FetchState,
     /// Since when the bucket has not answered; any answer clears it (Q-10860).
     unanswered_since: Option<Duration>,
+    /// Whether the bucket answered the last try, whatever it said (Q-12877).
+    answered: bool,
+    /// When this run judged the copy lost or damaged by Q-82's thresholds (Q-10377).
+    judged: Option<i64>,
     /// Handed back for this run: `NoCopy`, or the reason the store refuses.
     out: Option<Option<String>>,
     /// The last step's reason, for health.
@@ -107,8 +114,8 @@ impl Shared {
         lock(&self.0)
     }
 
-    /// Whether `f`, taken as damaged, is a candidate: a source is set, `f` is a live compacted file with a verified
-    /// copy, and this run has not handed it back (restore-83 2.4 Which files).
+    /// Whether `f`, taken as damaged, is a candidate: a source is set, `f` is a compacted file with a verified copy,
+    /// live or retired under an open loss (Q-12876), and this run has not handed it back (restore-83 2.4 Which files).
     pub(crate) fn candidate(&self, c: &Catalogue, f: FileRef) -> bool {
         let s = self.lock();
         s.source.is_some()
@@ -118,7 +125,7 @@ impl Shared {
 
     /// `LostRefusal::Backup` (A.4 S4): a candidate the bucket has not left unanswered for `copy_wait` in a row.
     pub(crate) fn refuses_loss(&self, c: &Catalogue, f: FileRef, now: Duration) -> bool {
-        if !self.candidate(c, f) {
+        if !c.file(f).is_some_and(|e| e.is_live()) || !self.candidate(c, f) {
             return false;
         }
         let s = self.lock();
@@ -189,11 +196,11 @@ impl Shared {
     }
 }
 
-/// The live compacted file `f` and its verified copy, if it has one.
+/// The compacted file `f`, live or lost and [`Catalogue::restorable`], and its verified copy, if it has one.
 fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
     let e = c
         .file(f)
-        .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
+        .filter(|e| f.kind == kind::COMPACTED && (e.is_live() || c.restorable(f).is_some()))?;
     Some(RestoredFile {
         description: e.description.clone(),
         tier: e.tier,
@@ -241,6 +248,9 @@ impl Writer {
         if let Some(p) = pending {
             let step = self.swap_in(p);
             self.note(&step);
+            if matches!(step, CopyStep::Swapped { .. }) {
+                self.close_restored_losses();
+            }
             return step;
         }
         let now = self.mono();
@@ -286,7 +296,10 @@ impl Writer {
         let t = s.files.entry(file).or_default();
         t.status = status;
         match step {
-            CopyStep::NoCopy { .. } => t.out = Some(None),
+            CopyStep::NoCopy { .. } => {
+                t.out = Some(None);
+                t.judged = Some(self.env.clock.wall().0);
+            }
             CopyStep::Refused { reason, .. } => t.out = Some(Some(reason.clone())),
             _ => {}
         }
@@ -354,7 +367,8 @@ pub(crate) fn roll_forward(
         else {
             continue;
         };
-        if c.quarantined().get(&file) != Some(&epoch) {
+        let lost = c.is_lost_file(file);
+        if !lost && c.quarantined().get(&file) != Some(&epoch) {
             continue;
         }
         let n = final_path(dir, g, file_id);
@@ -367,6 +381,10 @@ pub(crate) fn roll_forward(
         // Q-8210: an unknown identity is never read as "different", so it never gives outcome 5.
         let swapped = n_id.is_some() && k_id.is_some() && n_id != k_id;
         let clean = reads_back(fs, &n, desc.hash, wall).is_ok_and(|m| m);
+        if lost {
+            lost::roll_forward(m, latch, &desc, epoch, (swapped, clean), wall)?;
+            continue;
+        }
         match (swapped, clean) {
             (true, true) => {
                 m.append(clearing(file, epoch, OUTCOME_FROM_COPY), wall)

@@ -190,6 +190,14 @@ impl Latch {
         s.gone.insert(file);
     }
 
+    /// Takes back [`Latch::mark_lost`]: the copy of `file` is swapped in and it is listed again (Q-12876), so it serves
+    /// reads and a later failure marks it.
+    pub(crate) fn mark_back(&self, file: (u32, u64)) {
+        let mut s = self.lock();
+        s.damaged.remove(&file);
+        s.gone.remove(&file);
+    }
+
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
     pub(crate) fn unmark_damaged(&self, file: (u32, u64)) {
         self.lock().damaged.remove(&file);

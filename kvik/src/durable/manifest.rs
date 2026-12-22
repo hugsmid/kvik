@@ -141,6 +141,12 @@ impl StoreManifest {
         Ok(epoch)
     }
 
+    /// Whether [`StoreManifest::append`] of `body` would be refused now; writes nothing.
+    pub(crate) fn check_append(&self, body: Body, written_at: i64) -> Result<(), DriveError> {
+        self.check_mark(&body)?;
+        Ok(self.appender.check_append(body, written_at)?)
+    }
+
     /// Appends a `0x26` reason 1 naming log segment `file_id`, built from the catalogue's entry at the append: only
     /// while it is listed, live and on hot with `hash` and no uncleared record names it (repair design A1.3, 2.5
     /// step 3; amendment 2 A2.3 item 6). `Ok(None)` when there is nothing to write.

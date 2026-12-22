@@ -32,7 +32,7 @@ fn sync_data(r: &Rig) {
 }
 
 /// S4 and S5 by hand: the link, then `bytes` renamed over `N`.
-fn link_and_replace(r: &Rig, f: &FileDescription, e: u64, bytes: Option<&[u8]>) {
+pub(super) fn link_and_replace(r: &Rig, f: &FileDescription, e: u64, bytes: Option<&[u8]>) {
     r.fs.hard_link(&n_path(r, f), &kept(r, f, e)).unwrap();
     if let Some(b) = bytes {
         write(r, &tmp(r, f), b);

@@ -6,7 +6,7 @@ use kvik_log::writer::Position as LogPos;
 use super::Latch;
 use crate::durable::index::{log_pos, pos};
 use crate::durable::read::chunks::Chunks;
-use crate::health::{LossKind, LossReport};
+use crate::health::{Closed, LossKind, LossReport, LossState};
 
 /// The first position of `first..=last` live compacted files do not serve, walking up from `first`; `None` when
 /// every one is served. Served (Q-11330): at or below C(g) (`through`), in a usable file's range (`good`) and in no
@@ -61,7 +61,8 @@ fn first_unserved(
 
 /// Leaves out of each `data_lost` report the positions live compacted files serve: one served whole goes, one
 /// served in its lower part keeps its identity, starts above it and drops the commit time below its old first
-/// (Q-11121).
+/// (Q-11121). One restored from its copies stays whole, also before its closing record, since live files serve it by
+/// then (Q-12878); so `state` is set before this runs.
 pub(crate) fn unserved(
     reports: &mut Vec<LossReport>,
     chunks: &Chunks,
@@ -85,6 +86,12 @@ pub(crate) fn unserved(
         let (LossKind::DataLost, Some(a), Some(b)) = (r.kind, r.first, r.last) else {
             return true;
         };
+        if matches!(
+            r.state,
+            Some(LossState::Copying | LossState::Closed(Closed::Restored { .. }))
+        ) {
+            return true;
+        }
         let Some(p) = first_unserved(&through, &good, &bad, log_pos(a), log_pos(b)) else {
             return false;
         };

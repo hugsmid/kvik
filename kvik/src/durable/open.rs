@@ -569,13 +569,14 @@ impl Writer {
             }
             None => None,
         };
+        let driver = super::repair::driver::RepairDriver::new(gauge.clone());
         let w = Arc::new(Writer {
             restore,
-            copy: Arc::default(),
+            copy: driver.copy.clone(),
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
+            driver,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
