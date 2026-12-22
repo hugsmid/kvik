@@ -8,7 +8,7 @@ use super::super::corrupt_start::{NoContext, rebuild_if_corrupt};
 use super::super::local_scan::scan;
 use super::released_start::{describe, sealed_names, sealed_store};
 use super::*;
-use crate::error::WriteError;
+use crate::error::{OpenError, WriteError};
 use crate::health::Reason;
 
 mod sweep;
@@ -474,4 +474,36 @@ fn the_local_scan_lists_no_unsealed_segment() {
 #[test]
 fn the_rebuild_verifier_says_nothing_of_any_run() {
     assert_eq!(NoContext.verify(&[], &[]), Verdict::CannotSay);
+}
+
+/// Q-7300: the log's parser stops at the corrupt record; the scope of a later version after it is seen by the image
+/// read, before a rebuild could leave the record out.
+#[test]
+fn an_undefined_scope_after_a_corrupt_record_is_unsupported_and_never_rebuilt() {
+    let (r, store_id) = corrupt_store("scope-after-corrupt");
+    let image = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).unwrap();
+    let (at, epoch) = image
+        .records
+        .last()
+        .map(|p| (p.end, p.record.epoch + 1))
+        .unwrap();
+    let mut body = [epoch.to_le_bytes(), [0; 8], [0; 8]].concat();
+    body.extend_from_slice(&[14, 0, 1, 0, 3, 0, 0, 0]);
+    let mut later = Vec::new();
+    kvik_log::block::encode_block(kvik_log::manifest::RECORD_LOST_RANGE, 0, &body, &mut later)
+        .unwrap();
+    r.fs.poke(&r.dir.join(MANIFEST), at as usize, &later);
+    assert!(matches!(
+        read_manifest(&manifest_bytes(&r.fs, &r.dir), &store_id),
+        Err(kvik_log::manifest::ManifestError::Corrupt(_))
+    ));
+    let before = tree(&r.fs, &[r.dir.join("LOCK")]);
+    match Writer::open(&r.config) {
+        Err(OpenError::UnsupportedFormat { file, offset, .. }) => {
+            assert_eq!((file, offset), (r.dir.join(MANIFEST), Some(at)));
+        }
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("opened"),
+    }
+    assert_eq!(tree(&r.fs, &[r.dir.join("LOCK")]), before);
 }
