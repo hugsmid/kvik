@@ -163,6 +163,7 @@ kvik-live-charts kvik lib        durable::read::live::charts_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives
+kvik-gate-replay kvik lib         durable::manifest::tests::released_start::gate_replay::model::
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
 kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
 kvik-gates-core kvik  lib         gates::differential::

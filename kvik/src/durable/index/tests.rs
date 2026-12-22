@@ -339,3 +339,22 @@ fn no_index_map_or_registry_file_holds_a_label_change() {
         1
     );
 }
+
+/// Q-13406.
+#[test]
+fn batches_taken_below_those_held_give_their_commit_times_and_leave_the_summaries_as_they_are() {
+    let p = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let mut i = Index::without_facts();
+    i.apply(&[batch(7, vec![fact(10, 1.0)])], MARK);
+    assert_eq!(i.commit_time_of(p(4)), Some(7), "the next batch held");
+    let latest = i.latest_t(1);
+    i.take_commits([(p(4), 3), (p(6), 5)]);
+    assert_eq!(i.commit_time_of(p(4)), Some(3));
+    assert_eq!(i.commit_time_of(p(5)), Some(5));
+    assert_eq!(i.batch_ends(p(5), p(7)).collect::<Vec<_>>(), [p(6), p(7)]);
+    assert!(!i.summary_stale());
+    assert_eq!(i.latest_t(1), latest);
+}

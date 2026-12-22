@@ -314,8 +314,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13407 | §6 Gates, Resume; §7 Release | A gate checkpoint in a released segment (provisional, lead) |
 | Q-13408 | §6 Gates, Identity; §2.1 Labels; Q-1582 | A batch of label changes alone moves a gate replay's frontier (provisional, lead) |
 | Q-13409 | §6 Gates, Resume; `format.md` A.15 | Where a gate replay starts with no checkpoint in the cursor file (provisional, lead) |
-| Q-13410 | §6 Gates, Transitions; §7 Release | A gate's window or look-back over facts only the compacted files hold (open, lead) |
+| Q-13410 | §6 Gates, Transitions and Resume; §7 Release | A gate that reads facts only the compacted files hold (open, lead) |
 | Q-13411 | `api.md` `conditions.replay_max`; Q-2085 | Label changes counted as facts by the replay bound (provisional, lead) |
+| Q-13412 | §6 Gates, Resume | The transitions of a consumer whose every gate was unwatched before a kill (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15203,7 +15204,9 @@ whole log holds them all already. The start itself reads nothing more. The read 
 held records gives the index nothing, which would leave a gap in it.
 **Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
 `a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_no_batch_above_the_seed`,
-`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_a_batch_above_the_seed`.
+`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_a_batch_above_the_seed`;
+`gate_replay/model.rs`
+`replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a_seal_a_release_and_a_compaction`.
 **Settle by.** The next change to what a seeded start holds in memory.
 
 ## Q-13407 — A gate checkpoint in a released segment (lead)
@@ -15246,14 +15249,22 @@ gates are seeded at the take.
 `a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded_start`.
 **Settle by.** The next change to the gate block of the cursor file (`format.md` A.15).
 
-## Q-13410 — A gate's window or look-back over facts only the compacted files hold (lead)
+## Q-13410 — A gate that reads facts only the compacted files hold (lead)
 Lead, delivery. Open.
-**Scenario.** A gate's window, or the look-back that seeds it, reaches below the kept log. The gates' history reads
-the kept log alone, where delivery's other reads take in the compacted files, so after a release the window is
-short of facts and a replayed or seeded state may differ from the one judged before it. Found by reading the code; not
-measured.
-**Provisional default.** Left as it is: the ids of a gate on a series' value do not depend on it. It should be a
-change of its own, giving the gates' history the compacted files as key lookups have them.
+**Scenario.** The gates' history reads the kept log alone, where delivery's other reads take in the compacted files. A
+replay from a checkpoint just above the released segments then judges short of facts, and gives transitions and ids
+other than those first delivered. Measured in three cases:
+- A window that reaches into them: a gate on a 120 s window starts `Unknown`, for want of coverage, where it was at a
+  level.
+- The look-back that seeds a gate at a watch after the checkpoint: a gate with a 15 s hold is seeded in another state,
+  and the hold it was first delivered completing is missing.
+- A reading with a future time, not yet in effect at the checkpoint: it never takes effect.
+
+Gates on a series' value watched before the checkpoint, over readings none of which is ahead of the clock, replayed
+under their first ids over 512 generated histories. Live judgement after the release reads the same history.
+**Provisional default.** Left as it is, and `spec.md` §6 Gates, Resume names it as the limit of the promise. It should be
+a change of its own, giving the gates' history the compacted files as key lookups have them. The property that replays
+over a release has no window gate, and releases only segments that none of these reads reaches.
 **Pinned by.** Nothing yet; the change that settles it adds the test.
 **Settle by.** Before `compaction.enabled` is on by default, which release waits for.
 
@@ -15266,3 +15277,14 @@ counts as a fact.
 read as a fact does, and an exact count would need a read of the log before the bound is judged.
 **Pinned by.** Nothing: no promise rests on it.
 **Settle by.** A store on which label changes make up a large part of the positions.
+
+## Q-13412 — The transitions of a consumer whose every gate was unwatched before a kill (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer watches its first gate, is handed its first transition, unwatches the gate, and the process is
+killed before its cursor file is written. At the next take the consumer has no gate in force and its file has no gate
+cursor, so nothing is replayed: the transition, never confirmed, does not come again. With another gate still in force,
+or a gate cursor or checkpoint in the file, it does.
+**Provisional default (recommended).** Left as it is: the gate is gone, so no state of it is there to act on. Replaying
+where any watch lies after the cursor would close it.
+**Pinned by.** Nothing yet; the property of Q-13406 keeps one gate in force.
+**Settle by.** The next change to a consumer's first take (`gate_take`).

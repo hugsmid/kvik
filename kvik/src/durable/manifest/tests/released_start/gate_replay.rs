@@ -10,6 +10,8 @@ use crate::series::ValueType;
 use crate::store::{Consumer, Store};
 use kvik_log::entries::{Entry, Label, LabelOp};
 
+mod model;
+
 const WEEK: Duration = Duration::from_secs(7 * 86_400);
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -55,10 +57,16 @@ struct Bench {
 
 impl Bench {
     fn new(name: &str) -> Bench {
+        Bench::sealing_after(name, SEAL)
+    }
+
+    fn sealing_after(name: &str, seal: Duration) -> Bench {
         super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
         listing::LISTS.set(false);
         let mut r = rig(name, true);
         r.config.log.min_sync_interval = Duration::ZERO;
+        r.config.log.seal_interval = seal;
+        r.config.log.segment_size = 16 << 20;
         r.config = r
             .config
             .clone()
@@ -181,6 +189,14 @@ impl Bench {
 
     /// Stops the store, cleanly or not, removes the segments `gone` and starts it again.
     fn restart(self, gone: &[FileDescription], stop: Stop, whole: bool) -> Bench {
+        let down = self.stop(stop);
+        unlink(&down.r, gone);
+        let b = down.start(whole);
+        assert_eq!(b.w.stats().ingest.start_seeded, !whole);
+        b
+    }
+
+    fn stop(self, stop: Stop) -> Down {
         let Bench {
             r,
             s,
@@ -201,17 +217,8 @@ impl Bench {
         drop((w, s));
         until("the store's threads ended", || hub.upgrade().is_none());
         r.fs.restart();
-        unlink(&r, gone);
-        crate::durable::seed::WHOLE.set(whole);
-        let s = block_on(Store::open(r.config.clone()));
-        crate::durable::seed::WHOLE.set(false);
-        let s = s.unwrap();
-        let w = s.writer().unwrap().clone();
-        assert_eq!(w.stats().ingest.start_seeded, !whole);
-        Bench {
+        Down {
             r,
-            s,
-            w,
             note,
             gauge,
             next,
@@ -219,9 +226,35 @@ impl Bench {
     }
 }
 
+/// A [`Bench`] with its store stopped.
+struct Down {
+    r: Rig,
+    note: SeriesId,
+    gauge: SeriesId,
+    next: i64,
+}
+
+impl Down {
+    fn start(self, whole: bool) -> Bench {
+        crate::durable::seed::WHOLE.set(whole);
+        let s = block_on(Store::open(self.r.config.clone()));
+        crate::durable::seed::WHOLE.set(false);
+        let s = s.unwrap();
+        let w = s.writer().unwrap().clone();
+        Bench {
+            r: self.r,
+            s,
+            w,
+            note: self.note,
+            gauge: self.gauge,
+            next: self.next,
+        }
+    }
+}
+
 enum Stop {
     Clean,
-    Kill(Hold),
+    Kill(Option<Hold>),
 }
 
 /// Whether the seeded start finds a batch above its seed.
@@ -370,7 +403,7 @@ fn a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded
     assert!(first.iter().any(|t| t.id.due.is_some()), "{first:?}");
     drop(c);
     let store_id = b.w.store_id;
-    let b = b.restart(&gone, Stop::Kill(hold), false);
+    let b = b.restart(&gone, Stop::Kill(Some(hold)), false);
     let saved = kvik_log::cursor::read_all_cursors(&*b.r.config.env.fs, &b.r.dir, &store_id)
         .unwrap()
         .remove(0)

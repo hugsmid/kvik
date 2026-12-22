@@ -9,7 +9,7 @@ mod gives_way;
 mod losses;
 mod readable;
 mod reopen;
-mod world;
+pub(in crate::durable) mod world;
 
 use std::cell::RefCell;
 use std::time::Duration;
