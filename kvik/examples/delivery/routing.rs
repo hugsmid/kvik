@@ -211,8 +211,8 @@ pub fn run(dir: &Path, cell: &Cell) -> Cost {
         // The deliverer has taken everything once the consumers are drained; without one it idles behind (Q-1490).
         let after = cpu();
         out.facts_per_s = sent as f64 / took.as_secs_f64();
-        out.writer_ns = (after.0 - before.0).as_nanos() as f64 / sent as f64;
-        out.deliver_ns = (after.1 - before.1).as_nanos() as f64 / sent as f64;
+        out.writer_ns = after.0.saturating_sub(before.0).as_nanos() as f64 / sent as f64;
+        out.deliver_ns = after.1.saturating_sub(before.1).as_nanos() as f64 / sent as f64;
     });
     block_on(store.shutdown()).unwrap();
     out

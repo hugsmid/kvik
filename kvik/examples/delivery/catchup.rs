@@ -122,8 +122,10 @@ fn drain(store: &Store, c: &mut Consumer, name: &str, cell: &Cell, out: &mut Cau
             if cell.live == 0.0 && store.consumer_stats(name).is_some_and(|s| !s.catching_up) {
                 break;
             }
-            if let Some(d) = next_before(c, Instant::now() + Duration::from_millis(1)) {
-                take(d, c, &mut held, &mut since, cell, out, t0);
+            if let Some(d) = next_before(c, Instant::now() + Duration::from_millis(1))
+                && take(d, c, &mut held, &mut since, cell, out, t0)
+            {
+                break;
             }
             continue;
         };
