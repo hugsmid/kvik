@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use common::block_on;
 use kvik::{
-    BackupError, Encryption, Kind, Outcome, Reading, SeriesSpec, Store, StoreConfig, Timestamp,
-    Value, ValueType,
+    BackupError, BackupSink, Encryption, Kind, Outcome, Reading, SeriesSpec, Store, StoreConfig,
+    Timestamp, Value, ValueType,
 };
 use kvik_sink::S3Sink;
 use kvik_sink::fake::{Checksums, FAKE_BUCKET, FAKE_REGION, FakeBucket, FakeOp, fake_credentials};
 use server::{Mode, serve};
+use sha2::Digest;
 
 const KEY: [u8; 32] = [7; 32];
 const SERIES: &str = "site/meter/power";
@@ -249,6 +250,92 @@ fn a_drill_by_the_binary_verifies_and_leaves_the_bucket_unchanged() {
     let ran = Restore::drill(&dir, port).run();
     check(&dir, &ran, "drill of ", &source);
     assert_eq!((bucket.keys(), bucket.count(FakeOp::Put)), before);
+}
+
+/// As a shell leaves the line when the variable that held the value is unset.
+#[test]
+fn a_drill_whose_option_lost_its_value_exits_2_and_sends_no_request() {
+    let (dir, bucket) = (Dir::new("lost-value"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let before = (bucket.keys(), bucket.count(FakeOp::Any));
+    let puts = bucket.count(FakeOp::Put);
+    let (store, key) = (dir.join("restored"), dir.join("key"));
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let options = [
+        ("--store", store.to_str().unwrap()),
+        ("--bucket", FAKE_BUCKET),
+        ("--region", FAKE_REGION),
+        ("--endpoint", &endpoint),
+        ("--key-file", key.to_str().unwrap()),
+    ];
+    let c = fake_credentials();
+    let vars = [(ID, &*c.access_key_id), (SECRET, &*c.secret_access_key)];
+    for (lost, _) in options {
+        for value in [None, Some("")] {
+            let mut args = vec!["restore"];
+            for (name, value) in options.iter().filter(|(name, _)| *name != lost) {
+                args.extend([*name, *value]);
+            }
+            args.push(lost);
+            args.extend(value);
+            args.push("--drill");
+            // A store a swallowed `--drill` names is made in the test's directory.
+            let mut run = Command::new(env!("CARGO_BIN_EXE_kvik"));
+            for name in VARS {
+                run.env_remove(name);
+            }
+            let o = run.args(&args).envs(vars).current_dir(&dir.0).output();
+            let o = o.unwrap();
+            let err = String::from_utf8(o.stderr).unwrap();
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+            assert!(err.contains(&format!("{lost} needs a value")), "{err}");
+            assert_eq!(bucket.count(FakeOp::Put) - puts, 0, "{args:?}");
+            assert_eq!((bucket.keys(), bucket.count(FakeOp::Any)), before);
+            assert!(!store.exists() && !dir.join("--drill").exists());
+        }
+    }
+}
+
+/// Puts other content under `key`, as no store does.
+fn replace_object(bucket: &FakeBucket, port: u16, key: &str) {
+    bucket.set_ignores_conditions(true);
+    let mut config = bucket.config().with_plain_http(false);
+    config.endpoint = format!("http://127.0.0.1:{port}");
+    let bytes = b"not the segment that was uploaded".to_vec();
+    let sha = <[u8; 32]>::from(sha2::Sha256::digest(&bytes));
+    let sink = S3Sink::new(config).unwrap();
+    block_on(sink.put(key, bytes.into(), sha)).unwrap();
+    bucket.set_ignores_conditions(false);
+}
+
+/// `kvik verify` passes such a store, as the loss is recorded: only `restore` tells a drill from a good one.
+#[test]
+fn a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when_run_again() {
+    for (drill, what) in [(true, "drill"), (false, "restore")] {
+        let (dir, bucket) = (Dir::new(&format!("lost-{what}")), FakeBucket::new());
+        let (port, _) = backed_up(&dir, &bucket);
+        let log = bucket.keys().into_iter().find(|k| k.contains("/log/"));
+        replace_object(&bucket, port, &log.unwrap());
+        let restore = Restore {
+            drill,
+            ..Restore::drill(&dir, port)
+        };
+        let store = dir.join("restored");
+        let first = restore.run();
+        let again = restore.run();
+        for ran in [&first, &again] {
+            assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+            let lines: Vec<&str> = ran.out.lines().collect();
+            let head = format!("{what} of {} done with 1 range lost: ", store.display());
+            assert!(lines[0].starts_with(&head), "{}", ran.out);
+            assert!(lines[1].starts_with("lost 0:1..0:"), "{}", ran.out);
+            assert!(lines[2].starts_with("next: kvik verify"), "{}", ran.out);
+            assert_eq!(lines.len(), 3, "{}", ran.out);
+            assert!(ran.err.contains("not a whole restore"), "{}", ran.err);
+        }
+        let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);
+        assert_eq!(v.code, 0, "{}{}", v.out, v.err);
+    }
 }
 
 #[test]

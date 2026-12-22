@@ -533,3 +533,90 @@ fn a_crash_at_any_write_of_the_state_leaves_a_pass_that_ends() {
         assert_eq!(r.findings(), [], "stopped at {n}");
     }
 }
+
+/// A store whose next object to sample does not verify, stepped to its third download: the verdict is owed.
+fn third_bad_download() -> Run {
+    let mut r = Run::new(3, every(5 * MIN));
+    r.h.sink.mem.fault(&r.key(0), Some(SinkFault::Corrupt));
+    while r.downloads().len() < 3 {
+        match r.step() {
+            CheckStep::Retry { after } => r.now += after,
+            CheckStep::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(r.findings(), []);
+    r
+}
+
+#[test]
+fn a_stop_at_any_step_after_the_third_bad_download_loses_no_verdict() {
+    for steps in 0..4 {
+        let mut r = third_bad_download();
+        let deep = vec![(r.file(0).file_ref(), Reason::DamagedInDeep)];
+        for _ in 0..steps {
+            r.step();
+        }
+        r.restart();
+        r.pass();
+        assert_eq!(r.findings(), deep, "stopped after {steps} steps");
+        assert!(!r.verified(0));
+    }
+}
+
+#[test]
+fn a_stop_right_after_a_sample_is_judged_does_not_sample_another_file() {
+    let mut r = third_bad_download();
+    while !matches!(r.step(), CheckStep::Judged { .. }) {}
+    r.restart();
+    r.pass();
+    assert_eq!(r.downloads().len(), 3);
+}
+
+#[test]
+fn a_crash_at_any_write_after_the_third_bad_download_loses_no_verdict() {
+    for n in 0..12 {
+        let mut r = third_bad_download();
+        let deep = vec![(r.file(0).file_ref(), Reason::DamagedInDeep)];
+        r.h.fs.crash_after(n);
+        for _ in 0..4 {
+            let _ = r.step();
+        }
+        r.check = None;
+        r.h.fs.restart();
+        r.h.fs.power_loss();
+        r.h.reopen();
+        r.restart();
+        r.pass();
+        assert_eq!(r.findings(), deep, "stopped at {n}");
+    }
+}
+
+#[test]
+fn a_judged_sample_is_the_one_sample_of_its_pass_and_the_next_pass_takes_the_next_file() {
+    let mut r = third_bad_download();
+    r.pass();
+    assert_eq!(r.downloads(), [r.key(0), r.key(0), r.key(0)]);
+    r.restart();
+    r.pass();
+    assert_eq!(r.downloads().len(), 3);
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!(r.downloads()[3..], [r.key(1)]);
+}
+
+/// As a system clock past 2262 reads.
+#[test]
+fn a_wall_clock_at_its_top_starts_one_pass_and_not_one_after_another() {
+    for wall in [i64::MAX, i64::MAX - 1] {
+        let mut r = Run::new(2, every(5 * MIN));
+        for _ in 0..50 {
+            while !matches!(r.step_at(wall), CheckStep::Idle { .. }) {}
+            r.now += Duration::from_secs(5);
+        }
+        assert_eq!(r.downloads().len(), 1, "{wall}");
+        // Set right, the clock lies behind the pass's start.
+        r.pass();
+        assert_eq!(r.downloads().len(), 2, "{wall}");
+    }
+}

@@ -54,6 +54,9 @@ pub enum Error {
     Writer(String),
     /// `restore` failed; the directory holds what the restore wrote (`cli/README.md` Exit status).
     Restore(kvik::BackupError),
+    /// `restore` ended, with this many ranges of positions lost: the bucket no longer holds their files, or holds other
+    /// content under their keys. The ranges were written.
+    RestoredWithLosses(usize),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
     /// A statement of `kvik sql` failed while it ran (the pool exhausted, a division by zero).
@@ -126,6 +129,12 @@ impl std::fmt::Display for Error {
                     None => Ok(()),
                 }
             }
+            Error::RestoredWithLosses(n) => write!(
+                f,
+                "restore: not a whole restore: {n} range{} of positions lost, as the bucket no longer holds the file, \
+                 or holds one that does not verify",
+                if *n == 1 { "" } else { "s" }
+            ),
             Error::Sql(e) => write!(f, "{e}"),
             Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {

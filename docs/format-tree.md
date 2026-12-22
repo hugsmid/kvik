@@ -248,6 +248,9 @@ Q-12526), is kept when it and every
 part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
 removed (Q-12457). Any other root of another stamp is refused and its parts removed.
 
+**Parts over one period.** The format sets no limit, and a reader takes any number. This version merges a settled
+period again once more than 32 parts overlay its largest, so at rest at most 33 lie over it (Q-12766).
+
 ## T.13 What an implementation of T.8 to T.12 must test
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated
 files and a fuzz target over raw and re-checksummed bytes); every refusal of T.11 and T.12 has a named vector; golden

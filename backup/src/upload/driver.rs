@@ -237,7 +237,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.vouch_marker(snap.generation()).await?;
         let front = self.cursor.as_ref().and_then(|c| c.pending.front());
         if let Some(u) = front
-            && ready(&u.record, snap)
+            && ready(&u.record, snap, |d| self.on_disk(d))
             // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
             && !(u.record.epoch == snap.last_epoch() && u.record.body == Body::Empty)
         {

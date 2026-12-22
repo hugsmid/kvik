@@ -161,12 +161,25 @@ fn a_store_that_uploaded_lost_objects_again_reads_back_and_verifies_clean() {
 }
 
 #[test]
-fn a_file_lost_on_disk_and_in_the_bucket_reads_back_and_is_the_only_row_not_ok() {
+fn a_segment_lost_on_disk_and_in_the_bucket_verifies_clean_as_no_command_could_clear_its_row() {
     let (f, gone) = after_a_bucket_loss(false);
     assert_eq!(causes(&f), [LossCause::LostInBucket]);
     read_by_both_parsers(&f);
+    assert_eq!(not_ok(&f), Vec::<String>::new());
+    let name = |d: &FileDescription| {
+        let p = path(&f, d);
+        p.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+    let (out, _) = f.run_both("verify --no-lease --format csv", f.env.clone());
+    let row = out.lines().find(|r| r.contains(&name(&gone))).unwrap();
+    assert!(row.contains("recorded as lost in the bucket"), "{row}");
+    // A listed segment no loss covers is an error still, whatever the bucket holds.
+    let other = uploaded(&f).into_iter().find(|d| d != &gone).unwrap();
+    f.fs.remove_file(&path(&f, &other)).unwrap();
     let bad = not_ok(&f);
-    let name = path(&f, &gone);
-    let name = name.file_name().unwrap().to_str().unwrap();
-    assert!(bad.len() == 1 && bad[0].contains(name), "{bad:?}");
+    assert!(
+        bad.iter()
+            .any(|r| r.contains(&name(&other)) && r.contains(",error,")),
+        "{bad:?}"
+    );
 }

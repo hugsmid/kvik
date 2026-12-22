@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kvik_log::manifest::RecordPosition;
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
 use super::{BTreeMap, LogSegmentInfo, ResultKind, StoreSummary, VerifyRow};
 
@@ -96,13 +96,29 @@ pub(crate) fn torn_tail_covered(
 
 /// The log-scoped parts of every recorded loss, merged where they touch or overlap within a generation (Q-11010).
 pub(crate) fn merged_log_ranges(summary: &StoreSummary) -> Vec<(RecordPosition, RecordPosition)> {
+    merged_where(summary, |_| true)
+}
+
+/// As [`merged_log_ranges`], of the losses of cause 3 alone: a file on no local disk that the bucket lost too, so a
+/// segment they cover whole is rightly gone (`docs/spec.md` §8 Self-repair, Q-13548).
+pub(crate) fn merged_bucket_losses(
+    summary: &StoreSummary,
+) -> Vec<(RecordPosition, RecordPosition)> {
+    merged_where(summary, |l| l.cause == LossCause::LostInBucket)
+}
+
+fn merged_where(
+    summary: &StoreSummary,
+    of: impl Fn(&LostRange) -> bool,
+) -> Vec<(RecordPosition, RecordPosition)> {
     let mut ranges: Vec<_> = summary
         .manifest
         .as_ref()
         .map(|m| {
             m.catalogue
                 .losses()
-                .filter_map(|l| l.log.as_ref().map(|r| (r.first, r.last)))
+                .filter_map(|l| l.log.as_ref().filter(|r| of(r)))
+                .map(|r| (r.first, r.last))
                 .collect()
         })
         .unwrap_or_default();

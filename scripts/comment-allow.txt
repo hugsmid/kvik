@@ -1,7 +1,7 @@
 # crate, blocks, private, unknown: the most scripts/comment-check.sh allows. Numbers only go down.
-backup 0 24 0
+backup 0 23 0
 chunk 0 0 0
-cli 0 15 4
+cli 0 14 4
 export 0 0 0
 files 1 48 10
 kvik 0 410 64
