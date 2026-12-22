@@ -53,8 +53,10 @@ const RECENT_SEALS: usize = 16;
 /// The writer's health, reasons and counters for the status file ([`crate::directory::status`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusContent {
-    /// The health level, over the reasons below only.
+    /// The health level.
     pub health: u8,
+    /// The level covers only some of the store's reasons (`format.md` A.18).
+    pub partial: bool,
     /// Whether the pressure flag is set (roadmap 9.0g).
     pub pressure: bool,
     /// Reason codes.
@@ -815,7 +817,7 @@ impl Directories {
                     .map(|i| u64::try_from(i.as_nanos()).unwrap_or(u64::MAX)),
                 mark_synced: synced,
                 health: content.health,
-                flags: flag::PARTIAL,
+                flags: if content.partial { flag::PARTIAL } else { 0 },
                 pressure: health.1,
                 pressure_since: self.pressure.since,
                 slot_count: content.slot_count,

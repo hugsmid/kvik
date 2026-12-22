@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
 use super::{Latch, Watch, identities, merge, unserved};
 use crate::config::{RepairAcknowledge, RepairConfig};
@@ -35,6 +35,26 @@ pub(crate) struct Reports {
     pub(crate) own_fault: Arc<Mutex<Option<LogFault>>>,
     pub(crate) log: kvik_log::writer::Watch,
     pub(crate) hub: Weak<deliver::Hub>,
+    /// Whether the files could not be read when the reports were last asked for.
+    pub(crate) failed: AtomicBool,
+}
+
+/// The loss reports, and why the files could not be read, if they could not.
+pub(crate) type Reported = (Vec<LossReport>, Option<String>);
+
+type Held = (
+    Vec<LossReport>,
+    Option<String>,
+    Option<Arc<read::chunks::Chunks>>,
+);
+
+/// `m` taken, or `None` while another thread holds it.
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Why the closing step wrote less than was due.
@@ -64,8 +84,23 @@ impl Reports {
     /// the files hold, then those of the start that could not record them, then those of this process's reads,
     /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
     /// it caught up (Q-926, Q-927).
-    pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let (mut out, error, chunks) = self.held_reports();
+    pub(crate) fn loss_reports(&self) -> Reported {
+        self.less_served(self.held_reports())
+    }
+
+    /// [`Reports::loss_reports`] without waiting for another thread; `None` while one reads the log for them.
+    pub(crate) fn try_loss_reports(&self) -> Option<Reported> {
+        let reader = try_lock(&self.reader).and_then(|r| r.clone());
+        let watch = try_lock(&self.watch)?;
+        Some(self.less_served(self.held_from(watch, || reader)))
+    }
+
+    /// Whether the last answer named an error.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    fn less_served(&self, (mut out, error, chunks): Held) -> Reported {
         if out.iter().any(|l| l.kind == LossKind::DataLost)
             && let Some(chunks) = chunks.or_else(|| {
                 read::chunks::Chunks::try_read(&*self.env.fs, &self.dir, &self.store_id, u64::MAX)
@@ -79,21 +114,24 @@ impl Reports {
     }
 
     /// The reports of [`Reports::loss_reports`] with served positions kept, and the watch's catalogue view.
-    pub(crate) fn held_reports(
+    pub(crate) fn held_reports(&self) -> Held {
+        self.held_from(lock(&self.watch), || lock(&self.reader).clone())
+    }
+
+    fn held_from(
         &self,
-    ) -> (
-        Vec<LossReport>,
-        Option<String>,
-        Option<Arc<read::chunks::Chunks>>,
-    ) {
+        mut w: MutexGuard<'_, Watch>,
+        reader: impl FnOnce() -> Option<Arc<reader::DurableReader>>,
+    ) -> Held {
         let (read, records, chunks) = {
-            let mut w = lock(&self.watch);
             let read = match self.catch_up(&mut w) {
                 Ok(()) => Ok(w.reports()),
                 Err(e) => Err(reader::query_error(&self.dir, e)),
             };
             let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
-            (read, identities(w.recorded()), chunks)
+            let records = identities(w.recorded());
+            drop(w);
+            (read, records, chunks)
         };
         let (read, error) = match read {
             Ok(v) => (v, None),
@@ -101,9 +139,10 @@ impl Reports {
         };
         // Q-11596: the watch passes over a removed segment the compacted files serve; the process's reader does not.
         let error = error.or_else(|| {
-            let r = lock(&self.reader).clone()?;
+            let r = reader()?;
             r.missing().map(|e| e.to_string())
         });
+        self.failed.store(error.is_some(), Ordering::SeqCst);
         let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
         merge(&mut out, self.start_losses.iter().cloned(), &records);
         merge(&mut out, found, &records);

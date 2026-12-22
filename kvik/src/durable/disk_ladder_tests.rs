@@ -88,6 +88,7 @@ fn at_used(fs: &MemFs, store: &Store, permille: u64) -> Option<(FillLevel, bool)
         free,
         "a write landed"
     );
+    super::reasons::tests::agree(store.writer().unwrap());
     filling(store)
 }
 

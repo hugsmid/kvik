@@ -848,6 +848,7 @@ fn a_segment_the_planner_stalls_at_is_reported_past_the_lag_limit() {
         behind_cause(w.health()),
         Some(CompactionCause::Stalled { file_id: first })
     );
+    crate::durable::reasons::tests::agree(&w);
     w.shutdown().unwrap();
 }
 

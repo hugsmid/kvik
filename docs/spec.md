@@ -975,7 +975,7 @@ rules, identities and resume.
   ranges, checked against the catalogue), the series directory (per series, as of a position: the latest recorded
   `t`, the lateness reference, counts, the live candidate and the next pending fact, and what a seeded start
   continues, §3 Order of a start) and the status file (the
-  writer's counters, health and pressure flag). Only the writer writes them, on its maintenance thread; they are
+  writer's counters, health with its reasons, and pressure flag). Only the writer writes them, on its maintenance thread; they are
   checksummed, renamed into place and never synced or backed up, and none names a position above the last synced
   mark. A reader treats a missing, invalid or behind one as absent and reads the log instead, up to an allowance of
   sealed bytes; the files speed reads up and never change a result. A series directory, or a root, is a function of

@@ -231,6 +231,11 @@ impl Acks {
             .collect()
     }
 
+    /// Whether a recorded loss is not acknowledged.
+    pub(crate) fn any_open(&self) -> bool {
+        self.losses.values().any(|r| !r.acknowledged)
+    }
+
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
     /// for, and the corruption each recorded one came from (`spec.md` §8 Attention).
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {

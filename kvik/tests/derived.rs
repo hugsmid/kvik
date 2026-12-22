@@ -12,7 +12,7 @@ use common::world::{World, gauge, num};
 use kvik::{Live, Quality, Reading, SeriesId, Store, Timestamp, View};
 use kvik_log::directory::logdir;
 use kvik_log::directory::series::SeriesDirectory;
-use kvik_log::directory::status::{StatusFile, counter, health};
+use kvik_log::directory::status::{StatusFile, counter, health, reason};
 use kvik_log::directory::{Family, read_latest};
 use kvik_log::fs::Fs as _;
 use kvik_log::writer::writer_catalogue;
@@ -143,7 +143,7 @@ fn the_series_directory_agrees_with_the_store_and_continues_after_a_reopen() {
     let (_, st) = read_latest(&*w.fs, dir, Family::Status, |b| StatusFile::decode(b, &id))
         .unwrap()
         .unwrap();
-    assert_eq!(st.flags, kvik_log::directory::status::flag::PARTIAL);
+    assert_eq!(st.flags, 0);
     assert!(st.counter(counter::BATCHES).is_some());
     // A reopened store continues from the file it finds and agrees again after more seals.
     let before = series_dir(&w).unwrap();
@@ -176,7 +176,7 @@ fn an_idle_store_gets_a_status_file() {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(st.health, health::OK);
-        assert_eq!(st.flags, kvik_log::directory::status::flag::PARTIAL);
+        assert_eq!(st.flags, 0);
         block_on(s.shutdown()).unwrap();
     }
 }
@@ -286,6 +286,23 @@ fn a_series_directory_counting_a_fact_found_lost_is_removed_while_the_store_idle
     check(&s, &d, &[g]);
     damage(&w, 2_222.5);
     assert_eq!(data_lost(&s), 1);
+    let id = store_id(&w);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (_, st) = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
+            StatusFile::decode(b, &id)
+        })
+        .unwrap()
+        .unwrap();
+        if st.health == health::DEGRADED && st.reasons.contains(&reason::DATA_LOST) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the status file names no loss: {st:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Some(d) = series_dir(&w) {
         assert!(

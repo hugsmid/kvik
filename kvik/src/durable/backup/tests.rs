@@ -433,6 +433,7 @@ fn a_refused_bucket_is_reported_until_an_attach_passes() {
         backup_reason(&s),
         Some(Reason::BackupRefused(BackupRefusal::OtherStore))
     );
+    crate::durable::reasons::tests::agree(w(&s));
     assert!(!s.stats().backup.attached);
     assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     sink.remove(&other);

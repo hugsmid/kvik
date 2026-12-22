@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
@@ -161,6 +161,15 @@ impl Hub {
             mono,
         };
         f(&mut d, &ctx)
+    }
+
+    /// `f` on the deliverer as it stands, or `None` while another call holds it.
+    pub(crate) fn try_quiet<R>(&self, f: impl FnOnce(&Deliverer) -> R) -> Option<R> {
+        match self.deliverer.try_lock() {
+            Ok(d) => Some(f(&d)),
+            Err(TryLockError::Poisoned(e)) => Some(f(&e.into_inner())),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Holds the deliverer, for a test that makes a call wait for it.

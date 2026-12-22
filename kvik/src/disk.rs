@@ -239,6 +239,17 @@ impl Watch {
             // Best effort (§3 Samples): a lost file costs at most the estimate's warm-up.
             let _ = write_samples(fs, dir, &self.est.encode(key));
         }
+        self.judge(l)
+    }
+
+    /// The reason [`Watch::look`] would list by the estimate it last had, with no sample taken and no file read or
+    /// written.
+    pub(crate) fn peek(&mut self, l: Look) -> Option<Reason> {
+        self.judge(l).0
+    }
+
+    fn judge(&mut self, l: Look) -> (Option<Reason>, PathStats) {
+        let used_bytes = l.total.saturating_sub(l.free);
         #[expect(
             clippy::cast_precision_loss,
             reason = "a share for display and thresholds"

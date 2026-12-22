@@ -2,7 +2,7 @@
 
 use super::manifest::Rebuilds;
 use super::*;
-use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, PathStats, Waits};
+use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, Waits};
 use kvik_files::appender::AcknowledgeError;
 
 impl Writer {
@@ -151,117 +151,11 @@ impl Writer {
             .unwrap_or_default()
     }
 
-    fn unlisted(&self) -> Arc<super::manifest::unlisted::Unlisted> {
-        self.job
-            .as_ref()
-            .map(|j| lock(j).unlisted.clone())
-            .unwrap_or_default()
-    }
-
-    /// The sealed segments no record lists.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> super::manifest::unlisted::Waiting {
-        let log = self.log().as_ref().map(Log::reasons).unwrap_or_default();
-        self.unlisted().waiting(&log, |ids| self.sealed_bytes(ids))
-    }
-
-    /// The bytes of the sealed segments `ids`.
-    fn sealed_bytes(&self, ids: &std::collections::BTreeSet<u64>) -> u64 {
-        let lens = super::manifest::listing::sealed_lens(
-            &*self.env.fs,
-            &self.dir.join(kvik_log::store::LOG_DIR),
-        );
-        ids.iter().filter_map(|id| lens.get(id)).sum()
-    }
-
     pub(crate) fn health(&self) -> Health {
         if self.closed.load(Ordering::SeqCst) {
             return Health::Closed;
         }
-        let mut reasons: Vec<Reason> = Vec::new();
-        if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
-            reasons.push(Reason::ManifestRebuilt { epoch, provisional });
-        }
-        let hold = self.manifest.as_ref().and_then(|m| m.hold.as_ref());
-        reasons.extend(hold.and_then(super::manifest::Hold::reason));
-        let log_reasons = self.log().as_ref().map(Log::reasons).unwrap_or_default();
-        let unlisted = self.unlisted();
-        reasons.extend(log_reasons.iter().cloned().map(health_reason));
-        reasons.extend(unlisted.blocked(&log_reasons));
-        for &file_id in &lock(&self.counters).start_unreadable {
-            if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
-                reasons.push(Reason::SegmentUnreadable { file_id });
-            }
-        }
-        let (losses, error) = self.loss_reports();
-        reasons.extend(
-            losses
-                .into_iter()
-                .filter(|l| l.kind == LossKind::DataLost && !l.acknowledged)
-                .map(Reason::DataLost),
-        );
-        reasons.extend(self.suspect());
-        if let Some(error) = error {
-            reasons.push(Reason::LossesUnknown { error });
-        }
-        if let Some(r) = &self.restore {
-            reasons.extend(r.reports.iter().cloned().map(Reason::SetAside));
-        }
-        // Q-750, Q-755, Q-929: decisions made this run without data that could not be read, and damaged regions no
-        // lost range and no report of the process stands for, from their own counts (not `duplicates_unchecked`,
-        // which a fact on no local tier also raises).
-        let (readings, start_regions) = {
-            let c = lock(&self.counters);
-            (c.unchecked_readings, c.start_regions)
-        };
-        let (delivery, consumer_regions) = self
-            .hub
-            .as_ref()
-            .map(|h| h.run_quiet(|d, _| (d.delivery_stats(), d.regions_unreported())))
-            .unwrap_or_default();
-        let regions = start_regions + consumer_regions;
-        if readings + delivery.unchecked + delivery.evaluations_unchecked + regions > 0 {
-            reasons.push(Reason::LocalDataUnreadable {
-                readings,
-                deliveries: delivery.unchecked,
-                evaluations: delivery.evaluations_unchecked,
-                regions,
-            });
-        }
-        if let Some(cause) = self.tree.as_ref().and_then(|t| t.behind()) {
-            reasons.push(Reason::TreeBehind { cause });
-        }
-        if let Some((lag, cause)) = self
-            .job
-            .as_ref()
-            .and_then(|j| lock(j).behind(self.env.clock.wall().0))
-        {
-            reasons.push(Reason::CompactionBehind { lag, cause });
-        }
-        let mark_held = reasons
-            .iter()
-            .any(|r| matches!(r, Reason::DiskLow { .. } | Reason::DiskCritical { .. }));
-        if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
-            reasons.push(r);
-        }
-        let now = self.mono();
-        reasons.extend(
-            self.latch
-                .damage_reasons()
-                .into_iter()
-                .map(|r| self.copy.annotate(r, now)),
-        );
-        if let Some(s) = &self.scrub {
-            reasons.extend(
-                s.reasons()
-                    .into_iter()
-                    .filter(|r| !reasons.contains(r))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        // No length is read: the reason carries the files only.
-        let waiting = unlisted.waiting(&log_reasons, |_| 0);
-        reasons.extend(self.backup.reason(&*self.env.clock, waiting));
+        let reasons = self.sources.now();
         match (self.fault().map(|f| self.fault_of(&f)), reasons.is_empty()) {
             (Some(cause), _) => Health::ReadOnly { cause, reasons },
             (None, true) => Health::Ok,
@@ -272,15 +166,23 @@ impl Writer {
     pub(crate) fn stats(&self) -> Stats {
         let log = self.log();
         let ls = log.as_ref().map(Log::stats);
-        let log_reasons = log.as_ref().map(Log::reasons).unwrap_or_default();
-        let waiting = log_reasons.iter().find_map(|r| match r {
-            LogReason::IngestWaiting(w) => Some(wait_out(*w)),
-            _ => None,
+        let waiting = log.as_ref().and_then(|l| {
+            l.reasons().into_iter().find_map(|r| match r {
+                LogReason::IngestWaiting(w) => Some(wait_out(w)),
+                _ => None,
+            })
         });
         let queue_depth = log.as_ref().map_or(0, Log::queue_depth);
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
+        // Before the counters are taken: each may wait or read, and the status file's hook takes the counters.
+        let delivery = self
+            .hub
+            .as_ref()
+            .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
+            .unwrap_or_default();
+        let backup = self.backup.stats(|| self.sources.waiting());
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -292,6 +194,7 @@ impl Writer {
         };
         let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
         let paths = self
+            .sources
             .disk_look(true)
             .map(|(_, p)| vec![p])
             .unwrap_or_default();
@@ -334,11 +237,7 @@ impl Writer {
             },
             disk: DiskStats { free, paths },
             clock: ClockStats::default(),
-            delivery: self
-                .hub
-                .as_ref()
-                .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
-                .unwrap_or_default(),
+            delivery,
             maintenance,
             restore: self.restore_stats(),
             scrub: self
@@ -346,36 +245,8 @@ impl Writer {
                 .as_ref()
                 .map(|s| s.stats(self.env.clock.wall()))
                 .unwrap_or_default(),
-            backup: self.backup.stats(|| {
-                self.unlisted()
-                    .waiting(&log_reasons, |ids| self.sealed_bytes(ids))
-            }),
+            backup,
         }
-    }
-
-    /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
-    fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
-        let fs = &*self.env.fs;
-        let kvik_log::fs::Space { free, total } = fs.space(&self.dir).ok()?;
-        let ls = self.log().as_ref().map(Log::stats);
-        let low_mark = kvik_log::fs::low_mark(
-            (total > 0).then_some(total),
-            self.limits.disk_low.percent(),
-            self.limits.disk_low.bytes,
-        );
-        let mono = self.env.clock.monotonic().0 / 1_000_000_000;
-        let look = crate::disk::Look {
-            free,
-            total,
-            low_mark,
-            store_bytes: ls.as_ref().map_or(0, |s| s.bytes),
-            device: fs.device(&self.dir).ok().flatten(),
-            generation: ls.as_ref().map_or(0, |s| pos(s.durable).generation),
-            wall_secs: self.env.clock.wall().0.div_euclid(1_000_000_000),
-            mono_secs: i64::try_from(mono).unwrap_or(i64::MAX),
-            mark_held,
-        };
-        Some(lock(&self.disk).look(fs, &self.dir, look))
     }
 
     pub(super) fn maintenance_stats(
@@ -481,7 +352,7 @@ pub(super) fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) ->
 }
 
 /// A log reason as a health reason; one this version does not name stays visible as [`Reason::Other`] (Q-221 (d)).
-fn health_reason(r: LogReason) -> Reason {
+pub(super) fn health_reason(r: LogReason) -> Reason {
     match r {
         LogReason::IngestWaiting(w) => Reason::IngestWaiting(wait_out(w)),
         LogReason::DiskLow { free } => Reason::DiskLow { free },

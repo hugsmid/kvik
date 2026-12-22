@@ -13,13 +13,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_log::content::Item;
 use kvik_log::directory::series::SeriesEntry;
-use kvik_log::directory::status::{counter, health, reason};
+use kvik_log::directory::status::{counter, reason};
 use kvik_log::entries::{Entry, Versioning};
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
-use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent, Watch};
+use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent};
 
 use super::loss::Latch;
+use super::reasons::Sources;
 use crate::health::LossKind;
 use state::State;
 
@@ -271,11 +272,7 @@ impl SeriesFold {
 /// What the status file is made from, shared with the store: none of it keeps the store alive, so the hook never
 /// holds the last reference to the writer on `kvik-maint`.
 struct Parts {
-    watch: Watch,
-    counters: Arc<Mutex<super::Counters>>,
-    own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
-    fs: Arc<dyn kvik_log::fs::Fs>,
-    dir: std::path::PathBuf,
+    sources: Arc<Sources>,
     slot_count: u32,
 }
 
@@ -305,41 +302,14 @@ impl std::fmt::Debug for Hook {
 
 impl Hook {
     /// Gives the hook what the status file is made from, once the log runs.
-    pub(crate) fn share(
-        &self,
-        watch: Watch,
-        counters: Arc<Mutex<super::Counters>>,
-        own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
-        fs: Arc<dyn kvik_log::fs::Fs>,
-        dir: &std::path::Path,
-        slot_count: u32,
-    ) {
+    pub(crate) fn share(&self, sources: Arc<Sources>, slot_count: u32) {
         let _ = self.parts.set(Parts {
-            watch,
-            counters,
-            own_fault,
-            fs,
-            dir: dir.to_path_buf(),
+            sources,
             slot_count,
         });
     }
 }
 
-/// A log reason's code in the status file (A.18).
-fn status_reason(r: &kvik_log::writer::Reason) -> u16 {
-    use kvik_log::writer::Reason as LogReason;
-    match r {
-        LogReason::IngestWaiting(_) => reason::INGEST_WAITING,
-        LogReason::DiskLow { .. } => reason::DISK_LOW,
-        LogReason::DiskCritical { .. } => reason::DISK_CRITICAL,
-        LogReason::SealBlocked { .. } => reason::SEAL_BLOCKED,
-        // A sealed segment no record lists that fails its checks or cannot be read (Q-221, Q-640): no code of its own
-        // in A.18.
-        _ => reason::OTHER,
-    }
-}
-
-/// The level and the sorted codes the status file carries for `reasons`.
 /// The pressure flag's signal: ingest back-pressure in force (the query design's Q-8304).
 fn ingest_pressure(reasons: &[u16]) -> bool {
     reasons.contains(&reason::INGEST_WAITING)
@@ -351,28 +321,18 @@ fn pressure_follows_ingest_waiting_and_no_other_reason() {
     assert!(!ingest_pressure(&[reason::DISK_LOW, reason::SEAL_BLOCKED]));
 }
 
-fn status_health(reasons: Vec<kvik_log::writer::Reason>) -> (u8, Vec<u16>) {
-    let mut codes: Vec<u16> = reasons.iter().map(status_reason).collect();
-    codes.sort_unstable();
-    codes.dedup();
-    let level = if codes.contains(&reason::DISK_CRITICAL) {
-        health::CRITICAL
-    } else if codes.is_empty() {
-        health::OK
-    } else {
-        health::DEGRADED
-    };
-    (level, codes)
-}
-
 impl Parts {
-    /// The reasons the file carries and the level over them (A.18: partial until `kvik health`, roadmap 9.0e).
-    fn health(&self) -> (u8, Vec<u16>) {
-        status_health(self.watch.reasons())
+    /// The level and codes the file carries (A.18), or `None` while the loss reports were never read.
+    fn health(&self) -> Option<(u8, Vec<u16>)> {
+        self.sources.kept().map(|r| super::reasons::status(&r))
     }
 
+    /// A store that cannot write writes no status file either: a fault of the log's, its own or a cursor file's.
     fn read_only(&self) -> bool {
-        self.watch.fault().is_some() || lock(&self.own_fault).is_some()
+        let r = &self.sources.reports;
+        r.log.fault().is_some()
+            || lock(&r.own_fault).is_some()
+            || r.hub.upgrade().is_some_and(|h| lock(&h.fault).is_some())
     }
 }
 
@@ -431,17 +391,19 @@ impl SealHook for Hook {
 
     fn health(&self) -> Option<(u8, bool)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
-        let (level, reasons) = p.health();
+        let (level, reasons) = p.health()?;
         Some((level, ingest_pressure(&reasons)))
     }
 
     fn status(&self) -> Option<StatusContent> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
-        let (level, reasons) = p.health();
-        let st = p.watch.stats();
+        let (level, reasons) = p.health()?;
+        let s = &p.sources;
+        let log = &s.reports.log;
+        let st = log.stats();
         let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         let (waited, p50, p99, max) = {
-            let c = lock(&p.counters);
+            let c = lock(&s.counters);
             let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
             sorted.sort_unstable();
             let pct = |q: usize| {
@@ -454,10 +416,11 @@ impl SealHook for Hook {
         };
         Some(StatusContent {
             health: level,
+            partial: false,
             pressure: ingest_pressure(&reasons),
             reasons,
             counters: vec![
-                (counter::QUEUE_DEPTH, p.watch.queue_depth() as u64),
+                (counter::QUEUE_DEPTH, log.queue_depth() as u64),
                 (counter::WAITED_NS, ns(waited)),
                 (counter::BATCHES, st.batches),
                 (counter::SYNCS, st.syncs),
@@ -465,7 +428,10 @@ impl SealHook for Hook {
                 (counter::COMMIT_P99_NS, ns(p99)),
                 (counter::COMMIT_MAX_NS, ns(max)),
                 (counter::SEALED_SEGMENTS, st.sealed_segments),
-                (counter::DISK_FREE, p.fs.space(&p.dir).map_or(0, |s| s.free)),
+                (
+                    counter::DISK_FREE,
+                    s.reports.env.fs.space(&s.reports.dir).map_or(0, |s| s.free),
+                ),
             ],
             slot_count: p.slot_count,
         })

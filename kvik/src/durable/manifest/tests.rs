@@ -486,6 +486,7 @@ fn open_ops_with(r: &Rig, fs: &MemFs, job: bool) -> (Vec<MemOp>, usize, usize) {
 }
 
 fn names_a_failed_clean_up(w: &Writer) -> bool {
+    crate::durable::reasons::tests::agree(w);
     match w.health() {
         Health::Degraded { reasons } => reasons.iter().any(|r| {
             let clean_up = |c: &ManifestHold| matches!(c, ManifestHold::CleanUp { .. });

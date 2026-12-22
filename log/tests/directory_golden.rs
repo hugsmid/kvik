@@ -394,3 +394,65 @@ fn a_longer_record_size_is_read_and_its_tail_ignored() {
     let (_, s) = StatusFile::decode(&bytes, &STORE).unwrap();
     assert_eq!(s.counters, vec![(1, 5)]);
 }
+
+/// Level, flags, reasons and counters.
+type Taken = (u8, u8, Vec<u16>, Vec<(u16, u64)>);
+
+/// The body rules of a reader made before codes 7 to 20 existed, kept as they were and never updated: 48 bytes, then
+/// reasons and counters at their own record sizes, counters ascending. `None`: refused.
+fn before_the_codes(body: &[u8]) -> Option<Taken> {
+    let u16_at = |at: usize| u16::from_le_bytes(body[at..at + 2].try_into().unwrap());
+    let u32_at = |at: usize| u32::from_le_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+    if body.len() < 48 || body[21] > 1 {
+        return None;
+    }
+    let (reasons, counters) = (u32_at(36), u32_at(40));
+    let (reason_size, counter_size) = (usize::from(u16_at(44)), usize::from(u16_at(46)));
+    if reason_size < 4 || counter_size < 16 {
+        return None;
+    }
+    let at = 48 + reasons * reason_size;
+    if at + counters * counter_size != body.len() {
+        return None;
+    }
+    let codes = (0..reasons).map(|k| u16_at(48 + k * reason_size)).collect();
+    let values: Vec<(u16, u64)> = (0..counters)
+        .map(|k| at + k * counter_size)
+        .map(|r| {
+            (
+                u16_at(r),
+                u64::from_le_bytes(body[r + 8..r + 16].try_into().unwrap()),
+            )
+        })
+        .collect();
+    values
+        .is_sorted_by(|a, b| a.0 < b.0)
+        .then_some((body[20], body[22], codes, values))
+}
+
+#[test]
+fn an_older_reader_takes_a_status_file_with_codes_it_does_not_know() {
+    let codes: Vec<u16> = (7..=20).collect();
+    let st = StatusFile {
+        flags: 0,
+        reasons: codes.clone(),
+        ..status()
+    };
+    let b = st.encode(frame(9), STORE).unwrap();
+    let start = kvik_log::header::HEADER_LEN + kvik_log::block::BLOCK_HEADER_LEN;
+    let len = 48 + 4 * codes.len() + 16 * st.counters.len();
+    assert_eq!(
+        before_the_codes(&b[start..start + len]),
+        Some((health::DEGRADED, 0, codes, st.counters.clone()))
+    );
+    let known = status_bytes();
+    assert_eq!(
+        before_the_codes(&known[start..start + 48 + 4 + 32]),
+        Some((
+            health::DEGRADED,
+            flag::PARTIAL,
+            vec![reason::DISK_LOW],
+            st.counters
+        ))
+    );
+}

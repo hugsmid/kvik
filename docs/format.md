@@ -1395,18 +1395,25 @@ reader finds the next. Fields whose flag is clear are zero.
 **Status file body** (48 bytes, then the arrays): 0 the periodic interval in nanoseconds (0: written on a change of
 health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
 `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
-roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only the reasons the file carries, set
-until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the store's reasons, set
+by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
 and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
-2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, `0xffff` other (codes 1 and 6 are
-not written before roadmap 9.0e). Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
+unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
+behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
+manifest held, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
 its interval (or with no interval) says nothing about the writer: it may have stopped, crashed or turned read-only,
 after which it writes no file; a reader ignores its pressure flag and its level.
+
+**Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
+is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set
+aside, and disk filling below its warning, are codes that leave the level at 0 (Q-13226). Losses are as of the last
+change the writer saw or the last 60 s, since finding them can read the log (Q-13228).
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
 each seal, once the mark is synced past it. The series directory: once the sealed bytes it does not cover, plus the
@@ -1420,7 +1427,8 @@ seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 M
 `DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173).
 The allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C
 and SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of
-health or pressure (looked at once a second).
+health or pressure (looked at once a second); reasons that change while the level and the pressure stay reach it at
+the next 60 s.
 
 **Crash and rebuild.** The files are unsynced, so after a power cut the newest may be invalid or absent. The writer
 keeps the previous generation and rebuilds forward from it: a group's records are reused wherever they still match

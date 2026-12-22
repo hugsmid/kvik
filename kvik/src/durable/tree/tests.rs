@@ -565,6 +565,7 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
         }
         assert!(Instant::now() < deadline, "no tree_behind");
     };
+    crate::durable::reasons::tests::agree(&st.w);
     assert!(
         behind.to_string().starts_with("summary tree behind: "),
         "{behind}"

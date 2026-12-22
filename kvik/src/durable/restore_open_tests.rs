@@ -758,6 +758,8 @@ fn reads_of_a_restored_store_serve_no_set_aside_fact_before_or_after_a_reopen() 
     assert!(!past.is_empty());
     for _ in 0..2 {
         let dst = r.open(DST).unwrap();
+        crate::durable::reasons::tests::agree(dst.writer().unwrap());
+        assert!(!set_aside_reports(&dst).is_empty() && !dst.health().needs_attention());
         let served: Vec<Position> = history(&dst, a).iter().map(|f| f.position).collect();
         assert!(!served.is_empty());
         assert!(served.iter().all(|p| *p <= end), "{served:?}");

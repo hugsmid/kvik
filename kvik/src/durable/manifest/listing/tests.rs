@@ -652,7 +652,7 @@ fn a_damaged_last_segment_is_counted_as_waiting_and_not_named_as_stopping_the_li
         r.listed(&w.store_id).len() + 1 == r.sealed_files().len()
     });
     assert_eq!(blocked(&w), []);
-    let waiting = w.waiting();
+    let waiting = w.sources.waiting();
     assert_eq!((waiting.files, waiting.bytes), (1, len));
     w.shutdown().unwrap();
 }

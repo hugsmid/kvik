@@ -100,6 +100,7 @@ fn history(per: i64, harm: bool) {
         until("the blocking segment was never named", || {
             blocked(&s) == [(id, above())]
         });
+        crate::durable::reasons::tests::agree(w(&s));
         until("the queue never held what waits", || {
             all_copied(&s) && s.stats().backup.queued_files == above() + 1
         });

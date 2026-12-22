@@ -181,6 +181,7 @@ impl SealHook for Hook {
     fn status(&self) -> Option<StatusContent> {
         Some(StatusContent {
             health: *self.health.lock().unwrap(),
+            partial: false,
             pressure: *self.pressure.lock().unwrap(),
             reasons: Vec::new(),
             counters: vec![(counter::BATCHES, 1)],
