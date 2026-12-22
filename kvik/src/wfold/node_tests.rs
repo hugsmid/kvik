@@ -447,10 +447,14 @@ fn a_dirtied_hour_asks_for_its_node_again_and_reads_it_when_declined() {
     src.mask = Mask::Never;
     src.put(&mut f, hour.0 + 9 * SECOND, g(2000.0));
     let e = f.node(now + 2, &mut src);
-    assert_eq!(
-        src.asked(),
-        [Ask::Declined(hour.0, hour.1), Ask::Read(hour.0, hour.1)]
-    );
+    // No quarter of it either: it is read at once.
+    let quarters = (0..4).map(|k| (hour.0 + k * QUARTER, hour.0 + (k + 1) * QUARTER));
+    let mut want: Vec<Ask> = std::iter::once(hour)
+        .chain(quarters)
+        .map(|(a, b)| Ask::Declined(a, b))
+        .collect();
+    want.push(Ask::Read(hour.0, hour.1));
+    assert_eq!(src.asked(), want);
     assert_eq!(e.node, oracle(&p, &src.store.all(), width, now + 2));
 }
 

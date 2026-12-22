@@ -34,6 +34,16 @@ impl Unit {
         }
     }
 
+    /// A unit asked for as a node: dirty when it was not answered.
+    pub fn asked(start: Nanos, end: Nanos, node: Option<kt::Node>) -> Unit {
+        Unit {
+            start,
+            end,
+            raw: None,
+            node,
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         self.raw.is_none() && self.node.is_none()
     }

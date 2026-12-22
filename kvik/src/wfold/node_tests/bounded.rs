@@ -111,7 +111,8 @@ fn a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units() {
         src.asked();
         let e = f.node(now, &mut src);
         assert!(e.deferred && e.reopened == 0);
-        assert!(src.asked().len() <= 48);
+        // The quarters of the 25 hours that pass the bound, and no other's.
+        assert!(src.asked().len() <= 48 + 25 * 4);
     }
     let raw = crate::wfold::units::raw_readings(&f.units);
     assert!(raw <= 3, "{raw} readings held raw");

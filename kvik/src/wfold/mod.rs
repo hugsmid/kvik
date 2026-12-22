@@ -60,6 +60,7 @@ pub(crate) struct Evaluated {
     pub node: kt::Node,
     pub complete: bool,
     pub reopened: u32,
+    /// For the tests: no statistic counts it.
     pub nodes: u32,
     pub deferred: bool,
 }
@@ -331,22 +332,46 @@ impl Fold {
     }
 
     /// Asks for the nodes of the dirty units between the first and the last; false when a bounded fold would still have
-    /// to read more than [`SEED_READ_MAX`]. The nodes answered are kept either way.
+    /// to read more than [`SEED_READ_MAX`]. The nodes answered are kept either way. An hour declined is split where some
+    /// of its quarters are answered, as a seed would take it; past the bound none is, so a fold deferred again and again
+    /// does not grow.
     fn ask_middle(&mut self, rd: &mut Reader<'_>) -> bool {
         let last = self.units.len() - 1;
         if last < 2 || self.narrow() {
             return true;
         }
+        let within = |unread: Nanos| unread <= SEED_READ_MAX;
         let mut unread: Nanos = 0;
-        for u in self.units[1..last].iter_mut().filter(|u| u.dirty()) {
+        let mut split = Vec::new();
+        for i in 1..last {
+            let u = &mut self.units[i];
+            if !u.dirty() {
+                continue;
+            }
             if u.end - u.start > MINUTE {
                 u.node = rd.node(u.start, u.end);
             }
-            if u.dirty() {
-                unread = unread.saturating_add(u.end - u.start);
+            if !u.dirty() {
+                continue;
             }
+            let mut open = u.end - u.start;
+            if open == HOUR && within(unread) {
+                let quarters = [0, 1, 2, 3].map(|k| {
+                    let start = u.start + k * QUARTER;
+                    Unit::asked(start, start + QUARTER, rd.node(start, start + QUARTER))
+                });
+                let left = quarters.iter().filter(|q| q.dirty()).count();
+                if left < quarters.len() {
+                    open = QUARTER * left as Nanos;
+                    split.push((i, quarters));
+                }
+            }
+            unread = unread.saturating_add(open);
         }
-        !self.bounded || unread <= SEED_READ_MAX
+        for (i, quarters) in split.into_iter().rev() {
+            self.units.splice(i..=i, quarters);
+        }
+        !self.bounded || within(unread)
     }
 
     /// Reads the units between the first and the last that are still dirty, then folds and merges them all.

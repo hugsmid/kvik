@@ -15121,14 +15121,17 @@ series, so no node is answered. Seeding the fold from readings takes 1.6 s and a
 the hours and quarters its source answered no node for. The minutes and part quarters at the window's edges are not
 counted. The nodes are asked for first; past the bound the evaluation is deferred: it reads nothing, has no value, is
 counted among the unchecked evaluations, and the next one tries again, so it recovers by itself once the nodes are back.
-A fold already held keeps its units and the nodes it was given. 24 hours is what a 24-hour operator reads at its seed
-today, 4.1 ms and a 1.6 MB peak. A deferred evaluation is not free where the marks are in the newest days: the older
-days' nodes are read first, 25 ms at 400 days and 2 ms at 30 days, once a second for a fold not held
+A fold already held keeps its units and the nodes it was given, and counts as a seed does: an hour declined for one late
+fact is split into its quarters, of which only those unanswered count and are read. 24 hours is what a 24-hour operator
+reads at its seed today, 4.1 ms and a 1.6 MB peak. A deferred evaluation is not free where the marks are in the newest
+days: the older days' nodes are read first, 25 ms at 400 days and 2 ms at 30 days, once a second for a fold not held
 (`docs/measurements/wide-operators.md`). Live rolling windows and gate windows are not bounded by this.
 Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
-`a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred` and
+`a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred`,
+`a_held_fold_counts_and_reads_the_quarters_of_a_dirtied_hour_as_a_fresh_seed_does` and
 `a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
-**Settle by.** Wide operators in use (roadmap 7.3).
+**Settle by.** Wide operators in use (roadmap 7.3): counting the cut's marks before any node is read would make a deferral
+cheap, and one window of the tree for a whole evaluation a seed (one is taken for each day now).
 
 ## Q-12927 — A wide operator over a series that stores no quarter-hours (lead)
 Lead, API. Open.
