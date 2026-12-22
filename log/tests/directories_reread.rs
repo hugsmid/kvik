@@ -306,6 +306,32 @@ fn a_reread_asked_again_while_one_runs_begins_again() {
     }
 }
 
+/// A record handed over does not outlive its segment, or the segment as it was sealed first.
+#[test]
+fn a_segment_sealed_during_a_reread_and_changed_before_the_next_is_listed_as_it_is() {
+    for shape in SHAPES {
+        for after in 1..reread_steps() {
+            let what = format!("{shape:?}, after {after} steps");
+            let mut r = rig(small());
+            ask(&r);
+            for _ in 0..after {
+                once(&mut r);
+            }
+            let seals = seal_more(&mut r);
+            hand(&mut r, &seals);
+            change(&r.fs, seals.last().unwrap().file_id, shape);
+            ask(&r);
+            r.run();
+            assert_as_a_new_start(&r, &what);
+            assert_eq!(
+                stats(&r).described,
+                u64::from(shape != Shape::Gone),
+                "{what}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_reread_asked_during_the_first_start_begins_its_steps_again() {
     for after in 0..reread_steps() {
@@ -398,6 +424,33 @@ fn a_reread_does_not_count_uncovered_bytes_twice() {
         once(&mut r);
     }
     assert_eq!(r.series().unwrap().0.file_id, written);
+}
+
+/// Q-13149: the first start's steps hold it back, begun again or not.
+#[test]
+fn no_series_directory_is_written_before_the_first_starts_steps_end_though_a_reread_is_asked() {
+    for after in 1..reread_steps() {
+        let mut r = Rig::on(small(), cfg(), 1);
+        for _ in 0..after {
+            once(&mut r);
+        }
+        let before = r.series();
+        ask(&r);
+        let seals = seal_more(&mut r);
+        hand(&mut r, &seals);
+        loop {
+            once(&mut r);
+            if r.dirs.as_ref().unwrap().started() {
+                break;
+            }
+            assert_eq!(r.series(), before, "after {after} steps");
+        }
+        let through = r.series().unwrap().1.through;
+        assert!(
+            through >= seals.last().unwrap().last(),
+            "after {after} steps"
+        );
+    }
 }
 
 #[test]
@@ -601,6 +654,28 @@ fn a_stale_group_file_is_removed_only_after_the_new_root_is_written() {
         "{:?}",
         r.fs.ops()
     );
+}
+
+#[test]
+fn no_stale_group_file_is_removed_while_the_new_root_cannot_be_written() {
+    let mut r = rig(small());
+    change(&r.fs, r.sealed()[4].file_id, Shape::Middle);
+    let named = directory::generations(&r.fs, &dir(), Family::Group(0))[0]
+        .1
+        .clone();
+    let stale = stale_groups(&r.fs);
+    assert!(stale.contains(&named));
+    let before = root_file(&r);
+    let kind = std::io::ErrorKind::PermissionDenied;
+    r.fs.fail_nth(FaultOp::Rename, ".root", 0, kind);
+    ask(&r);
+    r.run();
+    assert_eq!(root_file(&r), before);
+    assert_eq!(stats(&r).failed, 1);
+    assert!(stale_groups(&r.fs).contains(&named), "the root names it");
+    r.clock.advance(Duration::from_secs(1));
+    once(&mut r);
+    assert_as_a_new_start(&r, "once written");
 }
 
 #[test]
