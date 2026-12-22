@@ -44,6 +44,20 @@ fn turn(w: &Writer) -> Turn {
     Turn::new(slot, cell)
 }
 
+/// Steps as the polls do, past the moments in which the store's own maintenance thread holds the manifest.
+fn step_until_free(t: &mut Turn) {
+    let start = Instant::now();
+    loop {
+        t.step();
+        if !t.met_it_held() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "never free");
+        assert_eq!(t.next(), Next::Idle, "tried at the next poll, not at once");
+        assert_eq!(t.next(), DUE);
+    }
+}
+
 /// Read from the manifest alone, so that nothing but the turn moves the loss watch.
 fn closings(w: &Writer) -> usize {
     let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
@@ -111,7 +125,7 @@ fn the_turn_is_idle_before_the_wait_and_reads_no_log() {
     clock.advance(TICK);
     assert_eq!(look(&mut t), DUE);
     drop(watch);
-    t.step();
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     assert_eq!(t.next(), Next::Idle, "nothing is due once closed");
     w.shutdown().unwrap();
@@ -183,7 +197,7 @@ fn a_guarded_loss_backs_the_turn_off() {
     let mut wait = WAIT;
     for _ in 0..8 {
         assert_eq!(t.next(), DUE);
-        t.step();
+        step_until_free(&mut t);
         clock.advance(wait - TICK);
         assert_eq!(t.next(), Next::Idle, "{wait:?}");
         clock.advance(TICK);
@@ -193,7 +207,7 @@ fn a_guarded_loss_backs_the_turn_off() {
     assert_eq!(closings(&w), 0);
     attached.store(false, Ordering::SeqCst);
     assert_eq!(t.next(), DUE);
-    t.step();
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     w.shutdown().unwrap();
 }
@@ -211,7 +225,7 @@ fn another_due_loss_ends_the_back_off() {
     let mut t = turn(&w);
     clock.advance(DAY - WAIT / 2);
     assert_eq!(t.next(), DUE);
-    t.step();
+    step_until_free(&mut t);
     clock.advance(WAIT / 2 - TICK);
     assert_eq!(t.next(), Next::Idle);
     clock.advance(TICK);
@@ -232,7 +246,7 @@ fn the_turn_tries_again_while_the_manifest_is_driven() {
     assert_eq!(closings(&w), 0);
     assert_eq!(t.next(), Next::Idle, "tried at the next poll, not at once");
     assert_eq!(t.next(), DUE);
-    t.step();
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     w.shutdown().unwrap();
 }
