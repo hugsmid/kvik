@@ -263,3 +263,40 @@ fn a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer() 
     assert_eq!(r.cursor(), unwritten);
     second.shutdown().unwrap();
 }
+
+#[test]
+fn a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_writer_s_cursor_file_alone()
+ {
+    let r = rig("log-fault-window");
+    r.confirm_one_unwritten();
+    r.w.log().as_ref().unwrap().sync_mark().unwrap();
+    let unwritten = r.cursor();
+    r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
+    let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
+    assert!(block_on(r.s.emit(&[reading])).is_err());
+    let window = Gate::new(&r.config.dir, Point::ShutdownStopped);
+    let stopper = std::thread::spawn({
+        let w = r.w.clone();
+        move || w.shutdown()
+    });
+    window.reached();
+    let second = Writer::open(&r.config).unwrap();
+    second
+        .take_consumer("c", Start::Now, &Select::None)
+        .unwrap();
+    second
+        .confirm("c", ready(&second).last().unwrap().id)
+        .unwrap();
+    let confirmed = r.cursor();
+    assert_ne!(confirmed, unwritten);
+    r.clock.advance(Duration::from_secs(3_600));
+    r.w.tick();
+    let after = r.cursor();
+    window.release();
+    let got = stopper.join().unwrap();
+    assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
+    assert_eq!(after, confirmed);
+    assert_eq!(r.cursor(), confirmed);
+    second.shutdown().unwrap();
+    r.nothing_comes_again();
+}

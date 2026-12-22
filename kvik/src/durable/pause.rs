@@ -35,6 +35,8 @@ pub(crate) enum Point {
     BeforeDeliverer,
     /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
     ShutdownCursors,
+    /// In a shutdown, once the store's lock is free, before the deliverer is closed.
+    ShutdownStopped,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
