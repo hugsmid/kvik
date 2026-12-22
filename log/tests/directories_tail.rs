@@ -421,6 +421,22 @@ fn a_wait_of_the_position_rule_does_not_hold_back_the_sealed_bytes_rule() {
 }
 
 #[test]
+fn a_shorter_wait_of_the_position_rule_wakes_nothing_inside_a_wait_of_the_series_directory() {
+    let fs = MemFs::new();
+    let hook = Arc::new(Standing::default());
+    let mut d = directories(&fs, hook.clone(), 100);
+    started(&mut d);
+    assert_eq!(d.run(at(1_000), Duration::ZERO, T0), Some(100 * MS));
+    hook.stand_at(50);
+    assert_eq!(d.run(at(1_000), 100 * MS, T0), Some(100 * MS));
+    // The sealed-bytes rule asks a hook that has nothing, while the position rule still waits 99 ms.
+    hook.stand_at(0);
+    sealed_through(&mut d, 0, 1_000, 2 * SERIES_BYTES);
+    assert_eq!(d.run(at(1_000), 101 * MS, T0), Some(200 * MS));
+    assert_eq!(series_written(&fs), 0);
+}
+
+#[test]
 fn a_due_directory_not_written_is_tried_again_before_a_start_that_backs_off() {
     let fs = MemFs::new();
     for _ in 0..8 {
