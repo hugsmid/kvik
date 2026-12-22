@@ -135,7 +135,7 @@ struct MemData {
     path: PathBuf,
     bytes: Vec<u8>,
     durable: Vec<u8>,
-    locked: bool,
+    lock: file::Locked,
     /// Changes since the last successful sync, oldest first.
     pending: Vec<Change>,
     /// Byte ranges whose write-back failed: clean but not durable until written again.
@@ -356,7 +356,7 @@ impl MemFs {
                         path: d.path.clone(),
                         bytes: d.bytes.clone(),
                         durable: d.durable.clone(),
-                        locked: false,
+                        lock: file::Locked::default(),
                         pending: d.pending.clone(),
                         lost: d.lost.clone(),
                     }))
@@ -441,7 +441,7 @@ impl MemFs {
             d.durable = img;
             d.pending.clear();
             d.lost.clear();
-            d.locked = false;
+            d.lock = file::Locked::default();
         }
         {
             let mut f = lock(&self.free);
@@ -474,7 +474,7 @@ impl MemFs {
                                     d.bytes = d.durable.clone();
                                     d.pending.clear();
                                     d.lost.clear();
-                                    d.locked = false;
+                                    d.lock = file::Locked::default();
                                 }
                                 s.files.insert(to, old);
                             }
@@ -488,7 +488,7 @@ impl MemFs {
                                 d.bytes = d.durable.clone();
                                 d.pending.clear();
                                 d.lost.clear();
-                                d.locked = false;
+                                d.lock = file::Locked::default();
                             }
                             s.files.insert(path, data);
                         }
@@ -623,7 +623,7 @@ impl Fs for MemFs {
         Ok(Box::new(MemFile {
             fs: self.clone(),
             data,
-            holds_lock: Mutex::new(false),
+            holds: Mutex::new(file::Hold::None),
         }))
     }
     fn create_dir_all(&self, _path: &Path) -> io::Result<()> {

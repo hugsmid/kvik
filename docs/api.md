@@ -1433,7 +1433,8 @@ pub trait FsFile: Send + Sync {
 - `Fs` also has provided methods. `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
-  A wrapper around another `Fs` forwards it, and `device`, or loses them.
+  A wrapper around another `Fs` forwards it, and `device`, or loses them. `FsFile::try_lock_shared`, by default
+  refused as `Unsupported`, is how `kvik health` looks at the writer's lock (Q-13674).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open only in this version, as a reader does (spec §5.7): a long-lived `Store` or
   `Reader` sees a host tzdata update only when it is opened again (accepted).

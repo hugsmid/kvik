@@ -11,7 +11,22 @@ use crate::fs::{FileIdentity, FsFile, lock};
 pub(super) struct MemFile {
     pub(super) fs: MemFs,
     pub(super) data: Arc<Mutex<MemData>>,
-    pub(super) holds_lock: Mutex<bool>,
+    pub(super) holds: Mutex<Hold>,
+}
+
+/// The locks on a file, over all its handles.
+#[derive(Debug, Default)]
+pub(super) struct Locked {
+    exclusive: bool,
+    shared: usize,
+}
+
+/// The lock a handle holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hold {
+    None,
+    Shared,
+    Exclusive,
 }
 
 impl MemFile {
@@ -131,24 +146,44 @@ impl FsFile for MemFile {
             .any(|d| Arc::ptr_eq(d, &self.data)))
     }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
-        let mut held = lock(&self.holds_lock);
-        if *held {
+        let mut held = lock(&self.holds);
+        if *held == Hold::Exclusive {
             return Ok(true);
         }
-        let mut d = lock(&self.data);
-        if d.locked {
+        let l = &mut lock(&self.data).lock;
+        if l.exclusive || l.shared > usize::from(*held == Hold::Shared) {
             return Ok(false);
         }
-        d.locked = true;
-        *held = true;
+        *l = Locked {
+            exclusive: true,
+            shared: 0,
+        };
+        *held = Hold::Exclusive;
+        Ok(true)
+    }
+    fn try_lock_shared(&self) -> io::Result<bool> {
+        let mut held = lock(&self.holds);
+        if *held != Hold::None {
+            return Ok(true);
+        }
+        let l = &mut lock(&self.data).lock;
+        if l.exclusive {
+            return Ok(false);
+        }
+        l.shared += 1;
+        *held = Hold::Shared;
         Ok(true)
     }
 }
 
 impl Drop for MemFile {
     fn drop(&mut self) {
-        if *lock(&self.holds_lock) {
-            lock(&self.data).locked = false;
+        let l = &mut lock(&self.data).lock;
+        match *lock(&self.holds) {
+            Hold::None => {}
+            // A crash lets go of every lock before its handles are dropped.
+            Hold::Shared => l.shared = l.shared.saturating_sub(1),
+            Hold::Exclusive => l.exclusive = false,
         }
     }
 }

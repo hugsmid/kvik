@@ -326,14 +326,33 @@ fn take_lock(fs: &dyn Fs, dir: &Path) -> Result<Box<dyn FsFile>, StoreError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs.open(&path, OpenMode::CreateNew)?,
         Err(e) => return Err(e.into()),
     };
-    if !f.try_lock_exclusive()? {
-        return Err(StoreError::Locked);
+    let mut tries = 0;
+    while !f.try_lock_exclusive()? {
+        tries += 1;
+        if tries > LOCK_RETRIES {
+            return Err(StoreError::Locked);
+        }
+        std::thread::sleep(LOCK_RETRY);
     }
     Ok(f)
 }
 
-/// Reads the store descriptor of the store in `dir` without taking the lock, as a reader process does (A.12:
-/// readers never take it). No descriptor is [`StoreError::NotAStore`].
+/// How often and after what wait a refused lock is tried again: a [`writer_holds`] in between lets go at once, and
+/// must not turn a writer away (Q-13674).
+const LOCK_RETRIES: u32 = 10;
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Whether a writer, or a restore or its drill, holds the lock of the store in `dir`: a shared lock is tried on a
+/// handle opened for reading and let go at once, so two callers do not see each other (Q-13674). No `LOCK`: `false`.
+pub fn writer_holds(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
+    match fs.open(&dir.join(LOCK), OpenMode::Read) {
+        Ok(f) => Ok(!f.try_lock_shared()?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Reads the store descriptor of the store in `dir` without taking the lock, as a reader process does (A.12). No descriptor is [`StoreError::NotAStore`].
 pub fn read_descriptor(fs: &dyn Fs, dir: &Path) -> Result<StoreDescriptor, StoreError> {
     match read_all(fs, &dir.join(STORE)) {
         Ok(b) => StoreDescriptor::decode(&b),

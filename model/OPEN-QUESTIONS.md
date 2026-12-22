@@ -15234,3 +15234,13 @@ Lead, API. Every struct and enum concerned is non-exhaustive, so each can come b
 `Reason::ClockSkew` and `ClockStats`. `MaintenanceStats.release_errors` shows the release's `step_errors`, counted and
 never shown.
 **Settle by.** The interface freeze.
+
+## Q-13674 — How a tool learns whether a writer runs (lead)
+Lead, format and command line. A status file that is out of date says the same of a store shut down and of one that a
+fault keeps from writing. The writer's lock tells them apart, but readers never took it. An exclusive try would let two
+tools take each other for a writer, and could turn away a writer that starts at that moment.
+**Provisional default (recommended).** The tool tries a shared lock on `LOCK`, opened for reading, and lets go at once,
+and only where the status file is out of date or absent. A writer refused the lock tries again ten times, 2 ms apart,
+before it fails with `Locked`. A file system with no shared lock gives no answer (`status writer unknown`), and that
+fails nothing. `FsFile::try_lock_shared` is a provided method that refuses as `Unsupported`.
+**Settle by.** The format freeze.

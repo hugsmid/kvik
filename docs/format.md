@@ -693,7 +693,9 @@ while it exists; a new file is created only when none exists.
   its checksum is left to the segment's own checks (A.9; Q-4161).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
-  `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
+  `LOCK` stays empty. Readers never take it; a tool that asks whether a writer runs tries a shared lock on a handle
+  opened for reading and lets go at once, and a writer refused the lock tries again for about 20 ms before it fails,
+  so such a look never turns it away (Q-13674). Network file systems are not supported. That a second open in the same
   process is refused is verified at roadmap 4.1 on all three platforms; the interface also keeps an in-process table
   of open store paths (`api.md` Handles).
 
