@@ -5,6 +5,16 @@
 use super::{ConsumerId, EntryBody, Error, FileId, MarkState, Model, WriteOutcome};
 
 impl Model {
+    /// The cold tier goes away, or comes back with its files (§10 invariant
+    /// 29). While away its copies are on no local tier, and still count as
+    /// copies ([`Disk::verified_elsewhere`]) and as content the store holds,
+    /// as an unreachable bucket's do.
+    ///
+    /// [`Disk::verified_elsewhere`]: super::Disk::verified_elsewhere
+    pub fn set_cold_away(&mut self, away: bool) {
+        self.disk.cold_away = away;
+    }
+
     /// The store's file system is unmounted and mounted again within the
     /// boot: the process stops and the page cache is lost, so the mark falls
     /// back to the last synced mark (§3 Recovery rule 1, row 7c's same boot).

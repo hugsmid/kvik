@@ -11,6 +11,7 @@
 //!   sync, and the rule that the last record is not acted on irreversibly until a successor is synced.
 //! - [`tier`], [`restore`], [`residence`]: the copy-verified (roadmap 8.1c), restore and residence (`0x29`) records
 //!   as typed views over [`record::Body::Other`].
+//! - [`moves`]: which files should move from hot to cold, and when a moved file's hot copy may go (roadmap 8.1e).
 //! - [`rebuild`]: the manifest rebuild from the local files (`rebuild_manifest`), and the provisional rebuild with
 //!   its holds while deep cannot say whether it holds a copy of the corrupt record.
 //!
@@ -52,6 +53,7 @@ pub mod fuzz;
 pub mod image;
 pub mod layout;
 pub mod lost;
+pub mod moves;
 pub mod name;
 pub mod quarantine;
 pub mod rebuild;

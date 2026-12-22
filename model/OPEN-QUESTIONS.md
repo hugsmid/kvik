@@ -304,6 +304,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10161 | `kvik-files` catalogue; `format.md` A.14 | Residence by identity epoch; TIER GONE covers field 3 and below (provisional) |
 | Q-10162 | `kvik-files` rebuild | A rebuild restates residence 2 for a file found only on cold (provisional) |
 | Q-10186 | `kvik-files` rebuild | A file found only on hot whose fold puts it on cold (provisional) |
+| Q-12796 | `kvik-files` moves; §8 Eviction, Retention class | What the move planner is told about each file (provisional) |
+| Q-12797 | `kvik-files` moves | The planner with hot and cold on one device (provisional) |
+| Q-12798 | `kvik-files` moves; §12 D4 | A file cold has no room for (provisional) |
+| Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
+| Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
+| Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -12054,7 +12060,7 @@ would then be looked for on hot. That is the false loss Q-3611 rules out.
 value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
 (measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
 `cold-tier.manifest`).
-**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+**Settle by.** The verified move (roadmap 8.1f), before anything writes residence 2.
 
 ## Q-10001 — The TIER GONE record's fields
 Lead, format. Open, given a default.
@@ -14939,10 +14945,12 @@ whether to count bytes when entries grow.
 ## Q-12517 — A catch-up across a restore's generations (lead)
 
 Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
-generation restores everything up to the kept log in one read, as before the bound (Q-12516).
-**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
-**Settle by.** Bound it when a generation's last position is known to the deliverer.
-
+generation restored everything up to the kept log in one read, past the bound (Q-12516).
+**Ruled (lead).** It reads the log in chunks as one within a generation does, whatever its length. The read that finds
+nothing more of its generation ends just before the first position of the generation that follows. Order, once-only
+delivery, resyncs and flags are those of an unbounded catch-up. A new generation whose first segments are released
+gives `CursorBehindLog` (X-7), where the single read passed over them.
+**Settle by.** Settled.
 
 ## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
 
@@ -14960,6 +14968,15 @@ Lead, test method. The delivery oracles need a bound of a few records to cross i
 **Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
 count is ever wanted.
 **Settle by.** The next public API review.
+
+## Q-12596 — A rewrite drops the kept side read (lead)
+
+Lead, delivery. A consumer far behind keeps one side read of the log across polls (Q-12556). A rewrite can void
+positions inside it, and enough facts can be taken before the consumer's next poll that its position is again read from
+the log.
+**Ruled (lead).** The rewrite drops the kept read, whoever owns it, and the next poll reads the log again.
+**Why.** A kept read would hand out what the rewrite withdrew: a voided route in it would apply to every later fact.
+**Settle by.** Settled; pinned by a voided route inside a kept read.
 
 ## Q-12456 — A clean shutdown after a torn-tail recovery left the next start unseeded (lead)
 Lead, durability. A start that recovers a torn tail writes a recovery entry and a new reset stamp; it keeps the series
@@ -15000,6 +15017,29 @@ tree is rebuilt; reads stay correct. Pinned in
 `a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
 **Settle by.** Settled.
 
+## Q-12631 — A read over a loss recorded below the seed removed the series directories
+Lead, durability. Q-11626 kept the damage scan of a seeded start from noting a loss the manifest records, but every
+other reader of the process still notes it when it first meets the region: a store reader's first round (`live`,
+`facts`, any query) and the summary tree's checkpoint, which reads through the same reader. The series directory fold
+took the noted range as a loss found since the start, broke, and the directories were removed at the next maintenance
+step or the shutdown. So after one recorded loss, a seeded start followed by any read or checkpoint left the next
+start to read the whole log. Answers were right throughout; the cost is a slower start. Older than Q-12526, which
+does not touch it: `a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept` met it in about one run in 600
+on a loaded machine, when a checkpoint came due before its shutdown.
+**Decided.** The fold passes over a found range whose positions one lost range of the manifest, as the start read it,
+holds whole: the rule by which the start already decides whether the directory is continued. By positions, not bytes,
+as lost positions are never reused. This is right only while the fold holds no fact of a recorded range, which the
+manifest alone does not promise: a region that reads whole again is given to the fold like any other batch. Q-12661
+makes it so. A find that reaches past the recorded
+positions, or one recorded only since the start, still stops the fold. The noted loss reaches every other taker as
+before (Q-11627 stands). No change to the format or to a recovery rule.
+**Pinned by.** `kvik/src/durable/seed/tests.rs`
+`a_read_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`,
+`a_tree_checkpoint_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`;
+`kvik/src/durable/derived/tests.rs`
+`a_loss_recorded_at_the_start_and_found_again_behind_the_fold_leaves_it_whole`.
+**Settle by.** Settled.
+
 ## Q-12641 — A machine suspended inside a maintenance step charges the suspend as work (lead)
 Lead, scheduling. The governor (Q-1531, `log/src/writer/share.rs` `Governor::worked`) charges a step the movement of
 the log's monotonic clock and puts the next one off by a multiple of it, three times at the default share. Where that
@@ -15010,3 +15050,138 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12661 — A recorded region that reads whole again and is then lost again left its facts in a series directory
+Lead, durability. A start records a region lost; the region later reads whole (a bad read that was transient, as in
+Q-10420); a start folds its batch, since the log's reader gives any batch that verifies, recorded or not; a directory
+is written; the region is lost again. A directory counts the lost positions below it and that count is unchanged, the
+scan leaves recorded regions out (Q-11626) and the fold passes over the find (Q-12631), so every later start was
+seeded with a latest `t`, a lateness reference and counts the log no longer gives.
+**Decided.** A fold given a batch that holds any position of a lost range the manifest held at the start writes no
+series directory and voids those on disk. So while the region reads whole and a start reads it, starts read the whole
+log: slow and right. Once it is lost again the next run folds the log without it and writes a directory. The fold has
+the ranges before its first batch, in a start from the whole log and in the pass above a seed. A range recorded for a
+compacted file runs from its first to its last position, so a kept log segment between them counts as reaching it: at
+worst a slower start until the segment is released. No format change; the alternative, a directory that names its
+lost ranges, is one.
+**Pinned by.** `kvik/src/durable/seed/tests/readable.rs`
+`a_whole_start_over_a_recorded_region_that_reads_whole_writes_no_directory`,
+`a_seeded_start_below_a_recorded_region_that_reads_whole_writes_no_directory`;
+`kvik/src/durable/derived/tests.rs` `a_batch_that_reaches_into_a_recorded_range_stops_the_fold`.
+**Settle by.** Settled.
+
+## Q-12662 — The same, lost again within the run that folded it
+Lead, durability. A region recorded, read whole and folded, then lost again and met in the same run kept its
+directory, as the find is one the manifest holds. **Decided.** Closed by Q-12661: the fold stopped when it took the
+batch. **Pinned by.** `kvik/src/durable/seed/tests/readable.rs`
+`a_recorded_region_that_read_whole_and_is_lost_in_the_same_run_leaves_no_directory`.
+**Settle by.** Settled.
+
+## Q-12671 — A start seeded above a recorded region that reads whole again leaves its facts out
+Lead, durability. A directory written while the region was lost holds none of its facts. When the region then reads
+whole, a start seeded from that directory reads nothing below it and answers without the region's facts (`live` says
+none for a series whose only fact is there), while a start from the whole log answers with them; §3 says that either
+way the start gives the same answers. The loss is still reported as recorded, so no loss is hidden, and Q-12661 does
+not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
+reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
+voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+
+## Q-12796 — What the move planner is told about each file (lead)
+Lead, API. Open, given a default.
+**Scenario.** `move_plan` (`files/src/moves.rs`, roadmap 8.1e) needs each file's length, its seal time and
+the age and retention period of its series. The catalogue holds none of them, and a compacted file holds several
+series whose ages and periods differ.
+**Provisional default (recommended).** The caller passes them by file (`PlanFacts`, `FileFacts`): the longest age and
+the longest period over the file's series, and no period when any series is long-term, so a file never leaves hot
+before the last of its series would. A file with no facts is not planned. A segment with no known seal time does not
+move by age; under fill, segments leave in log order, which needs none.
+**Settle by.** The verified move (roadmap 8.1f), the first caller.
+
+## Q-12797 — The planner with hot and cold on one device (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** An operator points cold at another directory of the hot device and allows it
+(`cold_same_device`). Moving files there frees nothing. The plan could turn off fill moves only, or every move.
+**Provisional default (recommended).** The plan is empty on one device, allowed or not: a move by age would cost two
+copies of the bytes for the grace period and gain nothing.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12798 — A file cold has no room for (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** The next file of a plan would take cold below its low mark, and a smaller, later
+one would fit.
+**Provisional default (recommended).** The plan stops at the first file that does not fit. Skipping it would move
+current detail before older log segments (`spec.md` §12 D4) and leave the large file behind for ever. A file already
+copied to cold takes no new room, but one behind the stop waits too. `Move::copied` is a hint: a file returned to hot
+may have lost its cold copy, so a failed read-back means a fresh copy, and the mover checks cold's room itself then.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12799 — When the second read-back counts, and a held manifest (lead)
+Lead, durability. Open, given a default.
+**Scenario.** The hot copy goes after a second read-back of the cold copy in the same run. Read at the
+start of the grace period, it says little more than the first one did; timed on the system clock, a clock jump could
+place it wrongly. The plan for `MoveHeld` also had no answer for a provisional rebuild, under which the store removes
+no file (`spec.md` §7).
+**Provisional default (recommended).** The read-back counts only if it matched, the file's cached pages were dropped
+first, and it started once the grace period had passed, all on the monotonic clock. `MoveHeld::Manifest` holds every
+unlink while the manifest is provisional or the catalogue is held. The read-back has no maximum age: any from this run
+and after the grace period counts, where a release asks for one within 24 hours (`release_check`).
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12800 — Detail that is not local, when moves go to cold only (lead)
+Lead, model. Open, given a default.
+**Scenario.** The model let a file leave hot on a verified upload alone, which took its facts off the machine against
+invariant 29 (`spec.md` §10). With a cold copy required, no tier rule makes detail not local, yet rows 2b, 15 and
+29 and invariants 2, 15 and 19 speak of such detail.
+**Provisional default (recommended).** Every move needs a cold copy. A fault injection takes the cold tier away and
+back (`Model::set_cold_away`): outside a restore, the only way to detail that is not local. While away, its copies are on
+no local tier, take no new copy, let no file leave hot and repair nothing; they still count as verified copies and as
+content the store holds, as an unreachable bucket's do, and the bucket check judges no file lost that cold still holds.
+A retired file leaves hot only when it and its replacements each have a copy in the bucket or on a cold tier that is
+there. A file that left hot before cold went away still reads as not local at an older epoch: what a reader gets then
+is left to the readers' cold path.
+**Settle by.** The readers' cold path (8.1, the local cold-tier mover).
+
+## Q-12801 — The seven-day floor under fill pressure (lead)
+Lead, model. Open, given a default.
+**Scenario.** Under fill, `move_plan` keeps current detail reaching into the last seven days on hot (`spec.md` §8 Fill
+pressure); the model's `housekeeping` moves current detail of any age once it has a cold copy, so the two can differ
+on a full disk.
+**Provisional default (recommended).** The floor is a pacing rule of the planner, pinned in
+`files/tests/move_plan.rs`; the model keeps the order (log before current detail) and the cold copy, which are what a
+promise rests on. A comparison of the store's moves with the model must allow for the floor.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12826 — An index record that ends before it begins (lead)
+Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
+series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
+start, matches an inverted record for a range around both; the summary of sealed segments (`log/src/reader/spans.rs`)
+clips the range to the record first and would pass over it.
+**Provisional default.** A segment with such a record, or with records given out of order, is chosen for every range,
+as one whose index does not read. Two records of one series are joined. Pinned as
+`an_inverted_record_makes_its_segment_always_chosen` and `records_out_of_order_make_their_segment_always_chosen`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12827 — The commit time of a segment whose index does not read (lead)
+Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
+not read has none to give, and a placeholder of 0 joined with a real time would leave a whole block of segments
+unbounded.
+**Provisional default.** Such a segment takes the commit time of the run before it. Until a segment with a known
+commit time is taken, the times are placeholders, all replaced by the first one known; no series is summarised before
+that, so nothing was measured from them. Pinned as `the_first_known_commit_time_dates_the_segments_before_it`.
+**Settle by.** The change that makes lookups choose their segments by the summary, which also fills in a segment whose
+index reads later.
+
+## Q-12828 — A wanted range that ends before it begins (lead)
+Lead, reads. The walk may read a segment for a range whose `from` is above its `to`, though no fact can be in it.
+**Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
+`a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12829 — What is kept of a summary that cannot be made small enough (lead)
+Lead, reads. With one block and one run left, from about 130,000 series, the summary of sealed segments can still be
+over its bytes. It could be dropped whole, or keep its list of segments without their series. After such a push it is
+still whole, the last segment included, but stays over its bytes, and every later push would repeat the work and find
+it full again.
+**Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
+without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
+**Settle by.** The change that makes lookups choose their segments by the summary.

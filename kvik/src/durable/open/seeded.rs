@@ -59,6 +59,7 @@ pub(super) fn start_seeded(
             let recorded = r.lost_ranges().to_vec();
             d.seed_lost(&recorded);
             tail.seed_lost(&recorded);
+            hook.fold.recorded(&recorded);
             let mut first = true;
             loop {
                 let (u, more) = r

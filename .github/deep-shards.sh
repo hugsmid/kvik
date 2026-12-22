@@ -108,6 +108,8 @@ files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
 files-cold      files cold_records
+files-moves     files move_plan
+files-unlink    files unlink_check
 files-restated  files restate_append
 files-release   files release_backup
 files-retire    files retire_check
@@ -128,7 +130,7 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
-log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
+log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
