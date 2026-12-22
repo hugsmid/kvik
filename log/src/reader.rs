@@ -935,6 +935,7 @@ mod segments;
     expect(dead_code, reason = "lookups do not choose their segments by it yet")
 )]
 mod spans;
+mod start_at;
 #[cfg(test)]
 mod tests;
 
