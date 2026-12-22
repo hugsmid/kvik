@@ -5,6 +5,7 @@ mod support;
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use kvik_backup::claim::{self, Above};
 use kvik_backup::envelope::Envelope;
@@ -134,6 +135,29 @@ fn a_claim_that_vanishes_between_stat_and_get_is_retried() {
     assert!(e.to_string().contains(&keys().claim(1)), "{e}");
 }
 
+/// Q-13036: the size alone tells it, so nothing is downloaded.
+#[test]
+fn an_object_of_another_size_than_a_claims_is_no_claim_unread_and_hides_none_above_it() {
+    let sink = FaultSink::new(MemSink::new());
+    let object = sealed_claim(ID, KEY, 1, 5);
+    for len in [0, object.len() - 1, object.len() + 1, 1 << 17] {
+        let mut b = object.clone();
+        b.resize(len, 0);
+        set(&sink.inner, 1, &b);
+        sink.set(&keys().claim(1), Some(Fault::Oversize));
+        for claimed in [None, Some(2)] {
+            sink.inner.remove(&keys().claim(2));
+            if claimed.is_some() {
+                set(&sink.inner, 2, &sealed_claim(ID, KEY, 2, 5));
+            }
+            let foreign = Some(1);
+            let found = block_on(claim::above(&sink, &env(), &keys(), 0));
+            assert_eq!(found, Ok(Above { claimed, foreign }), "{len} bytes");
+        }
+    }
+    assert_eq!(sink.count("get", &keys().claim(1)), 0);
+}
+
 /// A generation is free only while no object lies under its claim's key, whatever that object is.
 #[test]
 fn a_restore_skips_any_taken_generation() {
@@ -173,6 +197,59 @@ fn a_restore_is_not_superseded_by_an_object_that_is_no_claim() {
         matches!(r, Err(RestoreError::Superseded { by: 3 })),
         "{r:?}"
     );
+}
+
+/// Q-13174, for an object the sink does not read.
+#[test]
+fn a_restore_and_its_resume_pass_an_object_above_the_sinks_limit_under_the_next_claim() {
+    let sink = Arc::new(FaultSink::new(stored(2)));
+    set(&sink.inner, 2, &vec![0; 1 << 17]);
+    sink.set(&keys().claim(2), Some(Fault::Oversize));
+    let fs = MemFs::new();
+    for resumed in [false, true] {
+        let mut r = restorer(sink.clone(), &fs, PlanMode::Full, KEY);
+        let p = block_on(r.prepare(1)).unwrap();
+        assert_eq!((p.record.generation, p.resumed), (1, resumed));
+    }
+}
+
+/// A bucket that rejects the first two puts of a claim, and at the third holds another restore's.
+struct Raced {
+    inner: MemSink,
+    puts: AtomicU32,
+}
+
+impl BackupSink for Raced {
+    fn put<'a>(&'a self, key: &'a str, bytes: Arc<[u8]>, sha: [u8; 32]) -> SinkFuture<'a, Stored> {
+        if key != keys().claim(1) {
+            return self.inner.put(key, bytes, sha);
+        }
+        if self.puts.fetch_add(1, Ordering::SeqCst) == 2 {
+            set(&self.inner, 1, &sealed_claim(ID, KEY, 1, 9));
+        }
+        Box::pin(std::future::ready(Err(SinkError::HashMismatch {
+            key: key.into(),
+        })))
+    }
+    fn get<'a>(&'a self, key: &'a str, r: Option<Range<u64>>) -> SinkFuture<'a, Vec<u8>> {
+        self.inner.get(key, r)
+    }
+    fn list<'a>(&'a self, prefix: &'a str, after: Option<&'a str>) -> SinkFuture<'a, ListPage> {
+        self.inner.list(prefix, after)
+    }
+    fn stat<'a>(&'a self, key: &'a str) -> SinkFuture<'a, Option<Stored>> {
+        self.inner.stat(key)
+    }
+}
+
+#[test]
+fn a_last_try_rejected_beside_another_restores_claim_takes_the_next_generation() {
+    let sink = Raced {
+        inner: MemSink::new(),
+        puts: AtomicU32::new(0),
+    };
+    let taken = block_on(claim::claim(&sink, &env(), &keys(), 0, 5)).unwrap();
+    assert_eq!((taken, sink.puts.load(Ordering::SeqCst)), (2, 3));
 }
 
 /// The nonce lies in the plaintext and the seal is deterministic: a repeat is the same object, another restore's is

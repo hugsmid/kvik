@@ -2,10 +2,14 @@
 
 use std::ops::Range;
 
+use super::superseded::sealed_claim;
 use super::*;
 use crate::{RestoreMode, RestoreOptions};
 
-/// A bucket that counts its `get`s and answers no more than `limit` of them.
+/// The largest object [`Count`] reads.
+const LARGEST: u64 = 1 << 16;
+
+/// A bucket that counts its `get`s, answers no more than `limit` of them and reads no object above [`LARGEST`].
 struct Count {
     inner: MemSink,
     gets: AtomicU64,
@@ -23,6 +27,11 @@ impl BackupSink for Count {
         if self.gets.fetch_add(1, Ordering::SeqCst) >= self.limit {
             let reason = "too many reads".into();
             return Box::pin(async { Err(SinkError::Failed { reason }) });
+        }
+        let size = self.inner.objects().get(k).map_or(0, |o| o.len() as u64);
+        if size > LARGEST && r.is_none() {
+            let limit = LARGEST;
+            return Box::pin(async move { Err(SinkError::TooLarge { size, limit }) });
         }
         self.inner.get(k, r)
     }
@@ -56,6 +65,11 @@ fn restore(
     block_on(Store::restore_in(dir, sink.clone(), KEY, options, r.env())).map(|r| r.restored_end)
 }
 
+/// An object no `get` of [`Count`] reads.
+fn oversized() -> Vec<u8> {
+    vec![0; 2 * LARGEST as usize]
+}
+
 #[test]
 fn a_drill_and_a_full_restore_read_one_object_more_for_a_marker_key_at_the_end_of_the_range() {
     let r = Rig::new();
@@ -77,9 +91,17 @@ fn a_drill_and_a_full_restore_read_one_object_more_for_a_marker_key_at_the_end_o
 
 #[test]
 fn a_restarted_store_uploads_everything_beside_a_marker_key_at_the_end_of_the_range() {
+    for object in [b"x".to_vec(), oversized()] {
+        restarted_beside_a_last_marker(&object);
+    }
+}
+
+fn restarted_beside_a_last_marker(object: &[u8]) {
     let r = Rig::new();
     let (sink, keys) = filled(&r, 10);
-    sink.inner.set(&keys.marker(0, u64::MAX), b"x");
+    sink.inner.set(&keys.marker(0, u64::MAX), object);
+    let end = restore(&r, &sink, "drill", RestoreMode::Drill);
+    assert!(end.is_ok(), "{end:?}");
     sink.gets.store(0, Ordering::SeqCst);
     let s = open(&r);
     attach(&s, sink.clone()).unwrap();
@@ -96,10 +118,20 @@ fn a_restarted_store_uploads_everything_beside_a_marker_key_at_the_end_of_the_ra
 
 #[test]
 fn an_object_that_does_not_open_is_named_by_restore_and_by_the_stall() {
+    named_by_restore_and_by_the_stall(b"x");
+}
+
+#[test]
+fn an_object_above_the_sinks_limit_is_named_by_restore_and_by_the_stall() {
+    named_by_restore_and_by_the_stall(&oversized());
+}
+
+/// Beside `object` under a record's key.
+fn named_by_restore_and_by_the_stall(object: &[u8]) {
     let r = Rig::new();
     let (sink, keys) = filled(&r, 10);
     let key = keys.record(0, 0xf_ffff);
-    sink.inner.set(&key, b"x");
+    sink.inner.set(&key, object);
     let e = restore(&r, &sink, "drill", RestoreMode::Drill).unwrap_err();
     let BackupError::RestoreFailed { reason, .. } = &e else {
         panic!("{e:?}");
@@ -113,6 +145,41 @@ fn an_object_that_does_not_open_is_named_by_restore_and_by_the_stall() {
     };
     assert!(error.starts_with(&format!("{key}: ")), "{error}");
     shut(s);
+}
+
+#[test]
+fn a_store_descriptor_above_the_sinks_limit_is_named_by_restore() {
+    let r = Rig::new();
+    let (sink, keys) = filled(&r, 10);
+    let mut object = sink.inner.objects()[&keys.store()].clone();
+    object.resize(oversized().len(), 0);
+    sink.inner.set(&keys.store(), &object);
+    let e = restore(&r, &sink, "drill", RestoreMode::Drill).unwrap_err();
+    let BackupError::RestoreFailed { reason, .. } = &e else {
+        panic!("{e:?}");
+    };
+    assert!(reason.starts_with(&keys.store()), "{reason}");
+}
+
+/// Q-13036: told at once with its key, and a claim above it still supersedes the store.
+#[test]
+fn an_object_above_the_sinks_limit_under_a_claims_key_is_no_claim() {
+    let r = Rig::new();
+    let (sink, keys) = filled(&r, 10);
+    let s = open(&r);
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    sink.inner.set(&keys.claim(1), &oversized());
+    let id = block_on(s.define_series(gauge("site/c/power"))).unwrap();
+    emit(&s, id, 2_000, 1.0);
+    r.seal(&s, SRC);
+    until("never stalled", || backup_reason(&s).is_some());
+    let Some(Reason::BackupStalled { error, .. }) = backup_reason(&s) else {
+        panic!("{:?}", backup_reason(&s));
+    };
+    assert!(error.contains(&keys.claim(1)), "{error}");
+    sink.inner.set(&keys.claim(2), &sealed_claim(&s, 2));
+    until("never superseded", || w(&s).backup.superseded() == Some(2));
 }
 
 /// Objects of another store beside those of `sink`; its id.

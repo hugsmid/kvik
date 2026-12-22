@@ -416,6 +416,8 @@ pub enum Fault {
     Unlisted,
     /// Listings show it twice.
     ListedTwice,
+    /// Whole downloads fail as `TooLarge`: the object is above the sink's limit.
+    Oversize,
 }
 
 /// A sink over a [`MemSink`] that applies per-key faults and logs every call as (operation, key).
@@ -578,6 +580,10 @@ impl BackupSink for FaultSink {
                         .ok_or(SinkError::InvalidRange { key: key.into() }),
                 }
             }),
+            Some(Fault::Oversize) if range.is_none() => Err(SinkError::TooLarge {
+                size: 1 << 17,
+                limit: 1 << 16,
+            }),
             None
             | Some(
                 Fault::SlowGet(_)
@@ -587,7 +593,8 @@ impl BackupSink for FaultSink {
                 | Fault::OverwriteQuietly
                 | Fault::Pretend
                 | Fault::Unlisted
-                | Fault::ListedTwice,
+                | Fault::ListedTwice
+                | Fault::Oversize,
             ) => block_on(self.inner.get(key, range)),
         };
         Box::pin(async move { r })

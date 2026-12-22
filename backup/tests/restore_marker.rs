@@ -359,6 +359,28 @@ fn q614_an_unreadable_latest_marker_falls_back_to_the_one_before_and_reports_it(
 }
 
 #[test]
+fn a_marker_above_the_sinks_limit_is_passed_over_and_reported() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.set(&marker_key(4), Some(Fault::Oversize));
+    both(&sink, |r| {
+        let f = r.unwrap().marker_fallback.unwrap();
+        assert_eq!((f.unreadable, f.used), (vec![4], 3));
+    });
+    for s in 1..=3 {
+        sink.set(&marker_key(s), Some(Fault::Oversize));
+    }
+    both(&sink, |r| {
+        let e = r.unwrap_err();
+        assert!(
+            matches!(e, RestoreError::MarkerUnreadable { sequence: 4, .. }),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("above the limit"), "{e}");
+    });
+}
+
+#[test]
 fn q614_a_fallback_marker_is_checked_as_the_latest_would_be_and_fails_where_it_is_not_reached() {
     let (src, s1, s2) = segments();
     let sink = bucket(src, &plain(&s1, &s2, 0));
