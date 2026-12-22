@@ -984,7 +984,8 @@ rules, identities and resume.
   the stamp the mark held before its start's recovery entry with `through` at or below that entry's `after` (Q-776,
   Q-12526: an older stamp may predate another reset below `through`); a position at or below a series
   directory's `through` lost since it was written (a new lost range or one extended under its identity) makes it no
-  longer one. A part of the log directory whose
+  longer one. None is written from a batch that holds a position of a recorded lost range, and those on disk are
+  removed: the region reads whole again but may be lost again uncounted (Q-12661). A part of the log directory whose
   segments the catalogue no longer describes (a replaced segment, a restore, a manifest rebuild) is not used.
 - **Reset stamp and saved points.** The mark carries the current reset stamp: zero until the first reset, then
   the stamp of the last recovery entry a start wrote (§3 Recovery rules 1 and 3) or of the last restore record (§8

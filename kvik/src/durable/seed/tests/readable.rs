@@ -121,10 +121,19 @@ fn a_whole_start_over_a_recorded_region_that_reads_whole_writes_no_directory() {
 fn a_seeded_start_below_a_recorded_region_that_reads_whole_writes_no_directory() {
     let mut w = World::new();
     one(&mut w, 1);
-    w.step(&Step::Directory(usize::MAX));
+    let through = newest_batch(&w.env, &w.dir);
     one(&mut w, 2);
     one(&mut w, 3);
     let region = Region::record(&mut w, 1);
+    // The run that recorded the region wrote a directory above it: the seed goes back below.
+    for (id, _) in kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series) {
+        let name = Family::Series.file_name(id);
+        w.env
+            .fs
+            .remove_file(&w.dir.join("derived").join(name))
+            .unwrap();
+    }
+    write_directory(&w.env, &w.dir, through);
     region.reads_whole(&w);
     w.reopen();
     assert!(seeded(&w));

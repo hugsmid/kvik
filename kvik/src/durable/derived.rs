@@ -46,8 +46,11 @@ struct Fold {
     defined: BTreeMap<u32, bool>,
     /// The fold's `now`: the latest receive time or write time it has seen.
     horizon: i64,
-    /// A void or a lost range reached what was folded: the state no longer follows the log.
+    /// A void or a lost range reached what was folded, or a batch a recorded one: no directory is made from it.
     broken: bool,
+    /// The lost ranges the manifest held at the start. A find that one holds is passed over (Q-12631), as no fact of
+    /// one is folded: a batch that reaches into one, read whole again, breaks the fold (Q-12661).
+    recorded: Vec<LostRange>,
     /// The last synced mark known.
     synced: LogPos,
     /// The latch's closed ranges already looked at.
@@ -103,9 +106,8 @@ pub(crate) struct SeriesFold {
     fold: Mutex<Fold>,
     synced: OnceLock<Synced>,
     /// The process's losses: a range found lost after the fold took it breaks the fold, as a void below it does
-    /// (A.18: a file is a function of the kept log only while nothing at or below `through` is lost since). With the
-    /// lost ranges the manifest held at the start, whose facts the fold never took (Q-12631).
-    losses: OnceLock<(Arc<Latch>, Vec<LostRange>)>,
+    /// (A.18: a file is a function of the kept log only while nothing at or below `through` is lost since).
+    latch: OnceLock<Arc<Latch>>,
 }
 
 impl std::fmt::Debug for SeriesFold {
@@ -124,16 +126,23 @@ impl SeriesFold {
                 ..Fold::default()
             }),
             synced: OnceLock::new(),
-            losses: OnceLock::new(),
+            latch: OnceLock::new(),
         }
     }
 
     /// Breaks the fold on every range the latch takes from now on that reaches what it took, folded or waiting, unless
     /// a lost range of `recorded`, the manifest's at the start, holds it.
     pub(crate) fn watch_losses(&self, latch: Arc<Latch>, recorded: &[LostRange]) {
+        self.recorded(recorded);
         let mut f = lock(&self.fold);
         let _ = latch.closed_since(&mut f.closed_seen);
-        let _ = self.losses.set((latch, recorded.to_vec()));
+        let _ = self.latch.set(latch);
+    }
+
+    /// Gives the fold the manifest's lost ranges at the start, before its first batch: it breaks on a batch that
+    /// reaches into one.
+    pub(crate) fn recorded(&self, recorded: &[LostRange]) {
+        lock(&self.fold).recorded = recorded.to_vec();
     }
 
     /// Whether a lost range reached what the fold took, as of now.
@@ -144,12 +153,12 @@ impl SeriesFold {
     }
 
     fn take_losses(&self, f: &mut Fold) {
-        let Some((latch, recorded)) = self.losses.get() else {
+        let Some(latch) = self.latch.get() else {
             return;
         };
         let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
         for (first, last) in latch.closed_since(&mut f.closed_seen) {
-            if first <= taken && !positions_recorded(recorded, first, last) {
+            if first <= taken && !positions_recorded(&f.recorded, first, last) {
                 f.broken = true;
             }
         }
@@ -196,6 +205,9 @@ impl SeriesFold {
         let synced = self.synced.get().map(|f| f());
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
+        if reaches_recorded(&f.recorded, b.first, b.last) {
+            f.broken = true;
+        }
         if let Some(s) = synced {
             f.synced = f.synced.max(s);
         }
@@ -569,6 +581,14 @@ fn positions_recorded(recorded: &[LostRange], first: LogPos, last: LogPos) -> bo
     recorded
         .iter()
         .any(|r| r.first <= at(first) && at(last) <= r.last)
+}
+
+/// Whether a lost range of `recorded` holds any position of `first..=last`.
+fn reaches_recorded(recorded: &[LostRange], first: LogPos, last: LogPos) -> bool {
+    let at = |p: LogPos| (p.generation, p.sequence);
+    recorded
+        .iter()
+        .any(|r| r.first <= at(last) && at(first) <= r.last)
 }
 
 /// The options `kvik-maint` writes the derived files with.
