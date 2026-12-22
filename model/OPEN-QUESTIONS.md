@@ -311,7 +311,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
-| Q-13287 | §5.6, §3 Corrupt block | A loss found while running and not yet recorded, and the tree (provisional) |
+| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (provisional) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
 | Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
@@ -15204,16 +15204,25 @@ positions, as A.18 has for a series directory, which misses a file-scoped record
 record of an older generation; or the manifest's epoch, which does not fit four bytes and changes with every publish.
 Cost: a store with a loss recorded below K rebuilds its tree once after the upgrade. Pinned in
 `kvik/src/durable/tree/loss_tests.rs`, `tree/src/write/loss_tests.rs` and
-`lost_at_counts_each_distinct_record_at_or_below_k`.
+`lost_at_counts_each_distinct_record_at_or_below_k`. This is the cause of Q-12906 and its pins; the merge that brings
+the two entries together marks that one settled by this one.
 **Settle by.** The next change to the tree root's format, or the freeze of the file formats.
 
-## Q-13287 — A loss found while running, not yet recorded, and the tree (lead)
-Lead, reads. A read or a scrub finds a damaged region below the root's K while the store runs. No record names it until
-the next start, so the root's `lost` equals the manifest's count and the tree may still answer with the lost facts.
-**Provisional default.** Q-2182 stands: the next checkpoint discards the tree for a found loss, once, and until then the
-tree may answer. The next start records the loss; the count then differs and the tree is discarded again, at the price
-of one more rebuild. The alternative is to refuse the tree as soon as this process has found a loss, which would not
-help another process that has not. Pinned: `a_loss_found_while_running_discards_the_tree_once`.
+## Q-13287 — A loss no start has recorded, and the tree (lead)
+Lead, reads. A region below the root's K is damaged and no record names it, so the root's `lost` equals the manifest's
+count and the tree may still answer with the lost facts. Two scenarios. A read or a scrub of the writer's process finds
+the damage while the store runs. Or a reader process opens over it: it answers a calendar day from the tree with a
+count of 103 where its own facts give 101, and holds no recorded loss, though it read the whole log and so found the
+damage before its first window. That lasts until the writer's process meets the damage, not only until the next
+start: a start records what it finds in the segments above the last sealed one, and damage in a sealed segment below a
+seeded start's directory is met only by its background scan, which a short run may not finish (Q-1115).
+**Provisional default.** Q-2182 stands: the writer's next checkpoint discards the tree for a loss its process found,
+once, and until then the tree may answer; a reader process over damage no start has recorded takes the tree. The start
+that records the loss finds the count different and discards the tree again, at the price of one more rebuild. The
+alternative is that a process refuses the tree once it has itself found a loss at or below K: each would then agree
+with its own facts, but not with a process that has not read the damage. Pinned, the writer:
+`a_loss_found_while_running_discards_the_tree_once`; the reader:
+`a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts`.
 **Settle by.** The change that records a loss while the store runs, or the first report of such a read.
 
 ## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
@@ -15255,7 +15264,9 @@ Lead, reads. Settling returns at once when the root's K is at the cut. After a l
 no fact since, it therefore leaves the stale root on disk.
 **Provisional default (recommended).** Accepted: readers take facts from the moment the loss is recorded (§5.6), and the
 next checkpoint that has a fact to write, or the next start, discards the tree. The cost is charts read from facts until
-then. The alternative is to count a root whose `lost` differs as not settled.
+then, and a listing of the tree's directory at every such read: a reader remembers when it listed only where a root
+fitted, so a stale root is looked for again each time, with the tree turned off for as long as it stays on disk. The
+alternative is to count a root whose `lost` differs as not settled.
 **Settle by.** The next change to settling.
 
 ## Q-13292 — `verify` on a running store and a status file replaced while it runs (lead)

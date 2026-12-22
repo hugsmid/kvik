@@ -256,8 +256,9 @@ the count over the manifest at its cut, at the root's K, equals `lost`; otherwis
 facts. A start or a checkpoint that finds them unequal discards the tree (`spec.md` §5.6). The four bytes were reserved
 and zero before, so a root written without the field reads as folded before any loss: with a recorded loss at or
 below its K the tree is rebuilt once. A build from before the field refuses a root whose `lost` is not zero, as this
-crate refuses any reserved byte that is not (stricter than the common rules, a tree file being derived), and takes
-facts.
+crate refuses any reserved byte that is not (stricter than the common rules, a tree file being derived): its reader
+takes facts, and its writer removes the root at its start and rebuilds the tree under roots whose bytes are zero, so
+the next start of a build with the field rebuilds it once more.
 
 ## T.13 What an implementation of T.8 to T.12 must test
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated

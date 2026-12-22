@@ -653,7 +653,7 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
   records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
-  stale. One found but not yet recorded is Q-13287.
+  stale. One no start has recorded is Q-13287.
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

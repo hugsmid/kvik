@@ -590,3 +590,19 @@ fn a_tree_rebuilt_after_a_recorded_loss_is_kept_by_the_next_start() {
         }
     }
 }
+
+/// Q-13287: accepted as it is; a change to it is to be deliberate.
+#[test]
+fn a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts() {
+    let (st, _, before) = damaged("loss-unrecorded");
+    let r = reader(&st);
+    let (got, want, used) = day(&st, &r);
+    assert!(!r.seeded(), "it read the whole log, the damage with it");
+    let v = r.snapshot().unwrap();
+    assert!(v.lost_ranges().is_empty());
+    r.end(v).unwrap();
+    assert!(used > 0, "from the tree");
+    assert_eq!(got, before, "with the lost facts");
+    assert_ne!(want, before, "the facts are without them");
+    assert!(before[0].contains("count: 103") && want[0].contains("count: 101"));
+}
