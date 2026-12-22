@@ -103,7 +103,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 | `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
-| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
+| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version, a record in the bucket that does not open, which the error names: Q-13168) reports it at once (Q-10245). Durable backend only |
 | `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
@@ -1244,7 +1244,11 @@ only, boxed `Send` futures):
   sink's queue is full) may be retried; a `put` that failed this way may have stored the object, and repeating it
   is safe. `BackupError::Sink` carries a `SinkError`.
 - **Restore.** A restore finds the store id by listing the bucket (keys start at the store id; there is no key
-  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one. A full restore probes the bucket
+  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one, whose text gives the ids in
+  hexadecimal, at most 8, and the count of the rest. An object that does not open or decode fails the restore with its
+  key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, reported as
+  `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
+  lost. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
   `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
   (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second

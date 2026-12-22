@@ -401,6 +401,21 @@ fn a_log_reader_on_a_drill_directory_reads_to_its_restored_end() {
     reader.close().unwrap();
 }
 
+/// Q-13039.
+#[test]
+fn several_stores_are_told_by_id_up_to_eight_of_them() {
+    let text = |n: u8| {
+        let store_ids = (1..=n).map(|b| [b; 16]).collect();
+        BackupError::SeveralStores { store_ids }.to_string()
+    };
+    let [a, b, h] = ["01", "02", "08"].map(|x| x.repeat(16));
+    assert_eq!(text(2), format!("the bucket holds 2 stores: {a}, {b}"));
+    assert!(text(8).ends_with(&h), "{}", text(8));
+    let ten = text(10);
+    assert!(ten.starts_with(&format!("the bucket holds 10 stores: {a}, ")));
+    assert!(ten.ends_with(&format!("{h}, and 2 more")), "{ten}");
+}
+
 #[test]
 fn restore_errors_map_as_the_api_table_says() {
     use kvik_backup::plan::PlanError;

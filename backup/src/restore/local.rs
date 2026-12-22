@@ -97,7 +97,11 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
         let _ = listed.apply(r);
         if let Some(rec) = RestoreRecord::from_body(&r.body) {
             if found.is_none() {
-                found = Some((Box::new(r.clone()), Box::new(rec?)));
+                let rec = rec.map_err(|source| RestoreError::Record {
+                    key: MANIFEST.to_owned(),
+                    source,
+                })?;
+                found = Some((Box::new(r.clone()), Box::new(rec)));
             }
         } else if let Body::LostRange(l) = &r.body {
             lost.push(l.clone());

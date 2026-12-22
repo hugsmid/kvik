@@ -1,11 +1,9 @@
 //! The upload driver's last-uploaded markers (`format.md` A.17; Q-614): read at the first step, put after each record.
 
-use std::io;
-
 use kvik_sink_api::{BackupSink, SinkError};
 
 use super::UploadError;
-use super::driver::{Out, Stop, Uploader, io_stop, put_stop, sink_stop};
+use super::driver::{Out, Stop, Uploader, put_stop, sink_stop};
 use crate::envelope::Envelope;
 use crate::marker::{self, LatestError, PutError, Summary};
 use crate::plan::after_last;
@@ -107,12 +105,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     pub(super) async fn fetch_record(&mut self, g: u32, epoch: u64) -> Out<UploadedRecord> {
         let key = self.keys.record(g, epoch);
         let bytes = self.sink.get(&key, None).await.map_err(sink_stop)?;
-        let plain = self
-            .envelope
-            .open(&key, &bytes)
-            .map_err(|e| Stop::Fail(e.into()))?;
-        UploadedRecord::decode(&plain)
-            .map_err(|e| io_stop(io::Error::new(io::ErrorKind::InvalidData, e)))
+        let plain = self.envelope.open(&key, &bytes).map_err(|e| e.to_string());
+        plain
+            .and_then(|p| UploadedRecord::decode(&p).map_err(|e| e.to_string()))
+            .map_err(|reason| Stop::Fail(UploadError::Object { key, reason }))
     }
 
     /// Puts the marker that is due, at the next free sequence (Q-614).

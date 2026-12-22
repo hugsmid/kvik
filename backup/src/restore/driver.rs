@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::local::{self, Found, invalid};
 use super::source::{Accept, SourceError, Sourced, source_records};
-use super::store::{check_key, fetch_store, find_store, list_all};
+use super::store::{check_key, fetch_store, find_store, list_all, object};
 use super::{
     LocalRestore, MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError,
     RestoreProgress, RestoreStep, probe,
@@ -493,7 +493,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             }
             .encode()
             .map_err(|e| RestoreError::Append(e.into()))?;
-            let sealed = env.seal(&key, &plain)?;
+            let sealed = env.seal(&key, &plain).map_err(object(&key))?;
             let sha = sha256(&sealed);
             self.sink.put(&key, sealed.into(), sha).await?;
             // Q-614: the generation's first marker, after its first record.
@@ -501,7 +501,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 .await
                 .map_err(|e| match e {
                     PutError::Sink(e) => RestoreError::Sink(e),
-                    PutError::Envelope(e) => RestoreError::Envelope(e),
+                    PutError::Envelope(e) => object(&keys.markers_prefix(g))(e),
                 })?;
             let top = highest_claimed(&self.sink, &keys, g).await?;
             if top > g {

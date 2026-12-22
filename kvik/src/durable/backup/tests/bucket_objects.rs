@@ -93,3 +93,24 @@ fn a_restarted_store_uploads_everything_beside_a_marker_key_at_the_end_of_the_ra
     assert!(gets <= 4, "{gets}");
     shut(s);
 }
+
+#[test]
+fn an_object_that_does_not_open_is_named_by_restore_and_by_the_stall() {
+    let r = Rig::new();
+    let (sink, keys) = filled(&r, 10);
+    let key = keys.record(0, 0xf_ffff);
+    sink.inner.set(&key, b"x");
+    let e = restore(&r, &sink, "drill", RestoreMode::Drill).unwrap_err();
+    let BackupError::RestoreFailed { reason, .. } = &e else {
+        panic!("{e:?}");
+    };
+    assert!(reason.starts_with(&format!("{key}: ")), "{reason}");
+    let s = open(&r);
+    attach(&s, sink.clone()).unwrap();
+    until("never stalled", || backup_reason(&s).is_some());
+    let Some(Reason::BackupStalled { error, .. }) = backup_reason(&s) else {
+        panic!("{:?}", backup_reason(&s));
+    };
+    assert!(error.starts_with(&format!("{key}: ")), "{error}");
+    shut(s);
+}

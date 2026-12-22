@@ -9,6 +9,17 @@ use std::path::PathBuf;
 use crate::time::Timestamp;
 use crate::types::Position;
 
+/// Store ids in hexadecimal, at most 8, then how many more there are.
+fn hex_ids(ids: &[[u8; 16]]) -> String {
+    const SHOWN: usize = 8;
+    let hex = |id: &[u8; 16]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut v: Vec<String> = ids.iter().take(SHOWN).map(hex).collect();
+    if ids.len() > SHOWN {
+        v.push(format!("and {} more", ids.len() - SHOWN));
+    }
+    v.join(", ")
+}
+
 /// Why one reading was refused; reported per index in
 /// [`Ack`](crate::Ack) and counted per series.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
@@ -618,7 +629,7 @@ pub enum BackupError {
     #[error("refused in a drill")]
     Drill,
     /// The bucket holds more than one store.
-    #[error("the bucket holds {} stores", store_ids.len())]
+    #[error("the bucket holds {} stores: {}", store_ids.len(), hex_ids(store_ids))]
     SeveralStores {
         /// Their ids.
         store_ids: Vec<[u8; 16]>,

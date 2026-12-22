@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kvik_backup::envelope::Envelope;
+use kvik_backup::envelope::{Envelope, EnvelopeError};
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::{ClaimMarker, Keys, ObjectName};
 use kvik_backup::marker::Marker;
@@ -183,6 +183,23 @@ fn a_wrong_key_fails_before_any_file_is_judged_and_records_nothing() {
         assert_eq!(sink.objects(), objects);
         assert!(fs.paths().is_empty());
     }
+}
+
+/// Q-13039: `WrongKey` is about the bucket, so it is told only of `STORE`.
+#[test]
+fn a_record_sealed_with_another_key_is_named_once_the_key_of_the_store_has_passed() {
+    let mut src = source(ID, 2, false);
+    let sink = Arc::new(mem_with(&bucket(&mut src)));
+    let key = Keys::new(ID).record(0, 1);
+    sink.set(
+        &key,
+        &TestEnvelope::new(OTHER_KEY).seal(&key, b"x").unwrap(),
+    );
+    let r = block_on(restorer(sink, &MemFs::new(), PlanMode::Drill, KEY).prepare(1));
+    assert!(
+        matches!(&r, Err(RestoreError::Envelope { key: k, source: EnvelopeError::WrongKey }) if *k == key),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -445,7 +462,11 @@ fn each_object_lost_damaged_or_delayed_in_turn() {
                 }
                 (None, Fault::Damage, _) => {
                     let e = prepared.expect_err(&ctx);
-                    assert!(matches!(e, RestoreError::Envelope(_)), "{ctx}: {e:?}");
+                    assert!(
+                        matches!(&e, RestoreError::Envelope { key: k, .. } if k == key),
+                        "{ctx}: {e:?}"
+                    );
+                    assert!(e.to_string().starts_with(&format!("{key}: ")), "{e}");
                     assert!(fs.paths().is_empty(), "{ctx}");
                 }
                 other => unreachable!("{other:?}"),

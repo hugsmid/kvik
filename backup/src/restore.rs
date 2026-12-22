@@ -255,12 +255,22 @@ pub enum RestoreError {
     /// A local file operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Opening an object failed.
-    #[error(transparent)]
-    Envelope(#[from] EnvelopeError),
-    /// A downloaded record is invalid.
-    #[error(transparent)]
-    Record(#[from] RecordError),
+    /// Opening an object, or sealing one, failed (Q-13039).
+    #[error("{key}: {source}")]
+    Envelope {
+        /// Its key.
+        key: String,
+        /// Why; `WrongKey` once `STORE` has passed the check of the key is about this object alone.
+        source: EnvelopeError,
+    },
+    /// A downloaded record, or the restore record in the directory's `MANIFEST`, is invalid (Q-13039).
+    #[error("{key}: {source}")]
+    Record {
+        /// Its key, or `MANIFEST`.
+        key: String,
+        /// Why.
+        source: RecordError,
+    },
     /// Appending to the new manifest failed.
     #[error(transparent)]
     Append(#[from] AppendError),

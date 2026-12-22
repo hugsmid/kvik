@@ -196,6 +196,7 @@ fn unmendable(e: &UploadError) -> bool {
     matches!(
         e,
         UploadError::MarkerVersion { .. }
+            | UploadError::Object { .. }
             | UploadError::Verify(VerifyError::Reported { .. })
             | UploadError::Verify(VerifyError::Sink(SinkError::Exists { .. }))
             | UploadError::Envelope(EnvelopeError::TooLarge { .. })

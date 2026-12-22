@@ -103,6 +103,14 @@ pub enum UploadError {
     /// Sealing failed.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
+    /// A record in the bucket does not open or decode (Q-13168).
+    #[error("{key}: {reason}")]
+    Object {
+        /// Its key.
+        key: String,
+        /// Why.
+        reason: String,
+    },
     /// A local file's plaintext hash is not its description's.
     #[error("file {file:?} does not have its recorded hash")]
     LocalHash {

@@ -135,11 +135,14 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
         let mut uploaded: Vec<UploadedRecord> = Vec::with_capacity(listed.len());
         for (epoch, key) in listed {
             let plain = open(env, &key, &sink.get(&key, None).await?)?;
-            let u = UploadedRecord::decode(&plain)?;
+            let invalid = |source| RestoreError::Record {
+                key: key.clone(),
+                source,
+            };
+            let u = UploadedRecord::decode(&plain).map_err(invalid)?;
             if u.record.epoch != epoch || u.record.generation != g {
-                return Err(
-                    RecordError::Invalid("an uploaded record under another record's key").into(),
-                );
+                let why = "an uploaded record under another record's key";
+                return Err(invalid(RecordError::Invalid(why)).into());
             }
             uploaded.push(u);
         }

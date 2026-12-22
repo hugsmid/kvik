@@ -10,11 +10,17 @@ use super::local::invalid;
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::Keys;
 
+/// The error of the object under `key`, for a failure of the envelope.
+pub(super) fn object(key: &str) -> impl Fn(EnvelopeError) -> RestoreError + '_ {
+    |source| RestoreError::Envelope {
+        key: key.to_owned(),
+        source,
+    }
+}
+
+/// Opens an object read after [`check_key`] has passed.
 pub(super) fn open<E: Envelope>(env: &E, key: &str, bytes: &[u8]) -> Result<Vec<u8>, RestoreError> {
-    env.open(key, bytes).map_err(|e| match e {
-        EnvelopeError::WrongKey => RestoreError::WrongKey,
-        e => RestoreError::Envelope(e),
-    })
+    env.open(key, bytes).map_err(object(key))
 }
 
 pub(super) async fn list_all<S: BackupSink>(
@@ -58,13 +64,14 @@ pub(super) async fn check_key<S: BackupSink, E: Envelope>(
     env: &E,
     keys: &Keys,
 ) -> Result<(), RestoreError> {
-    let header = match sink.get(&keys.store(), Some(0..env.header_len())).await {
-        Err(SinkError::InvalidRange { .. }) => return Err(EnvelopeError::Truncated.into()),
+    let key = keys.store();
+    let header = match sink.get(&key, Some(0..env.header_len())).await {
+        Err(SinkError::InvalidRange { .. }) => return Err(object(&key)(EnvelopeError::Truncated)),
         r => r?,
     };
     env.check_header(&header).map_err(|e| match e {
         EnvelopeError::WrongKey => RestoreError::WrongKey,
-        e => RestoreError::Envelope(e),
+        e => object(&key)(e),
     })
 }
 

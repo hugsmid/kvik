@@ -52,6 +52,10 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         sequence: 1,
         version: 9
     }));
+    assert!(unmendable(&UploadError::Object {
+        key: "k".into(),
+        reason: "x".into()
+    }));
     assert!(unmendable(&UploadError::Envelope(
         EnvelopeError::TooLarge { size: 1 }
     )));

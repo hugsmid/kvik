@@ -15169,6 +15169,12 @@ objects that cannot be read cost N `get` (replaces that part of Q-1030). A resto
 `backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`. A step without
 an answer counts as a stall besides (Q-13167).
 
+## Q-13039 — Which object a restore could not read
+Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
+damage, and an operator has to know which object to look at.
+**Ruled (lead).** The errors of the restore driver about an object give its key, `RestoreFailed`'s reason and the
+stall of an upload that meets one start with it, and `SeveralStores` tells the ids. The refusal stays.
+
 ## Q-13166 — Markers the listing hides, and a sequence left free (lead)
 Durability, cost. The listing shows markers 1 to 7 and the bucket also holds 8 and 9. Doubling steps found the end of a
 long hidden run in few requests, but only of a series with no gap: beside a free sequence it could stop at a marker that
@@ -15189,4 +15195,14 @@ its start and holds release, whether it is a step of the uploads or of the check
 between two steps never counts. An object that takes longer than that to go up reports a stall until it is up; a larger
 `stall_after` is the way out on a slow line. Pinned in
 `kvik/src/durable/backup/tests/bucket_check/long_step.rs`.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-13168 — A record in the bucket that does not open stalls the uploads at once (lead)
+Durability, observability. At its first step the upload driver reads the records above the latest marker. One that does
+not open or decode fails that step each time, and no object is ever overwritten, so no retry mends it; health told of
+it only after `backup.stall_after`.
+**Proposed (lead, provisional).** `UploadError::Object { key, reason }` is one of the failures that report
+`BackupStalled` at once (Q-10245), with the key first in the error. The way out is by hand: remove the object, or
+restore. A reply damaged on its way is told the same way, and the stall ends with the first step that finds nothing to
+do.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
