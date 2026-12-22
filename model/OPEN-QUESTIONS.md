@@ -15130,7 +15130,8 @@ side, since no call writes one.
 **Settle by.** Before self-repair is announced.
 
 ## Q-13110 — When a restarted store shows a damage mark again (lead)
-Lead, test method. A start does not mark the live files its quarantine records name; the chunk job's plan does.
+Lead, test method. A start from the seed files does not mark the live files its quarantine records name; the chunk
+job's plan does.
 **Provisional default (recommended).** The matrix takes one turn of the chunk job after a start before it compares.
 **Settle by.** A start that gives the marks back.
 

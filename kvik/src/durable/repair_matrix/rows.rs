@@ -5,6 +5,7 @@ use super::restarts::{FIRST, ROW_3, SECOND, row_12};
 use super::seen::Raised;
 use super::*;
 use crate::durable::reader::facts::facts;
+use crate::durable::seed::WHOLE;
 use crate::error::{QueryError, WriteError};
 use crate::lost::RecordLostError;
 use crate::read::View;
@@ -197,22 +198,39 @@ fn row_6_with_no_wait_the_loss_closes_at_the_first_step() {
     assert_eq!(p.alerting(), 1);
 }
 
-/// The marks a start leaves off (Q-13110): the finding still alerts, health does not name the file.
+/// The marks a start leaves off (Q-13110): the finding still alerts, health does not name the file. A start from the
+/// whole log reads the file and names it (Q-7857).
 #[test]
-fn a_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_plans() {
-    let mut p = Pair::new(Base::Released, quiet());
-    p.damage(ONE);
-    p.check(ONE);
-    p.w.shutdown().unwrap();
-    p.w = base::open(&p.config);
-    p.tasks = Tasks::new(&p.w, &p.config);
-    p.w.tick();
-    p.tasks.repair_turn();
-    assert_eq!(p.alerting(), 1);
-    assert!(matches!(p.w.health(), Health::Ok));
-    p.tasks.job_turn();
-    let (_, raised) = projected(&p.w.health(), &p.twin);
-    assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
+fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_plans() {
+    for whole in [false, true] {
+        let mut p = Pair::new(Base::Released, quiet());
+        p.damage(ONE);
+        p.check(ONE);
+        p.w.shutdown().unwrap();
+        WHOLE.set(whole);
+        p.w = base::open(&p.config);
+        WHOLE.set(false);
+        p.tasks = Tasks::new(&p.w, &p.config);
+        p.w.tick();
+        p.tasks.repair_turn();
+        assert_eq!(p.alerting(), 1);
+        // A stop on a busy machine may leave no seed.
+        let seeded = lock(&p.w.counters).start_seeded;
+        assert!(!(whole && seeded));
+        let named = BTreeSet::from([Raised::Damaged(ONE)]);
+        let (_, raised) = projected(&p.w.health(), &p.twin);
+        assert_eq!(
+            raised,
+            if seeded {
+                BTreeSet::new()
+            } else {
+                named.clone()
+            }
+        );
+        p.tasks.job_turn();
+        let (_, raised) = projected(&p.w.health(), &p.twin);
+        assert_eq!(raised, named);
+    }
 }
 
 #[test]
