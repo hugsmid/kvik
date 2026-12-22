@@ -4,13 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::Job;
-use super::job::{INTERVAL, STEP_WORK};
+use super::job::{INTERVAL, POLICY, STEP_WORK};
 use super::rebuild_tests::{
     assert_model, assert_t3, covers_everything, newest_root, rebuilt, step_until,
 };
 use super::tests::{Store, assert_t1, history, is_root, later, tree_state};
 use crate::types::Intent;
 use kvik_log::fs::Fs;
+use kvik_tree::part::Class;
+use kvik_tree::root::{PartRef, Root};
+use kvik_tree::set::{DAY, plan};
 use kvik_tree::write::DIR;
 
 fn stepped(name: &str) -> Store {
@@ -148,13 +151,98 @@ fn measure_quarter_hours_a_second_of_recompute() {
     }
 }
 
-/// Readings every 15 minutes over `days` days ending a day ago, one call a day, newest day first.
-fn backfill(st: &mut Store, days: u64) {
+/// Readings every 15 minutes over `days` days ending a day ago, one call a day, newest day first; one in `good` of
+/// good quality.
+fn backfill(st: &mut Store, days: u64, good: u64) {
     for d in 1..=days {
         let rs: Vec<(u64, Option<f64>)> = (0..96u64)
-            .map(|i| (d * 86_400 + i * 900, Some(((d + i) % 17) as f64)))
+            .map(|i| {
+                let v = (i % good == 0).then_some(((d + i) % 17) as f64);
+                (d * 86_400 + i * 900, v)
+            })
             .collect();
         st.emit(Intent::Normal, &rs);
+    }
+}
+
+/// Closed floors, every instant covered and no merge due.
+fn at_rest(st: &Store, r: &Root) -> bool {
+    r.floors.iter().all(|f| !f.rebuilding)
+        && covers_everything(r)
+        && plan(r, st.clock.wall().0, &POLICY).is_empty()
+}
+
+/// The parts of settled periods wider than a day, rebuilt or merged.
+fn settled(r: &Root) -> Vec<PartRef> {
+    let wide = |p: &&PartRef| p.class != Class::Delta && p.period_len > DAY as u64;
+    r.parts.iter().filter(wide).copied().collect()
+}
+
+/// Readings every hour, 7 s off any the backfill gives, over the UTC days starting at `days`.
+fn late_days(st: &mut Store, days: &[i64]) {
+    let now = st.clock.wall().0;
+    let rs: Vec<(u64, Option<f64>)> = (days.iter())
+        .flat_map(|d| (0..24).map(move |i| d + (i * 3_600 + 7) * 1_000_000_000))
+        .map(|t| (u64::try_from((now - t) / 1_000_000_000).unwrap(), t))
+        .map(|(ago, t)| (ago, Some((t / 900_000_000_000 % 23) as f64)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+}
+
+/// Makes a checkpoint due and steps a hand-stepped job until the newest root satisfies `done`.
+fn step_by_hand(st: &Store, what: &str, done: impl Fn(&Root) -> bool) {
+    let (j, synced) = (job(st), st.synced());
+    let mut now = later(2 * INTERVAL);
+    for _ in 0..20_000 {
+        j.step(synced, now, false);
+        if floor(st).0 > 0 && done(&newest_root(&st.fs, &st.dir)) {
+            return;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    panic!("no root where {what}: {:?}", st.w.health());
+}
+
+/// A year at rest on the tree, then late days over a settled week and the settled 52 weeks, each checkpoint's under
+/// the work bound: both parts are merged again with what overlays them, and no other settled part is touched.
+fn trickle_over_a_settled_year(st: &mut Store) {
+    backfill(st, 365, 4);
+    st.w.reader().unwrap();
+    let at = st.synced();
+    step_by_hand(st, "the backfilled year is at rest", |r| {
+        r.checkpoint >= at && at_rest(st, r)
+    });
+    let before = newest_root(&st.fs, &st.dir);
+    let bases = settled(&before);
+    let of = |len: i64| bases.iter().find(|p| p.period_len == len as u64);
+    let week = *of(7 * DAY).expect("a settled week");
+    let year = *of(364 * DAY).expect("a settled 52 weeks");
+    let year_end = year.period_start + year.period_len as i64;
+    let live = |r: &Root, p: &PartRef| r.parts.iter().any(|x| x.file_id == p.file_id);
+    // Five late days over the week pass the floor of four; twenty over the 52 weeks pass an eighth of its bytes.
+    for round in 0..5 {
+        let mut days: Vec<i64> = (1..=4).map(|i| year_end - (round * 4 + i) * DAY).collect();
+        days.push(week.period_start + round * DAY);
+        late_days(st, &days);
+        let at = st.synced();
+        step_by_hand(st, "the late days are at rest", |r| {
+            r.checkpoint >= at && at_rest(st, r)
+        });
+        let r = newest_root(&st.fs, &st.dir);
+        let both = (live(&r, &week), live(&r, &year));
+        assert_eq!(both, (round < 4, round < 4), "after round {round}");
+    }
+    let after = newest_root(&st.fs, &st.dir);
+    assert_eq!(after.floors, before.floors, "overlaid, never escalated");
+    for base in &bases {
+        let same =
+            |p: &&PartRef| (p.period_start, p.period_len) == (base.period_start, base.period_len);
+        let now: Vec<PartRef> = settled(&after).iter().filter(same).copied().collect();
+        assert_eq!(now.len(), 1, "one part of the period: {now:?}");
+        let again = [week.file_id, year.file_id].contains(&base.file_id);
+        let new = before.parts.iter().all(|p| p.file_id != now[0].file_id);
+        assert_eq!(new, again, "{base:?}");
+        assert_eq!(now[0].class == Class::Merged, again, "{:?}", now[0]);
     }
 }
 
@@ -163,8 +251,16 @@ fn a_year_of_late_data_ends_equal_to_a_rebuild() {
     let mut st = Store::new("late-year");
     history(&mut st);
     st.stop();
+    // The threaded job's pace makes the merges' real time its share's; the merges are the same stepped by hand.
+    st.hand = true;
     st.reopen();
-    backfill(&mut st, 365);
+    trickle_over_a_settled_year(&mut st);
+    st.stop();
+    st.hand = false;
+    // The storm's readings are a minute off the first backfill's, so every one is a new fact.
+    st.clock.advance(Duration::from_secs(60));
+    st.reopen();
+    backfill(&mut st, 365, 1);
     st.stop();
     assert!(
         tree_state(&st.fs, &st.dir).0.floors[0].rebuilding,
