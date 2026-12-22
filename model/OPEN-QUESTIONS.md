@@ -15217,6 +15217,16 @@ struct with `new(mode)` and one method per option; `RestoreMode` converts to it,
 unchanged. The two switches would join it.
 **Settle by.** The API freeze.
 
+## Q-13170 — Where a restore keeps what it found (lead)
+Format. Only the restore's own reading of the bucket knows how many files no record names and which marker it checked
+in place of the latest. A restore that is cut short and resumed, and a later open of the store, have to say the same.
+**Proposed (lead, provisional).** Two ignorable fields of the restore record, `0x8001` and `0x8002` (`format.md` A.14
+`0x25`), each written only when there is something to say, before the record is first written and never on a resume,
+so a repeated upload sends the same bytes. They hold counts, not lists: a record must fit one block, and the lists stay
+with the driver's `Prepared`. A build that does not know them skips them; a malformed one says nothing, since nothing
+rules on it.
+**Settle by.** The format freeze.
+
 ## Q-13175 — An attach to a bucket that holds another store's keys (lead)
 API. A restore given a store id accepts a bucket that holds several stores. The store it restores then attaches its
 backup to that bucket and is refused as `OtherStore`.

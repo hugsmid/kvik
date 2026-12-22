@@ -933,7 +933,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   restatement `u32`, at least 1; 8 `file_id` `u64`; in strictly ascending order of generation then `file_id`, each
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
-  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). In every range
+  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Two
+  ignorable fields say what the restore found, each written only when there is something to say, and nothing rules on
+  them (Q-13170): `0x8001` the files of the source generation in the bucket that no record read names, their count
+  `u64`; `0x8002` an earlier last-uploaded marker checked in place of the latest (A.17): 0 its generation `u32`, 4
+  reserved, 8 the sequence of the marker checked `u64`, 16 the count of later markers passed over `u64`. One that is
+  repeated or of another length is read as absent. In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved

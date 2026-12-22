@@ -18,6 +18,10 @@ use crate::record::{
 };
 use crate::tier::DeepCopy;
 
+mod findings;
+
+pub use findings::{MarkerFallback, RestoreFindings};
+
 /// One file a restore lists, with the copy it is restored from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoredFile {
