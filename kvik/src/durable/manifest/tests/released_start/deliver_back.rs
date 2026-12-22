@@ -112,3 +112,29 @@ fn a_manifest_read_failing_after_the_log_reader_opens_fails_a_position_read_neve
         Err(true)
     );
 }
+
+/// X-7: also where the search for the segment to start in is what fails.
+#[test]
+fn a_position_read_from_a_released_position_returns_no_fact_whichever_read_fails() {
+    let (r, store_id, _, gone) = spread("between-search");
+    unlink(&r, &gone);
+    let d = opened(&r, store_id);
+    let low = kvik_log::writer::Position {
+        generation: gone[0].generation,
+        sequence: 1,
+    };
+    let mut below = 0;
+    for op in [FaultOp::Read, FaultOp::ReadDir] {
+        for skip in 0..32 {
+            r.fs.restart();
+            r.fs.fail_nth(op, "", skip, std::io::ErrorKind::Other);
+            let got = d
+                .facts_from(low, &r.dir, &r.config.env)
+                .map(|f| ts(&f))
+                .expect_err("no fact above a released position");
+            below += usize::from(got == "Below");
+        }
+    }
+    assert!(below > 0);
+    r.fs.restart();
+}

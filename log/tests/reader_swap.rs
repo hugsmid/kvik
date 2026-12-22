@@ -79,7 +79,14 @@ fn sealed_shorter(kept: usize, series: u32, met: usize, n: usize, start: bool) -
     let events = drain(&mut follower);
     match (met, &events[..]) {
         (0, []) => {}
-        (1.., [ReadEvent::Corruption { file_id: 2, region }]) => assert_eq!(region.end, reached),
+        (
+            1..,
+            [
+                ReadEvent::Corruption {
+                    file_id: 2, region, ..
+                },
+            ],
+        ) => assert_eq!(region.end, reached),
         _ => panic!("{met} met: {events:?}"),
     }
     while rig.commit(6, 1).file_id < 4 {

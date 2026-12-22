@@ -196,7 +196,11 @@ impl LogReader {
                             continue 'pass;
                         }
                     }
-                    pending = self.judge_gap(gap, n, prev, first != 0)?;
+                    // A first read in parts, its position still in an earlier generation, enters the released start of
+                    // this one as one pass does (Q-13341).
+                    let held = view.taken.max(view.floor).generation;
+                    let placed = first != 0 && (view.caught_up || held == n.generation);
+                    pending = self.judge_gap(gap, n, prev, placed)?;
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
@@ -237,7 +241,17 @@ impl LogReader {
                     match found.map_err(refused)? {
                         Found::Region(region) => {
                             if view.regions.insert((file_id, region.start, region.end)) {
-                                events.push(ReadEvent::Corruption { file_id, region });
+                                let through = if n.generation < mark.generation {
+                                    self.in_force_through(n)?
+                                } else {
+                                    None
+                                };
+                                events.push(ReadEvent::Corruption {
+                                    file_id,
+                                    generation: n.generation,
+                                    region,
+                                    through,
+                                });
                             }
                         }
                         // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.

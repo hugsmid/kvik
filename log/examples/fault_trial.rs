@@ -493,7 +493,9 @@ fn read_with_reader(store: &Path, boot: [u8; 16]) -> Result<ReadBack, String> {
                     println!("verify void above={} cause={cause:?}", above.sequence);
                     have.retain(|&s| s <= above.sequence);
                 }
-                ReadEvent::Corruption { file_id, region } => println!(
+                ReadEvent::Corruption {
+                    file_id, region, ..
+                } => println!(
                     "verify corruption file_id={file_id} start={} end={}",
                     region.start, region.end
                 ),

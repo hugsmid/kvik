@@ -415,4 +415,6 @@ pub(crate) fn merge(
 }
 
 #[cfg(test)]
+mod generation_tests;
+#[cfg(test)]
 mod tests;

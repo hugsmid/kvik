@@ -281,8 +281,8 @@ impl LogReader {
     }
 
     /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands. `placed`:
-    /// the pass follows a position already taken or seeded, so a released gap is positions it needed: the segment
-    /// below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
+    /// the pass follows a position of `n`'s generation already taken or seeded, so a released gap is positions it
+    /// needed: the segment below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
     pub(super) fn judge_gap(
         &self,
         (first, last): (u64, u64),
@@ -391,6 +391,13 @@ impl LogReader {
             next = n.file_id;
         }
         Ok(false)
+    }
+
+    /// The last sequence in force that segment `n` of an earlier generation can hold: its own last or, if lower, the
+    /// end restored of its generation; `None` where neither is known.
+    pub(super) fn in_force_through(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+        let restored = self.cfg.set_aside.through_of(n.generation);
+        Ok(self.sealed_last(n)?.into_iter().chain(restored).min())
     }
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in

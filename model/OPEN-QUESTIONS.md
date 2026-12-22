@@ -8678,8 +8678,13 @@ A truncated compacted segment holding a definition, with the registry file gone,
 
 ## Q-4402 — A consumer below the kept log
 Lead. **Provisional.** Catch-up whose first position is in a released segment sends one resync with cause
-`CursorBehindLog` at the head with the state now, and replays nothing from a later position (X-7). The detection is the
-first batch of the position's generation starting above it.
+`CursorBehindLog` at the head with the state now, and replays nothing from a later position (X-7). It is detected at a
+position at or below C(g) that no kept segment reaches down to: the first batch of its generation starts above it, or
+the log holds none of its generation and goes on with a later one, or ends. The log decides what is kept, not the
+release records: a segment recorded released may still be local. Within one generation the first case is the only one,
+since the highest sealed segment is never released. Pinned as
+`in_one_generation_a_consumer_below_the_highest_sealed_segment_is_told_it_is_behind` and
+`a_catch_up_from_a_wholly_released_old_generation_is_told_it_is_behind_the_log`.
 **Settle by.** Chunk track C3f2.
 
 ## Q-4403 — A saved-position tail
@@ -10822,7 +10827,9 @@ engine clock (origin the process's first clock read), so a lease could age by th
 Lead, durability. Settled (lead ruling).
 **Ruling.** `Released` (3.5), not RC4b's silent `Judged::Released`. A pass that follows a taken or seeded position and
 meets a released gap answers `SegmentMissing` for the segment below, which the refresh turns into `Released` from the
-record. Code: `judge_gap`'s `placed` (`log/src/reader/continuity.rs`); RC4b's test is rewritten as
+record. In a restored store the first read of the log, taken in parts, is not such a pass while its position is still in
+an earlier generation; a reader that has once read to the mark is (Q-13341). Code: `judge_gap`'s `placed`
+(`log/src/reader/continuity.rs`); RC4b's test is rewritten as
 `a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released`.
 
 ## Q-7837 — A range read or `position_at` over a segment released under it
@@ -15072,7 +15079,9 @@ generation restored everything up to the kept log in one read, past the bound (Q
 **Ruled (lead).** It reads the log in chunks as one within a generation does, whatever its length. The read that finds
 nothing more of its generation ends just before the first position of the generation that follows. Order, once-only
 delivery, resyncs and flags are those of an unbounded catch-up. A new generation whose first segments are released
-gives `CursorBehindLog` (X-7), where the single read passed over them.
+gives `CursorBehindLog` (X-7), where the single read passed over them. So does an old generation with every segment
+released, for a position at or below its C(g) (Q-4402): the first read of the log tells it, where the catch-up had
+stepped on a chunk at a time to the generation's last registry entry and then replayed the new generation.
 **Settle by.** Settled.
 
 ## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
@@ -16468,6 +16477,79 @@ wrote the file and names the element. No new public field. Pinned as
 `an_unknown_critical_element_says_a_newer_version_wrote_the_file` and
 `a_mark_of_a_newer_version_is_refused_with_its_own_versions`.
 **Settle by.** The release of 1.0, which fixes the fields of the public errors.
+
+## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** After a restore every segment of the old generation is released and the new generation's log is whole. A
+consumer whose position is in the old generation is told `CursorBehindLog`. The log still holds every fact of the new
+generation, and the consumer could be handed them after the resync.
+**Provisional default (recommended).** No: one resync at the head with the state now, then every later fact once
+(`api.md` `CursorBehindLog`, X-7, Q-1202). What the consumer missed is read with a query, whether the log or the
+compacted files hold it. A consumer above the released part gets every kept fact once and no such resync, pinned as
+`a_consumer_past_the_released_old_generation_gets_every_kept_fact_once_and_no_resync_behind_the_log`.
+**Settle by.** The gate of delivery (roadmap 5.6).
+
+## Q-13337 — Damage at the end of a segment from before a restore whose last position is not known (lead)
+Lead, durability. Open, given a default. A region with no batch after it, in a segment of a generation before the
+mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is lower
+(`spec.md` §3 Recovery rule 2).
+**Scenario.** (a) The trailer reads for the scan and not when it is asked for, and no restore record bounds the
+generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader takes what
+follows the last batch of such a segment for a torn tail and reports no region, so the loss is not reported. A segment
+of the same generation after it shows the gap as a hole; after the generation's last segment nothing does.
+**Provisional default (recommended).** (a) The loss is reported and ends before the next batch of that generation, or
+is the region's first position alone when none follows. Pinned as
+`an_open_ended_region_of_an_older_generation_with_no_known_end_is_closed_at_the_next_batch_of_it` and
+`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. (b) As it is. The
+restored end gives the generation's last position, so a reader could report the positions from the last batch it read
+to there.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13338 — A loss in the log from before a restore is never recorded (lead)
+Lead, durability. Open, given a default.
+**Scenario.** A start records the losses it finds in its own generation's log only: sealed segments of earlier
+generations take no part in its chain (Q-261). A segment damaged after a restore is therefore reported at every start
+with `recorded` false. The fold of the series directory stops at a loss no record holds (Q-952), so no start leaves a
+directory while the damage stands, and every new reader reads the whole kept log.
+**Provisional default (recommended).** Leave it: answers are right, the loss is reported, and the cost is a slower
+start of the readers. Recording segment losses found by self-repair may close it. A range that is recorded, as a restore
+does for a file it could not fetch, is passed over: pinned as
+`a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory`.
+**Settle by.** The recording of segment losses by self-repair (roadmap 8.5), or the gate of restore (8.4).
+
+## Q-13339 — What each chunk of a catch-up reads of the log (lead)
+Lead, performance. Open, given a default.
+**Scenario.** Each chunk of a catch-up opened a reader at the log's start, so the bytes read grew with the square of the
+distance. Each now starts in the segment that holds its first position, and still reads that segment from its start: a
+64 MiB segment is read once for every chunk that begins in it. For a day of 86,400 facts in 24 segments, 1.8 MB, in
+chunks of 4,096 positions, 18 reads took 26.6 MB before and 5.5 MB after, each about two and a half segments.
+**Provisional default (recommended).** Accept it. The alternatives are a reader kept open from chunk to chunk, whose
+lease would hold back a release while the consumer is behind, and an offset taken from the segment's index. Pinned as
+`a_day_behind_reads_each_chunk_from_its_own_segment`.
+**Settle by.** The gate of delivery (roadmap 5.6).
+
+## Q-13340 — The log from before a restore is never released (lead)
+Lead, storage. Open, given a default.
+**Scenario.** The release of compacted segments looks at the segments of the current generation only. In a restored
+store those of earlier generations stay in the local log for good, compacted or not.
+**Provisional default (recommended).** Leave it: it costs space and loses nothing. Releasing them must keep the log's
+highest sealed segment, as within a generation: with nothing written since the restore that is one of the old
+generation, which the store's own reader has read into, and the reader finds it missing at the next fact.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13341 — A read in parts that enters the released start of a generation (lead)
+Lead, durability. Ruled by the lead's default.
+**Scenario.** In a restored store the new generation's first segments are released and the old generation's log is kept.
+One pass over the log reads on past the released start (Q-7092). A read in parts, whose part ended in the old
+generation, answered `SegmentMissing`: Q-7836's rule took any position held for one below the released segments. A
+store with more than 65,536 items before the restore reads its log in such parts at a start and for a consumer behind.
+**Ruling.** The exception is for a reader that has not yet read to the mark, or to the position it was asked to stop at,
+since it was opened or started again: its read in parts returns what one pass does. A caught-up reader is not one. It
+had read all there was, so the segments released above its position were written after that and it missed them: it is
+told, as Q-7836 has it, and told again at every refresh until it is started again. Pinned as
+`a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does` and
+`a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_released`.
+**Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13396 — Kind bytes the manifest parsers do not limit (lead)
 Lead, format. `format.md` A.14 says that no record names a file of kind 18. The parsers hold a file description to kinds

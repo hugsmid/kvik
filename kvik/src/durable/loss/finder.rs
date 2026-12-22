@@ -11,7 +11,7 @@ use kvik_log::scan::{InvalidRegion, LossCause as ScanCause};
 use kvik_log::writer::Position as LogPos;
 
 use super::{Regions, fold_recorded, identities, merge, widen};
-use crate::durable::index::{cause_out, log_pos, mark_state_out};
+use crate::durable::index::{cause_out, mark_state_out};
 use crate::health::{LossCause, LossKind, LossReport, MarkState};
 use crate::time::Timestamp;
 use crate::types::Position;
@@ -30,6 +30,27 @@ pub(crate) struct Find {
     /// The positions the region held: an open-ended range closed at the next batch the read returned, or at the
     /// mark it read (Q-938). Empty (first above last) when the next batch follows the region's first position.
     pub(crate) closed: (LogPos, LogPos),
+}
+
+/// A region met ([`ReadEvent::Corruption`]).
+struct Met<'a> {
+    file_id: u64,
+    generation: u32,
+    region: &'a InvalidRegion,
+    /// In a generation before the mark's, the last sequence it can have lost, where one is known.
+    through: Option<u64>,
+}
+
+/// The first sequence of the next batch in `events`, if it is of `generation`.
+fn next_of(events: &[ReadEvent], generation: u32) -> Option<u64> {
+    events
+        .iter()
+        .find_map(|e| match e {
+            ReadEvent::Batch(b) => Some(b.first),
+            _ => None,
+        })
+        .filter(|p| p.generation == generation)
+        .map(|p| p.sequence)
 }
 
 /// See the module documentation.
@@ -52,7 +73,7 @@ impl Finder {
     /// Takes what a refresh up to `durable` returned, in order. Returns the losses it found.
     pub(crate) fn apply(&mut self, events: &[ReadEvent], durable: LogPos) -> Vec<Find> {
         let mut found: Vec<(Find, bool)> = Vec::new();
-        for e in events {
+        for (i, e) in events.iter().enumerate() {
             match e {
                 ReadEvent::Batch(b) => {
                     for (f, open) in &mut found {
@@ -67,8 +88,23 @@ impl Finder {
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
                 ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { file_id, region } => {
-                    found.extend(self.corruption(*file_id, region, durable));
+                ReadEvent::Corruption {
+                    file_id,
+                    generation,
+                    region,
+                    through,
+                } => {
+                    let earlier = through.is_some() || *generation < durable.generation;
+                    let next = next_of(&events[i + 1..], *generation)
+                        .filter(|_| earlier)
+                        .map(|s| s.saturating_sub(1));
+                    let met = Met {
+                        file_id: *file_id,
+                        generation: *generation,
+                        region,
+                        through: through.iter().copied().chain(next).min(),
+                    };
+                    found.extend(self.corruption(met, durable));
                 }
             }
         }
@@ -117,27 +153,34 @@ impl Finder {
         }
     }
 
-    /// A region below the mark: the positions from the last batch before it to the next batch after it or, at the
-    /// tail, to the mark's last position are lost (spec §3 Recovery rule 2), with the identity the next start
-    /// records them under. The flag says whether the range is open-ended.
-    fn corruption(
-        &mut self,
-        file_id: u64,
-        region: &InvalidRegion,
-        durable: LogPos,
-    ) -> Option<(Find, bool)> {
-        let before = self.before();
+    /// A region below the mark: the positions of its segment's generation from the last batch before it to the next
+    /// batch after it are lost (spec §3 Recovery rule 2), with the identity the next start records them under. With no
+    /// batch after it in its segment, the flag is set and the range ends at the mark's last position or, in a
+    /// generation before the mark's, at the last one the region can have lost (spec §8 Restore), else its first
+    /// (Q-13337).
+    fn corruption(&mut self, met: Met<'_>, durable: LogPos) -> Option<(Find, bool)> {
+        let Met {
+            file_id,
+            generation: g,
+            region,
+            through,
+        } = met;
+        let before = self.before().filter(|(p, _)| p.generation == g);
         let first = region
             .last_sequence_before
             .or(before.map(|(p, _)| p.sequence))
             .map_or(1, |s| s.saturating_add(1));
-        let last = region
-            .first_sequence_after
-            .map_or(durable.sequence, |s| s.saturating_sub(1));
+        let last = match region.first_sequence_after {
+            Some(s) => s.saturating_sub(1).min(through.unwrap_or(u64::MAX)),
+            None => through.unwrap_or(if g < durable.generation {
+                first
+            } else {
+                durable.sequence
+            }),
+        };
         if last < first {
             return None;
         }
-        let g = durable.generation;
         let report = LossReport {
             identity: Position::new(g, first),
             kind: LossKind::DataLost,
@@ -189,8 +232,10 @@ impl Finder {
     fn batch(&mut self, b: &ReadBatch) {
         if let Some(l) = self.found.last_mut()
             && l.commit_time_after.is_none()
-            && l.last
-                .is_some_and(|p| log_pos(p).sequence.checked_add(1) == Some(b.first.sequence))
+            && l.last.is_some_and(|p| {
+                p.generation == b.first.generation
+                    && p.sequence.checked_add(1) == Some(b.first.sequence)
+            })
         {
             l.commit_time_after = Some(Timestamp(b.commit_time));
         }

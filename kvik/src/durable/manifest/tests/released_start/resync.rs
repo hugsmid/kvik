@@ -234,14 +234,25 @@ fn a_start_after_a_file_loss_recorded_below_every_cursor_sends_the_consumer_noth
     block_on(s.shutdown()).unwrap();
 }
 
-/// Q-12517, X-7: a new generation whose first segment is released gives a catch-up from before the restore a resync
-/// at its boundary, and nothing of the generation is replayed from a later position.
-#[test]
-fn a_catch_up_from_before_a_restore_into_a_released_start_of_the_new_generation_gets_a_resync_and_no_replay()
- {
+const RESTORED: &str = "restored";
+
+/// A store restored from 200 facts of one series and still open, with 100 new facts for each of `parts` sealed
+/// segments, whose deliverer reads the log in chunks for a consumer behind.
+struct Restored {
+    r: Rig,
+    s: Store,
+    w: Arc<Writer>,
+    id: SeriesId,
+    end: crate::types::Position,
+    /// Sealed segments of the generation restored.
+    old: usize,
+}
+
+/// `late`: the last entry before the restore is a definition, not a fact.
+fn restored_with(late: bool, parts: i64) -> Restored {
     use crate::durable::restore::open_tests as restored;
-    use kvik_backup::fake::MemSink;
-    const DST: &str = "restored";
+    // The source's seals wait for their listing.
+    listing::LISTS.set(true);
     let rr = restored::Rig::new();
     let config = |dir: &str| {
         let mut c = rr.config(dir);
@@ -256,36 +267,93 @@ fn a_catch_up_from_before_a_restore_into_a_released_start_of_the_new_generation_
     block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
     drop(c);
     (0..200).for_each(|k| restored::emit(&s, id, k, 0.0));
+    if late {
+        block_on(s.define_series(restored::gauge("a/b/late"))).unwrap();
+    }
     rr.seal(&s, "source");
     restored::shut(s);
-    let sink = Arc::new(MemSink::new());
+    let sink = Arc::new(kvik_backup::fake::MemSink::new());
     rr.upload("source", &sink);
-    let end = rr.restore(DST, sink).unwrap();
+    let end = rr.restore(RESTORED, sink).unwrap();
     let r = Rig {
         fs: rr.fs.clone(),
         clock: rr.clock.clone(),
-        dir: DST.into(),
-        config: config(DST),
+        dir: RESTORED.into(),
+        config: config(RESTORED),
     };
     // `compact_and_release` lists the segments itself.
     listing::LISTS.set(false);
     let s = block_on(Store::open(r.config.clone())).unwrap();
     let w = s.writer().unwrap().clone();
-    for part in 0..3 {
-        let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+    for part in 0..parts {
         (0..100).for_each(|k| restored::emit(&s, id, 1_000 * (part + 1) + k, 0.0));
-        until("a segment sealed", || {
-            r.clock.advance(Duration::from_millis(100));
-            s.tick().unwrap();
-            w.log().as_ref().unwrap().stats().sealed_segments > sealed
-        });
+        seal_open(&r, &s, &w);
     }
-    let new = sealed_names(&r)
+    let old = sealed_names(&r)
         .iter()
-        .position(|n| n.generation > end.generation)
-        .unwrap();
+        .filter(|n| n.generation == end.generation)
+        .count();
+    Restored {
+        r,
+        s,
+        w,
+        id,
+        end,
+        old,
+    }
+}
+
+/// Seals the open segment by its age.
+fn seal_open(r: &Rig, s: &Store, w: &Arc<Writer>) {
+    let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        s.tick().unwrap();
+        w.log().as_ref().unwrap().stats().sealed_segments > sealed
+    });
+}
+
+/// Takes and confirms up to `most` facts and what comes between them: the facts' positions and the resyncs' causes.
+fn take(c: &mut crate::Consumer, most: usize) -> (Vec<crate::types::Position>, Vec<ResyncCause>) {
+    let (mut facts, mut causes) = (Vec::new(), Vec::new());
+    while facts.len() < most
+        && let Some(d) = c.try_next().unwrap()
+    {
+        match &d.kind {
+            DeliveryKind::Fact(f) => facts.push(f.position),
+            DeliveryKind::Resync(p) => causes.push(p.cause),
+            _ => {}
+        }
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    (facts, causes)
+}
+
+fn from_the_start(s: &Store) -> crate::Consumer {
+    block_on(s.consumer("c", Start::Time(Timestamp(0)), Select::None)).unwrap()
+}
+
+fn behind_log(causes: &[ResyncCause]) -> usize {
+    let is = |c: &&ResyncCause| **c == ResyncCause::CursorBehindLog;
+    causes.iter().filter(is).count()
+}
+
+/// Q-12517, X-7: a new generation whose first segment is released gives a catch-up from before the restore a resync
+/// at its boundary, and nothing of the generation is replayed from a later position.
+#[test]
+fn a_catch_up_from_before_a_restore_into_a_released_start_of_the_new_generation_gets_a_resync_and_no_replay()
+ {
+    use crate::durable::restore::open_tests as restored;
+    let Restored {
+        r,
+        s,
+        w,
+        id,
+        end,
+        old,
+    } = restored_with(false, 3);
     // The old generation's segments are compacted with it and kept; a record names segments of one generation.
-    let gone = compact_and_release(&r, &w, new + 1, false).split_off(new);
+    let gone = compact_and_release(&r, &w, old + 1, false).split_off(old);
     let released = Residence {
         segments: gone.clone(),
         residence: RELEASED_NO_COPY,
@@ -297,27 +365,158 @@ fn a_catch_up_from_before_a_restore_into_a_released_start_of_the_new_generation_
         .unwrap();
     unlink(&r, &gone);
 
-    let mut c = block_on(s.consumer("c", Start::Time(Timestamp(0)), Select::None)).unwrap();
-    let mut take = || {
-        let (mut facts, mut causes) = (Vec::new(), Vec::new());
-        while let Some(d) = c.try_next().unwrap() {
-            match &d.kind {
-                DeliveryKind::Fact(f) => facts.push(f.position),
-                DeliveryKind::Resync(p) => causes.push(p.cause),
-                _ => {}
-            }
-            block_on(c.confirm(d.id)).unwrap();
-        }
-        (facts, causes)
-    };
-    let (facts, causes) = take();
+    let mut c = from_the_start(&s);
+    let (facts, causes) = take(&mut c, usize::MAX);
     assert_eq!(facts.len(), 200, "the old generation, all of it");
     assert!(facts.iter().all(|p| p.generation == end.generation));
     assert_eq!(causes.last(), Some(&ResyncCause::CursorBehindLog));
     assert_eq!(s.stats().delivery.refresh_errors, 0);
     restored::emit(&s, id, 9_000, 0.0);
-    let (facts, causes) = take();
+    let (facts, causes) = take(&mut c, usize::MAX);
     assert_eq!((facts.len(), causes.len()), (1, 0), "live after the resync");
     assert!(facts[0].generation > end.generation);
+    drop(c);
     restored::shut(s);
+}
+
+/// Q-4402, Q-13336: with none of its generation left the consumer is told once, at the first read of the log.
+#[test]
+fn a_catch_up_from_a_wholly_released_old_generation_is_told_it_is_behind_the_log() {
+    use crate::durable::restore::open_tests as restored;
+    for late in [false, true] {
+        let Restored {
+            r,
+            s,
+            w,
+            id,
+            end,
+            old,
+        } = restored_with(late, 3);
+        let gone = compact_and_release(&r, &w, old, true);
+        unlink(&r, &gone);
+        assert!(
+            sealed_names(&r)
+                .iter()
+                .all(|n| n.generation > end.generation)
+        );
+        let slow = s.stats().delivery.slow_path;
+        let mut c = from_the_start(&s);
+        let (facts, causes) = take(&mut c, usize::MAX);
+        assert_eq!(facts, [], "late {late}");
+        assert_eq!(behind_log(&causes), 1, "late {late}: {causes:?}");
+        assert_eq!(causes.last(), Some(&ResyncCause::CursorBehindLog));
+        let stats = s.stats().delivery;
+        assert_eq!(stats.refresh_errors, 0);
+        let slow = stats.slow_path - slow;
+        assert!(slow <= 2, "late {late}: {slow} reads of the log");
+        (0..40).for_each(|k| restored::emit(&s, id, 9_000 + k, 0.0));
+        let (facts, causes) = take(&mut c, usize::MAX);
+        assert_eq!((facts.len(), causes.len()), (40, 0), "late {late}");
+        assert!(facts.windows(2).all(|w| w[0] < w[1]));
+        drop(c);
+        restored::shut(s);
+    }
+}
+
+#[test]
+fn a_consumer_past_the_released_old_generation_gets_every_kept_fact_once_and_no_resync_behind_the_log()
+ {
+    let Restored {
+        r, s, w, end, old, ..
+    } = restored_with(false, 3);
+    let mut c = from_the_start(&s);
+    let (facts, _) = take(&mut c, 200);
+    assert_eq!(facts.last(), Some(&end), "the cursor at the old end");
+    drop(c);
+    let gone = compact_and_release(&r, &w, old, true);
+    unlink(&r, &gone);
+    let mut c = from_the_start(&s);
+    let (facts, causes) = take(&mut c, usize::MAX);
+    assert_eq!(facts.len(), 300);
+    assert!(facts.windows(2).all(|w| w[0] < w[1]));
+    assert!(facts[0].generation > end.generation);
+    assert_eq!(behind_log(&causes), 0, "{causes:?}");
+    assert_eq!(s.stats().delivery.refresh_errors, 0);
+    drop(c);
+    crate::durable::restore::open_tests::shut(s);
+}
+
+#[test]
+fn a_catch_up_from_a_kept_old_generation_into_the_new_one_gets_every_fact_once() {
+    for compacted in [false, true] {
+        let Restored { r, s, w, old, .. } = restored_with(false, 3);
+        if compacted {
+            compact_and_release(&r, &w, old, false);
+        }
+        let mut c = from_the_start(&s);
+        let (facts, causes) = take(&mut c, usize::MAX);
+        assert_eq!(facts.len(), 500, "compacted {compacted}");
+        assert!(facts.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(behind_log(&causes), 0, "{causes:?}");
+        assert_eq!(s.stats().delivery.refresh_errors, 0);
+        drop(c);
+        crate::durable::restore::open_tests::shut(s);
+    }
+}
+
+/// Q-4402: nothing of a later generation shows that the position's is gone, only the log's end. Nothing is written
+/// after: the deliverer's own reader has read into a segment no release takes, the log's highest.
+#[test]
+fn a_catch_up_from_a_wholly_released_old_generation_is_told_so_with_nothing_written_since_the_restore()
+ {
+    let Restored { r, s, w, old, .. } = restored_with(false, 0);
+    let gone = compact_and_release(&r, &w, old, true);
+    unlink(&r, &gone);
+    assert_eq!(sealed_names(&r), []);
+    let mut c = from_the_start(&s);
+    let (facts, causes) = take(&mut c, usize::MAX);
+    assert_eq!(facts, []);
+    assert_eq!(behind_log(&causes), 1, "{causes:?}");
+    drop(c);
+    crate::durable::restore::open_tests::shut(s);
+}
+
+/// Q-4402: the release rule keeps the highest sealed segment, so within one generation a kept segment always lies
+/// above a released position, the open one empty or not.
+#[test]
+fn in_one_generation_a_consumer_below_the_highest_sealed_segment_is_told_it_is_behind() {
+    use crate::durable::restore::open_tests as restored;
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let mut r = rig("resync-highest", true);
+    r.config.limits.consumer_queue = 16;
+    r.config.env.delivery_records = Some(64);
+    // The log's thread sleeps an interval on the wall clock, whatever the test's clock does.
+    r.config.log.seal_interval = Duration::from_secs(1);
+    r.config.log.min_sync_interval = Duration::ZERO;
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = block_on(s.define_series(restored::gauge("a/b/one"))).unwrap();
+    let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    drop(c);
+    for part in 0..3 {
+        (0..100).for_each(|k| restored::emit(&s, id, 1_000 * part + k, 0.0));
+        seal_open(&r, &s, &w);
+    }
+    let names = sealed_names(&r);
+    let last = describe(&r, w.store_id, names.last().unwrap()).range;
+    let durable = w.log().as_ref().unwrap().stats().durable;
+    assert_eq!(
+        last.unwrap().1,
+        (durable.generation, durable.sequence),
+        "the open segment is empty"
+    );
+    let gone = compact_and_release(&r, &w, names.len() - 1, true);
+    unlink(&r, &gone);
+    let mut c = from_the_start(&s);
+    let (facts, causes) = take(&mut c, usize::MAX);
+    assert_eq!(facts, []);
+    assert_eq!(behind_log(&causes), 1, "{causes:?}");
+    assert_eq!(s.stats().delivery.refresh_errors, 0);
+    restored::emit(&s, id, 9_000, 0.0);
+    let (facts, causes) = take(&mut c, usize::MAX);
+    assert_eq!((facts.len(), causes.len()), (1, 0));
+    drop(c);
+    block_on(s.shutdown()).unwrap();
 }

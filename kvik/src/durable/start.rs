@@ -223,7 +223,9 @@ pub(crate) fn read_kept(
                     return read_whole(open()?, open, budget, latch);
                 }
                 ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { file_id, region } => {
+                ReadEvent::Corruption {
+                    file_id, region, ..
+                } => {
                     lost.insert(file_id, region.start, region.end);
                 }
             }
@@ -266,7 +268,10 @@ pub(crate) fn read_whole(
     index.apply(&events, update.state.durable);
     let mut lost = Regions::default();
     for e in &events {
-        if let ReadEvent::Corruption { file_id, region } = e {
+        if let ReadEvent::Corruption {
+            file_id, region, ..
+        } = e
+        {
             lost.insert(*file_id, region.start, region.end);
         }
     }
@@ -324,7 +329,7 @@ pub(crate) fn pass_recorded(events: &mut Vec<ReadEvent>, recorded: &[LostRange])
     let n = events
         .iter()
         .take_while(|e| {
-            matches!(e, ReadEvent::Corruption { file_id, region }
+            matches!(e, ReadEvent::Corruption { file_id, region, .. }
                 if recorded_holds(recorded, *file_id, region.start, region.end))
         })
         .count();
@@ -423,7 +428,9 @@ impl Tail {
                     }
                 }
                 ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { file_id, region } => {
+                ReadEvent::Corruption {
+                    file_id, region, ..
+                } => {
                     self.lost.insert(*file_id, region.start, region.end);
                 }
                 ReadEvent::Void { .. } => {}
