@@ -9,6 +9,7 @@ mod gives_way;
 mod losses;
 mod readable;
 mod reopen;
+mod tail;
 mod world;
 
 use std::cell::RefCell;
