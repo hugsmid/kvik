@@ -306,6 +306,57 @@ fn a_consumer_away_over_a_release_and_a_crash_resumes_to_the_crashs_own_fact_on_
     assert!(got[1].starts_with("fact @3") && got[2].starts_with("resync Resume"));
 }
 
+const POWER_LOSS: Step = Step::Crash {
+    ops: 0,
+    power: true,
+    lose: 0,
+};
+const KILL: Step = Step::Crash {
+    ops: 0,
+    power: false,
+    lose: 0,
+};
+/// A reading above the thresholds of series 2, in a compacted file only after these steps.
+const HIGH_READING_RELEASED: [Step; 4] = [Step::Emit(2, 22), RELEASE, Step::Emit(0, 0), RELEASE];
+
+fn triggers(out: &[String]) -> usize {
+    out.iter().filter(|l| l.contains("trigger")).count()
+}
+
+#[test]
+fn a_condition_routed_two_starts_after_a_power_loss_sees_the_released_reading_on_both_backends() {
+    let mut history = HIGH_READING_RELEASED.to_vec();
+    history.extend([POWER_LOSS, KILL, Step::Route(0, 5), Step::Drain(0, 5)]);
+    let out = agree(&history);
+    assert_eq!(triggers(&out), 1, "{out:?}");
+}
+
+#[test]
+fn a_condition_routed_after_a_power_loss_and_a_clean_restart_sees_the_released_reading_on_both_backends()
+ {
+    let mut history = HIGH_READING_RELEASED.to_vec();
+    history.extend([
+        POWER_LOSS,
+        Step::Restart,
+        Step::Route(0, 5),
+        Step::Drain(0, 5),
+    ]);
+    let out = agree(&history);
+    assert_eq!(triggers(&out), 1, "{out:?}");
+}
+
+#[test]
+fn a_condition_routed_before_the_release_reports_the_released_reading_two_starts_after_a_power_loss()
+ {
+    let mut history = vec![Step::Route(0, 5)];
+    history.extend(HIGH_READING_RELEASED);
+    history.extend([POWER_LOSS, KILL]);
+    let out = agree(&history);
+    let got = last_resume(&out, "c0");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains("Some(Some(True))"), "{got:?}");
+}
+
 /// Histories with a run of emits, a release, more emits and a release by construction, so that a segment is freed,
 /// and sometimes a third release.
 fn steps_with_release() -> impl Strategy<Value = Vec<Step>> {
