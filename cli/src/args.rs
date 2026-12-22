@@ -63,11 +63,15 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
-    /// `kvik restore --bucket <url> --key-file <path> [--drill]`: `Store::restore` into the store directory
-    /// (restore-83 §2.5, Q-10262).
+    /// `kvik restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]`:
+    /// `Store::restore` into the store directory (`docs/api.md` Restore, Q-10262).
     Restore {
-        /// The bucket to restore from.
+        /// The bucket to restore from, a bare name or `s3://name`.
         bucket: String,
+        /// The bucket's region, when given.
+        region: Option<String>,
+        /// The object store's endpoint, when given.
+        endpoint: Option<String>,
         /// The file holding the backup key.
         key_file: PathBuf,
         /// A drill: read-only, claims and uploads nothing.
@@ -184,8 +188,10 @@ commands:
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
                                as a reader, preview what record-lost would do now; writes only its lease
-  restore --bucket <url> --key-file <path> [--drill]
-                               restore a store from its bucket into the store directory; --drill: read-only
+  restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
+                               restore a store from its bucket into the store directory; --drill: read-only;
+                               credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, for
+                               temporary ones, AWS_SESSION_TOKEN
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -206,7 +212,10 @@ options:
   --no-lease                   verify: make no writes (works on a read-only store)
   --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
   --abandon-sources            record-lost, lost-check: give up rows only local segments or kept inputs still hold
-  --bucket <url>               restore: the bucket
+  --bucket <name>              restore: the bucket, as name or s3://name
+  --region <name>              restore: its region (or AWS_REGION, AWS_DEFAULT_REGION)
+  --endpoint <url>             restore: an S3-compatible service, https://host[:port]
+                               (or AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL; default: AWS in the region)
   --key-file <path>            restore: the backup key, 32 bytes or 64 hexadecimal digits
   --drill                      restore: a drill, read-only, claiming and uploading nothing
 ";
@@ -268,6 +277,13 @@ fn count(name: &str, s: &str) -> Result<u64, Error> {
         .map_err(|_| usage(format!("{name} {s:?} is not a whole number")))
 }
 
+fn filled(name: &str, s: String) -> Result<String, Error> {
+    if s.is_empty() {
+        return Err(usage(format!("{name} needs a value")));
+    }
+    Ok(s)
+}
+
 impl Args {
     /// Parses `args` (without the program name); `store` is the directory used when `--store` is not given.
     pub fn parse(args: &[String], store: Option<PathBuf>) -> Result<Args, Error> {
@@ -297,6 +313,8 @@ impl Args {
             }),
             Some("restore") => Command::Restore {
                 bucket: String::new(),
+                region: None,
+                endpoint: None,
                 key_file: PathBuf::new(),
                 drill: false,
             },
@@ -385,9 +403,11 @@ impl Args {
                     aggregate(Some(&name))?;
                     a.read.agg = Some(name);
                 }
-                "--bucket" | "--key-file" | "--drill" => {
+                "--bucket" | "--region" | "--endpoint" | "--key-file" | "--drill" => {
                     let Command::Restore {
                         bucket,
+                        region,
+                        endpoint,
                         key_file,
                         drill,
                     } = &mut a.command
@@ -396,6 +416,10 @@ impl Args {
                     };
                     match arg.as_str() {
                         "--bucket" => *bucket = value("--bucket")?,
+                        "--region" => *region = Some(filled("--region", value("--region")?)?),
+                        "--endpoint" => {
+                            *endpoint = Some(filled("--endpoint", value("--endpoint")?)?);
+                        }
                         "--key-file" => *key_file = PathBuf::from(value("--key-file")?),
                         _ => *drill = true,
                     }
@@ -452,7 +476,15 @@ impl Args {
                     Command::Tail { once, .. } => *once = true,
                     _ => return Err(usage("--once is an option of tail")),
                 },
-                s if s.starts_with("--") => return Err(usage(format!("unknown option {s:?}"))),
+                s if s.starts_with("--") => {
+                    return Err(usage(match s.split_once('=') {
+                        // The value may be a secret.
+                        Some((name, _)) => format!(
+                            "option {name:?} is written with \"=\": give an option's value as the next word"
+                        ),
+                        None => format!("unknown option {s:?}"),
+                    }));
+                }
                 p => a.patterns.push(p.to_owned()),
             }
         }
@@ -587,199 +619,7 @@ pub(crate) fn aggregate(name: Option<&str>) -> Result<kvik::Aggregate, crate::Er
         other => return Err(crate::Error::Usage(format!("unknown aggregate {other:?}"))),
     })
 }
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse(s: &str) -> Result<Args, Error> {
-        let v: Vec<String> = s.split_whitespace().map(String::from).collect();
-        Args::parse(&v, None)
-    }
-
-    #[test]
-    fn record_lost_and_lost_check_take_the_file_and_each_flag_into_their_own_field() {
-        let f = kvik::CompactedFile {
-            generation: 1,
-            file_id: 2,
-        };
-        let rec = |a, b| {
-            Command::RecordLost(kvik::RecordLost {
-                file: f,
-                accept_unreadable: a,
-                abandon_sources: b,
-            })
-        };
-        for (line, want) in [
-            ("record-lost 1 2", rec(false, false)),
-            ("record-lost 1 2 --accept-unreadable", rec(true, false)),
-            ("record-lost 1 2 --abandon-sources", rec(false, true)),
-            (
-                "lost-check 1 2",
-                Command::LostCheck {
-                    file: f,
-                    abandon_sources: false,
-                },
-            ),
-            (
-                "lost-check 1 2 --abandon-sources",
-                Command::LostCheck {
-                    file: f,
-                    abandon_sources: true,
-                },
-            ),
-        ] {
-            let a = parse(&format!("{line} --store s")).unwrap();
-            assert_eq!((a.command, a.patterns.len()), (want, 0), "{line}");
-        }
-    }
-
-    #[test]
-    fn scan_is_off_unless_given_and_on_with_the_flag() {
-        assert!(!parse("series --store s").unwrap().scan);
-        assert!(parse("series --store s --scan").unwrap().scan);
-        for cmd in ["verify", "rebuild"] {
-            assert!(parse(&format!("{cmd} --store s --scan")).is_err(), "{cmd}");
-        }
-    }
-
-    #[test]
-    fn durations_take_a_unit_and_refuse_an_overflow() {
-        assert_eq!(duration("200ms").unwrap(), Duration::from_millis(200));
-        assert_eq!(duration("10m").unwrap(), Duration::from_secs(600));
-        assert_eq!(duration("1h").unwrap(), Duration::from_secs(3_600));
-        for bad in ["10", "ms", "5d", "99999999999999999999h"] {
-            assert!(duration(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_command_line_parses_its_options_and_patterns() {
-        let a =
-            parse("latest --store s --live --format csv a/*/c --interval 50ms --for 2s").unwrap();
-        assert_eq!(a.command, Command::Latest { live: true });
-        assert_eq!(a.patterns, ["a/*/c"]);
-        assert_eq!(a.format, Format::Csv);
-        assert_eq!(a.interval, Duration::from_millis(50));
-        assert_eq!(a.run_for, Some(Duration::from_secs(2)));
-        let k = Args::parse(&["info".into()], Some("k".into())).unwrap();
-        assert_eq!(k.store, PathBuf::from("k"));
-        let v = parse("verify --store s --quick --no-lease --format jsonl").unwrap();
-        assert_eq!(
-            v.command,
-            Command::Verify {
-                quick: true,
-                no_lease: true,
-            }
-        );
-        assert_eq!(v.format, Format::Jsonl);
-    }
-
-    #[test]
-    fn options_out_of_place_are_refused() {
-        for bad in [
-            "series",
-            "series --store s --live",
-            "health --store s x/y/z",
-            "verify --store s x/y/z",
-            "series --store s --quick",
-            "info --store s --no-lease",
-            "series --store s --for 1s",
-            "tail --store s --since",
-            "tail --store s --since soon",
-            "latest --store s --since 10m",
-            "latest --store s --live --once",
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar day --agg frob",
-            "tail --store s --interval 10ms",
-            "latest --store s --format xml",
-            "frob --store s",
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z",
-            "range --store s a/b/c b/c/d --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z",
-            "range --store s a/b/c --from 2026-01-02T00:00:00Z --to 2026-01-01T00:00:00Z",
-            "range --store s a/b/c --from 2026-01-01 --to 2026-01-02T00:00:00Z",
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 5",
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --live",
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --view as-of:1",
-            "at --store s a/b/c",
-            "at --store s a/b/c 2026-01-01T00:00:00Z --limit 3",
-            "at --store s a/b/c 2026-01-01T00:00:00Z --from 2026-01-01T00:00:00Z",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --view history",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 5 --every 1m",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 0",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --every 0s",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --agg sum",
-            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar week",
-            "series --store s --from 2026-01-01T00:00:00Z",
-        ] {
-            assert!(matches!(parse(bad), Err(Error::Usage(_))), "{bad}");
-        }
-    }
-
-    #[test]
-    fn tail_since_takes_a_duration_or_a_time_and_once_a_flag() {
-        let tail = |a: Args| match a.command {
-            Command::Tail { since, once } => (since, once),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(
-            tail(parse("tail --store s --since 10m").unwrap()),
-            (Some(Since::Ago(Duration::from_secs(600))), false)
-        );
-        assert_eq!(
-            tail(parse("tail --store s --once --since 2026-01-01T00:00:00Z").unwrap()),
-            (Some(Since::At(time("2026-01-01T00:00:00Z").unwrap())), true)
-        );
-        assert_eq!(tail(parse("tail --store s").unwrap()), (None, false));
-    }
-
-    #[test]
-    fn an_empty_range_is_refused_as_from_not_before_to() {
-        let Err(Error::Usage(m)) =
-            parse("range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z")
-        else {
-            panic!();
-        };
-        assert_eq!(m, "--from must be before --to");
-    }
-
-    #[test]
-    fn range_at_and_summary_parse_their_times_views_and_shapes() {
-        let r = parse(
-            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:01Z --view history --limit 7",
-        )
-        .unwrap();
-        assert_eq!(r.command, Command::Range);
-        assert_eq!(r.read.from, Some(Timestamp(1_767_225_600_000_000_000)));
-        assert_eq!(r.read.to, Some(Timestamp(1_767_225_601_000_000_000)));
-        assert_eq!(r.read.view, View::History);
-        assert_eq!(r.read.limit, Some(7));
-        let a = parse("at --store s a/b/c 2026-01-01T00:00:00Z --view as-of:3:9").unwrap();
-        assert_eq!(
-            a.command,
-            Command::At {
-                t: Timestamp(1_767_225_600_000_000_000)
-            }
-        );
-        assert_eq!(a.patterns, ["a/b/c"]);
-        assert_eq!(
-            a.read.view,
-            View::AsOf(Position {
-                generation: 3,
-                sequence: 9
-            })
-        );
-        let s = parse(
-            "summary --store s a/*/c x/y/z --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z --calendar month --agg max",
-        )
-        .unwrap();
-        assert_eq!(s.read.shape, Some(Shape::Calendar(Period::Month)));
-        assert_eq!(s.read.agg.as_deref(), Some("max"));
-        assert_eq!(s.patterns.len(), 2);
-        assert_eq!(view("current").unwrap(), View::Current);
-        assert_eq!(view("history").unwrap(), View::History);
-        assert_eq!(
-            view("as-of-time:2026-01-01T00:00:00Z").unwrap(),
-            View::AsOfTime(Timestamp(1_767_225_600_000_000_000))
-        );
-    }
-}
+#[path = "args_tests.rs"]
+mod tests;

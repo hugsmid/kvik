@@ -26,7 +26,8 @@ installations and edge devices.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
 >   (`compaction.enabled`). Removing compacted log segments is a separate setting, unset by default and not ready
 >   for use; leave it unset.
-> - **Built:** restore from object storage into an empty directory, full or as a drill (`Store::restore`).
+> - **Built:** restore from object storage into an empty directory, full or as a drill (`Store::restore`, or
+>   [`kvik restore`](cli/README.md#restore-drill)).
 > - **Not built yet:** partial restore and backup from the store (the sink and the drivers exist as crates, tested
 >   against a local fake), storage tiers, decimal value types, labels, and durability
 >   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
