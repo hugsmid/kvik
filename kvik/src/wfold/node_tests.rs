@@ -41,6 +41,8 @@ enum Mask {
     },
     /// Declines every unit that touches `[from, to)`.
     Gap(Nanos, Nanos),
+    /// Declines every unit that touches the first quarter of one of the `.1` hours from `.0`.
+    FirstQuarters(Nanos, i64),
 }
 
 fn drawn(x: u64, one_in: u64) -> bool {
@@ -58,6 +60,10 @@ impl Mask {
             ),
             Mask::Days { seed, one_in } => drawn(from.div_euclid(DAY) as u64 ^ seed, one_in),
             Mask::Gap(a, b) => to <= a || b <= from,
+            Mask::FirstQuarters(a, n) => !(0..n).any(|h| {
+                let q = a + h * HOUR;
+                from < q + QUARTER && q < to
+            }),
         }
     }
 }

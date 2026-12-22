@@ -15,7 +15,7 @@ use crate::durable::tree::Job;
 use crate::durable::tree::dirty::{BOUNDS_AT_OPEN, DAYS_MAX, KEYS_MAX, WORK_MAX};
 use crate::durable::tree::job::pace::RELEASED_AT_SCAN;
 use crate::durable::tree::job::{HAND_STEPPED_AT_OPEN, INTERVAL, STEP_WORK};
-use crate::durable::tree::tests::{Store, later, open_with, wait};
+use crate::durable::tree::tests::{Store, found_loss, later, open_with, wait};
 use crate::fold;
 use crate::series::{ChangedAtKind, Kind, SeriesSpec, StateValues, ValueType};
 use crate::time::Timestamp;
@@ -504,6 +504,153 @@ fn a_window_is_deferred_while_the_tree_is_missing_and_served_once_it_is_back() {
     r.checkpoint();
     let e = r.eval(GAUGE, wide);
     assert!(!e.deferred && e.nodes > 0);
+}
+
+/// Steps the job a unit a time from a step that puts `task` in hand until it is done, `during` called after each step
+/// that leaves it so.
+fn through(r: &Rig, task: &str, first: Duration, mut during: impl FnMut()) -> u32 {
+    r.job().unit_cost(Some(STEP_WORK));
+    later(first);
+    let mut steps = 0;
+    for _ in 0..500 {
+        r.job()
+            .step(r.st.synced(), later(Duration::from_secs(1)), false);
+        if r.job().in_hand() == Some(task) {
+            steps += 1;
+            during();
+        } else if steps > 0 {
+            break;
+        }
+    }
+    r.job().unit_cost(None);
+    steps
+}
+
+/// Q-12932: until its last piece the set lacks marks for facts above K, and a node without them would be served.
+#[test]
+fn a_wide_window_is_deferred_until_the_start_scan_has_read_its_last_piece() {
+    let mut r = Rig::new("scan-in-hand");
+    r.late(GAUGE, 1..=4, 1, 3);
+    r.checkpoint();
+    let q = r.now() - DAY;
+    // Several pieces, the marked fact in the last.
+    r.late(SWITCH, 1..=4, 1, 1);
+    r.emit(GAUGE, Intent::Normal, &[(DAY - 5 * S, 200)]);
+    // Too dear for the stop to checkpoint them.
+    r.job().unit_cost(Some(Duration::from_secs(1)));
+    r.reopen();
+    let steps = through(&r, "scan", Duration::ZERO, || {
+        assert!(r.node(GAUGE, q, q + QUARTER).is_none());
+        assert!(r.eval(GAUGE, 3 * DAY).deferred);
+    });
+    assert!(steps > 0, "the scan was seen in hand");
+    assert!(r.node(GAUGE, q, q + QUARTER).is_none(), "marked");
+    assert!(r.node(GAUGE, q - QUARTER, q).is_some());
+    assert!(!r.eval(GAUGE, 3 * DAY).deferred);
+}
+
+/// Q-12932: the checkpoint that answers a loss discards the tree in its first step.
+#[test]
+fn a_tree_discarded_for_a_loss_answers_nothing_until_it_is_written_again() {
+    let mut r = Rig::new("loss");
+    r.late(GAUGE, 1..=4, 1, 3);
+    r.checkpoint();
+    assert!(!r.fresh(GAUGE, 3 * DAY).deferred);
+    found_loss(&r.st, 1, 1);
+    r.emit(GAUGE, Intent::Normal, &[(5 * S, 9)]);
+    let steps = through(&r, "checkpoint", 2 * INTERVAL, || {
+        assert!(r.fresh(GAUGE, 3 * DAY).deferred);
+    });
+    assert!(steps > 0, "the checkpoint was seen in hand");
+    r.checkpoint();
+    assert!(!r.fresh(GAUGE, 3 * DAY).deferred);
+}
+
+/// The format lets a stale entry hold a node (T.9), though no writer here makes one.
+#[test]
+fn a_stale_entry_is_not_answered_with_or_without_a_node() {
+    use kvik_tree::part::{Class, Entry, Part, Run, write_part};
+    use kvik_tree::root::{Covered, Root};
+    use kvik_tree::write::part_name;
+
+    let kind = kt::Kind::Gauge;
+    let np = kt::Params::new(kind, None);
+    let node = |i: i64| {
+        let q = i * QUARTER;
+        kt::fold(&np, q, q + QUARTER, &[(q + 1, kt::Value::F64(1.0))])
+    };
+    let entry = |i, stale, node| Entry {
+        start: i * QUARTER,
+        stale,
+        as_of: Default::default(),
+        node,
+    };
+    let header = |kind| kvik_log::header::FileHeader::new(kind, 1, 1, 0, [7; 16]);
+    let part = Part {
+        header: header(kvik_tree::part::KIND),
+        seq: 1,
+        class: Class::Delta,
+        period_start: 0,
+        period_len: DAY as u64,
+        through: Default::default(),
+        levels: kvik_tree::LEVELS.to_vec(),
+        runs: vec![Run {
+            series: 1,
+            level: super::LEVEL,
+            entries: vec![
+                entry(0, false, Some(node(0))),
+                entry(1, true, Some(node(1))),
+                entry(2, true, None),
+                entry(3, false, None),
+            ],
+        }],
+    };
+    let (listed, bytes) = write_part(&part, Vec::new()).unwrap();
+    let fs = Arc::new(crate::env::MemFs::new());
+    let dir = std::path::Path::new("tree-unit/stale-entry");
+    let tree = dir.join(kvik_tree::write::DIR);
+    {
+        use kvik_log::fs::{Fs, OpenMode};
+        fs.create_dir_all(&tree).unwrap();
+        let f = fs
+            .open(
+                &tree.join(part_name(1, listed.file_id)),
+                OpenMode::CreateNew,
+            )
+            .unwrap();
+        f.write_at(&bytes, 0).unwrap();
+    }
+    let root = Arc::new(Root {
+        header: header(kvik_tree::root::KIND),
+        seq: 1,
+        checkpoint: Default::default(),
+        reset: Default::default(),
+        next_file_id: listed.file_id + 1,
+        floor: 0,
+        levels: kvik_tree::LEVELS.to_vec(),
+        parts: vec![listed],
+        covered: vec![Covered {
+            level: super::LEVEL,
+            from: 0,
+            to: DAY,
+        }],
+        floors: Vec::new(),
+        retired: Vec::new(),
+    });
+    let parts = Arc::new(std::sync::Mutex::new(super::Parts::new(1 << 20)));
+    let cut = super::Cut {
+        tree: super::TreeAt::of(root.clone(), fs, dir, parts),
+        dirty: super::DirtyIn {
+            root,
+            whole: false,
+            days: Vec::new(),
+            quarters: Vec::new(),
+        },
+    };
+    let day = cut.day(1, 0, kind).unwrap();
+    let empty = kt::Node::empty(kind, 3 * QUARTER, 4 * QUARTER);
+    assert_eq!(day[..4], [Some(node(0)), None, None, Some(empty)]);
+    assert_eq!(day.iter().filter(|q| q.is_some()).count(), 94);
 }
 
 /// A value a key has returned to is a repeat, and dropped, unless it is revised (spec §2.4).

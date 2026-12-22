@@ -125,6 +125,84 @@ fn a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units() {
     assert_eq!(e.node, oracle(&p, &src.store.all(), width, now));
 }
 
+/// The window time read as readings, what is ahead aside.
+fn read_span(asked: &[Ask]) -> Nanos {
+    let spans = asked.iter().filter_map(|a| match a {
+        Ask::Read(a, b) if *b != Nanos::MAX => Some(b - a),
+        _ => None,
+    });
+    spans.sum()
+}
+
+#[test]
+fn a_held_fold_counts_and_reads_the_quarters_of_a_dirtied_hour_as_a_fresh_seed_does() {
+    let (p, width, now) = (gauge(), 30 * DAY, hm(20, 20));
+    let (mut held, mut src, e) = seeded(width, now, 5 * MINUTE, Mask::Always);
+    assert!(!e.deferred);
+    let from = hm(0, 0) - 10 * DAY;
+    // A late fact an hour: 96 quarter-hours are the bound.
+    for hours in [1, 25, 96, 97] {
+        src.mask = Mask::FirstQuarters(from, hours);
+        for h in 0..hours {
+            src.put(&mut held, from + h * HOUR + 1, g(1000.0 + hours as f64));
+        }
+        src.asked();
+        let e = held.node(now, &mut src);
+        let read = read_span(&src.asked());
+        let fresh = Fold::new(1, p, width).bounded().node(now, &mut src);
+        assert_eq!((e.deferred, fresh.deferred), (hours > 96, hours > 96));
+        if hours <= 96 {
+            assert_eq!(read, hours * QUARTER);
+            assert_eq!(e.node, fresh.node);
+            assert_eq!(e.node, oracle(&p, &src.store.all(), width, now));
+        }
+    }
+}
+
+#[test]
+fn a_held_fold_with_exactly_the_bound_unanswered_is_read_and_one_quarter_more_is_deferred() {
+    let (p, width, now) = (gauge(), 30 * DAY, hm(20, 20));
+    let from = hm(0, 0) - 10 * DAY;
+    for more in [0, QUARTER] {
+        let (mut f, mut src, _) = seeded(width, now, 5 * MINUTE, Mask::Always);
+        src.mask = Mask::Gap(from, from + SEED_READ_MAX + more);
+        for h in 0..=24 {
+            src.put(&mut f, from + h * HOUR + 1, g(1000.0));
+        }
+        src.asked();
+        let e = f.node(now, &mut src);
+        assert_eq!(e.deferred, more > 0);
+        let read = read_span(&src.asked());
+        assert_eq!(read, if more > 0 { 0 } else { SEED_READ_MAX });
+        if more == 0 {
+            // An hour of which no quarter is answered is read at once.
+            assert_eq!(e.reopened, 24);
+            assert_eq!(e.node, oracle(&p, &src.store.all(), width, now));
+        }
+    }
+}
+
+#[test]
+fn a_held_fold_deferred_again_and_again_grows_by_no_more_than_the_bounds_hours_in_quarters() {
+    let (p, width, now) = (gauge(), 30 * DAY, hm(20, 20));
+    let (mut f, mut src, _) = seeded(width, now, 5 * MINUTE, Mask::Always);
+    let (held, from) = (f.units_held(), hm(0, 0) - 25 * DAY);
+    src.mask = Mask::FirstQuarters(from, 20 * 24);
+    for h in 0..20 * 24 {
+        src.put(&mut f, from + h * HOUR + 1, g(1000.0));
+    }
+    for i in 0..5 {
+        assert!(f.node(now + i, &mut src).deferred);
+        // Each hour split has one quarter unanswered, and 97 of those pass the bound.
+        assert_eq!(f.units_held(), held + 97 * 3);
+    }
+    src.mask = Mask::Always;
+    let e = f.node(now + 5, &mut src);
+    assert!(e.complete && !e.deferred);
+    assert_eq!(f.units_held(), held, "hours again");
+    assert_eq!(e.node, oracle(&p, &src.store.all(), width, now + 5));
+}
+
 #[test]
 fn a_bounded_fold_left_for_longer_than_the_bound_seeds_again() {
     let (p, width) = (gauge(), 30 * DAY);

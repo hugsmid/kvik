@@ -6,10 +6,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use super::{Deliverer, IDLE_READ_AT_OPEN};
-use crate::config::{LogConfig, StoreConfig};
+use crate::config::{LogConfig, StoreConfig, TreeConfig};
 use crate::consume::{
     Condition, ConditionState, Delivery, DeliveryKind, Funnel, FunnelId, Operator, ResyncPart,
-    Select, Start, Trigger,
+    Select, Start, Trigger, TriggerCause,
 };
 use crate::durable::tests::block_on;
 use crate::durable::tree::Job;
@@ -476,6 +476,79 @@ fn real_damage_under_a_wide_window_still_degrades_health() {
     assert_eq!(s.window_deferred - before.window_deferred, 2);
     assert_eq!(s.evaluations_unchecked - before.evaluations_unchecked, 2);
     assert_eq!(r.unreadable(), Some((0, 1)), "of the two, one");
+}
+
+/// Q-12928: with no stored node to wait for, a deferral does not pass by itself.
+#[test]
+fn a_deferral_that_no_tree_can_end_degrades_health() {
+    let (mut r, _) = three_funnels("tree-off");
+    let with_tree = r.config.clone();
+    r.config = with_tree.clone().tree(TreeConfig::default().enabled(false));
+    r.restart(false);
+    assert!(resync(&r.drain()).1);
+    let resynced = r.stats();
+    r.tick();
+    let s = r.stats();
+    assert_eq!(s.window_deferred - resynced.window_deferred, 3);
+    assert_eq!(s.window_deferred, s.evaluations_unchecked);
+    assert_eq!(r.unreadable(), Some((1, s.evaluations_unchecked)));
+    r.config = with_tree;
+    r.restart(true);
+    assert!(!resync(&r.drain()).1);
+    r.tick();
+    assert_eq!(r.unreadable(), None);
+
+    // A series that no longer stores quarter-hours, under a funnel in force.
+    let (r, _) = three_funnels("interval-raised");
+    let spec = SeriesSpec::new(
+        "a/b/g",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "",
+    )
+    .expected_interval(Duration::from_secs(300))
+    .staleness(Duration::from_secs(1_000));
+    assert_eq!(
+        block_on(r.store().define_series(spec)).unwrap(),
+        r.ids[GAUGE]
+    );
+    r.tick();
+    assert_eq!(r.stats().window_deferred, 3);
+    assert_eq!(r.unreadable(), Some((0, 3)));
+}
+
+#[test]
+fn a_reattach_trigger_sent_while_its_window_is_deferred_is_flagged_and_has_no_value() {
+    let mut r = Side::new("reattach");
+    r.config.limits.consumer_queue = 4;
+    r.restart(true);
+    r.late(GAUGE, 4, 1, 64);
+    r.checkpoint();
+    let facts = Funnel::facts(Select::Ids(vec![r.ids[SWITCH]]));
+    block_on(r.c.as_ref().unwrap().route(facts)).unwrap();
+    r.route(GAUGE, Aggregate::Max, 3 * DAY, Condition::above(30.0));
+    r.drain();
+    // The queue is full when the condition fires, so its trigger waits for the re-attach.
+    for i in 0..4 {
+        r.advance(S);
+        r.emit(SWITCH, Intent::Normal, &[(0, i)]);
+    }
+    r.advance(S);
+    r.emit(GAUGE, Intent::Normal, &[(1, 200)]);
+    let (id, at) = (r.ids[GAUGE].0, r.synced());
+    let dirty = &r.store().writer().unwrap().dirty;
+    dirty.rebuild(id);
+    dirty.settle_rebuild(id, Ok(Some(at)));
+    r.on(|d| d.drop_folds());
+    let got = triggers(&r.drain());
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (t, unchecked) = &got[0];
+    assert_eq!(
+        (t.cause, &t.state, t.value, *unchecked),
+        (TriggerCause::Reattach, &ConditionState::True, None, true)
+    );
+    assert!(r.stats().window_deferred > 0);
 }
 
 /// Q-8116: a fold shed for memory costs nodes at each evaluation, not a read of its width.

@@ -610,7 +610,7 @@ fn step_at(st: &Store, hours: u64) {
     assert_eq!(job.behind(), None);
 }
 
-fn found_loss(st: &Store, first: u64, last: u64) {
+pub(in crate::durable) fn found_loss(st: &Store, first: u64, last: u64) {
     use crate::health::{LossCause, LossKind, LossReport, MarkState};
     use crate::types::Position;
     let g = st.w.log().as_ref().unwrap().stats().durable.generation;
