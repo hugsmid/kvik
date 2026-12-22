@@ -14478,9 +14478,10 @@ copy times join the hold's origin. `retire_check` tests attachment and stall in 
 retired-file check, so a held store does not walk each retired file's holders.
 **Ruled (lead).** As written, with `retire_check` in the same order.
 
-## Q-11452 — A deep copy record's epoch is the first since the last rebuild
+## Q-11452 — A deep copy record's epoch is the first since the last rebuild or restatement
 Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
-`deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
+`deep_verified_at`; a rebuild clears it, as does a restatement of the file (`0x24` outcome 6, whose object has a key of
+its own), and the next fresh record sets it. `mark_verified(_, Deep)` without a record
 sets no epoch, and the next fresh record still does (the epoch is kept on `deep_verified_at` being unset, not on the
 tier being newly verified), so such a file is not left uncopied for good.
 **Ruled (lead).** As written, with that hardening.
