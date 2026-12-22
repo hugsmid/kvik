@@ -1,3 +1,4 @@
+mod cost;
 mod gate;
 mod merge;
 mod merge_memory;
