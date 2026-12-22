@@ -15024,6 +15024,17 @@ a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (
 Alternative: upload under a restated key at once, which needs a restatement with no change of content.
 **Settle by.** The review of the bucket check.
 
+## Q-12778 — A released segment, or any file with no local copy, whose object is judged lost (lead)
+Durability. Segment 5 is released and stays live in the catalogue with no local file. Its object is judged lost, so
+the fold drops its verified mark. Queued again, it fails the read of the local file at every step and stops every
+other upload.
+**Proposed (lead, provisional).** Reason 4 is recorded and alerts; no lost range is written for a released segment,
+whose positions live compacted files hold; a file with an open finding about its copy and no local file is left out of
+the upload queue; a later restore judges the object itself. A copy record still waiting to go up when its object was
+judged lost goes up unseen, since the finding after it ends its claim; held as Q-10414 holds it, it would stop the
+new upload for good. Pinned in `backup/tests/upload_judged.rs`.
+**Settle by.** The review of the bucket check.
+
 ## Q-12783 — Which positions an evicted file takes with it when its object is lost (lead)
 Durability. An evicted file over positions 1 to 10 is judged lost in the bucket; compacted file 100, live, covers 4 to
 6 and is quarantined. A compacted file's description gives a range and a count, not its positions, and files of one

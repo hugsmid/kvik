@@ -9,14 +9,16 @@ use kvik_files::record::Record;
 use kvik_sink_api::{BackupSink, Stored, Verified};
 
 use super::UploadError;
-use super::driver::{Out, Stop, Uploader, fresh_deep_copy, sink_stop, verify_stop};
+use super::driver::{Out, Stop, Uploader, sink_stop, verify_stop};
 use super::mark::Marks;
+use super::queue::fresh_deep_copy;
 use crate::envelope::Envelope;
 use crate::port::ManifestPort;
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     /// V-2: before a fresh `0x27` above the bucket's records at open is put, its object is one this process saw, or
-    /// one `stat` reports it with the recorded size and hash. Absent or other content stalls (Q-10414).
+    /// one `stat` reports it with the recorded size and hash. Absent or other content stalls (Q-10414), unless a later
+    /// record judged that copy.
     pub(super) async fn vouch_copy(&mut self, r: &Record) -> Out<()> {
         let Some(c) = fresh_deep_copy(r) else {
             return Ok(());
@@ -27,6 +29,11 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         let want = Stored::new(c.copy.size, c.copy.sha256);
         let f = c.file.file_ref();
         if self.seen.get(&f) == Some(&want) {
+            return Ok(());
+        }
+        // The record goes up with the later finding that ends its claim; waiting would hold the new upload for good
+        // (Q-12778).
+        if self.snapshot().bucket_copy_judged_after(f, r.epoch) {
             return Ok(());
         }
         Verified::check(
