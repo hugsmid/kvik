@@ -15300,3 +15300,34 @@ time.
 `Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an unchecked
 count multiplies with `checked_mul` and builds `Timestamp(n)`.
 **Settle by.** The 1.0 release; a checked form can be added after it.
+
+## Q-13445 — The most consumers a store can be opened for (lead)
+**Scenario.** `limits.max_consumers` is set to `usize::MAX` to mean "no limit". The model backend reserves that many
+consumer slots when the store is created, and runs out of memory; the durable backend reserves none.
+**Provisional default.** Above 65,536 the open is refused on both backends with `OpenError::Config { key:
+"limits.max_consumers" }`, the number of gates a store may hold. Zero stays valid: every consumer is then refused with
+`TooManyConsumers(0)`. Pinned by `each_configuration_key_out_of_range_is_refused_by_its_key` in
+`kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; the limit can be raised after it.
+
+## Q-13446 — A reader's `lease_refresh` or `cut_max_age` above what the log reader keeps (lead)
+**Scenario.** A reader is opened with `lease_refresh` of an hour or `cut_max_age` of two. The log reader held the first
+at 30 minutes and the second at an hour, the grace period of retired files, and said nothing.
+**Provisional default.** `Reader::open` refuses both on both backends with `OpenError::Config`, naming the key: a value
+given is kept or refused, never changed. The log reader keeps its own bounds for callers of its crate. Pinned by
+`each_reader_key_out_of_range_is_refused_by_its_key` in `kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13447 — A query rate of zero (lead)
+**Scenario.** `ReaderConfig::query_budgets(0, 0)` or `light_units(0)`, meant as "off" by one caller and "nothing at all"
+by another. It was read as one byte, row or call a second.
+**Provisional default.** Refused with `OpenError::Config`, naming `query_bytes_per_sec`, `query_rows_per_sec` or
+`light_units_per_sec`, on both backends; `None` is off. Pinned as Q-13446.
+**Settle by.** The 1.0 release.
+
+## Q-13448 — A default lateness bound of zero (lead)
+**Scenario.** `limits.default_lateness_bound` is zero. A definition refuses a lateness bound of zero, so on the durable
+backend every definition that gives none was refused by the name of a field its caller never set.
+**Provisional default.** The open is refused with `OpenError::Config { key: "limits.default_lateness_bound" }`, as a
+definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
+**Settle by.** The 1.0 release.

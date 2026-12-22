@@ -127,7 +127,7 @@ fn each_configuration_key_out_of_range_is_refused_by_its_key() {
         ),
         (
             "limits.max_consumers",
-            of(|c, v| c.limits.max_consumers = v, &[65_537]),
+            of(|c, v| c.limits.max_consumers = v, &[65_537, usize::MAX]),
         ),
         (
             "limits.window_memory",

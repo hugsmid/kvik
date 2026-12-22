@@ -1158,7 +1158,7 @@ impl LogWriter {
         self.disk.low = free.is_some_and(|f| f < low);
         if self.disk.creation_waits {
             let passes = match free {
-                Some(f) => f >= self.cfg.disk_critical + self.cfg.segment_size,
+                Some(f) => f >= self.cfg.disk_critical.saturating_add(self.cfg.segment_size),
                 None => {
                     let since = *self.disk.waits_since.get_or_insert(now);
                     now >= since + UNKNOWN_SPACE_RETRY_INTERVAL
@@ -1273,7 +1273,7 @@ impl LogWriter {
             }
         }
         if let (true, MarkSyncMode::Interval(d)) = (self.mark_dirty, self.mark_mode) {
-            at(self.last_mark_sync + d);
+            at(self.last_mark_sync.saturating_add(d));
         }
         // A timed seal needs the segment created ahead; without it the writer waits for the creation, which
         // wakes it, rather than for the seal time.
@@ -1282,7 +1282,7 @@ impl LogWriter {
             .as_ref()
             .filter(|o| o.summary.is_some() && self.ahead.is_some())
         {
-            at(o.in_use_since + self.cfg.seal_interval);
+            at(o.in_use_since.saturating_add(self.cfg.seal_interval));
         }
         if let Some(t) = self.blocked.iter().map(|(_, t)| *t).min() {
             at(t);
@@ -1323,7 +1323,7 @@ impl LogWriter {
 
     fn timed_mark_sync(&mut self, now: Duration) {
         if let (true, MarkSyncMode::Interval(d)) = (self.mark_dirty, self.mark_mode)
-            && now >= self.last_mark_sync + d
+            && now >= self.last_mark_sync.saturating_add(d)
         {
             self.sync_mark(now);
         }
@@ -1368,10 +1368,9 @@ impl LogWriter {
     /// into use by its header rewrite and its own `sync_data`, and the old one goes to be sealed (`format.md` A.4
     /// In use). Without a segment created ahead, the seal waits for one.
     fn timed_seal(&mut self, now: Duration) {
-        let due = self
-            .open
-            .as_ref()
-            .is_some_and(|o| o.summary.is_some() && now >= o.in_use_since + self.cfg.seal_interval);
+        let due = self.open.as_ref().is_some_and(|o| {
+            o.summary.is_some() && now >= o.in_use_since.saturating_add(self.cfg.seal_interval)
+        });
         if !due || self.ahead.is_none() || self.halted() {
             return;
         }
