@@ -6,6 +6,8 @@
 mod common;
 #[path = "consumer_crash_differential/release.rs"]
 mod release;
+#[path = "consumer_crash_differential/release_starts.rs"]
+mod release_starts;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

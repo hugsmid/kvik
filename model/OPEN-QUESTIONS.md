@@ -15031,6 +15031,8 @@ A history with two or three releases takes about 0.9 s, most of it waits for rea
 **Decision (provisional).** The property runs at most 1,024 cases, in four parts of 256 on streams of their own, in a
 deep shard of its own (`kvik-consumer-crashes-release`). The ordinary test job runs all four too, so the target has a
 part of kvik's tests to itself there (`kvik-f`).
+The property over the starts after a release (Q-13618) takes the same parts and cap at about 0.75 s a case, in the
+shard `kvik-consumer-crashes-starts`.
 **Confirmed** by the lead.
 
 ## Q-12808 — a fact committed between a take and the first poll of a consumer behind the kept log (lead)

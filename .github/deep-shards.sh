@@ -74,6 +74,7 @@ kvik-consumers-gates kvik consumer_properties gate_deliveries_follow_the_model_
 kvik-gates-durable kvik gates_durable
 kvik-consumer-crashes kvik consumer_crash_differential --rest
 kvik-consumer-crashes-release kvik consumer_crash_differential release::deliveries_after_releases_and_crashes_
+kvik-consumer-crashes-starts kvik consumer_crash_differential release_starts::
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_

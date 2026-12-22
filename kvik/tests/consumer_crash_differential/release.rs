@@ -384,23 +384,20 @@ const PARTS: u32 = 4;
 /// Q-12807: a part's cases at most.
 const PART_CASES: u32 = 256;
 
-/// Part `part` of the property: the configured cases from `(part - 1) * PART_CASES` on, on a stream of its own.
-fn deliveries_follow_the_model(part: u32) {
+/// Part `part` of a property over releases: the configured cases from `(part - 1) * PART_CASES` on, on a stream of
+/// its own; `None` when that is none.
+pub fn part_config(part: u32) -> Option<ProptestConfig> {
     assert!((1..=PARTS).contains(&part));
     let config = ProptestConfig::default();
     let cases = config
         .cases
         .saturating_sub((part - 1) * PART_CASES)
         .min(PART_CASES);
-    if cases == 0 {
-        return;
-    }
     let rng_seed = match config.rng_seed {
         RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
         random => random,
     };
-    let t = super::Tally::default();
-    TestRunner::new(ProptestConfig {
+    (cases > 0).then_some(ProptestConfig {
         cases,
         failure_persistence: None,
         // A history waits on real clocks: a failure is shrunk in minutes.
@@ -408,12 +405,21 @@ fn deliveries_follow_the_model(part: u32) {
         rng_seed,
         ..config
     })
-    .run(&steps_with_release(), |history| {
-        let (m, d) = history_on_both(&history, &t, Compare::Lag);
-        prop_assert_eq!(m, d);
-        Ok(())
-    })
-    .unwrap();
+}
+
+fn deliveries_follow_the_model(part: u32) {
+    let Some(config) = part_config(part) else {
+        return;
+    };
+    let cases = config.cases;
+    let t = super::Tally::default();
+    TestRunner::new(config)
+        .run(&steps_with_release(), |history| {
+            let (m, d) = history_on_both(&history, &t, Compare::Lag);
+            prop_assert_eq!(m, d);
+            Ok(())
+        })
+        .unwrap();
     let r = t.releases;
     let n = |a: AtomicU64| a.into_inner();
     let (freed, behind, replayed, crashes) = (n(r.freed), n(r.behind), n(r.replayed), n(r.crashes));
@@ -426,15 +432,17 @@ fn deliveries_follow_the_model(part: u32) {
 }
 
 macro_rules! parts {
-    ($($name:ident: $part:literal,)*) => {$(
+    ($property:ident: $($name:ident: $part:literal,)*) => {$(
         #[test]
         fn $name() {
-            deliveries_follow_the_model($part);
+            $property($part);
         }
     )*};
 }
+pub(crate) use parts;
 
 parts! {
+    deliveries_follow_the_model:
     deliveries_after_releases_and_crashes_follow_the_model_1: 1,
     deliveries_after_releases_and_crashes_follow_the_model_2: 2,
     deliveries_after_releases_and_crashes_follow_the_model_3: 3,
