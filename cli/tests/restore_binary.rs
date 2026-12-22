@@ -251,6 +251,50 @@ fn a_drill_by_the_binary_verifies_and_leaves_the_bucket_unchanged() {
     assert_eq!((bucket.keys(), bucket.count(FakeOp::Put)), before);
 }
 
+/// As a shell leaves the line when the variable that held the value is unset.
+#[test]
+fn a_drill_whose_option_lost_its_value_exits_2_and_sends_no_request() {
+    let (dir, bucket) = (Dir::new("lost-value"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let before = (bucket.keys(), bucket.count(FakeOp::Any));
+    let puts = bucket.count(FakeOp::Put);
+    let (store, key) = (dir.join("restored"), dir.join("key"));
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let options = [
+        ("--store", store.to_str().unwrap()),
+        ("--bucket", FAKE_BUCKET),
+        ("--region", FAKE_REGION),
+        ("--endpoint", &endpoint),
+        ("--key-file", key.to_str().unwrap()),
+    ];
+    let c = fake_credentials();
+    let vars = [(ID, &*c.access_key_id), (SECRET, &*c.secret_access_key)];
+    for (lost, _) in options {
+        for value in [None, Some("")] {
+            let mut args = vec!["restore"];
+            for (name, value) in options.iter().filter(|(name, _)| *name != lost) {
+                args.extend([*name, *value]);
+            }
+            args.push(lost);
+            args.extend(value);
+            args.push("--drill");
+            // A store a swallowed `--drill` names is made in the test's directory.
+            let mut run = Command::new(env!("CARGO_BIN_EXE_kvik"));
+            for name in VARS {
+                run.env_remove(name);
+            }
+            let o = run.args(&args).envs(vars).current_dir(&dir.0).output();
+            let o = o.unwrap();
+            let err = String::from_utf8(o.stderr).unwrap();
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+            assert!(err.contains(&format!("{lost} needs a value")), "{err}");
+            assert_eq!(bucket.count(FakeOp::Put) - puts, 0, "{args:?}");
+            assert_eq!((bucket.keys(), bucket.count(FakeOp::Any)), before);
+            assert!(!store.exists() && !dir.join("--drill").exists());
+        }
+    }
+}
+
 #[test]
 fn a_wrong_backup_key_exits_1_and_names_the_key_file() {
     let (dir, bucket) = (Dir::new("wrong-key"), FakeBucket::new());

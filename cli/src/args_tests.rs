@@ -233,3 +233,54 @@ fn region_and_endpoint_are_options_of_restore_alone_and_not_empty() {
         assert_eq!(e.exit_code(), 2);
     }
 }
+
+#[test]
+fn an_option_without_its_value_never_takes_the_next_option_or_an_empty_word() {
+    let read = "a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z";
+    let restore = "restore --store s --bucket b --key-file k --region r";
+    for (line, options) in [
+        (
+            restore.to_owned(),
+            &[
+                "--store",
+                "--bucket",
+                "--region",
+                "--endpoint",
+                "--key-file",
+            ][..],
+        ),
+        (
+            "tail --store s".to_owned(),
+            &["--since", "--interval", "--for", "--zone", "--format"],
+        ),
+        (
+            format!("range --store s {read}"),
+            &["--from", "--to", "--view", "--limit"],
+        ),
+        (
+            format!("summary --store s {read}"),
+            &["--points", "--every", "--calendar", "--agg"],
+        ),
+    ] {
+        for option in options {
+            for value in [Some("--drill"), Some("--"), Some(""), None] {
+                let mut words: Vec<String> = line.split(' ').map(String::from).collect();
+                words.push((*option).to_owned());
+                words.extend(value.map(String::from));
+                let e = Args::parse(&words, None).unwrap_err();
+                assert_eq!(
+                    e.to_string(),
+                    format!("{option} needs a value"),
+                    "{value:?}"
+                );
+                assert_eq!(e.exit_code(), 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_store_directory_that_starts_with_dashes_is_given_as_a_path() {
+    let a = parse("info --store ./--drill").unwrap();
+    assert_eq!(a.store, PathBuf::from("./--drill"));
+}
