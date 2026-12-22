@@ -224,10 +224,21 @@ region, or the torn tail, that holds it.
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
   new major version.
-- Within a major version, additions are new block types, columns, entry types and fields under the critical and
-  ignorable rule, and fields in reserved space. Fixed-size record arrays carry their record size, and a reader
+- Within a major version, an addition takes a **new id** (a block type, column, entry type or field) under the
+  critical and ignorable rule, or uses reserved space. Fixed-size record arrays carry their record size, and a reader
   ignores a record's unknown tail (A.8).
-- Every released format version has golden files in the repository, read by the current code in CI.
+- No existing field, column, enumeration or encoding is widened within a major version (Q-13060). 1.0 reads most values
+  outside a known range as invalid content, that is as damage, not as a version refusal. The exceptions, in the log,
+  the manifest and the compacted files, are the values this format refuses by name: undefined fact flag bits (A.5),
+  an unknown `op` of a label item (A.6), undefined layout flag bits (A.14), and the flags, class and level that
+  `format-compacted.md` lists as version refusals.
+- A new critical block type in a log segment also needs that segment's header at `format_major` 2 (A.4). A known valid
+  position leads to a refusal at the new block, but damage ahead of the segment's first one would be read as a loss.
+- An addition that carries data is never skippable: a skippable block after the last batch is zeroed as a torn tail.
+- Every released format version has golden files in the repository, read by the current code in CI. The **kept files**
+  are never changed or removed, and CI pins their hashes (Q-13276): single files in `kvik/tests/kept`, and in
+  `cli/tests/kept` one whole store for each release (Q-13277), which the current code opens, verifies, adds to and
+  opens again.
 
 ## A.4 Log segment (`kind = 1`)
 
@@ -239,10 +250,14 @@ commit block. A batch never spans files. Unsealed segments are created ahead of 
 |---:|---|---|---|
 | `0x01` | facts | no | readings, in arrival order |
 | `0x02` | entries | no | definitions, parameters, aliases, retirements, scale raises, site-zone and tzdata entries, routing changes, recovery entries |
+| `0x03` | reserved | no | no 1.0 writer writes it; a 1.0 reader refuses it as unsupported (Q-13058) |
 | `0x0F` | commit | no | ends a batch |
 | `0x10` | segment index | yes | written at seal: which series the segment holds |
 | `0x11` | series batches | yes | written at seal, after the segment index, when series are in few batches: each series' batches (A.8a) |
 | `0x7F` | trailer | no | written at seal: marks the file as sealed |
+
+A log segment with `format_major` 2 is reserved for segments that may hold block `0x03`; a 1.0 build refuses it at its
+header, before anything else in the file (Q-13058, Q-13059).
 
 **Sequence assignment.** Entries take consecutive sequences in the order they appear: block by block, and row
 by row inside a block. Sequences start at 1; `last_sequence = 0` in any structure means empty. The first entry of a
@@ -374,6 +389,7 @@ and ignorable rule.
 | 7 | text heap | bytes | exactly when a row has `value_type = 5` | plain |
 | 8 | `changed_at` | u64 | exactly when a row has flag bit 6 | plain |
 | 9 | `scale` | u8, 0–18 | exactly when a row has `value_type = 2` | plain, run-length |
+| 12 | reserved | | never in 1.0: critical, refused as unsupported (Q-13058) | |
 
 - `value` holds the IEEE-754 bit pattern (f64), the two's-complement integer (i64; never `i64::MIN`, which is out of
   range, `spec.md` §2.1), the index or 0/1 in the low
@@ -467,6 +483,7 @@ Series definition fields, all critical:
 | 26 | maximum scale | u8, 0–18, at least field 5 | field 25 = 2 |
 | 27 | staleness limit set | u8: 1 S was set by the caller, 0 S follows the expected interval | always; also in a parameter change carrying 8 |
 | 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
+| 29 | reserved | | never in 1.0: critical, refused as unsupported (Q-13058) |
 
 **Checks** (a failure makes the block invalid, A.2; the presence and recovery checks are invalid content): `length`
 or a field overrunning its container; a critical field out of order or repeated when not marked repeated; a value
@@ -655,7 +672,9 @@ while it exists; a new file is created only when none exists.
   inside a segment with a kept batch after it; each seal state of A.4; a sealed segment with series batches (A.8a); a mark with one torn slot; a stale mark below
   acknowledged batches after a power loss; a batch with an undefined commit flag and one with bit 0 (A.7), and, from roadmap 5.5b, flagged batches beyond a same-boot mark, then an unflagged one; a block with an unknown ignorable and an unknown critical element; the
   store descriptor; a manifest with a torn tail and one with a corrupt middle record; a registry file; a log
-  directory root and group, a series directory and a status file (A.18).
+  directory root and group, a series directory and a status file (A.18). The store descriptor, a cursor file, a lease,
+  a last-uploaded marker and an uploaded record are kept files (A.3), as is a whole store with sealed segments, a
+  segment in use, compacted files and a tree.
 - A fuzz target for the block reader and for each body decoder, the mark, manifest record, cursor, lease and registry
   file decoders included: no input may cause a panic or an out-of-bounds read; nothing is allocated from a declared count or
   length before it is checked against the body, and decoded output is bounded by the row and entry limits. The

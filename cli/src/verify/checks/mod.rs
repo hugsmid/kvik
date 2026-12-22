@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kvik_chunk::DecodeError as ChunkDecodeError;
 use kvik_chunk::file::{
     CompactedFile, Fault as ChunkFault, FileElement as ChunkElement, FileError as ChunkFileError,
     Identity, IndexObject, KIND_COMPACTED, KIND_INDEX,
@@ -14,7 +13,6 @@ use kvik_files::quarantine::Quarantine;
 use kvik_files::record::{RecordError, record_type};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::CopyVerified;
-use kvik_log::FORMAT_MAJOR;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
 use kvik_log::body::{
@@ -38,6 +36,7 @@ use kvik_log::scan::{HeaderState, ScanLimit, Seal, SealState, Tail, scan};
 use kvik_log::series_batches::{BatchRef, SeriesBatches};
 use kvik_log::store::{StoreDescriptor, StoreError};
 use kvik_log::{BodyError, ContentError, Element, FormatError};
+use kvik_log::{FORMAT_MAJOR, NEWER_VERSION};
 use kvik_tree::part::{KIND as KIND_TREE_PART, Part as TreePart};
 use kvik_tree::root::{KIND as KIND_TREE_ROOT, Root as TreeRoot};
 use kvik_tree::set::part_ref;
@@ -55,6 +54,8 @@ mod control;
 mod derived;
 mod loss;
 mod segment;
+#[cfg(test)]
+mod tests;
 mod tree;
 
 use chunk::*;
@@ -269,7 +270,7 @@ pub(crate) fn check_header(
         return Err((
             "A.1",
             format!(
-                "unsupported format_major {} (supported {FORMAT_MAJOR})",
+                "{NEWER_VERSION} (format major version {}, supported: {FORMAT_MAJOR})",
                 h.format_major
             ),
         ));

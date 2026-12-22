@@ -72,7 +72,7 @@ The keys roadmap section 4 needs; all may change between opens.
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `log.segment_size` | `u64` bytes | 64 MiB | 16 MiB – 1 GiB, a multiple of 4,096; applies to new segments, the longest one is created at (shorter at a low load, Q-3523). A crafted or damaged file's cost to a start is promised as measured at the default (Q-970), so above it `attach_backup` first logs a warning through `tracing`, for a bucket others may be able to write |
+| `log.segment_size` | `u64` bytes | 64 MiB | 16 MiB – 1 GiB, a multiple of 4,096; applies to new segments, the longest one is created at (shorter at a low load, Q-3523). A new store creates two at this size, so it takes about 129 MiB at the default. A crafted or damaged file's cost to a start is promised as measured at the default (Q-970), so above it `attach_backup` first logs a warning through `tracing`, for a bucket others may be able to write |
 | `log.seal_interval` | `Duration` | 5 min | > 0 |
 | `log.min_sync_interval` | `Duration` | 10 ms | spec §3 Group commit: the ceiling of the batch-sync interval, and the interval before the first sample; 0 disables the sync budget, so batch syncs run back to back. Mark syncs, timed or forced, spend nothing of the budget |
 | `log.sync_interval_floor` | `Duration` | 2 ms | spec §3 Group commit: the least batch-sync interval. Any window holds at most its length over the least interval, plus four, batch syncs, so at most 1/floor a second over time: 500 at the default, about 165 GiB of host writes a day at 4 KiB a sync if sustained; a deployment on flash that is sensitive to wear sets a longer floor, with `min_sync_interval` at least as long. At or above `min_sync_interval` the interval is fixed at it (Q-710, Q-981, Q-985) |
@@ -80,19 +80,20 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592, Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
-| `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
+| `log.max_unsynced` | `Duration` | 1 s | Comes later; no such key yet. > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
 | `limits.series_ceiling` | `u32` | 100,000 | |
-| `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
-| `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
-| `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
+| `limits.label_versions_per_series` | `u64` | 1,024 | Comes later; no such key yet. spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
+| `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | Comes later; no such key yet. spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
+| `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | Comes later; no such key yet. spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
 | `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
 | `limits.delivery_memory` | `u64` bytes | 64 MiB (`DELIVERY_MEMORY_DEFAULT`) | ≥ 64 KiB. The deliverer's records of the kept log for consumers behind live, counted at 224 bytes a record (Q-12516): taken records past it leave oldest first, and a consumer that needs them reads them from the log again, a part of the bound at a time; delivery order and once-only delivery are unchanged. |
+| `limits.consumer_queue` | `usize` deliveries | 4,096 | ≥ 1. A consumer whose queue is full switches to catch-up from the log |
+| `limits.max_consumers` | `usize` | 64 | Consumers a store can have |
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
@@ -105,6 +106,15 @@ The keys roadmap section 4 needs; all may change between opens.
 | `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
 | `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
 | `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
+| `tiers.cold`, `tiers.eviction_age`, `tiers.fill_threshold` | `Option<PathBuf>`, `Duration`, `f64` | `None`, 90 days, 0.7 | Not used yet, leave unset |
+
+`stats().maintenance.awaiting_release` is `Option<String>`, `None` when nothing waits: why the lowest compacted segment
+still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the
+segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day
+after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its
+corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592,
+Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep
+retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -134,8 +144,9 @@ every `emit` and entry call takes: the first read of a segment after a start sca
 `segment_size`, about a second at 60 MB/s), later reads only the batches whose event times may hold the key and those
 appended since (`docs/measurements/store-emit-throughput.md`).
 
-Keys of later sections (consumer queue, tiers, tree, leases, backup, `mirror_path`) are listed by their items. One is
-fixed already: `manifest.rebuild_wait` (roadmap 6.3), `RebuildWait::After(Duration)` (default 15 minutes) or
+Keys of later sections (leases, `mirror_path`) are listed by their items. One is
+fixed already but comes later, with no such key yet: `manifest.rebuild_wait` (roadmap 6.3),
+`RebuildWait::After(Duration)` (default 15 minutes) or
 `RebuildWait::Never`, how long the store stays read-only while deep cannot say whether it holds a copy of a corrupt
 manifest record before it rebuilds provisionally (spec §7 Manifest). The self-repair keys (spec §8 Self-repair,
 roadmap 8.5) are fixed too:
@@ -145,7 +156,7 @@ roadmap 8.5) are fixed too:
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
 | `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
-| `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1 |
+| `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1. Comes later; no such key yet |
 
 ## Core types (accepted at gate 3.3)
 ```rust
@@ -207,8 +218,9 @@ pub enum StoreLimit { Versions, Bytes }
 pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timestamp> }, AggregateRefused { reason },
     UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable,
     UnsupportedFormat { file, found, supported, offset, detail },   // a version refusal, never damage: file is STORE,
-                                   // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
-                                   // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
+                                   // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found and supported are format majors, equal
+                                   // for an unknown critical element (Q-13278), or for `log/MARK` the mark's own versions
+                                   // (format.md A.10); detail says a newer version of kvik wrote the file; offset where the refusal has one (Q-7060). A `.kvc` refused
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Corrupt { file },
     Io { path, source },
@@ -250,13 +262,13 @@ let id: SeriesId = store.define_series(
                     Kind::Gauge { value: ValueType::Decimal { scale: 1 } },   // ValueType::decimal() declares scale 4
                     "°C")
         .expected_interval(Duration::from_secs(1))
-        .excess_precision(ExcessPrecision::Round)    // default; or Refuse, or AutoRaise { max_scale }
-        .durability(Durability::Synced),             // default; or Written (spec §2.1 `durability`)
+        .excess_precision(ExcessPrecision::Round),   // default; or Refuse, or AutoRaise { max_scale }
+        // comes later: .durability(Durability::Synced), the default, or Written (spec §2.1 `durability`)
 ).await?;
 store.set_parameters(id, effective_from, ParameterChange::default().staleness(s)).await?;
 store.raise_scale(id, 3).await?;              // from this entry's position on; never lowered
 store.set_excess_precision(id, ExcessPrecision::AutoRaise { max_scale: 6 }).await?;   // from this entry's position on
-store.set_durability(id, Durability::Written).await?;                             // from this entry's position on
+// comes later: store.set_durability(id, Durability::Written).await?;               // from this entry's position on
 store.alias(id, "plant/line-1/temp").await?;
 store.retire(id, t_r).await?;
 let info = store.series(id)?;                 // also by name
@@ -275,7 +287,11 @@ retires and defines anew. A higher scale is set with `raise_scale`, which append
 largest magnitude stored so far would overflow `i64` at it. Earlier facts keep their scale and are returned rescaled
 exactly to the current one. `set_excess_precision(id, policy) -> Result<(), DefineError>` appends a parameter change
 that takes effect at its position (spec §2.1 `excess precision`); a maximum scale below the current scale is
-`DefineError::Invalid`. `set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
+`DefineError::Invalid`.
+
+**The durability level comes later** (roadmap 5.5b): `Durability`, `SeriesSpec::durability`, `set_durability` and the
+`durability` of `Outcome::Recorded` do not exist yet, and every series is at `Synced`. As designed,
+`set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
 effect at its position (spec §2.1 `durability`); `enum Durability { Synced, Written }`, `Synced` by default.
 `Written` acknowledges and delivers a reading once its batch is written, before its sync (after any default-level
 sync already in flight, Q-255). A crash or restart of the process keeps it while the page cache holds it. A power
@@ -344,7 +360,7 @@ pub async fn emit(&self, readings: &[Reading]) -> Result<Ack, EmitError>;       
 pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // never waits; Err(Busy(w))
 pub struct Pending;  /* impl Future<Output = Result<Ack, EmitError>> */              // may be dropped
 pub struct Ack { pub outcomes: Vec<Outcome> }                                        // one per reading, by index
-pub enum Outcome { Recorded { position: Position, durability: Durability, outranked: bool, unchecked: bool, rounded: bool, out_of_range: bool },
+pub enum Outcome { Recorded { position: Position, outranked: bool, unchecked: bool, rounded: bool, out_of_range: bool },   // `durability: Durability` comes later
                    Duplicate, Refused(Refusal) }
 impl Ack { pub fn first(&self) -> Option<Position>; pub fn last(&self) -> Option<Position>;
            pub fn duplicates_dropped(&self) -> u32; pub fn refused(&self) -> impl Iterator<Item = (usize, Refusal)>; }
@@ -358,7 +374,8 @@ store.emit_with(&readings, Intent::Revise).await?;
   A caller sending a backlog puts many readings in a call or keeps several calls in flight: a few callers sending one
   reading a call, each waiting for its acknowledgement, are paced by the sync budget (spec §3 Group commit, Q-12886).
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
-  with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
+  with calls of the same class (spec §3 Batches, Q-255). Levels other than `Synced` come later (Series): a call all of
+  whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
   default-level sync already in flight; every `Recorded` outcome carries the level it was acknowledged at, here
   `Written`. Any other call resolves at the default level, its outcomes say `Synced`: `emit` and `Pending`

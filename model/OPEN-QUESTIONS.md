@@ -15608,3 +15608,65 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 **Provisional default (recommended).** Documented (`cli/README.md` Restore drill): stop it and run it again to resume. A
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-13058 — Ids reserved for a later smaller batch (lead)
+Lead, format. A batch of a few readings costs far more bytes in the log than its readings, and a later 1.x may write a
+smaller block for it and leave out unchanged readings. If 1.0 did not name the ids, another addition could take them,
+and two builds would give one id two meanings.
+**Decided.** `format.md` and `format-chunk.md` reserve block type `0x03` in a log segment, a log segment header of
+`format_major` 2, column 12 of facts and chunk blocks, and field 29 of a series definition. 1.0 writes none of them and
+refuses each as unsupported. Only the documents change.
+**Reason.** 1.0 already refuses all of them, so the numbers cost nothing and need no code.
+**Settle by.** Decided for 1.0; the release that writes one of them lays it out.
+
+## Q-13059 — Which refusals a later format may rely on (lead)
+Lead, format tests. A later version can add a block type only if 1.0 refuses the segment and leaves it as it is. A 1.0
+that took the new blocks for a torn tail, or for damage, would zero them or record them as lost.
+**Decided.** Three cases are pinned, each with the segment and the manifest unchanged: a block `0x03` after valid
+batches (`a_reserved_block_after_valid_batches_is_refused_and_nothing_is_written`), a segment of such blocks alone
+(`a_segment_of_only_reserved_blocks_is_refused_at_its_first`), and a header of `format_major` 2 ahead of a damaged
+first block (`a_segment_of_major_two_is_refused_before_its_damaged_first_block_is_read`). The same damaged bytes under
+major 1 open, with the blocks recorded as a loss; that is known and not pinned.
+**Reason.** These are what an addition needs from 1.0, and no other test held them.
+**Settle by.** Decided for 1.0.
+
+## Q-13060 — How the format may grow within major version 1 (lead)
+Lead, format. A new value of an existing enumeration, or a new encoding of an existing column, looks like a small
+addition. 1.0 reads most such values as invalid content: a store written by a later 1.x and opened by 1.0 would show
+damage, and the start would record a loss instead of refusing.
+**Decided.** 1.0 keeps this reading. Within major 1 an addition takes a new id; no existing field, column, enumeration
+or encoding is widened; a new critical block type in a log segment also needs that segment's header at `format_major`
+2; and an addition that carries data is never skippable (`format.md` A.3).
+**Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
+Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
+**Settle by.** Decided for 1.0.
+
+## Q-13276 — Which files are kept for good (lead)
+Lead, format tests. The golden files of the crates can be written again on purpose (`KVIK_BLESS_GOLDEN=1`), and some
+were while the format was still changing. If every golden file counted as evidence that old files still read, writing
+one again would silently remove that evidence.
+**Provisional default.** Only the files in `kvik/tests/kept` and `cli/tests/kept` are kept for good: their hashes are
+in the test source, no variable makes a test write them, and a new format gets a new file. The older golden files keep
+their way of being written again, and a deliberate change to one shows in review. Pinned as
+`every_kept_file_has_its_recorded_hash_and_no_other_file_is_there` and `a_changed_byte_in_any_kept_file_is_found`.
+**Settle by.** The release of 1.0.
+
+## Q-13277 — When a whole store is kept (lead)
+Lead, format tests. A store written by 1.0 must open in every later 1.x, and a store made by the current code says
+nothing about that. Keeping one for every change would soon be large.
+**Provisional default.** One store is kept now (`v1-2026-12`) and one more at each release, made from the release's
+commit; none is ever edited. A store's sealed and compacted files, its segment in use and its tree are all in it, each
+file without the zeros at its end, so that one takes about 300 KiB. Pinned as
+`a_kept_store_opens_verifies_appends_and_reopens` and `the_kept_files_are_under_one_mebibyte_together`.
+**Settle by.** The release of 1.0, whose store is the first made at a release.
+
+## Q-13278 — The versions a refusal reports when the major versions are equal (lead)
+Lead, API. A file of major version 1 holds an element added to version 1 later, such as an unknown critical block
+type. `UnsupportedFormat` has two fields for versions, `found` and `supported`, and no version differs. The refusal of
+`log/MARK` had real versions to give (4 and 3), but reported the major version for both.
+**Provisional default.** `found` and `supported` are the file's major versions, or the mark's own versions for
+`log/MARK`. For an addition within the major version they are equal, and the text says that a newer version of kvik
+wrote the file and names the element. No new public field. Pinned as
+`an_unknown_critical_element_says_a_newer_version_wrote_the_file` and
+`a_mark_of_a_newer_version_is_refused_with_its_own_versions`.
+**Settle by.** The release of 1.0, which fixes the fields of the public errors.

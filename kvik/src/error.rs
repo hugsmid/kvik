@@ -172,13 +172,14 @@ pub enum OpenError {
     },
     /// A file has a newer major format version or an unknown critical
     /// element.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
@@ -383,13 +384,14 @@ pub enum QueryError {
     #[error("mark unreadable")]
     MarkUnreadable,
     /// A file has a newer major format version or an unknown critical element: a version refusal, never damage.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
@@ -656,12 +658,8 @@ pub enum BackupError {
 
 /// The fields of an `UnsupportedFormat` refusal of `file`: version found, version supported, offset, detail.
 pub(crate) fn refusal(e: &kvik_log::FormatError) -> (u32, u32, Option<u64>, String) {
-    (
-        u32::from(e.found_major()),
-        u32::from(kvik_log::FORMAT_MAJOR),
-        e.offset(),
-        e.to_string(),
-    )
+    let (found, supported) = e.versions();
+    (found, supported, e.offset(), e.to_string())
 }
 
 impl OpenError {

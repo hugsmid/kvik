@@ -399,7 +399,10 @@ fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
         },
         supported,
         offset: Some(*offset),
-        detail: e.to_string(),
+        detail: log_refusal(e).map_or_else(
+            || format!("{} ({e})", kvik_log::NEWER_VERSION),
+            |refusal| refusal.to_string(),
+        ),
     }
 }
 
