@@ -171,6 +171,8 @@ fn turn(s: &Shared, w: &mut LogWriter) -> Option<Duration> {
     };
     if sync_now {
         w.sync_mark_now(s.clock.monotonic());
+        // `exchange` wakes `kvik-maint` for the synced mark, which it reads from the published statistics.
+        publish(s, w);
     }
     exchange(s, w);
     let step = w.step(
