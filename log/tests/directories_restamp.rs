@@ -118,6 +118,27 @@ fn nothing_is_copied_under_an_unchanged_stamp_without_a_hook_or_once_the_directo
 }
 
 #[test]
+fn a_kept_directory_is_not_copied_once_the_directories_were_void() {
+    let (r, start, synced) = before_the_reset();
+    let (now, wall) = (r.clock.monotonic(), r.clock.wall());
+    for (what, void) in [("void", true), ("a panic", false)] {
+        let fs = r.fs.snapshot();
+        let before = newest(&fs);
+        let hook = Arc::new(Silent::default());
+        hook.void.store(void, Ordering::SeqCst);
+        hook.panics.store(!void, Ordering::SeqCst);
+        let mut d = directories(&fs, &start, Some(hook.clone()));
+        d.run(synced, now, wall);
+        assert_eq!(newest(&fs), before, "{what}");
+        hook.void.store(false, Ordering::SeqCst);
+        hook.panics.store(false, Ordering::SeqCst);
+        d.run(synced, now, wall);
+        assert!(!d.started());
+        assert_eq!(newest(&fs) == before, void, "{what}");
+    }
+}
+
+#[test]
 fn a_copy_that_fails_is_tried_again_and_holds_nothing_back() {
     let (r, start, synced) = before_the_reset();
     let before = newest(&r.fs);

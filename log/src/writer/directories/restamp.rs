@@ -20,7 +20,10 @@ impl Directories {
     pub(super) fn copy_kept(&mut self, now: Duration) -> Option<Duration> {
         self.kept.as_ref()?;
         // Q-952: a void directory is not brought back under a stamp that readers take; without a hook none is written.
-        if self.series_removed || self.call(|h| Some(h.series_void())) != Some(false) {
+        // Neither changes back in a run of the store; a hook that panicked has said nothing.
+        let never = self.series_removed || self.opts.hook.is_none();
+        if never || self.call(|h| Some(h.series_void()))? {
+            self.kept = None;
             return None;
         }
         let (written_at, mut d) = self.kept.take()?;
