@@ -1,9 +1,10 @@
 # kvik — design direction
 
 kvik is an embedded Rust engine for device time series: a durable, ordered log and an analytical store in one
-library, with no database service. The engine is in development: the durable log and the interface on it work, and
-compaction, the summary tree, tiers, restore and query are not finished (see the status block in the
-[README](../README.md)). This note gives the intended direction and budgets. The rules are in [`spec.md`](spec.md).
+library, with no database service. The engine is in development: the durable log, the interface on it, the summary
+tree and full restore work, compaction is built but off by default, and tiers and partial restore are not built (see
+the status block in the [README](../README.md)). This note gives the intended direction and budgets. The rules are
+in [`spec.md`](spec.md).
 
 ## Requirements
 - **Solid first.** Nothing a consumer reacted to may differ from what is on disk. Every block is checksummed. On
@@ -37,11 +38,12 @@ compaction, the summary tree, tiers, restore and query are not finished (see the
 5. **Tiers.** Hot local disk, an optional cold path, and a deep S3-compatible copy of every sealed file. Data
    moves between tiers only after a verified copy exists; the engine never deletes a fact.
 
-## Segment format (proposed)
+## Segment format
 One container: a fixed header, then self-delimiting blocks (type, length, CRC32C), and a trailer written on
 seal. Log segments hold arrival batches; compacted segments hold per-series chunks with summaries, then an index.
-Encodings are those decided by roadmap 2.1 (`format.md` Part B). Safeguards for owning a format: a version in
-every header, golden files of every version read in CI, a fuzzed reader, and a differential check against Parquet
+Encodings are those decided by roadmap 2.1 ([`format-chunk.md`](format-chunk.md)); the bytes are in
+[`format.md`](format.md) and [`format-compacted.md`](format-compacted.md). Safeguards for owning a format: a version
+in every header, golden files of every version read in CI, a fuzzed reader, and a differential check against Parquet
 throughout development.
 
 Compacted data uses this own chunk format, chosen because it fits the use: damage is confined to a checksummed

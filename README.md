@@ -21,15 +21,16 @@ installations and edge devices.
 >
 > - **Works today**, on the durable store: defining series; writing, with acknowledgement after the sync; recovery
 >   after a crash or power loss; reading facts, live state, windows, chart buckets and calendar days, in the writer
->   or in another process; consumers with conditions and durable cursors; the summary tree; a read-only
->   [command-line tool](cli/); and a [Parquet export](docs/export.md).
+>   or in another process; consumers with conditions and durable cursors; the summary tree; restore from object
+>   storage into an empty directory, full or as a drill (`Store::restore`); a [command-line tool](cli/); a
+>   [Parquet export](docs/export.md); and [SQL](sql/) as an optional crate.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
->   (`compaction.enabled`). Removing compacted log segments is a separate setting, unset by default and not ready
->   for use; leave it unset.
-> - **Built:** restore from object storage into an empty directory, full or as a drill (`Store::restore`).
-> - **Not built yet:** partial restore and backup from the store (the sink and the drivers exist as crates, tested
->   against a local fake), storage tiers, decimal value types, labels, and durability
->   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
+>   (`compaction.enabled`). With it on, a compacted log segment is removed after `log.release_after`, 7 days by
+>   default (`None` keeps every segment), and `Store::attach_backup` can upload the store to object storage; the
+>   sink and the drivers are tested against a local fake.
+> - **Not built yet:** partial restore, moving files between storage tiers, decimal value types, labels in the
+>   public interface, and durability levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists
+>   what each backend supports.
 >
 > 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates. The
 > [specification](docs/spec.md) is at v0.2, with a slow, exact [reference model](model/) that the store is tested
@@ -178,6 +179,7 @@ protocols, user accounts and access control.
 
 | Path | Contents |
 |---|---|
+| [`docs/`](docs/) | [What each document is for](docs/README.md), and what to read first |
 | [`docs/spec.md`](docs/spec.md) | The specification (v0.2): the rules an implementation must follow |
 | [`docs/api.md`](docs/api.md), [`docs/format.md`](docs/format.md) | The public interface and the byte-level format |
 | [`docs/roadmap.md`](docs/roadmap.md), [`docs/design.md`](docs/design.md) | Status by item; design direction and budgets |
@@ -187,10 +189,13 @@ protocols, user accounts and access control.
 | [`log/`](log/) | `kvik-log`: the on-disk log, commit path, recovery and the second-process reader |
 | [`tree/`](tree/) | `kvik-tree`: summary-tree nodes, parts and their byte layout |
 | [`chunk/`](chunk/), [`files/`](files/) | `kvik-chunk`: column encodings and compacted chunk files; `kvik-files`: the manifest and file catalogue |
-| [`cli/`](cli/) | `kvik-cli`: the read-only command-line tool (`series`, `latest`, `tail`, `health`, `info`) |
+| [`cli/`](cli/) | `kvik-cli`: the command-line tool: reading, `health`, `info` and `verify`, and the writer's `rebuild` and `record-lost` |
 | [`export/`](export/) | `kvik-export`: Parquet export of a series' facts |
-| [`sinkapi/`](sinkapi/), [`sink/`](sink/), [`backup/`](backup/) | The backup sink trait, an S3-compatible sink with an in-memory fake, and the backup and restore drivers; restore is wired to the store (`Store::restore`), backup is not |
+| [`sql/`](sql/) | `kvik-sql`: SQL tables and functions over a store, an optional crate |
+| [`sinkapi/`](sinkapi/), [`sink/`](sink/), [`backup/`](backup/) | The backup sink trait, an S3-compatible sink with an in-memory fake, and the backup and restore drivers behind `Store::attach_backup` and `Store::restore` |
 | [`spikes/`](spikes/) | The encoding and commit spikes behind the first measurements; not part of the engine |
+| [`scripts/`](scripts/) | The comment check, benchmark runs and the fault trials that need root |
+| [`tools/`](tools/) | [`torn-stores`](tools/torn-stores/): a crash and corruption corpus for opening and recovery, run by hand |
 
 ## Running the checks
 

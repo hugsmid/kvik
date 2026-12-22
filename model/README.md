@@ -1,7 +1,7 @@
 # kvik-model
 
 A deliberately simple, slow, in-memory implementation of the semantics in [`docs/spec.md`](../docs/spec.md). No
-files, no performance work. It shows that the rules are consistent and is the oracle the engine will be tested
+files, no performance work. It shows that the rules are consistent and is the oracle the engine is tested
 against. Sums and integrals use exact rationals, so tree nodes, merges and windows are compared with direct
 computation for exact equality.
 
