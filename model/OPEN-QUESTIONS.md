@@ -15101,3 +15101,39 @@ seals (measured). A restore record and a segment rebuilt in place cost one in ev
 **Provisional default (recommended).** Accept: runs, merges and releases are held then and health says so, seals come
 minutes apart, and the other records cost nothing.
 **Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13480 — The memory of the catalogue a reader keeps
+Lead, code. Open.
+At each new cut a reader read the manifest whole, folded it and judged it, 1.5 s at a year of seals. It now keeps the
+catalogue of its last cut and applies the records added since. At 364 days of 288 seals, all compacted and merged
+(218,816 files, a manifest of 59 MB), the kept catalogue takes 164 MB; with the second half of the days not compacted
+110 MB; at 30 days 14 MB and 9 MB (measured with a counting allocator). Each cut read whole takes 505 MB at its peak at
+364 days, where before every new cut did. No memory bound of a reader counts the catalogue.
+**Provisional default (recommended).** One catalogue for each `DurableReader`, kept until it is dropped. The loss watch, the
+seed, the status, the start and the registry's and the delivery's reads of compacted files still read the manifest whole
+where they need it and keep no catalogue, so the writer's process holds one beside its appender's. To make it smaller, a
+later step may drop the entries of files retired long ago, or share the appender's catalogue in the writer's process.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13481 — Damage below the last record a reader holds
+Lead, format. Open.
+A reader's new cut checks that the manifest is the same file and holds the last record it knows at its place, then reads
+only what follows. A record damaged below that one after it was read is no longer met by the next cut, which used to fail
+with `Corrupt` or, where nothing can have been released, to read the log alone. The log reader already goes on so (Q-852).
+**Provisional default (recommended).** Keep serving, from what was read while the records were valid. The damage is met by
+the reads named in Q-13480 that read the manifest whole, by the writer's checks and by the next reader opened. A manifest
+replaced, shortened or changed at the held record is read whole. Pinned by
+`an_extended_view_equals_a_full_read_at_every_cut`, `a_replaced_manifest_is_read_whole`,
+`a_manifest_whose_held_record_changed_is_read_whole` and `a_manifest_shorter_than_the_held_one_is_read_whole_or_unsettled`.
+**Settle by.** The review of the reader's cuts.
+
+## Q-13482 — Records that make a reader's cut look at every file
+Lead, code. Open.
+A cut that adds seals, runs, merges and replacements looks at the files those records name. It looks at every file of the
+catalogue it keeps, reading none of the manifest again, when it adds a lost range, a restore record, a segment rebuilt in
+place or a record the check of Q-13478 cannot show to keep the rule; when the rule did not hold before; and while a live
+compacted file has no layout (Q-7440). A run that leaves positions out, or a file listed after its loss was recorded,
+builds the list of withheld ranges again, which looks at each segment with positions left out and each lost file.
+**Provisional default (recommended).** Accept: such records are rare, and several of them in one cut cost one look.
+Pinned by `a_new_cut_reads_only_the_records_added_and_visits_as_many_files_at_ten_times_the_history`.
+**Settle by.** The 30-day measurement on a reference machine.

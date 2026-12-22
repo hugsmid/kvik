@@ -40,6 +40,8 @@ impl<K: Ord + Clone, V: Clone + PartialEq> PartialEq for PMap<K, V> {
     }
 }
 
+impl<K: Ord + Clone, V: Clone + Eq> Eq for PMap<K, V> {}
+
 /// What the maps of this thread have done since it started: the cost of a change to a published map and of a read.
 #[cfg(test)]
 pub(crate) mod count {
@@ -171,6 +173,53 @@ fn insert_in<K: Ord + Clone, V: Clone>(
                 right.map(|r| (r[0].0.clone(), new_node(Node::Branch(r)))),
             )
         }
+    }
+}
+
+/// Below this many entries a node a removal shrank joins a neighbour, where one node holds both with room to spare.
+const SPARSE: usize = NODE / 4;
+
+fn node_len<K, V>(n: &Node<K, V>) -> usize {
+    match n {
+        Node::Leaf(es) => es.len(),
+        Node::Branch(cs) => cs.len(),
+    }
+}
+
+/// Removes `k`, which the node holds. May leave the node empty.
+fn remove_in<K: Ord + Clone, V: Clone>(node: &mut Arc<Node<K, V>>, k: &K) -> Option<V> {
+    match make_mut(node) {
+        Node::Leaf(es) => {
+            let i = es.binary_search_by(|(e, _)| e.cmp(k)).ok()?;
+            Some(es.remove(i).1)
+        }
+        Node::Branch(cs) => {
+            let i = child(cs, k)?;
+            let old = remove_in(&mut cs[i].1, k);
+            let len = node_len(&cs[i].1);
+            if len == 0 {
+                cs.remove(i);
+                return old;
+            }
+            cs[i].0 = first_key(&cs[i].1).clone();
+            if len < SPARSE && cs.len() > 1 {
+                let left = i.saturating_sub(1);
+                if node_len(&cs[left].1) + node_len(&cs[left + 1].1) <= NODE / 2 {
+                    let (_, right) = cs.remove(left + 1);
+                    join(&mut cs[left].1, &right);
+                }
+            }
+            old
+        }
+    }
+}
+
+/// Appends the entries of `right`, a node of the same level.
+fn join<K: Clone, V: Clone>(left: &mut Arc<Node<K, V>>, right: &Node<K, V>) {
+    match (make_mut(left), right) {
+        (Node::Leaf(a), Node::Leaf(b)) => a.extend_from_slice(b),
+        (Node::Branch(a), Node::Branch(b)) => a.extend_from_slice(b),
+        _ => unreachable!("neighbours are of one level"),
     }
 }
 
@@ -466,6 +515,23 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
         old
     }
 
+    /// Removes the value under `k`; copies the nodes above it that are shared.
+    pub(crate) fn remove(&mut self, k: &K) -> Option<V> {
+        self.get(k)?;
+        let root = self.root.as_mut()?;
+        let old = remove_in(root, k);
+        self.len -= 1;
+        while let Node::Branch(cs) = &**root
+            && let [(_, only)] = &cs[..]
+        {
+            *root = only.clone();
+        }
+        if self.len == 0 {
+            self.root = None;
+        }
+        old
+    }
+
     /// The value under `k`.
     pub(crate) fn get(&self, k: &K) -> Option<&V> {
         let mut n = self.root.as_deref()?;
@@ -570,6 +636,8 @@ mod tests {
     #[derive(Clone, Debug)]
     enum Op {
         Insert(u16, u32),
+        Remove(u16),
+        RemoveRange(u16, u16),
         Snapshot,
         Retain(u16),
     }
@@ -577,6 +645,8 @@ mod tests {
     fn op() -> impl Strategy<Value = Op> {
         prop_oneof![
             8 => (0u16..600, any::<u32>()).prop_map(|(k, v)| Op::Insert(k, v)),
+            3 => (0u16..600).prop_map(Op::Remove),
+            1 => (0u16..600, 1u16..300).prop_map(|(k, n)| Op::RemoveRange(k, n)),
             1 => Just(Op::Snapshot),
             1 => (0u16..600).prop_map(Op::Retain),
         ]
@@ -597,6 +667,12 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Insert(k, v) => prop_assert_eq!(m.insert(k, v), b.insert(k, v)),
+                    Op::Remove(k) => prop_assert_eq!(m.remove(&k), b.remove(&k)),
+                    Op::RemoveRange(k, n) => {
+                        for k in k..k + n {
+                            prop_assert_eq!(m.remove(&k), b.remove(&k));
+                        }
+                    }
                     Op::Snapshot => snaps.push((m.clone(), b.clone())),
                     Op::Retain(above) => {
                         m.retain(|k, _| *k <= above);
@@ -644,6 +720,25 @@ mod tests {
         assert_eq!(snap.get(&100_000), None);
         assert_eq!(m.get(&50_000), Some(&7));
         assert_eq!(m.len(), 100_001);
+    }
+
+    #[test]
+    fn a_removal_from_a_shared_map_copies_a_path_and_a_drained_map_keeps_its_nodes_filled() {
+        let full = PMap::from_sorted((0..100_000u32).map(|k| (k, k)));
+        let mut m = full.clone();
+        let (old, c) = count::during(|| m.remove(&50_000));
+        assert_eq!(old, Some(50_000));
+        let levels = 3;
+        assert!(c.copied <= levels * NODE as u64, "{c:?}");
+        assert_eq!(full.get(&50_000), Some(&50_000));
+        for k in 0..100_000 {
+            if k % 1_000 != 0 {
+                m.remove(&k);
+            }
+        }
+        let (n, c) = count::during(|| m.iter().count());
+        assert_eq!(n, m.len());
+        assert!(c.visited <= 20, "{c:?}");
     }
 
     #[test]

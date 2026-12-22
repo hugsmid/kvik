@@ -436,12 +436,10 @@ fn a_description_whose_run_count_differs_from_its_layout_is_refused_on_read() {
     let r = released_store_with_layout("run-count-differs", |_| {});
     let fs = &*r.config.env.fs;
     let store_id = descriptor_id_of(&r);
-    let mut chunks =
+    let chunks =
         crate::durable::read::chunks::Chunks::try_read(fs, &r.dir, &store_id, u64::MAX).unwrap();
     assert!(!chunks.files().is_empty());
-    for f in chunks.files_mut() {
-        f.layout.run_count += 1;
-    }
+    let chunks = chunks.with_each_file(|f| f.layout.run_count += 1);
     let (_, e) = crate::durable::read::chunk_source::entry_rows(fs, &r.dir, store_id, &chunks)
         .expect_err("a refusal");
     assert!(
