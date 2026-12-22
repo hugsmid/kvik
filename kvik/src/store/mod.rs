@@ -714,7 +714,7 @@ async fn model_emit(
                 Ok(Err(w)) => {
                     s.note_wait(Some(guard.token), w, first);
                     first = false;
-                    s.register(cx.waker());
+                    s.register(None, cx.waker());
                     Poll::Pending
                 }
                 Err(e) => {

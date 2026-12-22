@@ -105,7 +105,7 @@ impl Consumer {
                     .with(|s| match s.poll_delivery(w.epoch, &self.name) {
                         Ok(Some(d)) => Poll::Ready(Some(d)),
                         Ok(None) => {
-                            s.register(cx.waker());
+                            s.register(Some(&self.name), cx.waker());
                             Poll::Pending
                         }
                         Err(_) => Poll::Ready(None),

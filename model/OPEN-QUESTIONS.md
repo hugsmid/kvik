@@ -13076,9 +13076,11 @@ the log and, after a power loss or a torn tail, a power loss of as many batches 
 It cannot tell the model of a confirmation the crash lost: the durable cursor may lag, which the rules test allows,
 so the differential leaves out facts replayed at or below the last confirmation, a resume's included. Not generated,
 so covered only by `deliveries_after_crashes_follow_the_rules` (`consumer_properties.rs`): overflow
-(`limits.consumer_queue`), where the model pauses a catch-up by reads and the engine by queue room; a power loss that
-lets part of the unsynced work through; deliveries drained and confirmed inside the crash window; `Tick` and
-`Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
+(`limits.consumer_queue`) before a crash, where the model pauses a catch-up by reads and the engine by queue room
+(over clean restarts `deliveries_follow_the_model_over_restarts` compares overflow and the bound on unconfirmed
+deliveries, half its histories with a queue of 1 to 8; the histories with gates keep the default queue, as the model
+neither queues nor drops transitions); a power loss that lets part of the unsynced work through; deliveries drained
+and confirmed inside the crash window; `Tick` and `Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
 **Provisional default (recommended).** Keep the lost-confirmation gap until a model fault for a lost cursor append.
 Overflow is the design's step 2 scope (generator coverage for starts, overflow and saved points), so step 2 stays
 open for it and roadmap 5.5 is not ticked (Q-10555); the other three gaps come with step 3.
@@ -15185,3 +15187,16 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13306 — What the bound on unconfirmed deliveries counts (lead)
+Lead, API. At most `limits.consumer_queue` deliveries are handed out and not confirmed (spec §4 Consumer state). A
+consumer with gates holds transitions beside facts and condition deliveries, and one resync can have more parts than
+the queue holds deliveries: with a queue of 1 and 300 series routed, a resync of two parts whose first part counted
+to the bound would never give its last part, the only one whose confirmation counts.
+**Provisional default (recommended).** Every delivery handed out counts: facts, condition deliveries, gate
+transitions, a changed generation and each part of a resync. The parts of one resync are handed out whole, past the
+bound if need be; nothing follows them until the last is confirmed anyway. `ConsumerStats.unconfirmed` is the same
+count, so it can exceed the queue by the parts of one resync. Pinned on both backends in
+`kvik/tests/consumer_bound.rs`; the model engine by itself counts a resync as one
+and no transition, so the model backend holds the bound too.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.

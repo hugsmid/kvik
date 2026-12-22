@@ -841,6 +841,7 @@ impl Deliverer {
             cursor: pos(rt.cursor),
             catching_up: rt.behind.is_some(),
             funnels: self.view.funnels(name).count(),
+            unconfirmed: rt.unconfirmed.len(),
         })
     }
 

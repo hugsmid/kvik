@@ -29,6 +29,8 @@ pub struct World {
     pub delivery_records: Option<usize>,
     /// `conditions.*`, if not the default.
     pub conditions: Option<kvik::ConditionsConfig>,
+    /// `limits.consumer_queue`, if not the default.
+    pub consumer_queue: Option<usize>,
 }
 
 impl World {
@@ -44,6 +46,7 @@ impl World {
             window_memory: None,
             delivery_records: None,
             conditions: None,
+            consumer_queue: None,
         }
     }
 
@@ -70,6 +73,9 @@ impl World {
             .log(log);
         if let Some(m) = self.window_memory {
             config.limits.window_memory = m;
+        }
+        if let Some(q) = self.consumer_queue {
+            config.limits.consumer_queue = q;
         }
         if let Some(c) = self.conditions {
             config = config.conditions(c);

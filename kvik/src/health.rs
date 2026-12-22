@@ -941,4 +941,6 @@ pub struct ConsumerStats {
     pub catching_up: bool,
     /// Funnels in force.
     pub funnels: usize,
+    /// Deliveries handed out and not confirmed; at `limits.consumer_queue` nothing more is delivered.
+    pub unconfirmed: usize,
 }

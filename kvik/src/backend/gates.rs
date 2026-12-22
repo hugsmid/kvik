@@ -43,6 +43,11 @@ impl GateFeed {
         self.order.clear();
     }
 
+    /// Deliveries handed out in this attachment and not confirmed.
+    pub(super) fn unconfirmed(&self) -> usize {
+        self.order.len()
+    }
+
     pub(super) fn handed_out(&mut self, id: DeliveryId) {
         self.order.push(id);
     }

@@ -225,7 +225,10 @@ pub(crate) struct Slot {
     specs: BTreeMap<SeriesId, SeriesSpec>,
     consumers: BTreeMap<String, ConsumerSlot>,
     max_consumers: usize,
-    wakers: Vec<Waker>,
+    /// `limits.consumer_queue`.
+    consumer_queue: usize,
+    /// Wakers of waiting calls, with the consumer whose `next` it is.
+    wakers: Vec<(Option<String>, Waker)>,
     /// Wakers to wake once the lock is released.
     to_wake: Vec<Waker>,
     /// Model monotonic time of each series' last commit of a fact that counts
@@ -327,6 +330,7 @@ impl Slot {
             specs: BTreeMap::new(),
             consumers: BTreeMap::new(),
             max_consumers: max,
+            consumer_queue: config.limits.consumer_queue,
             wakers: Vec::new(),
             to_wake: Vec::new(),
             committed_mono: BTreeMap::new(),
@@ -493,9 +497,10 @@ impl Slot {
         Ok(())
     }
 
-    pub(crate) fn register(&mut self, w: &Waker) {
-        if !self.wakers.iter().any(|x| x.will_wake(w)) {
-            self.wakers.push(w.clone());
+    pub(crate) fn register(&mut self, consumer: Option<&str>, w: &Waker) {
+        let known = |(c, x): &(Option<String>, Waker)| c.as_deref() == consumer && x.will_wake(w);
+        if !self.wakers.iter().any(known) {
+            self.wakers.push((consumer.map(str::to_string), w.clone()));
         }
     }
 
@@ -503,7 +508,15 @@ impl Slot {
     /// lock is released ([`Shared::with`]), so that no waker runs, or is
     /// dropped, under the lock.
     fn wake_all(&mut self) {
-        self.to_wake.append(&mut self.wakers);
+        self.to_wake.extend(self.wakers.drain(..).map(|(_, w)| w));
+    }
+
+    /// As [`Slot::wake_all`], for the waiting `next` of one consumer.
+    fn wake_consumer(&mut self, name: &str) {
+        let own = self
+            .wakers
+            .extract_if(.., |(c, _)| c.as_deref() == Some(name));
+        self.to_wake.extend(own.map(|(_, w)| w));
     }
 
     fn read_only_cause(&mut self) -> String {
@@ -1312,7 +1325,8 @@ impl Slot {
             }
             return Ok(Some(d));
         }
-        if c.awaiting_resync.is_some() {
+        // The model engine bounds only its own deliveries, a resync as one (spec §4 Consumer state, Q-13306).
+        if c.awaiting_resync.is_some() || c.gates.unconfirmed() >= self.consumer_queue {
             return Ok(None);
         }
         self.model.tick().map_err(convert::error)?;
@@ -1504,6 +1518,7 @@ impl Slot {
         if let Some(c) = self.consumers.get_mut(name) {
             c.gates.confirmed_through(id);
         }
+        self.wake_consumer(name);
         Ok(())
     }
 
@@ -1866,6 +1881,7 @@ impl Slot {
                 .map_or(Position::ORIGIN, pos),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
+            unconfirmed: c.gates.unconfirmed(),
         })
     }
 

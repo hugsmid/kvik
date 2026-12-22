@@ -417,6 +417,11 @@ impl Record {
     }
 }
 
+/// The line of a drain that left this many deliveries unconfirmed before it confirmed any.
+fn unconfirmed(n: usize) -> String {
+    format!("unconfirmed {n}")
+}
+
 /// What a history gave on one backend.
 fn run(
     store: Store,
@@ -506,6 +511,8 @@ fn run(
                         rec.push(name, &d);
                         got.push(d);
                     }
+                    let held = s.consumer_stats(name).map_or(0, |c| c.unconfirmed);
+                    rec.out.push(unconfirmed(held));
                     for d in &got {
                         rec.check_window(name, d);
                     }
@@ -587,6 +594,8 @@ const TINY_RECORDS: usize = 8;
 
 /// `NoCursor` resyncs handed out, over both backends' runs.
 static NO_CURSOR: AtomicU64 = AtomicU64::new(0);
+/// Histories in which a consumer was at its bound of unconfirmed deliveries (Q-13306).
+static BOUND_MET: AtomicU64 = AtomicU64::new(0);
 
 fn next_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -604,15 +613,23 @@ fn runner() -> TestRunner {
     })
 }
 
-fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(), TestCaseError> {
+fn differential(
+    history: &[Step],
+    small: bool,
+    smalls: &AtomicU64,
+    queue: Option<usize>,
+) -> Result<(), TestCaseError> {
     let m_clock = ManualClock::new(start());
     let dir = format!("kvik-test/consumers-differential/{}", next_id());
     let mut env = Env::test(m_clock.clone());
     env.background_timers = false;
-    let m_config = StoreConfig::new(&dir, "Europe/London")
+    let mut m_config = StoreConfig::new(&dir, "Europe/London")
         .create_if_missing(true)
         .backend(Backend::Model)
         .env(env);
+    if let Some(q) = queue {
+        m_config.limits.consumer_queue = q;
+    }
     let model = block_on(Store::open(m_config.clone())).unwrap();
     let m = run(
         model,
@@ -627,6 +644,7 @@ fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(),
         history,
     );
     let mut w = World::quiet(&format!("differential-{}", next_id()));
+    w.consumer_queue = queue;
     if history.len().is_multiple_of(2) {
         w.delivery_records = Some(TINY_RECORDS);
         TINY.fetch_add(1, Ordering::Relaxed);
@@ -642,20 +660,28 @@ fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(),
         w.fs.poke(&path, 0, &[0; 16]);
     };
     let d = run(w.open(), &|| w.open(), &lose, &w.clock, history);
+    if queue.is_some_and(|q| m.contains(&unconfirmed(q))) {
+        BOUND_MET.fetch_add(1, Ordering::Relaxed);
+    }
     prop_assert_eq!(m, d);
     Ok(())
 }
 
 /// Timers run only when the store is called, on both backends, so that both see the same evaluations; condition
 /// sequences start at 1 at every start on both (spec §4 Order).
-/// Half the histories, chosen with each history, run with windows of a few dozen facts (Q-751).
+/// Half the histories, chosen with each history, run with windows of a few dozen facts (Q-751), and half with a
+/// queue of a few deliveries, which consumers overflow and whose bound on unconfirmed deliveries they meet.
 #[test]
 fn deliveries_follow_the_model_over_restarts() {
     let smalls = AtomicU64::new(0);
     runner()
         .run(
-            &(steps(false), prop::bool::weighted(0.5)),
-            |(history, small)| differential(&history, small, &smalls),
+            &(
+                steps(false),
+                prop::bool::weighted(0.5),
+                prop::option::of(1usize..=8),
+            ),
+            |(history, small, queue)| differential(&history, small, &smalls, queue),
         )
         .unwrap();
     assert!(
@@ -673,6 +699,10 @@ fn deliveries_follow_the_model_over_restarts() {
     assert!(
         TINY.load(Ordering::Relaxed) > 0,
         "some history runs with a delivery bound of a few records"
+    );
+    assert!(
+        BOUND_MET.load(Ordering::Relaxed) > 0,
+        "some consumer is at its bound of unconfirmed deliveries"
     );
 }
 
@@ -854,7 +884,7 @@ fn a_fact_after_a_retake_with_no_cursor_unconfirmed_is_flagged_as_the_model_flag
         Step::Emit(0, 0),
         Step::Drain(1, 0),
     ];
-    differential(&history, false, &AtomicU64::new(0)).unwrap();
+    differential(&history, false, &AtomicU64::new(0), None).unwrap();
 }
 
 #[test]
