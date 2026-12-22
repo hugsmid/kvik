@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{
-    ConsumerError, DefineError, EmitError, Fault, OpenError, QueryError, RouteError, WriteError,
+    ConsumerError, DefineError, EmitError, Fault, OpenError, PatternError, QueryError, WriteError,
 };
 use crate::types::SeriesId;
 
@@ -50,7 +50,7 @@ pub(crate) enum Error {
     #[error("route refused: {0}")]
     Route(String),
     #[error("pattern refused: {0}")]
-    Pattern(RouteError),
+    Pattern(PatternError),
     #[error("routing cycle: {0}")]
     RouteCycle(String),
     #[error("consumer {0:?} in use")]

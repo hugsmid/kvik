@@ -187,7 +187,7 @@ Different from `docs/api.md`:
   result struct is `#[non_exhaustive]`, built with `new`, the setters, or `default()` and field assignment.
 - **Errors**: the backend adds `NotSupportedYet` to `DefineError`, `ConsumerError::NotSupportedYet`,
   `QueryError::Invalid` (a malformed query) and `QueryError::Closed`. `ConsumerError` carries the funnel-compilation
-  errors (`Route`, `Pattern` with its `RouteError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle` refuses an alias that closes a cycle; `BackupError`
+  errors (`Route`, `Pattern` with its `PatternError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle` refuses an alias that closes a cycle; `BackupError`
   stands in for the backup errors that roadmap 8.2 settles.
 - **`Health::Closed`** after the writer shuts down, and **`Reason::ClockSkew`** (spec §9 row 5).
 - **`Backend`**, `StoreConfig::backend` and `ReaderConfig::backend` choose the backend.
