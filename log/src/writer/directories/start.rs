@@ -177,6 +177,7 @@ impl Directories {
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
             Some((f, d)) => {
                 self.series_through = Some(d.through);
+                self.series_entries = d.entries.len() as u64;
                 self.kept = (d.stamp != self.start.stamp).then_some((f.written_at, d));
             }
             None => {

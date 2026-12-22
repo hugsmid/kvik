@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::{Directories, Family, Position, RETRY, Work};
+use crate::directory::cadence::series_positions;
 
 impl Directories {
     /// The sequence at which the position rule next asks for a series directory; `None` while none is written.
@@ -16,29 +17,28 @@ impl Directories {
             .series_through
             .filter(|t| t.generation == self.start.generation)
             .map_or(0, |t| t.sequence);
-        Some(covered.saturating_add(self.start.series_positions))
+        let bound = series_positions(self.start.series_positions, self.series_entries);
+        Some(covered.saturating_add(bound))
     }
 
-    pub(super) fn tail_due(&self, synced: Position) -> bool {
-        self.series_due_at().is_some_and(|at| synced.sequence >= at)
-    }
-
-    /// Writes the series directory the position rule asks for; the wait until it asks again while it still does. A
-    /// hook further behind the mark than the bound is asked at most once every [`RETRY`].
+    /// Writes the series directory the position rule asks for, once the hook has reached the position it is due at;
+    /// the wait until it asks again while it still does.
     pub(super) fn write_tail(
         &mut self,
         synced: Position,
         now: Duration,
         wall: i64,
     ) -> Option<Duration> {
-        if !self.tail_due(synced) {
-            return None;
+        let due = |d: &Self| d.series_due_at().filter(|at| synced.sequence >= *at);
+        let least = Position {
+            generation: self.start.generation,
+            sequence: due(self)?,
+        };
+        if !self.backing_off(Work::Tail, now) {
+            self.write_series_from(least, synced, now, wall);
         }
-        let since = self.series_at.map(|t| now.saturating_sub(t));
-        if since.is_none_or(|d| d >= RETRY) {
-            self.write_series(synced, now, wall);
-        }
-        self.tail_due(synced)
-            .then(|| self.retry_in(Work::Series, now).unwrap_or(RETRY))
+        due(self)?;
+        let waits = [Work::Series, Work::Tail].map(|w| self.retry_in(w, now));
+        Some(waits.into_iter().flatten().max().unwrap_or(RETRY))
     }
 }

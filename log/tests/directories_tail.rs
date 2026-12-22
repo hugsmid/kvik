@@ -51,9 +51,13 @@ fn store(fs: &MemFs) -> StoreDir {
 
 const CALL: u64 = 1 << 14;
 
-/// A log on its threads whose clock only the test moves, so that neither the timed mark sync nor the one-second look
+/// A log on its threads whose clock stands still, so that neither the timed mark sync nor the one-second look
 /// at the health runs the directories: only a wake does.
-fn bulk(fs: &MemFs, hook: Arc<dyn SealHook>) -> (Log, Arc<ManualClock>) {
+fn bulk(fs: &MemFs, hook: Arc<dyn SealHook>) -> Log {
+    bulk_on(fs, hook, Arc::new(ManualClock::default()))
+}
+
+fn bulk_on(fs: &MemFs, hook: Arc<dyn SealHook>, clock: Arc<dyn Clock>) -> Log {
     let cfg = WriterConfig {
         disk_critical: 0,
         disk_low_bytes: 0,
@@ -66,9 +70,7 @@ fn bulk(fs: &MemFs, hook: Arc<dyn SealHook>) -> (Log, Arc<ManualClock>) {
         hook: Some(hook),
         status_interval: None,
     };
-    let clock = Arc::new(ManualClock::default());
-    let log = Log::start_with(w, clock.clone(), Some(opts)).unwrap();
-    (log, clock)
+    Log::start_with(w, clock, Some(opts)).unwrap()
 }
 
 fn load(log: &Log, from: u64, to: u64) {
@@ -83,13 +85,61 @@ fn load(log: &Log, from: u64, to: u64) {
 #[test]
 fn a_bulk_load_in_one_open_segment_is_covered_without_a_seal_or_a_timer() {
     let fs = MemFs::new();
-    let (log, clock) = bulk(&fs, Arc::new(Current));
+    let log = bulk(&fs, Arc::new(Current));
+    let mut woken = 0;
     for k in 1..=4 {
         load(&log, (k - 1) * SERIES_POSITIONS, k * SERIES_POSITIONS);
         until("covered", || covered(&fs) >= k * SERIES_POSITIONS);
-        clock.advance(100 * MS);
+        if k == 1 {
+            woken = log.watch().wakes().maint;
+        }
     }
     assert_eq!(log.stats().sealed_segments, 0);
+    // `kvik-maint` also looks for work on its own once a second, which would hide a wake that is not sent.
+    assert!(log.watch().wakes().maint > woken);
+    log.shutdown().unwrap();
+}
+
+/// A clock that stands still and holds up every thread but `kvik-maint` at each look, so that `kvik-maint`, woken
+/// inside a turn of the writer, reads the statistics before the turn ends.
+#[derive(Debug)]
+struct SlowTurns;
+
+impl Clock for SlowTurns {
+    fn monotonic(&self) -> Duration {
+        if std::thread::current().name() != Some("kvik-maint") {
+            std::thread::sleep(MS);
+        }
+        Duration::ZERO
+    }
+    fn wall(&self) -> i64 {
+        T0
+    }
+}
+
+#[test]
+fn each_directory_of_the_position_rule_syncs_the_mark_once_while_the_load_runs_on() {
+    let fs = MemFs::new();
+    let log = bulk_on(&fs, Arc::new(Current), Arc::new(SlowTurns));
+    // The first commit of a segment syncs the mark itself.
+    load(&log, 0, CALL);
+    let before = log.stats().mark_syncs;
+    let end = 6 * SERIES_POSITIONS;
+    let calls: Vec<_> = (CALL..end)
+        .step_by(CALL as usize)
+        .map(|n| {
+            let items = (0..CALL)
+                .map(|k| fact(1, (n + k) as i64, Quality::Good))
+                .collect();
+            log.submit(items).unwrap()
+        })
+        .collect();
+    for c in calls {
+        c.wait().unwrap();
+    }
+    // Nothing is due below the bound, so no sync is under way.
+    until("covered", || end - covered(&fs) < SERIES_POSITIONS);
+    assert_eq!(log.stats().mark_syncs - before, series_written(&fs));
     log.shutdown().unwrap();
 }
 
@@ -115,14 +165,12 @@ fn a_load_that_passes_the_next_bound_while_a_directory_is_written_and_then_stops
     use std::sync::atomic::Ordering::SeqCst;
     let fs = MemFs::new();
     let hook = Arc::new(Held::default());
-    let (log, clock) = bulk(&fs, hook.clone());
+    let log = bulk(&fs, hook.clone());
     load(&log, 0, SERIES_POSITIONS);
     until("covered", || covered(&fs) >= SERIES_POSITIONS);
-    clock.advance(100 * MS);
     load(&log, SERIES_POSITIONS, 2 * SERIES_POSITIONS);
     until("asked", || hook.asked.load(SeqCst) == 2);
     load(&log, 2 * SERIES_POSITIONS, 3 * SERIES_POSITIONS);
-    clock.advance(100 * MS);
     hook.released.store(true, SeqCst);
     until("covered", || covered(&fs) >= 3 * SERIES_POSITIONS);
     log.shutdown().unwrap();
@@ -236,9 +284,26 @@ impl SealHook for Older {
     }
 }
 
+fn sealed_through(d: &mut Directories, generation: u32, last: u64, len: u64) {
+    d.sealed(SegmentRecord {
+        file_id: 1,
+        generation,
+        has_entries: false,
+        has_labels: false,
+        first_sequence: 1,
+        last_sequence: last,
+        first_commit_time: T0,
+        last_commit_time: T0,
+        fact_count: last,
+        len,
+        file_crc32c: 0,
+        sha256: [0; 32],
+    });
+}
+
 #[test]
 fn the_position_rule_counts_the_starts_generation_and_asks_nothing_without_a_hook() {
-    let run = |hook: Option<Arc<dyn SealHook>>| {
+    let of = |hook: Option<Arc<dyn SealHook>>| {
         let start = DirectoryStart {
             generation: 1,
             ..start_with(100)
@@ -247,47 +312,168 @@ fn the_position_rule_counts_the_starts_generation_and_asks_nothing_without_a_hoo
             hook,
             status_interval: None,
         };
-        let fs = Arc::new(MemFs::new());
-        let mut d = Directories::new(fs, &dir(), STORE_ID, start, opts);
-        let synced = Position {
-            generation: 1,
-            sequence: 150,
-        };
-        d.run(synced, Duration::ZERO, T0);
+        Directories::new(Arc::new(MemFs::new()), &dir(), STORE_ID, start, opts)
+    };
+    let synced = Position {
+        generation: 1,
+        sequence: 150,
+    };
+    let mut d = of(Some(Arc::new(Older)));
+    let settle = |d: &mut Directories| {
+        for s in 0..600 {
+            d.run(synced, Duration::from_secs(s), T0);
+        }
         (d.series_through(), d.series_due_at())
     };
-    assert_eq!(run(Some(Arc::new(Older))), (Some(at(500)), Some(100)));
-    assert_eq!(run(None), (None, None));
+    assert_eq!(
+        settle(&mut d),
+        (None, Some(100)),
+        "not written for the rule"
+    );
+    sealed_through(&mut d, 1, 150, SERIES_BYTES);
+    assert_eq!(settle(&mut d), (Some(at(500)), Some(100)));
+    let mut d = of(None);
+    assert_eq!(settle(&mut d), (None, None));
 }
 
-/// Entries this many positions below the limit asked for.
-#[derive(Debug)]
-struct Lagging(u64);
+/// Entries as of a position the test moves, up to the limit asked for, with the times it was asked.
+#[derive(Debug, Default)]
+struct Standing(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64);
 
-impl SealHook for Lagging {
+impl Standing {
+    fn stand_at(&self, sequence: u64) {
+        self.0.store(sequence, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl SealHook for Standing {
     fn series(&self, limit: Position, written_at: i64) -> Option<SeriesEntries> {
-        Current.series(at(limit.sequence.saturating_sub(self.0)), written_at)
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let stand = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        Current.series(at(stand.min(limit.sequence)), written_at)
+    }
+}
+
+/// The start's steps done, with nothing durable yet.
+fn started(d: &mut Directories) {
+    while !d.started() {
+        d.run(at(0), Duration::ZERO, T0);
     }
 }
 
 #[test]
-fn a_hook_behind_by_more_than_the_bound_is_written_at_most_ten_times_a_second() {
+fn a_hook_short_of_the_due_position_has_nothing_written_until_it_catches_up_without_a_commit() {
     let fs = MemFs::new();
-    let mut d = directories(&fs, Arc::new(Lagging(500)), 100);
-    let mut waits = Vec::new();
-    for ms in 0..10_000u32 {
-        let wait = d.run(at(1_000 + u64::from(ms)), ms * MS, T0);
-        if d.started() {
-            waits.push(wait);
-        }
+    let hook = Arc::new(Standing::default());
+    let mut d = directories(&fs, hook.clone(), 100);
+    started(&mut d);
+    let mut now = Duration::ZERO;
+    for stand in 1..100 {
+        hook.stand_at(stand);
+        let wait = d.run(at(1_000), now, T0).unwrap();
+        assert!(!wait.is_zero() && wait <= Duration::from_secs(60));
+        now += wait;
+        assert_eq!(series_written(&fs), 0, "the hook at {stand}");
+    }
+    hook.stand_at(100);
+    let limit = now + Duration::from_secs(60);
+    while series_written(&fs) == 0 {
+        assert!(now <= limit, "never written");
+        now += d.run(at(1_000), now, T0).unwrap();
+    }
+    assert_eq!((series_written(&fs), covered(&fs)), (1, 100));
+    assert_eq!(d.series_due_at(), Some(200));
+}
+
+#[test]
+fn a_hook_that_trails_the_mark_has_one_directory_written_for_each_bound_it_advances() {
+    let fs = MemFs::new();
+    let hook = Arc::new(Standing::default());
+    let mut d = directories(&fs, hook.clone(), 100);
+    started(&mut d);
+    for step in 1..=1_000u32 {
+        hook.stand_at(u64::from(step));
+        d.run(at(500 + u64::from(step)), step * 10 * MS, T0);
     }
     let n = series_written(&fs);
-    assert!((90..=101).contains(&n), "{n} written");
-    assert!(
-        waits
-            .iter()
-            .all(|w| w.is_some_and(|w| !w.is_zero() && w <= 100 * MS))
-    );
+    assert!((5..=10).contains(&n), "{n} written for 10 bounds");
+    let asked = hook.1.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(asked <= 10 * n, "asked {asked} times in 1,000 runs");
+}
+
+/// A reader relies on the sealed-bytes rule (`format.md` A.18 Cadence), so it takes any progress of the hook.
+#[test]
+fn a_wait_of_the_position_rule_does_not_hold_back_the_sealed_bytes_rule() {
+    let fs = MemFs::new();
+    let hook = Arc::new(Standing::default());
+    let mut d = directories(&fs, hook.clone(), 100);
+    started(&mut d);
+    hook.stand_at(50);
+    let mut now = Duration::ZERO;
+    for _ in 0..8 {
+        now += d.run(at(1_000), now, T0).unwrap();
+    }
+    d.run(at(1_000), now, T0);
+    assert_eq!(series_written(&fs), 0);
+    sealed_through(&mut d, 0, 1_000, 2 * SERIES_BYTES);
+    d.run(at(1_000), now + MS, T0);
+    assert_eq!(covered(&fs), 50);
+}
+
+#[test]
+fn a_due_directory_not_written_is_tried_again_before_a_start_that_backs_off() {
+    let fs = MemFs::new();
+    for _ in 0..8 {
+        let kind = std::io::ErrorKind::PermissionDenied;
+        fs.fail_nth(kvik_log::fs::FaultOp::ReadDir, "store/log", 0, kind);
+    }
+    let hook = Arc::new(Standing::default());
+    let mut d = directories(&fs, hook.clone(), 100);
+    let mut now = Duration::ZERO;
+    let mut wait = Duration::ZERO;
+    while wait < Duration::from_secs(5) {
+        now += wait;
+        wait = d.run(at(0), now, T0).unwrap();
+        assert!(!d.started());
+    }
+    assert_eq!(d.run(at(100), now, T0), Some(100 * MS));
+}
+
+/// Entries of this many series, as of the limit asked for.
+#[derive(Debug)]
+struct Series(u32);
+
+impl SealHook for Series {
+    fn series(&self, limit: Position, written_at: i64) -> Option<SeriesEntries> {
+        let entries = (1..=self.0).map(|series_id| SeriesEntry {
+            series_id,
+            ..SeriesEntry::default()
+        });
+        Some(SeriesEntries {
+            entries: entries.collect(),
+            ..Current.series(limit, written_at)?
+        })
+    }
+}
+
+#[test]
+fn the_bound_is_sixteen_positions_an_entry_of_the_last_directory_written_or_kept() {
+    for (entries, bound) in [(1, 100), (6, 100), (7, 112), (1_000, 16_000)] {
+        let fs = MemFs::new();
+        let mut d = directories(&fs, Arc::new(Series(entries)), 100);
+        started(&mut d);
+        assert_eq!(d.series_due_at(), Some(100), "none written yet");
+        d.run(at(100), MS, T0);
+        assert_eq!(d.series_due_at(), Some(100 + bound), "{entries} written");
+        d.run(at(99 + bound), 2 * MS, T0);
+        assert_eq!(series_written(&fs), 1);
+        d.run(at(100 + bound), 3 * MS, T0);
+        assert_eq!((series_written(&fs), covered(&fs)), (2, 100 + bound));
+
+        let mut d = directories(&fs, Arc::new(Series(entries)), 100);
+        started(&mut d);
+        assert_eq!(d.series_due_at(), Some(100 + 2 * bound), "{entries} kept");
+    }
 }
 
 /// The mark, the seals and the times between runs at random: a run leaves at most the bound above the directory, and
