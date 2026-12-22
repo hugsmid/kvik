@@ -85,6 +85,7 @@ fn the_tool_writes_only_under_leases_with_the_writer_running_and_shut() {
 #[test]
 fn the_tool_holds_a_lease_while_it_runs() {
     let f = Fixture::new();
+    f.await_status();
     let before = leases_of(&f, &f.files()).len();
     let out = f.health();
     let held = out

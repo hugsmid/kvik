@@ -339,9 +339,15 @@ fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
     assert!(s.stats().restore.drill);
     s.reader().snapshot().unwrap();
     let got = f
-        .run_in(&format!("series --store {}", dir.display()), env)
+        .run_in(&format!("series --store {}", dir.display()), env.clone())
         .unwrap();
     assert!(got.contains("site/meter/power"), "{got}");
+    // Q-13675: the drill holds the lock and writes no status file.
+    assert!(kvik_log::store::writer_holds(&*env.fs, &dir).unwrap());
+    let got = f
+        .run_in(&format!("health --store {}", dir.display()), env)
+        .unwrap();
+    assert!(got.contains("none or invalid"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }

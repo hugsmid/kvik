@@ -270,17 +270,9 @@ impl Fixture {
         (String::from_utf8(out).unwrap(), done)
     }
 
-    /// The table of `health`, whose exit status may be 1 only for a status file written while an emit waited: the
-    /// writer writes it again within a second of the wait's end.
+    /// The table of `health` of a store that is well.
     pub fn health(&self) -> String {
-        let (out, done) = self.run_both("health", self.env.clone());
-        match done {
-            Err(kvik_cli::Error::Unhealthy { reasons }) => {
-                assert_eq!(reasons, ["status degraded", "ingest_waiting"], "{out}");
-            }
-            done => done.unwrap(),
-        }
-        out
+        self.run("health").unwrap()
     }
 
     /// Every file of the store with its bytes.
@@ -452,6 +444,9 @@ impl FsFile for RecordingFile {
     fn try_lock_exclusive(&self) -> io::Result<bool> {
         self.note("try_lock_exclusive");
         self.inner.try_lock_exclusive()
+    }
+    fn try_lock_shared(&self) -> io::Result<bool> {
+        self.inner.try_lock_shared()
     }
     fn identity(&self) -> io::Result<Option<kvik_log::fs::FileIdentity>> {
         self.inner.identity()

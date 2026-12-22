@@ -15150,10 +15150,11 @@ level `ok`. An ingest wait raises it only once it has lasted 10 s (Q-13678).
 
 ## Q-13227 — The exit status of `kvik health` (lead)
 Lead, command line. It was 0 whatever the table said.
-**Provisional default (recommended).** 1, after the table, while the tool's own reader needs attention or a status file
-in force has a level other than `ok`; 0 for a stale, absent or partial file, since a store that is shut down is well.
-A wait of ingest in force when the file was written counts too, until the writer writes it again a second later.
-**Settle by.** The next public interface review.
+**Ruled (22 December).** 1, after the table, while the tool's own reader needs attention or a status file in force has a
+level other than `ok`, partial or not: the flag changes nothing. A file that is out of date fails while the writer's
+lock is held, since a fault is not a shutdown, and nothing otherwise: a store that is shut down is well. An ingest wait
+counts from 10 s (Q-13678). The points this left open are Q-13674 to Q-13677.
+**Settle by.** Settled: pinned in `cli/tests/health_ended.rs` and `cli/tests/output.rs`.
 
 ## Q-13228 — How fresh the losses in the status file are (lead)
 Lead, format. The losses come from the log, which the maintenance thread must not read at each look.
@@ -15264,3 +15265,27 @@ the pressure flag are set at once, and `Store::health` lists the reason at once.
 seal raise the level at once by their own reasons. A load that waits often, and each time for less than 10 s, never
 raises the level; the pressure flag shows it.
 **Settle by.** The format freeze.
+
+## Q-13675 — An absent status file while the lock is held (lead)
+Lead, command line. A store that never wrote a status file has none to be out of date. A restore drill holds the lock
+for as long as it is served and writes no status file at all.
+**Provisional default (recommended).** It fails as an outdated one does, a drill's directory excepted, which the restore
+record tells. So a new store, and one that starts over an old file, fail from the lock being taken to the first status
+file, about a second after the open: a monitor that starts with the store waits for the first `0`.
+**Settle by.** The next public interface review.
+
+## Q-13676 — How long the last file of a read-only store holds (lead)
+Lead, format and command line. After two intervals any other file says nothing of the writer. If this one did so too, a
+store that a fault stopped and whose process then ended would turn green by itself.
+**Provisional default (recommended).** It holds at any age, with the lock held or not and with interval 0 too, until a
+writer opens the store and writes its first file. A person who shuts the store after a fault sees exit 1 until then.
+**Settle by.** The next public interface review.
+
+## Q-13677 — A killed store (lead)
+Lead, command line. The system lets go of a killed process's lock, so once the file is out of date the tool sees what a
+clean shutdown leaves, and exits 0. Until then the file says what the store last said.
+**Provisional default (recommended).** Accepted, as the ruling ties the failure to the held lock, and said in
+`cli/README.md`: whoever must know that the process runs asks the system. The alternative is a mark of a clean stop in
+the last file of a shutdown: a file out of date without it, and no lock held, would then fail too. It costs a file at
+each shutdown, and a store killed on purpose, or on a machine that lost power, fails until its next start.
+**Settle by.** The next public interface review.

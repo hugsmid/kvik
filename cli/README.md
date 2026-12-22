@@ -73,15 +73,19 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
   `flags` (an empty cell where the series' kind has no such figure); a raw fact is a row with `from` and `to` its `t`
   and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
   `coverage_fraction`, `flags`.
-- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18). `status reason` rows are the store's own health reasons, as the writer last wrote them; `status partial true` means that the file's writer did not give them all.
+- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18). `read_only` is the last level of a store that a fault or a restore stopped, shown at any age. Where the file is out of date or absent, `status writer` says whether a writer holds the store: `running`, `none`, or `unknown` where the lock gives no answer. `status reason` rows are the store's own health reasons, as the writer last wrote them; `status partial true` means that the file's writer did not give them all.
 
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
 - `1`: any other failure; the reason is on stderr. For `health`: the table was written and the store needs attention,
-  by the tool's own read or by a status file no older than twice its interval, whose level is not `ok`; stderr names
-  the reasons. A stale, absent or partial status file fails nothing by itself, so check the age where a stopped writer
-  matters. For `verify`: warnings only. For `restore`: the restore failed
+  by the tool's own read, by a status file no older than twice its interval whose level is not `ok`, by one of any age
+  whose level is `read_only`, or because a writer holds the store while the file is older than that or absent: the
+  writer has written no status since, as one that a fault stops does. stderr names the reasons. A store that no writer
+  holds and whose file is out of date fails nothing, and a killed writer leaves the same as a clean shutdown, so check
+  that the process runs where that matters. `status partial` changes nothing; the level decides. A file with interval 0
+  fails nothing but by `read_only`, and a restore drill's store needs no file. A writer that starts over an old file
+  fails until its first status file, about a second after it has opened. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
   running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.

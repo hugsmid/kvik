@@ -942,7 +942,9 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
 // The writer's status file (`format.md` A.18) carries these reasons as codes, so `kvik health` shows them from another
 // process. The command prints its table, then exits 1 while its reader's health, or a status file no older than twice
-// its interval, needs attention; a file that is stale, absent or partial fails nothing by itself (Q-13227).
+// its interval, needs attention, whether or not the file is partial; while a file of any age says that the store turned
+// read-only; and while a writer holds the store beside a file that is older or absent (Q-13227, Q-13674 to Q-13677).
+// An ingest wait counts there once it has lasted 10 s (Q-13678); `Store::health` lists it at once
 pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
