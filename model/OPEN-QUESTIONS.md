@@ -15229,10 +15229,11 @@ its first closed check when the shutdown writes the cursor files and releases th
 **Provisional default (recommended).** Refused with `Closed` and not kept, so what it confirmed may be delivered again
 (`spec.md` §4 At-least-once). It is checked again once the deliverer is held, so a confirmation answered `Ok` is in
 the files a clean shutdown writes. The take of a consumer is refused in the same way, and may leave its routing change
-committed. A shutdown that returns a fault writes no cursor file, and closes to later writes just after it releases the
-lock; a write already due could still land in between. Pinned as
+committed. Once a shutdown has taken what is acknowledged, only a clean shutdown's last write, under the lock, writes a
+cursor file: one that returns a fault writes none, not even one already due while it still joins its threads. Pinned as
 `a_confirm_that_meets_a_finished_shutdown_writes_no_cursor_file_and_answers_closed`,
-`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed` and
-`a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer`
+`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed`,
+`a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer` and
+`a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_writer_s_cursor_file_alone`
 (`kvik/src/durable/open/shutdown/tests.rs`).
 **Settle by.** The next change to what a shutdown waits for.

@@ -147,7 +147,7 @@ impl Deliverer {
 
     /// Writes a consumer's cursor file if its state changed and the write is due. Returns whether it was written.
     fn write_cursor(&mut self, name: &str, due: Due, ctx: &Ctx<'_>) -> io::Result<bool> {
-        if self.closed {
+        if self.closed || (self.stopping && due != Due::Last) {
             return Ok(false);
         }
         if self.failed {

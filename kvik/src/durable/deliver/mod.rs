@@ -383,6 +383,8 @@ pub(crate) struct Deliverer {
     loading: bool,
     /// The index held every batch up to the mark the clean shutdown synced when the reader was closed.
     closed_complete: bool,
+    /// A shutdown has pumped: only [`Deliverer::flush_all`] writes a cursor file, under the store's lock (Q-13298).
+    stopping: bool,
     /// Closed by a clean shutdown: the store's lock is released next, so no cursor file is written any more.
     closed: bool,
     /// Records taken batches put in `items`.
@@ -597,6 +599,7 @@ impl Deliverer {
             stats: DeliveryStats::default(),
             loading: true,
             closed_complete: false,
+            stopping: false,
             closed: false,
             side: None,
             #[cfg(test)]
@@ -869,6 +872,11 @@ impl Deliverer {
             .filter_map(|n| self.wakers.remove(n))
             .flatten()
             .collect()
+    }
+
+    /// Leaves the cursor files to a clean shutdown's last write.
+    pub(crate) fn stopping(&mut self) {
+        self.stopping = true;
     }
 
     /// Closes the log reader (its lease is deleted); no cursor file is written from then on.

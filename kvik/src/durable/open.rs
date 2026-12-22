@@ -775,7 +775,10 @@ impl Writer {
         // The deliverer takes what is acknowledged, so that the series directory the shutdown writes covers it (A.18
         // Cadence).
         if let Some(h) = &self.hub {
-            h.run(|d, c| d.pump(c));
+            h.run(|d, c| {
+                d.pump(c);
+                d.stopping();
+            });
         }
         let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.
