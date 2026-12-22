@@ -58,8 +58,24 @@ pub struct Above {
     pub foreign: Option<u32>,
 }
 
+/// Whether an object of `size` bytes under `g`'s claim key can be its claim: a claim's plaintext has one length, and so
+/// has its envelope.
+fn sized<E: Envelope + ?Sized>(
+    env: &E,
+    keys: &Keys,
+    g: u32,
+    size: u64,
+) -> Result<bool, EnvelopeError> {
+    let marker = ClaimMarker {
+        generation: g,
+        nonce: 0,
+    };
+    Ok(u64::try_from(seal(env, keys, &marker)?.len()) == Ok(size))
+}
+
 /// Reads the claims above `g` in ascending order, up to the first key without an object; with none there it costs
-/// one `stat`. An object that is gone once it is read is a transient fault.
+/// one `stat`. An object of another size than a claim's is none, unread (Q-13036); one that is gone once it is read is a
+/// transient fault.
 pub async fn above<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
     sink: &S,
     env: &E,
@@ -70,8 +86,16 @@ pub async fn above<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
     let mut at = g;
     while let Some(next) = at.checked_add(1) {
         let key = keys.claim(next);
-        if sink.stat(&key).await?.is_none() {
+        let Some(stored) = sink.stat(&key).await? else {
             break;
+        };
+        at = next;
+        let sized = sized(env, keys, next, stored.size).map_err(|e| SinkError::Failed {
+            reason: format!("{key}: {e}"),
+        })?;
+        if !sized {
+            found.foreign.get_or_insert(next);
+            continue;
         }
         let object = match sink.get(&key, None).await {
             Err(SinkError::NotFound { .. }) => Err(SinkError::Transient {
@@ -85,7 +109,6 @@ pub async fn above<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
                 found.foreign.get_or_insert(next);
             }
         }
-        at = next;
     }
     Ok(found)
 }

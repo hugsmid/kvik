@@ -259,6 +259,14 @@ pub enum RestoreError {
     /// A local file operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// An object is larger than the sink reads (Q-13039).
+    #[error("{key}: {source}")]
+    Object {
+        /// Its key.
+        key: String,
+        /// The sink's refusal.
+        source: SinkError,
+    },
     /// Opening an object, or sealing one, failed (Q-13039).
     #[error("{key}: {source}")]
     Envelope {

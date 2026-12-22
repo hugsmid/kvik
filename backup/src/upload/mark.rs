@@ -104,7 +104,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     pub(super) async fn fetch_record(&mut self, g: u32, epoch: u64) -> Out<UploadedRecord> {
         let key = self.keys.record(g, epoch);
-        let bytes = self.sink.get(&key, None).await.map_err(sink_stop)?;
+        let bytes = match self.sink.get(&key, None).await {
+            Err(e @ SinkError::TooLarge { .. }) => {
+                let reason = e.to_string();
+                return Err(Stop::Fail(UploadError::Object { key, reason }));
+            }
+            r => r.map_err(sink_stop)?,
+        };
         let plain = self.envelope.open(&key, &bytes).map_err(|e| e.to_string());
         plain
             .and_then(|p| UploadedRecord::decode(&p).map_err(|e| e.to_string()))

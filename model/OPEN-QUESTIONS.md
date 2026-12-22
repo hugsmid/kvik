@@ -15168,7 +15168,8 @@ plaintext is unchanged. A free generation is still found by existence alone. A s
 claim that opens under its key, is 12 bytes and names its key's generation, at any generation above its own. Another
 object there, with no claim above it, stops the uploads and is told in health at once with its key; the store goes on
 taking ingest and the uploads go on once the object is gone. The store's own claim is asked for by `stat` alone, so a
-store restored by an earlier build still attaches. The normal case stays one `stat` before each record. `backup/src/claim.rs`;
+store restored by an earlier build still attaches. The normal case stays one `stat` before each record. An object whose
+reported size is not a sealed claim's is no claim, told without a download. `backup/src/claim.rs`;
 pinned in `backup/tests/claims.rs`, `backup/tests/upload_superseded.rs`, `backup/tests/golden/claim.kve`,
 `kvik/src/durable/backup/tests/superseded.rs` and `kvik/tests/restore_older_bucket.rs`.
 
@@ -15177,7 +15178,8 @@ Lead, cost and availability. The sequences in a bucket need not be dense: a mark
 under a much higher one. What a reader spends has to follow the objects there are, not the numbers.
 **Ruled (lead).** A reader visits only sequences that exist: those listed and those `stat` reports above them
 (`format.md` A.17 Last-uploaded marker), highest first, until one opens, and the uploads number on from that one. N
-objects that cannot be read cost N `get` (replaces that part of Q-1030). A restore still reports each as passed over.
+objects that cannot be read cost N `get` (replaces that part of Q-1030). A restore still reports each as passed over. A
+marker larger than the sink reads is treated as one that does not open.
 `backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`. A step without
 an answer counts as a stall besides (Q-13167).
 
@@ -15194,7 +15196,8 @@ count of unnamed files. Pinned in `kvik/src/durable/restore_report_tests.rs` and
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
 damage, and an operator has to know which object to look at.
 **Ruled (lead).** The errors of the restore driver about an object give its key, `RestoreFailed`'s reason and the
-stall of an upload that meets one start with it, and `SeveralStores` tells the ids. The refusal stays. A restore takes
+stall of an upload that meets one start with it, and `SeveralStores` tells the ids. An object larger than the sink
+reads is treated as one that does not open. The refusal stays. A restore takes
 an optional store id (`RestoreOptions::store_id`, `kvik restore --store-id`), so a bucket with a key under a second id
 still restores the first; without one more than one store is refused as before.
 

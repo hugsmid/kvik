@@ -279,6 +279,7 @@ async fn first_readable<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
             Err(ReadError::Sink(SinkError::NotFound { .. })) => {
                 "the bucket no longer holds it".to_owned()
             }
+            Err(ReadError::Sink(e @ SinkError::TooLarge { .. })) => e.to_string(),
             Err(ReadError::Sink(e)) => return Err(LatestError::Sink(e)),
             Err(ReadError::Unreadable(reason)) => reason,
         };

@@ -1167,11 +1167,11 @@ bucket maps them under its own prefix, which the engine never sees.
   (Q-13036). **Taken**: a restore or a drill looks for a free generation by whether a claim's key exists (`stat`,
   Q-163), whatever lies there. **Claimed**: a generation above a store's or a restore's own supersedes it only when the
   object opens under the store's key, is 12 bytes and names the generation of its key; each key above is asked for by
-  `stat`, in ascending order until one is absent, and each object reported is read, so an object that is no claim hides
-  none above it. A claim an earlier build put is the 12 bytes unsealed: its generation is taken, it supersedes nothing,
-  and it still counts as the own claim of the store it made, which is asked for by `stat` alone. A marker
-  is written once; a restore that restarts before its restore record claims the next generation and never puts a marker
-  again.
+  `stat`, in ascending order until one is absent, and each object reported with the size of a sealed claim is read.
+  One of another size is no claim and is not read. An object that is no claim hides none above it. A claim an
+  earlier build put is the 12 bytes unsealed: its generation is taken, it supersedes nothing, and it still counts as
+  the own claim of the store it made, which is asked for by `stat` alone. A marker is written once; a restore that
+  restarts before its restore record claims the next generation and never puts a marker again.
 - **Last-uploaded marker** (Q-614; an envelope; the version 1 plaintext is 60 bytes exactly): 0 magic ASCII `KVKM`; 4
   version `u16` (1); 6 reserved (2); 8 generation `u32`, that of its key; 12 reserved (4); 16 sequence `u64`, that
   of its key, from 1; 24 `epoch` `u64`, the last record of the generation uploaded when it was put; 32 `open` `u64`,
@@ -1188,7 +1188,8 @@ bucket maps them under its own prefix, which the engine never sees.
   sequences listed, highest first, until one does; a listing may lag, so it then asks `stat` for the sequence after
   that one (after 0 with none) and after each listed one passed over, one at a time while it is reported, and reads
   those found, highest first. Only sequences that exist are read: at most one `get` per object, and one `stat` more
-  than there are unlisted objects and listed ones read (Q-13037, Q-13166). A marker is put after
+  than there are unlisted objects and listed ones read (Q-13037, Q-13166); one larger
+  than the sink reads counts as one that does not open. A marker is put after
   each record of its generation has been put and before any later object, never before: by the upload driver at
   its next step, and by a full restore after its restore record (sequence 1). It takes the first sequence above the
   latest that is neither listed nor reported, so one that is free below a marker that cannot be read is used. A put

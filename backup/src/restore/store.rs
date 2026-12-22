@@ -23,6 +23,17 @@ pub(super) fn open<E: Envelope>(env: &E, key: &str, bytes: &[u8]) -> Result<Vec<
     env.open(key, bytes).map_err(object(key))
 }
 
+/// The whole object under `key`; one larger than the sink reads fails with its key.
+pub(super) async fn get<S: BackupSink>(sink: &S, key: &str) -> Result<Vec<u8>, RestoreError> {
+    sink.get(key, None).await.map_err(|e| match e {
+        source @ SinkError::TooLarge { .. } => RestoreError::Object {
+            key: key.to_owned(),
+            source,
+        },
+        e => e.into(),
+    })
+}
+
 pub(super) async fn list_all<S: BackupSink>(
     sink: &S,
     prefix: &str,
@@ -90,7 +101,7 @@ pub(super) async fn fetch_store<S: BackupSink, E: Envelope>(
     keys: &Keys,
 ) -> Result<Vec<u8>, RestoreError> {
     let key = keys.store();
-    let plain = open(env, &key, &sink.get(&key, None).await?)?;
+    let plain = open(env, &key, &get(sink, &key).await?)?;
     let d = StoreDescriptor::decode(&plain).map_err(|e| invalid(format!("{key}: {e}")))?;
     if d.store_id != keys.store_id() {
         return Err(invalid(format!("{key} names another store id")));

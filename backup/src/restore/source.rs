@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use kvik_files::record::{Record, RecordError};
 use kvik_sink_api::{BackupSink, SinkError};
 
-use super::store::{list_all, open};
+use super::store::{get, list_all, open};
 use super::{EarlierState, MarkerFallback, RestoreError};
 use crate::envelope::Envelope;
 use crate::keys::{Keys, ObjectName};
@@ -134,7 +134,7 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
         listed.sort();
         let mut uploaded: Vec<UploadedRecord> = Vec::with_capacity(listed.len());
         for (epoch, key) in listed {
-            let plain = open(env, &key, &sink.get(&key, None).await?)?;
+            let plain = open(env, &key, &get(sink, &key).await?)?;
             let invalid = |source| RestoreError::Record {
                 key: key.clone(),
                 source,

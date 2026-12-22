@@ -367,7 +367,9 @@ fn a_marker_above_the_sinks_limit_is_passed_over_and_reported() {
         let f = r.unwrap().marker_fallback.unwrap();
         assert_eq!((f.unreadable, f.used), (vec![4], 3));
     });
-    for s in 1..=3 {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    for s in 1..=4 {
         sink.set(&marker_key(s), Some(Fault::Oversize));
     }
     both(&sink, |r| {

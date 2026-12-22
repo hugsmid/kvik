@@ -1257,7 +1257,8 @@ only, boxed `Send` futures):
   not list the bucket for others; `NoStore` then means that the bucket holds no `STORE` under that id, and an unfinished
   restore of another store id in the directory is `RestoreFailed`. `attach_backup` refuses such a bucket all the same
   (Q-13175). An object that does not open or decode fails the restore with its
-  key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, reported as
+  key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, and
+  `Object { key, source }` for one larger than the sink reads, reported as
   `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
   lost. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,

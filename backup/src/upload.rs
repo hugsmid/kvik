@@ -111,7 +111,7 @@ pub enum UploadError {
     /// Sealing failed.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
-    /// A record in the bucket does not open or decode (Q-13168).
+    /// A record in the bucket does not open or decode, or is larger than the sink reads (Q-13168).
     #[error("{key}: {reason}")]
     Object {
         /// Its key.
