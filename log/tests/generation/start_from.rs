@@ -8,7 +8,7 @@ use kvik_log::block::encode_block;
 use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode, Space};
 use kvik_log::manifest::{RECORD_SEALED, read_manifest};
 use kvik_log::name::SegmentName;
-use kvik_log::reader::{LogReader, ReadBatch, ReadEvent, ReaderConfig};
+use kvik_log::reader::{LogReader, ReadBatch, ReadEvent, ReaderConfig, ReaderError};
 use kvik_log::setaside::SetAside;
 use kvik_log::writer::{Position, SystemClock};
 
@@ -280,4 +280,46 @@ fn a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_d
     let mut s = reader(fs, &set_aside, 3);
     assert!(s.start_from(last_old.first).unwrap());
     assert_eq!(rest(s, 1).first(), Some(last_old));
+}
+
+#[test]
+fn a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_released() {
+    let mut source = Rig::on(MemFs::new(), cfg(), None);
+    source.open();
+    source.submit(vec![interval_series(5)]);
+    source.drain();
+    fill(&mut source, 5);
+    let files = sealed_files(&source);
+    let start = generation_start(source.acked.last().unwrap().sequence);
+    let set_aside = start.set_aside.clone();
+    let mut r = restored_from(&files, start, cfg());
+    r.open();
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let mut whole = reader(fs.clone(), &set_aside, 2);
+    let old = batches(whole.refresh().unwrap().events);
+    let mut parts = reader(fs, &set_aside, 3);
+    while parts.refresh_some(1).unwrap().1 {}
+    for s in [&whole, &parts] {
+        assert_eq!((s.state().generation, s.state().durable.sequence), (1, 0));
+    }
+    assert!(old.iter().all(|b| b.first.generation == 0));
+    fill(&mut r, 3);
+    let first = segments(&r, 1)[0];
+    list_sealed(&r, first);
+    remove(&r, first);
+    // Asked again it answers the same: a refresh that fails leaves the next to find it.
+    for s in [&mut whole, &mut parts] {
+        for part in [usize::MAX, 1] {
+            match s.refresh_some(part) {
+                Err(ReaderError::SegmentMissing { file_id }) => assert_eq!(file_id, first.file_id),
+                got => panic!("{got:?}"),
+            }
+        }
+        // Started again it is a new reader, which reads on from the first kept segment.
+        s.restart();
+        let all = batches(s.refresh().unwrap().events);
+        assert!(all[..old.len()] == old);
+        let new = all[old.len()].first;
+        assert!(new.generation == 1 && new.sequence > 1);
+    }
 }
