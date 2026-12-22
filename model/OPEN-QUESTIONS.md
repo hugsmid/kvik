@@ -15023,6 +15023,14 @@ and the listing does not see it. The model's `FileBack` is that record; before i
 A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
 **Settle by.** The store's swap of a recorded lost file, with its crash tests.
 
+## Q-12878 — What stays listed of a loss restored from its copies (lead)
+Lead, API. After a file's copy is swapped in, its loss is closed but live files serve the whole range the loss reports.
+**Provisional default (recommended).** The loss stays in `losses()` with its full range, closed as restored in full,
+as every closed loss does. A restore carries neither the loss nor its closing record: carried, the loss would
+withhold the file's rows in the restored store, and the closing record, which a restore reads as an operator's, would
+close a later loss of the same identity unseen.
+**Settle by.** The next review of `losses()`.
+
 ## Q-12879 — A loss of files that also has a log-scoped part (lead)
 Lead, durability. One identity can hold a file lost and a region of the log lost. Closing it as restored in full when
 the file is back would also close the log's part, whose positions nothing restores.

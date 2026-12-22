@@ -865,7 +865,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   One record publishes and retires atomically: a compaction of log segments publishes its outputs and retires
   nothing (log segments are never retired by compaction, `spec.md` §7), a compaction of compacted files publishes its
   outputs and retires its compacted inputs. No epoch lists a compacted file live together with a compacted file it
-  names as an input (invariant 14 as the records show it). Repeated field 3, a layout, one per published compacted
+  names as an input (invariant 14 as the records show it). A record that retires nothing may list a retired compacted
+  file **again**, with the same description, once its verified copy was swapped in: allowed only for a file a
+  file-scoped lost-range record names, whose latest such record is above its latest listing and below its retirement,
+  and for no other retired file; it needs no field 3 when an earlier record gave the file's layout (Q-12876). The file
+  keeps its first publish epoch and is not listed at an epoch from its retirement to below the listing. A binary
+  without this rule refuses the manifest whole. Repeated field 3, a layout, one per published compacted
   file in the order of field 1, or none in a record written without it (provisional, Q-792, Q-1850): 0 kind `u8`
   (2); 1 level `u8`; 2 flags `u8` (bit 0 entries, bit 1 set-aside chunks, bit 2 `complete`, bit 3 name range; other
   bits refused); 3 reserved `u8`; 4 run count `u32`; 8 `file_id` `u64`; 16 period start `i64`; 24 period length
@@ -940,10 +945,14 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
   lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
   for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
-  (Q-7024, Q-7037). In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
+  (Q-7024, Q-7037). The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
+  happens to it later, and also while it is still live between this record and its retirement; one lost again after
+  such a listing takes the finding of its new record. In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
   commit times of the file's first and last entry inside the range (Q-7023). No other scope is defined. Both
   parsers refuse a field below `0x8000` that `0x23` does not define, except field 0, which the log parser reads as padding and skips. A rebuild restates a
-  file-scoped record it can read and never lists its file live; one that lost the record lists a file that verifies
+  file-scoped record it can read and never lists its file live, unless a record it carries lists the file again or
+  a closing record of outcome 1 over the loss shows that a corrupt one did, which it then restates; a carried listing
+  is taken as it was, though the loss or the retirement it followed is corrupt; one that lost the record lists a file that verifies
   live again and holds one in quarantine, with no loss restated (Q-7027, Q-7310). Binaries up to train 15 differ by
   parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
   refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their
