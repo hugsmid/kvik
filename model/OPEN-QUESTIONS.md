@@ -15082,17 +15082,20 @@ Lead, performance. A kill that tears the last batch makes the start write a reco
 reset stamp. The writer keeps the directory of the stamp before it (A.18 `DirectoryStart::keeps`) and starts from it,
 but a reader takes only a directory of the mark's stamp, so until the writer writes the next one every new reader,
 the store's own among them, reads the whole log: 3.3 s in place of 0.9 s for the first chart of a store of seven
-segments. Answers are right. The writer rewrites it only at a clean shutdown or when the cadence next asks (Q-12706
+segments; one in another process, over more than its 64 MiB allowance of sealed log, fails with
+`DirectoryUnavailable`. Answers are right. The writer rewrites it only at a clean shutdown or when the cadence next asks (Q-12706
 asks at once when the tail is long). Older than Q-12706. **Decided.** The start copies the directory it kept
-under the new stamp as soon as its first step has found it, before the rest of the start's work, on `kvik-maint` and so
-after the open. A copy, not a new fold: the reset is at or above the directory's `through` (`keeps`), so its entries are
-the same function of the kept log, and neither the hook nor a mark sync has to be waited for. The write time is copied
-too: a reader judges the candidates at the later of it and `judged_at`, and a fact that has fallen due since is one the
-entries do not hold. A store killed before the copy has the files as before; one killed after it has either
-generation. A copy that fails is tried again with the wait of any other derived file; none is made once the directories
-are void. A reader that opens before the copy exists reads the whole log, as before.
+under the new stamp before the open returns, so no reader the store gives out is ahead of the copy: on `kvik-maint` a
+first read straight after the open came before it in one open of three. Only a start with a reset does it, and it costs
+the reads of the derived files' first step and one unsynced write. A copy, not a new fold: the reset is at or above the
+directory's `through` (`keeps`), so its entries are the same function of the kept log, and neither the hook nor a mark
+sync has to be waited for. The write time is copied too: a reader judges the candidates at the later of it and
+`judged_at`, and a fact that has fallen due since is one the entries do not hold. A store killed before the copy has the
+files as before; one killed after it has either generation. A copy that fails is tried again on `kvik-maint` with the
+wait of any other derived file; none is made once the directories are void. A reader in another process that opens
+before the copy exists reads the whole log or, past its allowance, fails with `DirectoryUnavailable`, as before.
 **Rejected.** Letting a reader take a directory of the stamp before: it does not know the reset's position, and an older
-stamp may predate another reset (Q-12526). Writing it before the open returns: the open would wait for it.
+stamp may predate another reset (Q-12526).
 **Pinned by.** `log/tests/directories_restamp.rs`; `kvik/src/durable/seed/tests/torn.rs`.
 **Settle by.** Settled.
 
@@ -15102,3 +15105,15 @@ Lead, API. Q-12706 bounds the log above the seed, but only a test could see how 
 start, a recovery entry's own included; 0 without a seed, with nothing above it and with the model backend.
 **Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_a_start_replayed_above_its_seed`.
 **Settle by.** Settled.
+
+## Q-12906 — A new reader now and then answers a window from a fact recorded as lost
+Lead, correctness. Found by `windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_every_cap`,
+and older than Q-12707: no series directory is kept in the history. A batch of positions 16 to 18 is damaged while the
+store is shut, a power loss follows, and the start records the loss. In fewer than 1 in 200 replays a new reader then
+answers a calendar day of a series with a value and a count of 1, while the fact index gives none; the two readers'
+`facts` agree for every series. Neither reader was seeded; a summary-tree file and root were on disk, so the
+tree is the suspect, not shown. **Provisional default (recommended).** Find where the window takes the fact from, with
+a deterministic pin, before the next train. The history: series 3, 4, 5 and 8 at up to 195 s before the start and two
+of series 7, a step of 41 s, a batch of series 2, 7 and 8, damage to the last batch that no start has met, then one
+more batch of series 1, 2, 6 and 7 and the queries, with segments sealed every 20 ms.
+**Settle by.** The next change to the tree's reads or its start after a loss.

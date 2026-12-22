@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use kvik_log::directory::Family;
 use kvik_log::directory::series::SeriesDirectory;
@@ -175,13 +174,6 @@ fn torn_tails(w: &World) -> usize {
     tails.count()
 }
 
-fn wait_for_the_copy(w: &World) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while under_the_mark(w).is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 #[test]
 fn a_new_reader_after_a_torn_start_reads_the_log_above_the_series_directory_only() {
     let mut w = torn();
@@ -189,7 +181,7 @@ fn a_new_reader_after_a_torn_start_reads_the_log_above_the_series_directory_only
         w.reopen();
         assert!(w.store().stats().ingest.start_seeded, "kill {kill}");
         assert_eq!(torn_tails(&w), kill as usize, "the kill tore the tail");
-        wait_for_the_copy(&w);
+        // At once: the copy does not race the first read.
         let (seeded, read) = new_reader(&w, &w.fs);
         // As a reader that opens before the copy exists finds the files.
         let before = w.fs.snapshot();

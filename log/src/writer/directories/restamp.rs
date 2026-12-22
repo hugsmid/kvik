@@ -6,6 +6,15 @@ use std::time::Duration;
 use super::{Directories, Family, RETRY, Work};
 
 impl Directories {
+    /// [`Directories::copy_kept`] before the thread runs, so that no reader the store gives out is ahead of it: only
+    /// after a reset, as finding the kept directory costs the reads of the start's first step. What fails is tried
+    /// again on the thread.
+    pub(in crate::writer) fn copy_at_open(&mut self, now: Duration) {
+        if self.start.reset_after.is_some() && self.opts.hook.is_some() && self.begun() {
+            self.copy_kept(now);
+        }
+    }
+
     /// Copies the kept series directory under this start's stamp, once; the wait until it is tried again if that
     /// failed. The hook is asked for no entries, since a reset at or above `through` changes none of them.
     pub(super) fn copy_kept(&mut self, now: Duration) -> Option<Duration> {

@@ -413,7 +413,7 @@ impl Log {
         if let Some(t) = &task {
             t.share.check()?;
         }
-        let dirs = dirs.map(|opts| {
+        let mut dirs = dirs.map(|opts| {
             let start = writer.directory_start();
             let store = writer.store();
             Directories::new(
@@ -483,6 +483,9 @@ impl Log {
         });
         if let Some(h) = dirs.as_ref().and_then(Directories::hook) {
             h.wake_with(MaintWake(Arc::downgrade(&shared)));
+        }
+        if let Some(d) = dirs.as_mut().filter(|_| !shared.halt.is_set()) {
+            d.copy_at_open(shared.clock.monotonic());
         }
         let s = shared.clone();
         let maint = std::thread::Builder::new()
