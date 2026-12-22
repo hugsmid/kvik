@@ -268,6 +268,51 @@ fn an_acknowledged_loss_of_a_withdrawn_segment_is_stated_again_under_its_identit
     }
 }
 
+/// The record that widened a loss is corrupt: it is widened again from the acknowledgement, with cause unknown and no
+/// byte span (`spec.md` §7 Manifest step 3).
+#[test]
+fn a_restated_loss_extends_the_valid_record_of_its_identity_with_cause_unknown() {
+    let mut wider = lost(15, 15, 20, LossCause::Corruption, true);
+    wider.file_id = 2;
+    let mut h = history(vec![Body::LostRange(wider), acknowledge(15, 20)]);
+    h.records[LOST_TAIL].body = loss(15, 17);
+    let withdrawal = h.records[WITHDRAWN].body.clone();
+    h.records[WITHDRAWN].body = std::mem::replace(&mut h.records[WITHDRAWN + 1].body, withdrawal);
+    h.losses = vec![];
+    let p = rebuilt(&h, &[WITHDRAWN]);
+    assert_withdrawn(&p.catalogue, "widened");
+    assert_eq!(losses(&p.catalogue), [(11, 11, 14), (15, 15, 20)]);
+    let l = p.catalogue.loss((0, 15)).unwrap();
+    assert!(l.acknowledged);
+    let l = l.latest();
+    assert_eq!(
+        (l.extends, l.cause, l.offset, l.length),
+        (true, LossCause::Unknown, 0, 0)
+    );
+}
+
+#[test]
+fn a_scanned_gap_wider_than_the_withdrawn_segment_widens_no_loss_where_each_part_is_recorded() {
+    let mut h = history(vec![loss(21, 25), Body::Empty]);
+    h.losses[0].last = (0, 25);
+    let p = rebuilt(&h, &[WITHDRAWN + 2]);
+    assert_withdrawn(&p.catalogue, "a wider gap");
+    assert_eq!(
+        losses(&p.catalogue),
+        [(11, 11, 14), (15, 15, 20), (21, 21, 25)]
+    );
+    assert_eq!(p.rebuild_record().unwrap().losses_restated, 0);
+}
+
+#[test]
+fn a_loss_ending_on_the_first_position_of_a_withdrawn_segment_is_not_stated_again() {
+    let mut h = history(vec![loss(5, 11)]);
+    h.losses = vec![];
+    let p = rebuilt(&h, &[LOST_HEAD, LOST_TAIL]);
+    assert_withdrawn(&p.catalogue, "a loss from below");
+    assert_eq!(losses(&p.catalogue), [(5, 5, 11), (12, 12, 20)]);
+}
+
 /// A segment rebuilt in place, then lost whole: the losses beyond its new range are found by its older description.
 #[test]
 fn an_acknowledged_loss_cut_off_by_a_rebuild_in_place_is_stated_again() {

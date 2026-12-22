@@ -3,10 +3,11 @@
 
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::catalogue::Catalogue;
+use kvik_files::record::OUTCOME_RESTORED;
 use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::manifest::{LossCause, LostRange};
 
-use super::super::super::super::compact::{Plan, next_run};
+use super::super::super::super::compact::{Output, Plan, next_run};
 use super::super::released_start::unlink;
 use super::sweep::{poke_records, position_of, record_bodies, rows, sweep};
 use super::*;
@@ -35,18 +36,24 @@ impl Withdrawn {
 
     /// Compacts segment `d` alone and publishes its outputs.
     fn compact(&self, d: &FileDescription, first_file_id: u64) {
+        let outputs = self.outputs_of(&[d], first_file_id);
+        self.appender().append(record(&outputs), 12).unwrap();
+    }
+
+    /// The outputs of one run over `ds`, segments of one generation, under final names no record names.
+    fn outputs_of(&self, ds: &[&FileDescription], first_file_id: u64) -> Vec<Output> {
         let r = &self.r;
         let segs: Vec<_> = candidates(&r.fs, &r.dir, &self.store_id)
             .unwrap()
             .into_iter()
-            .filter(|c| c.file_id == d.file_id)
+            .filter(|c| ds.iter().any(|d| d.file_id == c.file_id))
             .collect();
         let (set_aside, weeks) = (SetAside::new(vec![]), BTreeSet::new());
         let input = RunInput {
             fs: &r.fs,
             dir: &r.dir,
             store_id: self.store_id,
-            generation: d.generation,
+            generation: ds[0].generation,
             first_file_id,
             run_id: None,
             created_at: 11,
@@ -60,7 +67,26 @@ impl Withdrawn {
             r.fs.rename(&o.path, &to).unwrap();
         }
         r.fs.sync_dir(&r.dir.join("data")).unwrap();
-        self.appender().append(record(&outputs), 12).unwrap();
+        outputs
+    }
+
+    /// The middle segment's name in `log/` and the one its damaged bytes are kept under.
+    fn middle_paths(&self) -> (PathBuf, PathBuf) {
+        let name = SegmentName {
+            generation: self.middle.generation,
+            file_id: self.middle.file_id,
+            sealed: true,
+        };
+        let log = self.r.dir.join(LOG_DIR);
+        (
+            log.join(name.to_string()),
+            log.join(format!("{name}.damaged-5")),
+        )
+    }
+
+    fn rename_in_log(&self, from: &Path, to: &Path) {
+        self.r.fs.rename(from, to).unwrap();
+        self.r.fs.sync_dir(&self.r.dir.join(LOG_DIR)).unwrap();
     }
 
     fn release(&self, d: &FileDescription) {
@@ -151,19 +177,8 @@ fn middle_gone(name: &str, uncovered: u64, withdraw: bool) -> Withdrawn {
         }
     }
     drop(a);
-    let log = s.r.dir.join(LOG_DIR);
-    let name = SegmentName {
-        generation: s.middle.generation,
-        file_id: s.middle.file_id,
-        sealed: true,
-    };
-    s.r.fs
-        .rename(
-            &log.join(name.to_string()),
-            &log.join(format!("{name}.damaged-5")),
-        )
-        .unwrap();
-    s.r.fs.sync_dir(&log).unwrap();
+    let (sealed, aside) = s.middle_paths();
+    s.rename_in_log(&sealed, &aside);
     if withdraw {
         let w = SegmentWithdrawn {
             file: s.middle.clone(),
@@ -290,6 +305,55 @@ fn a_listed_segment_gone_with_one_position_uncovered_is_refused_as_before() {
     let last = record_bodies(&s.r, &s.store_id).len() - 2;
     poke_records(&s.r.fs, &s.r.dir, &s.store_id, &[last]);
     assert_refused(&s);
+}
+
+/// Q-13093: the facts were in the segment again, and it is gone.
+#[test]
+fn a_listed_segment_gone_whose_loss_was_closed_as_restored_is_refused() {
+    let s = middle_gone("gone-restored", 0, false);
+    let ((g, first), (_, last)) = s.middle.range.unwrap();
+    let closing = Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (g, first + 1),
+            first: (g, first + 1),
+            last: (g, last),
+        }],
+        outcome: Some(OUTCOME_RESTORED),
+        restored: Some(last - first),
+        ..Acknowledgement::default()
+    };
+    let mut a = s.appender();
+    for b in [Body::Acknowledgement(closing), Body::Empty, Body::Empty] {
+        a.append(b, 12).unwrap();
+    }
+    drop(a);
+    corrupt(&s.r.fs, &s.r.dir, &s.store_id);
+    assert_refused(&s);
+}
+
+/// A run stopped before its publish record, over a segment withdrawn since.
+#[test]
+fn a_start_with_an_unnamed_output_over_the_withdrawn_segment_opens_and_keeps_the_output() {
+    let s = withdrawn_store("withdrawn-unnamed", 0);
+    let seen = rows(&s.r.fs, &s.r);
+    let (sealed, aside) = s.middle_paths();
+    s.rename_in_log(&aside, &sealed);
+    let outputs = s.outputs_of(&[&s.kept[0], &s.middle], 1 << 40);
+    s.rename_in_log(&sealed, &aside);
+    assert!(!outputs.is_empty());
+    for _ in 0..2 {
+        s.appender().append(Body::Empty, 12).unwrap();
+    }
+    corrupt(&s.r.fs, &s.r.dir, &s.store_id);
+    assert!(start(&s).is_some());
+    let c = s.catalogue();
+    assert!(c.is_withdrawn(s.middle_ref()));
+    for o in &outputs {
+        let path = final_path(&s.r.dir, o.id.generation, o.id.file_id);
+        assert!(s.r.fs.read(&path).is_some());
+        assert!(c.files().all(|e| e.description.file_id != o.id.file_id));
+    }
+    assert_eq!(rows(&s.r.fs, &s.r), seen);
 }
 
 #[test]

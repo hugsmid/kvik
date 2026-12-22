@@ -14,8 +14,8 @@ use kvik_files::desc::{FileClass, FileDescription, kind};
 use kvik_files::image::read;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
-    Acknowledgement, Body, LeftOut, OUTCOME_REBUILT_IN_PLACE, Publish, Record, RecordError,
-    Restated, record_type,
+    AckedLoss, Acknowledgement, Body, LeftOut, OUTCOME_OPERATOR, OUTCOME_REBUILT_IN_PLACE,
+    OUTCOME_RESEND_ENDED, OUTCOME_RESTORED, Publish, Record, RecordError, Restated, record_type,
 };
 use kvik_files::release::{ReadBack, expected_positions};
 use kvik_files::residence::{
@@ -342,6 +342,59 @@ fn a_withdrawal_is_folded_only_where_the_union_of_recorded_losses_holds_every_po
     }
 }
 
+fn closed(outcome: u8, identity: u64, first: u64, last: u64) -> Body {
+    Body::Acknowledgement(Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, identity),
+            first: (0, first),
+            last: (0, last),
+        }],
+        outcome: Some(outcome),
+        restored: (outcome == OUTCOME_RESTORED).then_some(last - first + 1),
+        ..Acknowledgement::default()
+    })
+}
+
+/// Q-13093.
+#[test]
+fn a_loss_closed_as_restored_under_its_identity_holds_nothing_until_a_later_loss_meets_the_closing()
+{
+    let restored = |identity, first, last| closed(OUTCOME_RESTORED, identity, first, last);
+    let with = |more: Vec<Body>| fold([vec![three_sealed()], more].concat());
+    for more in [
+        vec![loss(11, 20), restored(11, 11, 20)],
+        vec![loss(11, 14), loss(15, 20), restored(11, 11, 14)],
+        vec![loss(11, 14), loss(15, 20), restored(15, 11, 20)],
+    ] {
+        let c = with(more);
+        assert!(!c.losses_hold(&two()));
+        assert_refused(&c, withdraw(two()));
+    }
+    for more in [
+        vec![loss(11, 20), restored(11, 11, 20), loss(11, 20)],
+        vec![loss(11, 20), restored(11, 11, 20), loss(18, 25)],
+        // Not the whole of the record, or not of its identity.
+        vec![loss(11, 20), restored(11, 11, 19)],
+        vec![loss(11, 20), restored(5, 1, 30)],
+        vec![loss(11, 20), closed(OUTCOME_RESEND_ENDED, 11, 11, 20)],
+        vec![loss(11, 20), closed(OUTCOME_OPERATOR, 11, 11, 20)],
+    ] {
+        let mut c = with(more);
+        assert!(c.losses_hold(&two()));
+        c.apply(&next(&c, withdraw(two()), false)).unwrap();
+    }
+}
+
+#[test]
+fn losses_hold_no_range_of_two_generations() {
+    let mut d = two();
+    d.range = Some(((0, 5), (1, 3)));
+    let mut l = lost(0, 0, 9, LossCause::Corruption, false);
+    (l.identity.0, l.first.0, l.last.0) = (1, 1, 1);
+    let c = fold(vec![Body::Sealed(vec![d.clone()]), Body::LostRange(l)]);
+    assert!(!c.losses_hold(&d));
+}
+
 /// Each kind of record that can name segment 2.
 fn naming_two() -> Vec<(&'static str, Body)> {
     let mut cut = two();
@@ -480,6 +533,23 @@ fn a_carried_record_naming_a_withdrawn_segment_leaves_it_withdrawn() {
         assert!(after.quarantined().is_empty(), "{what}");
         assert!(!after.damaged_on_hot(seg_ref(2)), "{what}");
     }
+    let restated = |restatement| {
+        Body::Acknowledgement(Acknowledgement {
+            outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+            restated: Some(Restated {
+                restatement,
+                description: two(),
+            }),
+            ..Acknowledgement::default()
+        })
+    };
+    let mut after = c.clone();
+    for (restatement, kept) in [(2, 2), (1, 2), (3, 3)] {
+        after
+            .apply(&next(&after, restated(restatement), true))
+            .unwrap();
+        assert_eq!(after.file(seg_ref(2)).unwrap().restatement, kept);
+    }
     let mut other = two();
     other.hash = [9; 32];
     for b in [
@@ -615,6 +685,35 @@ fn rule_2_and_c_g_pass_a_withdrawn_segment() {
         run(101, (21, 30), 3),
     ]);
     assert!(matches!(judge(&skipped), Judgement::Broken(b) if b.rule == 2));
+}
+
+/// Q-13092, Q-13093.
+#[test]
+fn rule_2_names_the_first_skipped_segment_that_losses_do_not_hold() {
+    let skipped = |more: Vec<Body>| {
+        let sealed = vec![
+            segment(1, 1, 10),
+            two(),
+            segment(3, 21, 30),
+            segment(4, 31, 40),
+        ];
+        let mut b = vec![Body::Sealed(sealed)];
+        b.extend(more);
+        b.push(merged(100, (1, 10), &[1]));
+        b.push(merged(101, (31, 40), &[4]));
+        match judge(&fold(b)) {
+            Judgement::Broken(b) => Some((b.rule, b.file)),
+            _ => None,
+        }
+    };
+    assert_eq!(skipped(vec![loss(11, 20), loss(21, 30)]), None);
+    assert_eq!(skipped(vec![loss(11, 20)]), Some((2, seg_ref(3))));
+    assert_eq!(skipped(vec![loss(21, 30)]), Some((2, seg_ref(2))));
+    let restored = closed(OUTCOME_RESTORED, 11, 11, 20);
+    assert_eq!(
+        skipped(vec![loss(11, 20), loss(21, 30), restored]),
+        Some((2, seg_ref(2)))
+    );
 }
 
 #[test]
