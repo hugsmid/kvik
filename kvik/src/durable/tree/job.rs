@@ -266,7 +266,8 @@ impl Job {
         out
     }
 
-    /// Copies what `behind` reads out of `st`, and gives the dirty set the root a maintenance unit published.
+    /// Copies what `behind` reads out of `st`, and gives the dirty set the root a maintenance unit or a
+    /// discard published; called before the state's lock is let go.
     fn publish(&self, st: &State) {
         self.show_root(st);
         let mut h = lock(&self.health);
@@ -653,7 +654,6 @@ impl Job {
             .map_err(|e| format!("tree start: {e}"))?;
         st.answered = answered;
         self.arm_wake(files.root().checkpoint);
-        self.show_root(st);
         Ok(())
     }
 

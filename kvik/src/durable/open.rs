@@ -539,10 +539,6 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
-            // With a rebuild owed the root's nodes may be wrong until every series is marked, below.
-            if tree_job.is_some() && !rebuild_owed {
-                h.tree(TreeSeat::new(dirty.clone(), &dir, &env, tree_id));
-            }
             h.start(log.watch()).map_err(|source| OpenError::Io {
                 path: dir.clone(),
                 source,
@@ -630,9 +626,11 @@ impl Writer {
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
-            if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
-                h.tree(TreeSeat::new(w.dirty.clone(), &w.dir, &w.env, tree_id));
-            }
+        }
+        // Not before those marks: with a rebuild owed the root's nodes may be wrong. No window is evaluated until a
+        // consumer is taken, which the open's return allows.
+        if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
+            h.tree(TreeSeat::new(w.dirty.clone(), &w.dir, &w.env, tree_id));
         }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {

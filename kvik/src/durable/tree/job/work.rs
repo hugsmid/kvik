@@ -304,7 +304,6 @@ impl Job {
             let files = st.files.as_mut().expect("started");
             files.discard(wall, now).map_err(|e| e.to_string())?;
             st.answered = answered;
-            self.show_root(st);
             discarded = true;
         }
         // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.

@@ -15209,6 +15209,12 @@ itself, its day or its series then holds the same readings at every position fro
 the position the reader has taken is not used; the next evaluation takes both again.
 One evaluation takes one such cut, not one for each unit: a 400-day seed asks for about 48,000 units. The tree stores no
 hour, so an hour is the merge of its four quarter-hours (spec §5.3) and is not answered unless all four are.
-Pinned in `a_checkpoints_root_and_its_clearing_are_seen_together` and
-`dirty_in_says_nothing_before_the_start_scan_has_filled_the_set`.
+Two limits stand. A loss found while the store runs discards the tree in the first step of the next checkpoint, due within an
+interval: until then a node may hold facts of the range recorded as lost, as a chart read through the tree may. And
+the parts a funnel's folds have opened are let go only when a fold next takes a cut, so a part merged away meanwhile keeps
+its descriptor and its bytes on disk until a late fact, a new fold or a stop: at most the parts of one root.
+Pinned in `a_checkpoints_root_and_its_clearing_are_seen_together`,
+`dirty_in_says_nothing_before_the_start_scan_has_filled_the_set`,
+`a_wide_window_is_deferred_until_the_start_scan_has_read_its_last_piece` and
+`a_tree_discarded_for_a_loss_answers_nothing_until_it_is_written_again`.
 **Settle by.** Wide operators in use (roadmap 7.3).
