@@ -15010,3 +15010,22 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12786 — The restore drill test seals on real time, not on the environment's clock (lead)
+Lead, test method. The drill's design has the test advance the environment's clock past `log.seal_interval` to seal.
+The log's timers run on the process's monotonic clock (`LogClock`, `kvik/src/durable/mod.rs`), so that a manual clock
+that stands still holds back no sync; outside the crate's unit tests nothing moves them. An advance of any length seals
+nothing (`the_environment_clock_seals_nothing`).
+**Provisional default.** Tests of the public API set a short real `log.seal_interval` (100 ms in
+`kvik/tests/restore_drill.rs`) and wait for the seal; the manual clock is advanced only for `log.release_after` and the
+grace hour. No public hook is added. What the drill rests on is pinned in that form: after acknowledgements stop, a
+timed seal covers every position acknowledged before it
+(`e24_a_timed_seal_covers_every_position_acknowledged_before_it`).
+**Settle by.** The next public API review.
+
+## Q-12787 — A deep shard for tests that generate nothing (lead)
+Lead, test method. `kvik/tests/restore_drill.rs` holds no property test, so the deep job's case count changes nothing
+in it.
+**Provisional default.** One shard for the whole file, `kvik-restore-drill`: it gives the end-to-end drill a run in
+release mode, whose timing differs from the test profile's, and nothing more.
+**Settle by.** The next rebalance of the deep shards.

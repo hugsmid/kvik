@@ -52,6 +52,8 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # The in-memory sink and fault helpers of the restore tests.
 kvik-backup = { path = "../backup", features = ["test-support"] }
 kvik-log = { path = "../log", features = ["unmapped-reason"] }
+# The S3 sink over its in-memory bucket, for `tests/restore_drill.rs`.
+kvik-sink = { path = "../sink" }
 proptest = "1"
 insta = "1"
 # Counts the heap a reader holds in `tests/latest_memory.rs`, with no unsafe code of ours.
