@@ -19,7 +19,7 @@ use with facts. Nothing was released, so every compacted fact is also in the log
 
 | File | Holds |
 |---|---|
-| `store/` | The store's files, each without the zeros at its end. Segments are zero-filled to 16 MiB, so this is what keeps a store small |
+| `store/` | The store's files, each without the zeros at its end. The segments made ahead of use are 4 and 16 MiB of almost only zeros, so this is what keeps a store small |
 | `FILES` | `dir <path>` for each directory with a file in it, then `file <true length> <SHA-256> <path>` for each file. The hash is of the bytes as held here; the test adds the zeros back up to the true length |
 | `facts.txt` | Every fact in the current and history views, then two aggregates over each of four days, as the store that wrote them gave them |
 
