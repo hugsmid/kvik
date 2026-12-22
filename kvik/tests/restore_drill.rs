@@ -22,8 +22,9 @@ use kvik_sink::S3Sink;
 use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault as Injected};
 
 use support::{
-    Fed, KEY, RELEASES, Reads, Rig, assert_same, at_rest, attach, block_on, contents, copies,
-    healthy, price, read, state, uploaded, wait, wait_healthy,
+    Fed, KEY, RELEASES, RETRY_PATIENCE, Reads, Rig, assert_same, at_rest, attach, block_on,
+    contents, copies, healthy, price, read, state, unchanged, uploaded, wait, wait_for,
+    wait_healthy,
 };
 
 #[test]
@@ -122,7 +123,8 @@ fn release(
     before: &BTreeSet<(u32, u64)>,
 ) -> BTreeSet<(u32, u64)> {
     let id = r.store_id("a");
-    wait(
+    wait_for(
+        RETRY_PATIENCE,
         "a compacted file in the bucket",
         || state(a),
         || (!copies(bucket, id, kind::COMPACTED).is_empty()).then_some(()),
@@ -236,7 +238,7 @@ fn a_store_made_backup_restores_end_to_end() {
         "the drill and A",
     );
     block_on(b.shutdown()).unwrap();
-    assert!(contents(&bucket) == before, "the drill changed the bucket");
+    assert!(unchanged(&bucket, &before), "the drill changed the bucket");
 
     // It supersedes nothing: A goes on.
     for i in 0..5 {
@@ -469,7 +471,7 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
         &of_a,
         "the drill and A",
     );
-    assert!(contents(&bucket) == before, "the drill changed the bucket");
+    assert!(unchanged(&bucket, &before), "the drill changed the bucket");
     wait_healthy(&a);
     for s in [b, a, model] {
         block_on(s.shutdown()).unwrap();

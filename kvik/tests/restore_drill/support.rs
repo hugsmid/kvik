@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -14,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use kvik::env::{Env, FixedEntropy, ManualClock, StdFs};
 use kvik::{
-    Ack, Aggregate, Backend, BackupConfig, BackupError, BackupStats, ChangedAtKind,
-    CompactionConfig, Encryption, Fact, FillLevel, Health, LogConfig, LossReport,
+    Ack, Aggregate, Backend, BackupConfig, BackupError, BackupSink, BackupStats, ChangedAtKind,
+    CompactionConfig, Encryption, Fact, FillLevel, Health, ListPage, LogConfig, LossReport,
     MaintenanceConfig, Outcome, Position, QueryError, Reader, Reading, Reason, RestoreMode,
-    ScrubConfig, SeriesId, SeriesInfo, SeriesSpec, Store, StoreConfig, View, Window, WindowResult,
+    ScrubConfig, SeriesId, SeriesInfo, SeriesSpec, SinkError, SinkFuture, Store, StoreConfig,
+    Stored, View, Window, WindowResult,
 };
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::name::SegmentName;
@@ -30,11 +32,12 @@ use crate::common::{at, start};
 
 pub const KEY: [u8; 32] = [7; 32];
 
-/// The longest a wait lasts that no release is part of.
+/// The longest a wait lasts that is not the maintenance thread's to end.
 pub const PATIENCE: Duration = Duration::from_secs(120);
 
-/// The longest wait for a release, which is tried again only every 60 s of real time and may take several tries.
-const RELEASE_PATIENCE: Duration = Duration::from_secs(420);
+/// The longest wait for a release or a compaction, which are tried again only every 60 s of real time and may take
+/// several tries.
+pub const RETRY_PATIENCE: Duration = Duration::from_secs(420);
 
 /// Whether the platform can drop a file's cached pages, without which nothing is released (spec §7 Release, Q-4531).
 pub const RELEASES: bool = cfg!(any(
@@ -73,7 +76,7 @@ pub fn wait<T>(what: &str, on_failure: impl Fn() -> String, f: impl FnMut() -> O
     wait_for(PATIENCE, what, on_failure, f)
 }
 
-fn wait_for<T>(
+pub fn wait_for<T>(
     patience: Duration,
     what: &str,
     on_failure: impl Fn() -> String,
@@ -174,13 +177,13 @@ impl Rig {
         key: [u8; 32],
         mode: RestoreMode,
     ) -> Result<Position, BackupError> {
-        block_on(Store::restore_in(
-            self.dir(name),
-            sink.clone(),
-            Encryption::Key(key),
-            mode,
-            self.env(),
-        ))
+        let (dir, key, env) = (self.dir(name), Encryption::Key(key), self.env());
+        match mode {
+            RestoreMode::Drill => {
+                block_on(Store::restore_in(dir, NoPuts(sink.clone()), key, mode, env))
+            }
+            RestoreMode::Full => block_on(Store::restore_in(dir, sink.clone(), key, mode, env)),
+        }
     }
 
     /// The sealed segments in a store's log directory.
@@ -243,7 +246,7 @@ impl Rig {
             return BTreeSet::new();
         }
         let gone = wait_for(
-            RELEASE_PATIENCE,
+            RETRY_PATIENCE,
             "a released segment",
             || state(s),
             || {
@@ -301,6 +304,30 @@ pub fn at_rest(s: &Store, p: Position) {
             (since.elapsed() >= Duration::from_secs(2)).then_some(())
         },
     );
+}
+
+/// A sink that refuses to write: a running store's own uploads hide a drill's in the bucket.
+struct NoPuts(Arc<S3Sink>);
+
+impl BackupSink for NoPuts {
+    fn put<'a>(&'a self, key: &'a str, _: Arc<[u8]>, _: [u8; 32]) -> SinkFuture<'a, Stored> {
+        let reason = format!("a drill tried to write {key}");
+        Box::pin(async move { Err(SinkError::Failed { reason }) })
+    }
+    fn stat<'a>(&'a self, key: &'a str) -> SinkFuture<'a, Option<Stored>> {
+        self.0.stat(key)
+    }
+    fn get<'a>(&'a self, key: &'a str, range: Option<Range<u64>>) -> SinkFuture<'a, Vec<u8>> {
+        self.0.get(key, range)
+    }
+    fn list<'a>(&'a self, prefix: &'a str, after: Option<&'a str>) -> SinkFuture<'a, ListPage> {
+        self.0.list(prefix, after)
+    }
+}
+
+/// Whether the bucket still holds every object of `before` as it was.
+pub fn unchanged(b: &FakeBucket, before: &[(String, Option<Vec<u8>>)]) -> bool {
+    before.iter().all(|(k, bytes)| b.object(k) == *bytes)
 }
 
 /// Every key and its bytes.
@@ -489,7 +516,12 @@ pub fn healthy(s: &Store) -> bool {
 }
 
 /// Waits for health to hold nothing against the store. After the clock's jump past a release, a segment the chunk job has
-/// yet to take reads as hours behind (`CompactionBehind`) until the job gets to it.
+/// yet to take reads as hours behind (`CompactionBehind`) until the job plans again.
 pub fn wait_healthy(s: &Store) {
-    wait("health", || state(s), || healthy(s).then_some(()));
+    wait_for(
+        RETRY_PATIENCE,
+        "health",
+        || state(s),
+        || healthy(s).then_some(()),
+    );
 }
