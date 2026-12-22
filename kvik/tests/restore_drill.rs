@@ -667,7 +667,8 @@ fn health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_
             .last()
             .unwrap();
         r.wait_sealed("a", &a, p);
-        if i == 1 {
+        // The first segment: the registry file may not reach a later one for 15 minutes of real time (Q-10480).
+        if i == 0 {
             assert!(healthy(&a), "{}", state(&a));
             watched.extend(r.sealed("a").last().copied());
         }
