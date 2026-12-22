@@ -1433,8 +1433,8 @@ fn s3_damaged_and_complete_batches_beyond_a_same_boot_mark_are_one_reset() {
 }
 
 /// §4 Resync: a cursor older than the oldest local log segment receives one
-/// `resync` carrying `forget_above` = the cursor, which covers the reset
-/// points it passes over; nothing further is delivered until it is confirmed.
+/// `resync` carrying the lowest `forget_above` of the reset points it passes
+/// over (Q-10448); nothing further is delivered until it is confirmed.
 #[test]
 fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     let (mut m, s) = consumer_model();
@@ -1444,7 +1444,8 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     m.ingest(vec![Reading::num(s, T0 + 1, 2.0)]).unwrap();
     m.power_loss();
     m.restart();
-    assert!(m.reset_points().iter().any(|r| r.id > cursor));
+    let reset = m.reset_points()[0];
+    assert!(reset.id > cursor);
     m.ingest(vec![Reading::num(s, T0 + 2, 3.0)]).unwrap();
     m.seal_active();
     m.upload();
@@ -1459,7 +1460,7 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     let got = m.receive(C, 100).unwrap();
     assert_eq!(got.len(), 1, "the resync alone");
     let r = got[0].resync().unwrap();
-    assert_eq!(r.forget_above, Some(cursor));
+    assert_eq!(r.forget_above, Some(reset.forget_above));
     assert!(r.replaced.is_some());
     assert_eq!(r.cause, kvik_model::engine::ResyncCause::CursorBehindLog);
     m.confirm(C, got[0].position).unwrap();

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use kvik_model::engine::{
     Config, ConsumerDecl, ConsumerId, FileClass, FileId, Held, ManifestOp, ManifestRecord, Model,
-    RecordLost, Selection,
+    RecordLost, ResyncCause, Selection, Start,
 };
 use kvik_model::recovery::{Acknowledged, LossCause, Outcome};
 use kvik_model::registry::SeriesOptions;
@@ -40,6 +40,10 @@ const DAY: i64 = 24 * HOUR;
 
 /// Three sealed segments of generation 0, each compacted, the clock synchronised.
 fn store() -> Model {
+    store_of().0
+}
+
+fn store_of() -> (Model, SeriesId) {
     let (mut m, s) = model_with(Config::default());
     m.clock_synchronised = true;
     for k in 0..3 {
@@ -49,7 +53,7 @@ fn store() -> Model {
         m.seal_active();
     }
     m.compact(None).unwrap();
-    m
+    (m, s)
 }
 
 fn segments(m: &Model) -> Vec<FileId> {
@@ -639,4 +643,60 @@ fn with_a_backup_a_segment_is_held_until_it_and_its_holders_are_copied() {
             .iter()
             .all(|f| !m.release_holds(*f).contains(&Held::NotCopied))
     );
+}
+
+const C: ConsumerId = ConsumerId(1);
+
+/// A store with segments released, all of its facts above the consumer's cursor.
+fn released_store() -> (Model, SeriesId) {
+    let (mut m, s) = store_of();
+    m.advance(8 * DAY);
+    assert!(!m.release().is_empty());
+    (m, s)
+}
+
+/// §4 Resync, Replay (Q-11001, Q-8090): the consumer is live from the resync on.
+#[test]
+fn a_fact_committed_after_the_resync_of_a_cursor_in_a_released_segment_is_live() {
+    let (mut m, s) = released_store();
+    m.reconnect(C).unwrap();
+    m.catch_up(C, 100).unwrap();
+    let got = m.receive(C, 100).unwrap();
+    assert_eq!(got.len(), 1, "the resync alone");
+    let r = got[0].resync().unwrap();
+    assert_eq!(
+        (r.cause, r.forget_above),
+        (ResyncCause::CursorBehindLog, None)
+    );
+    m.confirm(C, got[0].position).unwrap();
+    m.ingest(vec![num(s, T0 + 100, 1.0)]).unwrap();
+    m.catch_up(C, 100).unwrap();
+    let after = m.poll(C, 100).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(!after[0].replayed);
+}
+
+/// Q-8090: no fact from the kept part either.
+#[test]
+fn a_consumer_started_in_a_released_segment_is_sent_a_resync_and_no_replay() {
+    let (mut m, _) = released_store();
+    m.start_consumer(C, Start::Time(0)).unwrap();
+    m.catch_up(C, 100).unwrap();
+    let got = m.receive(C, 100).unwrap();
+    assert_eq!(got.len(), 1, "the resync alone");
+    let r = got[0].resync().unwrap();
+    assert_eq!(
+        (r.cause, r.forget_above),
+        (ResyncCause::CursorBehindLog, None)
+    );
+}
+
+/// A run that stops between two segments leaves the higher ones for the next.
+#[test]
+fn a_release_of_at_most_one_segment_frees_the_lowest() {
+    let mut m = store();
+    let segs = segments(&m);
+    m.advance(8 * DAY);
+    assert_eq!(m.release_at_most(1), segs[..1].to_vec());
+    assert_eq!(m.release(), segs[1..segs.len() - 1].to_vec());
 }

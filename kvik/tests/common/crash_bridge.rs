@@ -67,6 +67,8 @@ impl Pair {
         env.background_timers = false;
         let mut log = LogConfig::default();
         log.mark_sync = MarkSync::Interval(DAY);
+        // The model seals only at a release, as the durable store does in here: a release then frees the same facts.
+        log.seal_interval = 365 * DAY;
         let m_config = StoreConfig::new(format!("kvik-test/bridge/{name}"), "Europe/London")
             .create_if_missing(true)
             .backend(Backend::Model)
@@ -74,6 +76,7 @@ impl Pair {
             .log(log);
         drop(block_on(Store::open(m_config.clone())).unwrap());
         assert!(kvik::model_fault(&m_config.dir, ModelFault::TimedMark));
+        assert!(kvik::model_fault(&m_config.dir, ModelFault::LongSegments));
         let m = block_on(Store::open(m_config.clone())).unwrap();
         let d = w.open();
         Pair {
@@ -154,6 +157,10 @@ impl Pair {
         if reset && !power {
             let lost = positions(self.m(), ids).len().saturating_sub(after);
             self.fault_model(ModelFault::PowerLossLosing(lost));
+        } else if !power {
+            // The model stops too: a consumer not taken since its last start resumes to the head of this one.
+            drop(self.m.take());
+            self.m = Some(block_on(Store::open(self.m_config.clone())).unwrap());
         }
         assert_eq!(
             after,

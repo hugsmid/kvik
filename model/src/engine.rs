@@ -3938,9 +3938,9 @@ impl Model {
     /// entries after its cursor up to the last committed position are
     /// replayed through catch-up, then `resync` follows. If any of them is
     /// not in a local log segment, the cursor is too far behind: `resync`
-    /// replaces the replay, carrying `forget_above` = the cursor (§4 Resync,
-    /// §8 Behind consumers). At each reset point above the cursor the replay
-    /// pauses for a `resync` carrying `forget_above` (§4 Resync).
+    /// replaces the replay (§4 Resync, §8 Behind consumers). At each reset
+    /// point above the cursor the replay pauses for a `resync` carrying
+    /// `forget_above` (§4 Resync).
     fn begin_resume(&mut self, i: usize, cursor: Position) {
         if self.vol.as_ref().expect("up").recovery_failed {
             return;
@@ -3962,18 +3962,31 @@ impl Model {
             };
             c.resume = Some(stop);
         } else {
-            // It carries `forget_above`: nothing further until it is
-            // confirmed, also past reset points it covers.
-            c.mode = Mode::CatchUp { next: stop.next() };
-            c.awaiting = Some(stop);
-            self.issue_resync(
-                i,
-                stop,
-                Some((cursor, stop)),
-                Some(cursor),
-                ResyncCause::CursorBehindLog,
-            );
+            self.behind_log(i, cursor);
         }
+    }
+
+    /// Ends the replay of a consumer whose position `cursor` is below the local log: one `resync` at the last position
+    /// with the state now, live from there on (§4 Resync, Replay; Q-11001). It carries the lowest `forget_above` of the
+    /// reset points passed over, and is then held to its confirmation; with none it asks for no forgetting (Q-8090,
+    /// Q-10448).
+    fn behind_log(&mut self, i: usize, cursor: Position) {
+        let head = self.head().unwrap_or(cursor).max(cursor);
+        let mut points = self.reset_points();
+        points.retain(|r| r.id > cursor);
+        let c = &mut self.vol.as_mut().expect("up").consumers[i];
+        points.extend(c.pending.take());
+        let stop = points.iter().map(|r| r.id).fold(head, Position::max);
+        let forget_above = points.iter().map(|r| r.forget_above).min();
+        c.mode = Mode::Live;
+        c.awaiting = forget_above.map(|_| stop);
+        self.issue_resync(
+            i,
+            stop,
+            Some((cursor, stop)),
+            forget_above,
+            ResyncCause::CursorBehindLog,
+        );
     }
 
     /// Queues any `generation_changed` owed, then `resync` with the live
@@ -4115,6 +4128,16 @@ impl Model {
         let Some(i) = self.consumer_index(id) else {
             return Ok(());
         };
+        let c = &self.vol()?.consumers[i];
+        if let (Mode::CatchUp { next }, None) = (&c.mode, c.awaiting) {
+            let v = self.vol()?;
+            let due = v.entries.range(*next..).next().map(|(p, _)| *p);
+            let cursor = v.entries.range(..*next).next_back().map(|(p, _)| *p);
+            if due.is_some_and(|p| !self.local_log_positions().contains(&p)) {
+                self.behind_log(i, cursor.unwrap_or(Position::ORIGIN));
+                return Ok(());
+            }
+        }
         let points = self.reset_points();
         // Positions restored in full into a lost range are not sent: the
         // reset point's `resync` covers them (§8 Self-repair stage 1).

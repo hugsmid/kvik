@@ -436,7 +436,7 @@ enum Live { Value(Fact), None, Unknown }
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
-  it, whatever `start`. The model backend supports only `Start::Now`.
+  it, whatever `start`.
 - A waiting `next` is woken only for its own consumer: a delivery queued for it, a catch-up, a transition, a resync,
   an entry in a batch, or its own confirmation freeing room; another consumer's deliveries and confirmations never
   wake it (Q-1119). The backends differ on when a consumer is woken after an `emit`: the durable backend wakes it

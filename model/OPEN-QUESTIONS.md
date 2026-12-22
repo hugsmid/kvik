@@ -13188,9 +13188,12 @@ Lead, tests. The model's branch for a cursor behind the log (`model/src/engine.r
 `awaiting`, so a fact committed after that resync's confirmation and before the next poll would be flagged
 `replayed`. The engine goes live at once there and sends no `forget_above` (Q-8090). No differential compares the
 case. Inferred from reading, not run.
-**Provisional default (recommended).** Deferred: fixed with the item that brings release into the crash
-differential (roadmap 5.5 step 3).
-**Settle by.** Roadmap 5.5 step 3.
+**Settled.** The model follows the engine (`Model::behind_log`): that resync ends the replay, the consumer is live from
+it on, and it carries `forget_above` only from a reset point above the cursor (Q-10448, Q-12806). A consumer started
+in a released segment (Q-8090) is sent it too, at its first poll. The crash differential now releases segments on both
+backends and compares the case; pinned by
+`a_fact_committed_after_a_cursor_behind_log_resync_is_live_on_both_backends` and, in the model,
+`a_fact_committed_after_the_resync_of_a_cursor_in_a_released_segment_is_live`.
 
 ## Q-10780 — `Tail` from a start: the field and its type (lead)
 `api.md` Live reads; query design A1.6 QE-4. A live `Tail` opened since a time or from a saved point needs a way to
@@ -15010,3 +15013,35 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12806 — `forget_above` of a consumer behind the kept log: the text against the rulings (lead)
+Spec §4 Resync gave the resync of a cursor older than the oldest local segment `forget_above` = the cursor; the
+engine, `api.md`, Q-8090 and Q-10448 give none unless a reset point lies above the cursor, then the lowest of theirs.
+The rulings are plain for a cursor and a start, so the sentence and the model now follow them. The Overflow row still
+says `forget_above` = the last position enqueued where a catch-up after overflow meets a released segment; the
+engine sends the same resync there as for a cursor, and no test reaches that case.
+**Provisional default (recommended).** The engine stands there too: positions below the head are not reused without a
+reset point, so there is nothing to forget. Correct the Overflow row when this is ruled.
+**Settle by.** The next review of spec §4.
+
+## Q-12807 — cost of releases in the crash differential (lead)
+A history with two or three releases takes about 0.9 s, most of it waits for real-clock seals and release turns.
+**Decision (provisional).** The property runs at most 1,024 cases, in four parts of 256 on streams of their own, in a
+deep shard of its own (`kvik-consumer-crashes-release`).
+
+## Q-12808 — a fact committed between a take and the first poll of a consumer behind the kept log (lead)
+The engine sends `CursorBehindLog` at the first poll, at the head of that moment. A fact committed after the take and
+before that poll is therefore covered by the resync's state and never handed out as a fact, though the consumer was
+already taken. Pinned by
+`a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in_the_resync_on_both_backends`. The model
+does the same for a start; at a resume it places the resync at the head of the take, so such a fact follows it. No
+history here commits between a resume and its first poll.
+**Provisional default (recommended).** The engine stands: the resync supersedes every position up to its id (§4), and
+its `live` state includes that fact.
+**Settle by.** The next consumer fix round.
+
+## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
+Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
+3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
+**Provisional default (recommended).** A follow-up item takes the four; roadmap 5.5 is not ticked before it.
+**Settle by.** Roadmap 5.5.

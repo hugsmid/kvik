@@ -157,7 +157,7 @@ fn a_condition_that_became_true_in_a_released_segment_is_a_transition_in_the_res
     let got = last_resume(&out, "c0");
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].starts_with(BEHIND), "{got:?}");
-    assert!(got[0].contains("Some(True), Some(true)"), "{got:?}");
+    assert!(got[0].contains("Some(Some(True)), Some(true)"), "{got:?}");
 }
 
 /// Q-10448.
@@ -203,6 +203,44 @@ fn a_consumer_started_at_a_time_inside_a_released_prefix_resyncs_as_the_model_do
             .any(|l| l.contains("resync CursorBehindLog fa=None")),
         "{out:?}"
     );
+}
+
+/// Q-12808.
+#[test]
+fn a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in_the_resync_on_both_backends()
+ {
+    let out = agree(&[
+        Step::Emit(0, 1),
+        RELEASE,
+        Step::Emit(0, 2),
+        RELEASE,
+        Step::Register(0, EARLY),
+        Step::Route(0, 0),
+        Step::Emit(0, 3),
+    ]);
+    let last = out.last().unwrap();
+    assert!(last.contains(BEHIND), "no fact follows it: {last}");
+}
+
+/// The bridge restarts the model at a crash without a power loss: a consumer away since the start before resumes over
+/// the fact the crash interrupted.
+#[test]
+fn a_consumer_away_over_a_release_and_a_crash_resumes_to_the_crashs_own_fact_on_both_backends() {
+    let out = agree(&[
+        Step::Route(0, 0),
+        Step::Emit(0, 0),
+        RELEASE,
+        Step::Emit(0, 0),
+        AWAY,
+        Step::Crash {
+            ops: 3,
+            power: false,
+            lose: 0,
+        },
+    ]);
+    let got = last_resume(&out, "c0");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(got[1].starts_with("fact @3") && got[2].starts_with("resync Resume"));
 }
 
 /// Histories with a run of emits, a release, more emits and a release by construction, so that a segment is freed,
