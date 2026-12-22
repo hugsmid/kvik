@@ -7,7 +7,8 @@ use crate::record::OUTCOME_RESTORED;
 /// The files no valid record lists again though a closing record of outcome 1 over their loss says one did: it is
 /// written after the listing. One merged since is left out, as its output holds its positions.
 pub(super) fn unstated(old: &Catalogue) -> Vec<FileDescription> {
-    old.lost_files()
+    let mut out: Vec<FileDescription> = old
+        .lost_files()
         .filter(|f| {
             old.closings().any(|(_, c)| {
                 c.outcome == OUTCOME_RESTORED
@@ -23,5 +24,7 @@ pub(super) fn unstated(old: &Catalogue) -> Vec<FileDescription> {
             let f = d.file_ref();
             !old.files().any(|e| e.description.inputs.contains(&f))
         })
-        .collect()
+        .collect();
+    out.sort_by_key(FileDescription::file_ref);
+    out
 }

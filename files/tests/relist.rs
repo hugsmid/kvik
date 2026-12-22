@@ -429,6 +429,34 @@ fn a_rebuild_keeps_a_restored_file_live_and_its_loss_closed() {
     }
 }
 
+/// The losses sort by identity, the files of a record by id.
+#[test]
+fn a_rebuild_restates_two_lost_listings_in_one_record() {
+    let (a, b) = (run(101, 1, (1, 10)), run(100, 2, (11, 20)));
+    let h = history(
+        vec![
+            Body::Sealed(vec![segment(1, 1, 10), segment(2, 11, 20)]),
+            publish(vec![a.clone()], 1, Vec::new()),
+            publish(vec![b.clone()], 2, Vec::new()),
+            file_lost(&a, 1),
+            file_lost(&b, 11),
+            publish(Vec::new(), 0, vec![b.clone(), a.clone()]),
+            Body::Publish(Publish {
+                published: vec![b.clone(), a.clone()],
+                ..Publish::default()
+            }),
+            closing(OUTCOME_RESTORED, Some(10), 1, 10),
+            closing(OUTCOME_RESTORED, Some(10), 11, 20),
+            Body::Empty,
+        ],
+        &[segment(1, 1, 10), segment(2, 11, 20), a, b],
+    );
+    let (_, img) = image_with_corrupt(&h, &[6]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert_eq!(p.catalogue.lost_files().count(), 0);
+    assert_eq!(expected_positions(&p.catalogue, 0), 20);
+}
+
 #[test]
 fn a_damaged_image_with_the_retirement_missing_still_replays_the_relist() {
     assert!(rebuilt(&[RETIRED]).loss((0, 1)).unwrap().acknowledged);
