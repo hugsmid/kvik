@@ -1,0 +1,146 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::config::StoreConfig;
+use crate::consume::{Condition, DeliveryKind, Funnel, Select, Start};
+use crate::durable::pause::{Hold, Point};
+use crate::durable::tests::wait;
+use crate::durable::{Emitted, Writer};
+use crate::env::{Env, ManualClock, MemFs};
+use crate::series::{Kind, SeriesSpec, ValueType};
+use crate::types::{Intent, Outcome, Reading, SeriesId, Value};
+
+fn p(sequence: u64) -> LogPos {
+    LogPos {
+        generation: 1,
+        sequence,
+    }
+}
+
+fn at(now: i64) -> Stamp {
+    Stamp {
+        now,
+        wall: now,
+        mono: now,
+    }
+}
+
+fn all(mut o: Owed) -> Vec<Stamp> {
+    std::iter::from_fn(|| o.next(|_| true)).collect()
+}
+
+#[test]
+fn runs_owed_are_kept_by_position_and_an_exact_repeat_once() {
+    let mut o = Owed::default();
+    for (upto, now) in [(5, 10), (7, 30), (5, 20), (5, 20), (7, 30)] {
+        o.note(p(upto), at(now));
+    }
+    assert_eq!(o.next(|q| q < p(5)), None);
+    assert_eq!(all(o), [at(10), at(20), at(30)]);
+}
+
+#[test]
+fn at_the_bound_the_newest_run_replaces_the_last() {
+    let n = i64::try_from(OWED).unwrap();
+    let mut o = Owed::default();
+    for i in 0..n + 3 {
+        o.note(p(5), at(i));
+    }
+    let kept = all(o);
+    assert_eq!(kept.len(), OWED);
+    assert_eq!(kept[OWED - 2..], [at(n - 2), at(n + 2)]);
+}
+
+struct Rig {
+    w: Arc<Writer>,
+    id: SeriesId,
+    dir: PathBuf,
+    clock: ManualClock,
+}
+
+/// A store whose consumer `c` takes every fact of a series and is told when it is stale for a second.
+fn rig(name: &str) -> Rig {
+    let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+    let mut env = Env::test(clock.clone());
+    env.fs = Arc::new(MemFs::new());
+    env.background_timers = false;
+    let dir = PathBuf::from(format!("durable-unit/owed/{name}"));
+    let config = StoreConfig::new(&dir, "UTC")
+        .create_if_missing(true)
+        .env(env);
+    let w = Writer::open(&config).unwrap();
+    let kind = Kind::Gauge {
+        value: ValueType::F64,
+    };
+    let spec = SeriesSpec::new("a/b/timed", kind, "W").expected_interval(Duration::from_secs(1));
+    let id = w.define(&spec).unwrap();
+    w.take_consumer("c", Start::Now, &Select::None).unwrap();
+    let stale = Funnel {
+        series: Select::Ids(vec![id]),
+        operator: None,
+        condition: Some(Condition::stale_for(Duration::from_secs(1))),
+    };
+    w.route("c", &stale).unwrap();
+    w.route("c", &Funnel::facts(Select::Ids(vec![id]))).unwrap();
+    Rig { w, id, dir, clock }
+}
+
+impl Rig {
+    fn emit(&self) -> u64 {
+        let r = Reading::new(self.id, self.clock.wall(), Value::F64(1.0));
+        let Emitted::Queued(q) = self.w.emit(&[r], Intent::Normal, true).unwrap() else {
+            panic!("nothing queued");
+        };
+        match wait(q).unwrap().outcomes[0] {
+            Outcome::Recorded { position, .. } => position.sequence,
+            ref o => panic!("{o:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_timer_due_between_batches_not_yet_taken_fires_after_the_one_before_it() {
+    let r = rig("between");
+    let held = Hold::new(&r.dir, Point::DeliverThread);
+    let mut want = Vec::new();
+    for _ in 0..3 {
+        let at = r.emit();
+        want.extend([("fact", at), ("trigger", at)]);
+        r.clock.advance(Duration::from_secs(60));
+    }
+    let mut got = Vec::new();
+    while let Some(d) = r.w.poll_delivery("c", None).unwrap() {
+        match d.kind {
+            DeliveryKind::Fact(_) => got.push(("fact", d.position.sequence)),
+            DeliveryKind::Trigger(t) if t.state == crate::consume::ConditionState::True => {
+                got.push(("trigger", d.position.sequence));
+            }
+            DeliveryKind::Trigger(_) => {}
+            k => panic!("{k:?}"),
+        }
+    }
+    assert_eq!(got, want);
+    drop(held);
+    r.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_run_owed_since_before_the_last_batch_s_instant_is_made_as_of_that_instant() {
+    let r = rig("instants");
+    let held = Hold::new(&r.dir, Point::DeliverThread);
+    r.clock.advance(Duration::from_secs(5));
+    r.emit();
+    let hub = r.w.hub().unwrap();
+    let (stamped, evaluated) = hub.run_quiet(|d, c| {
+        d.pump(c);
+        d.owed.note(d.head, at(1));
+        d.pump(c);
+        let last = d.consumers["c"].evaluated.values().copied().max();
+        (d.stamped, last)
+    });
+    assert_eq!(evaluated, Some(stamped.now));
+    drop(held);
+    r.w.shutdown().unwrap();
+}

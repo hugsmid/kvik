@@ -24,7 +24,7 @@ impl Writer {
     ) -> Result<Emitted, EmitError> {
         self.writable().map_err(|e| e.emit(&self.dir))?;
         // Timers due run before a call is decided, as the model backend runs them.
-        self.run_timers();
+        self.owe_timers();
         let bytes: usize = readings
             .iter()
             .map(|r| {

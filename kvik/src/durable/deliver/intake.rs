@@ -79,6 +79,8 @@ impl Deliverer {
                     break;
                 }
             }
+            let last = b.last;
+            self.run_owed(ctx, |upto| upto < last);
             let b = self.pending.pop_front().expect("looked at above");
             // As of its acknowledgement, as when the emit read its batch back itself; never before an instant
             // already taken as of (a condition runner created later would otherwise fire early).
@@ -88,11 +90,7 @@ impl Deliverer {
                 .filter(|(p, _)| *p >= b.first)
                 .map(|(_, s)| s)
                 .min()
-                .unwrap_or(Stamp {
-                    now: ctx.now,
-                    wall: ctx.wall,
-                    mono: ctx.mono,
-                })
+                .unwrap_or(ctx.stamp())
                 .max(self.stamped);
             self.stamped = at;
             let c = Ctx {
@@ -105,6 +103,8 @@ impl Deliverer {
             // Q-12516: after each batch, not after the backlog, or a quiet backlog is held whole until taken.
             self.prune();
         }
+        let head = self.head;
+        self.run_owed(ctx, |upto| upto <= head);
     }
 
     /// Drops the records no consumer taken in this run can read again: at or below the lowest cursor (a consumer

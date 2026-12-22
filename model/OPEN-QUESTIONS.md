@@ -15286,3 +15286,17 @@ last four read a copy made at the end of every turn, before the lock is given up
 and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
 `confirm`, the routing calls, `series` and `series_stats` may still wait for the lock.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13317 — An emit notes the timers due instead of running them (lead)
+Lead, durability. An emit used to take the batches waiting and run the timers before it was decided, as the model does,
+so it waited for whatever held the delivery's lock: a consumer being set up, a read of the log, the sync of a cursor
+file. A timer must still fire at the position the model gives (Q-1119), so it cannot simply be left to the next pass.
+**Provisional default (recommended).** The emit notes the instant and the last durable position and returns. Whoever
+takes the batches next makes that run once every batch up to the position is taken and before the first one above it, as
+of the emit's instant or the latest one already used, whichever is later. An emit thus also returns while a consumer is
+set up; its batch is taken once afterwards. An exact repeat is dropped. At most 1,024 runs are kept: at that bound the
+newest replaces the last, so a timer due by the replaced run fires at the newest one's position, and a condition that
+held only between the two is missed. That takes 1,024 emits with no turn of the deliverer between them, as while a
+disk hangs. Likewise at most 65,536 acknowledgement instants are kept; a batch without one is taken as of the turn that
+takes it.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.

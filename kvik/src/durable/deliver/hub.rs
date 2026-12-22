@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 
+use super::owed::Owed;
 use super::published::{Emits, Published};
 use super::signal::Signal;
 use super::{Ctx, Deliverer, Stamp};
@@ -33,8 +34,8 @@ pub(crate) struct Hub {
     /// A cursor file write or sync failed: the store is read-only (`spec.md` §3 Write or sync failure).
     pub(crate) fault: Mutex<Option<LogFault>>,
     pub(crate) closed: AtomicBool,
-    /// A consumer is known or being taken; never lowered. Until then an `emit` leaves the timers and the read-back of
-    /// its batch to the `kvik-deliver` thread (Q-706). Raised at open when the start found a consumer only as a
+    /// A consumer is known or being taken; never lowered. Until then an `emit` notes neither its batch nor
+    /// the timers due, and the `kvik-deliver` thread alone reads batches back (Q-706). Raised at open when the start found a consumer only as a
     /// precaution: a consumer not taken in this run is neither fed nor evaluated.
     consumers: AtomicBool,
     /// When the timers last ran ([`Deliverer::tick`]), on the process's clock: the `kvik-deliver` thread runs them
@@ -43,6 +44,8 @@ pub(crate) struct Hub {
     last_tick: Mutex<Instant>,
     /// Emits acknowledged since the deliverer last took them, with the clocks at each ([`Hub::acked`]).
     acked: Mutex<Vec<(LogPos, Stamp)>>,
+    /// Runs of the timers emits noted since the deliverer last took them ([`Hub::owe_timers`]).
+    owed: Mutex<Owed>,
     /// [`IDLE_READ`], which a unit test may lengthen at open.
     idle_read: Duration,
     /// What the `kvik-deliver` thread waits on while no consumer is known (Q-3270).
@@ -52,6 +55,10 @@ pub(crate) struct Hub {
 /// How often the `kvik-deliver` thread reads acknowledged batches back while no consumer is known: it bounds how far
 /// behind the delivery reader, its lease and its counts run (Q-1490).
 const IDLE_READ: Duration = Duration::from_secs(1);
+
+/// Acknowledgements kept at most between two turns of the deliverer. A batch without one is taken as of the turn that
+/// takes it (Q-13317).
+const ACKED: usize = 1 << 16;
 
 #[cfg(test)]
 thread_local! {
@@ -87,6 +94,7 @@ impl Hub {
             closed: AtomicBool::new(false),
             last_tick: Mutex::new(Instant::now()),
             acked: Mutex::new(Vec::new()),
+            owed: Mutex::default(),
             idle_read: idle_read(),
             signal: Arc::default(),
         })
@@ -106,12 +114,30 @@ impl Hub {
     /// Notes that an emit whose call ends at `last` was acknowledged now. Its batch is read back by the
     /// `kvik-deliver` thread or the next call that takes batches, off the emit's path, and taken as of this instant.
     pub(crate) fn acked(&self, last: LogPos) {
-        let at = Stamp {
+        let at = self.stamp();
+        let mut acked = lock(&self.acked);
+        if acked.len() < ACKED {
+            acked.push((last, at));
+        }
+    }
+
+    fn stamp(&self) -> Stamp {
+        Stamp {
             now: self.clocks.now(),
             wall: self.env.clock.wall().0,
             mono: i64::try_from(self.env.clock.monotonic().0).unwrap_or(i64::MAX),
-        };
-        lock(&self.acked).push((last, at));
+        }
+    }
+
+    /// Notes that the timers are due now, at the last durable position ([`super::owed`]).
+    pub(crate) fn owe_timers(&self) {
+        // The clocks first ([`Owed::note`]).
+        let at = self.stamp();
+        let watch = lock(&self.watch).clone();
+        if let Some(w) = watch {
+            let upto = w.durable();
+            lock(&self.owed).note(upto, at);
+        }
     }
 
     /// Raised before a consumer is taken, ahead of the pumps that set it up: every batch acknowledged before an emit
@@ -135,7 +161,7 @@ impl Hub {
         self.signal.notified()
     }
 
-    /// Whether an emit must take its batch and run the timers itself (Q-706).
+    /// Whether an emit has to note its batch and the timers due (Q-706).
     pub(crate) fn has_consumers(&self) -> bool {
         self.consumers.load(Ordering::SeqCst)
     }
@@ -154,6 +180,8 @@ impl Hub {
         let acked = std::mem::take(&mut *lock(&self.acked));
         // Kept by the deliverer whatever `f` does: a call that takes no batch must not drop an instant (Q-1119).
         d.note_acked(acked);
+        let owed = std::mem::take(&mut *lock(&self.owed));
+        d.owed.append(owed);
         let ctx = Ctx {
             watch: watch.as_ref(),
             env: &self.env,
@@ -281,7 +309,8 @@ impl Hub {
                     sealed = now_sealed;
                     let (r, next) = hub.run(|d, c| {
                         d.pump(c);
-                        if due {
+                        // Not when the pump made a run an emit owed.
+                        if due && !d.ticked {
                             d.tick(c);
                         }
                         (d.flush_due(c), d.gate_wait())

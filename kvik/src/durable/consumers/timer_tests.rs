@@ -42,6 +42,8 @@ fn a_tick_and_an_emit_count_as_a_run_of_the_timers() {
         true,
     )
     .unwrap();
+    // An emit owes a run, which whoever takes the batches next makes.
+    hub.run(|d, c| d.pump(c));
     assert!(hub.last_tick() >= before, "an emit");
     w.shutdown().unwrap();
 }

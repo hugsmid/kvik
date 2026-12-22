@@ -382,8 +382,8 @@ store.emit_with(&readings, Intent::Revise).await?;
   site zone, or a routing change is being committed, nothing later is decided: `emit` waits and `try_emit` returns
   `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
-  call's decision and, once the store has a consumer, for the delivery's lock, which is held across the sync of a
-  cursor file. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
+  call's decision. While a routing change or an alias is decided, or a consumer taken, that decision waits for the
+  delivery's lock, which is held across the sync of a cursor file. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
   pass that held it left (Q-13316).
 - `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
   waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
@@ -1180,7 +1180,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   (`corruptions`), and reads of the local log for facts outside its recent window (`slow_path`). An `emit` returns
   without reading its batch back; the `kvik-deliver` thread reads it shortly after (within about a second while no consumer is known, Q-1490, Q-1610;
   meanwhile the thread sleeps through commits, woken by a seal, a fault, a consumer taken, shutdown or once a second, Q-3270),
-  or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
+  or the next call that takes batches, as of the emit's acknowledgement (Q-1119). The timers an emit finds due run then too, at the position they would have had before it (Q-13317). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
 - Clock jumps are statistics, each with its size; they are not a health reason.
 - Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per

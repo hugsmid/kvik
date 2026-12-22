@@ -11,8 +11,9 @@
 //! `forget_above`, and ends a resume with a `resync` that carries each funnel's state now ([`resync`]). Confirmations
 //! move the cursor and the latches, which the cursor file holds ([`confirm`]).
 //!
-//! The work is done on the calling thread of the call that needs it (an emit's acknowledgement while a consumer is
-//! registered, a poll, a confirmation, [`crate::Store::tick`]) and by the `kvik-deliver` thread ([`Hub`]), never on the writer thread.
+//! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
+//! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
+//! acknowledged and that the timers are due ([`owed`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
 //! Not here yet: starting at a time, timer sequences in the cursor file and the
@@ -28,6 +29,7 @@ mod gates;
 mod held;
 mod hub;
 mod intake;
+mod owed;
 mod published;
 mod recent;
 mod resync;
@@ -131,6 +133,16 @@ pub(crate) struct Ctx<'a> {
     pub(crate) now: i64,
     pub(crate) wall: i64,
     pub(crate) mono: i64,
+}
+
+impl Ctx<'_> {
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            now: self.now,
+            wall: self.wall,
+            mono: self.mono,
+        }
+    }
 }
 
 /// The clocks at an instant: the store's `now`, the wall clock and the monotonic clock.
@@ -384,6 +396,10 @@ pub(crate) struct Deliverer {
     /// A cursor file write or sync failed: no cursor file is written again and nothing further is delivered until a
     /// restart (`spec.md` §3 Write or sync failure: a failed sync is never retried).
     failed: bool,
+    /// Runs of the timers emits noted (Q-13317).
+    owed: owed::Owed,
+    /// The latest instant the timers ran as of.
+    ticked_at: Stamp,
     /// The timers of every consumer ran since the hub last looked: a poll that returns before them must not count
     /// as a run.
     ticked: bool,
@@ -606,6 +622,8 @@ impl Deliverer {
             wakers: BTreeMap::new(),
             notify: BTreeSet::new(),
             failed: false,
+            owed: owed::Owed::default(),
+            ticked_at: Stamp::default(),
             ticked: false,
             stats: DeliveryStats::default(),
             loading: true,

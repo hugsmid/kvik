@@ -66,15 +66,11 @@ impl Writer {
         }
     }
 
-    /// Takes the acknowledged batches, then runs the timers that are due, before a call is decided, as the model
-    /// backend runs them (Q-1119); the cursor files are left to the `kvik-deliver` thread. With no consumer there is
-    /// nothing to evaluate (Q-706).
-    pub(crate) fn run_timers(&self) {
+    /// Notes that the timers due run before the call being decided, as the model backend runs them (Q-1119, Q-13317).
+    /// With no consumer there is nothing to evaluate (Q-706).
+    pub(crate) fn owe_timers(&self) {
         if let Some(h) = self.hub.as_ref().filter(|h| h.has_consumers()) {
-            h.run(|d, c| {
-                d.pump(c);
-                d.tick(c)
-            });
+            h.owe_timers();
         }
     }
 
