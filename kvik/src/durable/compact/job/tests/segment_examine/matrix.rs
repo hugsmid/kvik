@@ -38,6 +38,15 @@ fn data_lost(w: &Writer) -> Vec<LossReport> {
     l.filter(|l| l.kind == LossKind::DataLost).collect()
 }
 
+/// The manifest shows the record before the slot is given back, which is when the alerts name it.
+fn until_recorded(r: &Rig, w: &Writer) {
+    r.until("recorded", || data_lost(w).iter().any(|l| l.recorded));
+    r.until("named by its alert", || {
+        let mut a = w.attention().into_iter();
+        a.any(|Alert::Corruption(c)| c.loss.is_some())
+    });
+}
+
 fn reasons(w: &Writer) -> Vec<Reason> {
     match w.health() {
         Health::Ok => Vec::new(),
@@ -104,7 +113,7 @@ fn a_damaged_uncompacted_segment_is_recorded_offered_and_closed_at_the_wait() {
     let d = middle(&r, &id);
     damage_whole(&r, &w, &d);
     read_all(&w);
-    r.until("recorded", || data_lost(&w).iter().any(|l| l.recorded));
+    until_recorded(&r, &w);
     assert_eq!(quarantines(&r, &id, &d).len(), 1);
     offered_then_closed(&r, &w, &d, &[]);
     w.shutdown().unwrap();
@@ -174,7 +183,7 @@ fn damage_found_while_read_only_is_recorded_by_the_next_start_that_can_write() {
     r.fs.fail_syncs(false);
     assert!(quarantines(&r, &id, &d).is_empty());
     let w = r.open(Job::ListOnly);
-    r.until("recorded", || data_lost(&w).iter().any(|l| l.recorded));
+    until_recorded(&r, &w);
     // A region the start met counts until the next one, recorded or not (Q-12742).
     let met = Reason::LocalDataUnreadable {
         readings: 0,

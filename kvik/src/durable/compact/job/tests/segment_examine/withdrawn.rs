@@ -157,6 +157,8 @@ fn unread(r: &Rig, fs: Arc<dyn Fs>, site: Site) -> (Arc<Writer>, SeriesId, FileD
         assert!(data_lost(w.reader().unwrap().losses().unwrap()).is_empty());
     }
     let d = first_listed(r, &w.store_id);
+    // Else its read could meet the spoiled page first, and the examination would drop it before the site's read.
+    r.until("the deliverer caught up", || w.held(|_| ()).is_some());
     (w, id, d)
 }
 
@@ -170,8 +172,13 @@ fn a_withdrawn_segment_loss_leaves_losses_and_health_clean() {
             spoiled: spoiled.clone(),
         });
         let (w, id, d) = unread(&r, fs, site);
-        let read = usize::from(site == Site::Latest);
-        let batch = super::loss::batches(&r, w.store_id, &d)[read].0;
+        let batches = super::loss::batches(&r, w.store_id, &d);
+        // The last two came after the latest values' first read, however the start's entries were batched.
+        let at = match site {
+            Site::Latest => batches.len() - 2,
+            _ => 0,
+        };
+        let batch = batches[at].0;
         lock(&spoiled).insert(segment_path(&r, &d), (batch, vec![0; 64]));
         let found = reported(&w, site);
         assert_eq!(found.len(), 1, "{site:?}: {found:#?}");
