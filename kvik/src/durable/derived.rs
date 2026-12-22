@@ -530,7 +530,7 @@ pub(crate) fn passed_over(hook: &Hook) {
     lock(&hook.fold.fold).broken = true;
 }
 
-const END: LogPos = LogPos {
+pub(crate) const END: LogPos = LogPos {
     generation: u32::MAX,
     sequence: u64::MAX,
 };
@@ -562,6 +562,26 @@ pub(crate) fn lost_since(
             first <= (through.generation, through.sequence)
                 && !recorded.iter().any(|r| r.first <= first && last <= r.last)
         })
+}
+
+/// The ranges of `recorded` that the manifest held before this start: a record the start wrote itself tells it of a
+/// loss its derived files do not know (Q-12956).
+pub(crate) fn recorded_before(
+    recorded: &[LostRange],
+    start: &kvik_log::writer::StartReport,
+    generation: u32,
+) -> Vec<LostRange> {
+    let new: Vec<_> = start
+        .losses
+        .iter()
+        .filter(|l| l.new)
+        .filter_map(|l| Some(((generation, l.first?), (generation, l.last?))))
+        .collect();
+    recorded
+        .iter()
+        .filter(|r| !new.iter().any(|&(a, b)| r.first <= a && b <= r.last))
+        .cloned()
+        .collect()
 }
 
 /// The options `kvik-maint` writes the derived files with.

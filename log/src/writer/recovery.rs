@@ -75,6 +75,8 @@ pub struct FoundLoss {
     pub readable_commits: u32,
     /// Whether a manifest record holds it.
     pub recorded: bool,
+    /// Whether this start wrote that record: none held it before.
+    pub new: bool,
 }
 
 /// The recovery entry a start wrote or adopted.
@@ -1386,6 +1388,7 @@ pub(super) fn start(
     }
     let mut written = Vec::new();
     for (k, l) in losses.iter().enumerate() {
+        let before = written.len();
         match record_loss(
             &*mfile,
             &manifest,
@@ -1395,7 +1398,10 @@ pub(super) fn start(
             wall,
             &manifest_path,
         ) {
-            Ok(r) => report.losses[k].recorded = r,
+            Ok(r) => {
+                report.losses[k].recorded = r;
+                report.losses[k].new = written.len() > before;
+            }
             Err(f) => return ro(f, report),
         }
     }
@@ -1604,6 +1610,7 @@ pub(super) fn start(
                     bytes: tail_bytes,
                     readable_commits: readable,
                     recorded: true,
+                    new: false,
                 });
             }
             report.entry = Some(EntryReport {
@@ -1698,6 +1705,7 @@ pub(super) fn start(
                 )
             };
             generation.place(&mut l);
+            let before = written.len();
             match record_loss(
                 &*mfile,
                 &manifest,
@@ -1707,7 +1715,10 @@ pub(super) fn start(
                 wall,
                 &manifest_path,
             ) {
-                Ok(r) => report.losses.push(found(&l, LossKind::DataLost, r)),
+                Ok(r) => report.losses.push(FoundLoss {
+                    new: written.len() > before,
+                    ..found(&l, LossKind::DataLost, r)
+                }),
                 Err(f) => return ro(f, report),
             }
         }
@@ -1841,6 +1852,7 @@ fn found(l: &LostRange, kind: LossKind, recorded: bool) -> FoundLoss {
         bytes: l.length,
         readable_commits: 0,
         recorded,
+        new: false,
     }
 }
 

@@ -15010,3 +15010,29 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12956 — A tree root that holds the facts of a loss the start itself records (lead)
+Lead, correctness. Settled. Found as a rare failure of
+`windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_every_cap`.
+**Scenario.** A clean stop leaves a tree root with K at or above a batch; the batch is damaged at rest; the next start
+finds the loss and records it in the manifest. The tree job was given the manifest's lost ranges as they stood after
+that record, took the loss for one its root already answered, and kept the root. Windows, charts and calendar results
+through the tree then counted the lost facts for as long as the root's parts lived, while `facts` left them out. Had the
+job known, a reader opened before the maintenance thread's first step would still have been served the old root.
+**Decision.** The start's report says which records the start wrote itself (`FoundLoss::new`); the job is given only
+the ranges held before (`derived::recorded_before`), and starts its files, and so discards the root (Q-1429), before
+the open returns. A loss above the kept root's K was never in it, so a later checkpoint does not discard for it.
+Tests: `a_loss_a_start_records_leaves_no_root_holding_its_facts_once_the_open_returns`,
+`a_loss_an_earlier_start_recorded_keeps_the_tree_built_since`,
+`a_loss_above_the_kept_roots_k_never_discards_the_tree`.
+**Settle by.** Settled.
+
+## Q-12957 — Two moments when a tree root still holds the facts of a known loss (lead)
+Lead, correctness. Open. From the code, not reproduced.
+(a) A loss found while the store is open, by the scan below a seed included, discards the tree at the next checkpoint
+(Q-2182), up to an interval later; until then windows and charts through the tree count the lost facts and `facts`
+does not. (b) A process killed in the open after the loss is recorded and before the root is discarded, with no reset of
+the mark: the next start finds the range in the manifest and keeps the root, as in Q-12956.
+**Proposed (lead, provisional).** Leave both. For (a), make a checkpoint due when a loss is noted; for (b), have the root
+name the last lost-range record it answers, at the next change of the root's format.
+**Settle by.** The next change to the tree job's start or to the root's format.

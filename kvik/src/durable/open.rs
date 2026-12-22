@@ -358,7 +358,11 @@ impl Writer {
                 dir: dir.clone(),
                 env: env.clone(),
                 latch: latch.clone(),
-                recorded: recorded.to_vec(),
+                recorded: derived::recorded_before(
+                    &recorded,
+                    writer.start_report(),
+                    writer.generation(),
+                ),
                 id: kvik_tree::write::Identity {
                     generation: ds.generation,
                     reset: ds.stamp.unwrap_or_default(),
@@ -456,6 +460,13 @@ impl Writer {
             )),
             share,
         });
+        // Q-12956: before the log's threads run and before the open returns.
+        if let Some(job) = &tree_job {
+            job.start_over_loss(
+                writer.stats().mark_synced,
+                kvik_log::writer::Clock::monotonic(&*clock),
+            );
+        }
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
             .map_err(|source| OpenError::Io {
                 path: dir.clone(),
