@@ -303,7 +303,6 @@ fn deliveries_follow_the_model(part: u32) {
     let r = t.releases;
     let n = |a: AtomicU64| a.into_inner();
     let (freed, behind, replayed, crashes) = (n(r.freed), n(r.behind), n(r.replayed), n(r.crashes));
-    eprintln!("part {part}: {freed} {behind} {replayed} {crashes}");
     assert!(freed > 0, "some release frees a segment");
     if cases >= 32 {
         assert!(behind > 0, "some resume begins behind the log");

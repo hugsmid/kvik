@@ -15040,6 +15040,15 @@ history here commits between a resume and its first poll.
 its `live` state includes that fact.
 **Settle by.** The next consumer fix round.
 
+## Q-12809 — masks of the crash differential that its rulings removed (lead)
+The rulings of Q-10270, Q-10271 and Q-10272 say the differential compares flags, triggers and the reset point part
+again, but `deliveries_after_crashes_follow_the_model` still leaves them out after a reset, though each raw pin passes.
+A trial with only the lagging cursor's repeats left out (`Compare::Lag`) passes at 1,024 cases (measured), as the
+release property does, which was written without the masks.
+**Provisional default (recommended).** A follow-up item switches the property to `Compare::Lag` and deletes the masks
+and their pins; not done here, as it is outside this item's scope.
+**Settle by.** The next differential fix round.
+
 ## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
 Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
 3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
