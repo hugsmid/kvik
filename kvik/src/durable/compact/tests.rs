@@ -8,6 +8,7 @@ mod merge_plan_upper;
 mod plan;
 mod publish;
 mod run;
+mod segment;
 mod steps;
 mod task;
 mod verify;
