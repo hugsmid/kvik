@@ -57,7 +57,8 @@ impl LogReader {
             Err(e) => return Err(e),
         }
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
-        if self.caches.keep_listed(&listed) {
+        // Q-12874: a segment released since a lookup stood on it is not missing.
+        if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.generation) {
             out.complete = false;
             return Ok(out);
         }
