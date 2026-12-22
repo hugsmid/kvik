@@ -290,6 +290,10 @@ impl LogReader {
         else {
             return Ok(Step::Again);
         };
+        // A copy has no slot, or the original's: one put right since is a segment the summary lacks.
+        if self.copies_put_right(last.file_id, mark.file_id) {
+            return Ok(Step::Again);
+        }
         seen.fresh = slots;
         if mark.file_id > 0
             && mark.file_id <= last.file_id

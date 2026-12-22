@@ -118,7 +118,16 @@ impl LogReader {
         f: &dyn crate::fs::FsFile,
         whole: bool,
     ) -> Result<Seal, Refused> {
-        let head = self.own_head(n, f)?;
+        let head = match self.own_head(n, f) {
+            // Its trailer still gives its last sequence, so that a hole after it is seen (Q-12818).
+            Err(Refused::Undecodable) => {
+                return Ok(Seal {
+                    last: trailer_of(f).map(|(t, _)| t.last_sequence),
+                    ..Seal::default()
+                });
+            }
+            head => head?,
+        };
         let mut seal = Seal {
             base: FileHeader::decode(&head).map_or(0, |h| h.base_sequence),
             ..Seal::default()
@@ -144,6 +153,7 @@ impl LogReader {
         match self.named(n, &head[..got]).map_err(Refused::Error)? {
             Named::Own => Ok(head),
             Named::Copy => Err(Refused::Copy),
+            Named::Unreadable if FileHeader::decode(&head).is_none() => Err(Refused::Undecodable),
             Named::Unreadable | Named::Refused(_) => Err(Refused::Unreadable),
         }
     }
@@ -179,7 +189,7 @@ fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<S
 }
 
 /// The trailer at the end of `f` and its offset; `None` if it does not read.
-fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
+pub(in crate::reader) fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
     let len = f.len().ok()?;
     let tail = (BLOCK_HEADER_LEN + TRAILER_LEN + END_MARKER_LEN) as u64;
     let start = len.checked_sub(tail)?;

@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::files::read_at_full;
+use super::lookup::trailer_of;
 use super::named::Refused;
 use super::{LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
@@ -99,6 +100,24 @@ impl Verified {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert((n.generation, n.file_id), original);
+    }
+
+    /// The copies met, each with its original.
+    pub(super) fn copies_met(&self) -> Vec<(SegmentName, SegmentName)> {
+        let copies = self.copies.lock().unwrap_or_else(|p| p.into_inner());
+        let name = |&(generation, file_id)| SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        copies.iter().map(|(k, of)| (name(k), *of)).collect()
+    }
+
+    pub(super) fn forget_copy(&self, n: SegmentName) {
+        self.copies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(n.generation, n.file_id));
     }
 
     /// Keeps a sealed segment's last sequence, read from its trailer; only once its header agrees with its name.
@@ -298,7 +317,8 @@ impl LogReader {
         })
     }
 
-    /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it).
+    /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it). A segment whose
+    /// header does not decode still gives its trailer's, not kept, so that a hole after it is seen (Q-12818).
     fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         if let Some(last) = self.verified.last((n.generation, n.file_id)) {
             return Ok(Some(last));
@@ -306,6 +326,10 @@ impl LogReader {
         match self.read_trailer(n) {
             Ok((_, t, _)) => Ok(Some(t.last_sequence)),
             Err(Refused::Error(e)) => Err(e),
+            Err(Refused::Undecodable) => Ok(self
+                .open_segment(n)?
+                .and_then(|(_, f)| trailer_of(&*f))
+                .map(|(t, _)| t.last_sequence)),
             Err(Refused::Copy | Refused::Unreadable) => Ok(None),
         }
     }

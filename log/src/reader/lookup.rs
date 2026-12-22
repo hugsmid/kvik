@@ -444,5 +444,6 @@ use caches::{Cached, SegmentMap, Span};
 use estimate::note;
 use listed::Listed;
 pub use listed::{Planned, Ran};
+pub(super) use seal::trailer_of;
 use seal::{SealIndex, of};
 pub(in crate::reader) use wanted::BySeries;

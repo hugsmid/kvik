@@ -15075,9 +15075,11 @@ generation up to the mark: a seal above the mark no longer counts until the mark
 Lead, durability. Such a segment is left to its own checks (Q-4161). A lookup used its index all the same, so another
 segment's bytes under this name, with a damaged header, could rule out a range the named segment held.
 **Provisional default.** Its index and trailer are not used: every range may lie in it, and its scan judges it. If its
-own batches read, the range is complete; each lookup costs one more segment read until the header is repaired. No
-existing test pinned the exclusion. Pinned as
-`a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index`.
+own batches read, the range is complete; each lookup costs one more segment read until the header is repaired. The
+trailer's last sequence alone is still read, and not kept, to see a hole after the segment: if the bytes are another
+segment's, the scan finds none of its own batches and the range is incomplete all the same. No existing test pinned the
+exclusion. Pinned as `a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index` and
+`a_hole_after_a_segment_whose_header_does_not_decode_is_still_incomplete`.
 **Settle by.** The review of the change that made it, or a store whose reads are slow from such a segment.
 
 ## Q-12819 — Whether the 64 nearest the mark are segments or file ids (lead)
@@ -15098,6 +15100,10 @@ place. Any other copy is left out, and the gap its name leaves is judged as for 
 `a_copy_under_the_marks_name_is_incomplete_not_left_out`,
 `a_copy_over_a_segment_a_lookup_took_a_fact_from_leaves_its_lookups_incomplete` and
 `a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
+A reader remembers the byte comparison, not the verdict: each call reads the header under a remembered copy's name
+again, and one that no longer names the original is met as new
+(`a_copy_put_right_is_read_again_by_the_reader_that_met_it`).
+The summary of sealed segments has no slot for a copy, and is built again once one is put right.
 **Settle by.** The next change to how a reader lists segments.
 
 ## Q-12696 — Which lookups fail once a segment a reader took facts from has vanished (lead)

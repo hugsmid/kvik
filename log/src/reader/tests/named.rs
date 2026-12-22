@@ -170,14 +170,21 @@ fn an_identical_copy_below_the_mark_is_left_out() {
     assert_eq!(want.facts.len(), 8);
 
     copy(&w, all[0], all[1]);
-    let (h, mut r) = hiding(&w.fs, Vec::new(), &stem(all[1]));
+    let (h, mut r) = hiding(&w.fs, Vec::new(), &stem(all[0]));
+    let mut opens_of_the_original = |wanted: &[Wanted]| {
+        let before = h.opens.load(Ordering::SeqCst);
+        let got = r.lookup(wanted, &NONE).unwrap();
+        (got, h.opens.load(Ordering::SeqCst) - before)
+    };
+    let (got, first) = opens_of_the_original(&wanted[1..]);
+    assert_eq!(got.complete, [true; 2]);
+    let (got, again) = opens_of_the_original(&wanted[1..]);
+    assert_eq!(got.complete, [true; 2]);
+    assert!(first > 0);
+    assert_eq!(again, 0, "compared once");
     assert_eq!(r.lookup(&wanted, &NONE).unwrap(), want);
     assert_eq!(r.estimate(&wanted), plain.estimate(&wanted));
     assert!(r.estimate(&wanted).is_some());
-    let met = h.opens.load(Ordering::SeqCst);
-    assert!(met > 0);
-    assert_eq!(r.lookup(&wanted, &NONE).unwrap(), want);
-    assert_eq!(h.opens.load(Ordering::SeqCst), met, "compared once");
     let mut fresh = w.reader();
     for (_, at) in commits {
         let want = plain.position_at(at, &NONE).unwrap();
@@ -219,6 +226,98 @@ fn a_copy_that_hides_its_original_in_another_generation_is_read_through_it() {
         assert_eq!(r.position_at(early, &NONE).unwrap(), position);
     }
     assert_eq!(w.reader().position_at(early, &NONE).unwrap(), position);
+}
+
+/// Replaces what stands under `n`.
+fn put(w: &World, n: SegmentName, bytes: &[u8]) {
+    w.fs.remove_file(&w.path(n)).unwrap();
+    let f = w.fs.open(&w.path(n), OpenMode::CreateNew).unwrap();
+    f.write_at(bytes, 0).unwrap();
+}
+
+/// Q-12820.
+#[test]
+fn a_copy_put_right_is_read_again_by_the_reader_that_met_it() {
+    let mut w = world(5);
+    let all = w.sealed();
+    let (_, last) = w.sequences(all[2]);
+    let at = commits(&mut w)
+        .iter()
+        .find(|c| c.0.sequence == last)
+        .unwrap()
+        .1;
+    let wanted = [all_of(series_in(&w, all[2]))];
+    let want = w.reader().lookup(&wanted, &NONE).unwrap();
+    assert_eq!(
+        (want.complete.as_slice(), want.facts.len()),
+        (&[true][..], 4)
+    );
+    let position = w.reader().position_at(at, &NONE).unwrap();
+    let own = w.fs.read(&w.path(all[2])).unwrap();
+    let other = w.fs.read(&w.path(all[0])).unwrap();
+    for by_lookup in [true, false] {
+        put(&w, all[2], &other);
+        let mut r = w.reader();
+        assert_eq!(r.lookup(&wanted, &NONE).unwrap().complete, [false]);
+        assert_ne!(r.position_at(at, &NONE).unwrap(), position);
+        put(&w, all[2], &own);
+        if by_lookup {
+            let got = r.lookup(&wanted, &NONE).unwrap();
+            assert_eq!(
+                (got.complete, got.facts),
+                (want.complete.clone(), want.facts.clone())
+            );
+        }
+        assert_eq!(r.position_at(at, &NONE).unwrap(), position);
+    }
+}
+
+/// Q-12820: the original's index, kept under the file id both have, says nothing of the segment put right.
+#[test]
+fn a_segment_put_right_is_not_ruled_out_by_the_index_of_the_original_its_copy_hid() {
+    let mut w = world(4);
+    let all = w.sealed();
+    let own = w.fs.read(&w.path(all[1])).unwrap();
+    let wanted = [all_of(series_in(&w, all[1]))];
+    let original = SegmentName {
+        generation: 1,
+        ..all[1]
+    };
+    copy(&w, all[2], original);
+    edit_header(&w, original, |h| {
+        h.generation = 1;
+        h.file_id = original.file_id;
+    });
+    let other = w.fs.read(&w.path(original)).unwrap();
+    put(&w, all[1], &other);
+    let mut r = w.reader();
+    assert!(r.lookup(&wanted, &NONE).unwrap().facts.is_empty());
+    put(&w, all[1], &own);
+    assert_eq!(w.reader().lookup(&wanted, &NONE).unwrap().facts.len(), 4);
+    assert_eq!(r.lookup(&wanted, &NONE).unwrap().facts.len(), 4);
+}
+
+#[test]
+fn a_length_that_cannot_be_read_fails_the_sum_of_the_bytes_ahead() {
+    let mut w = world(4);
+    let all = w.sealed();
+    let (first, _) = w.sequences(all[1]);
+    let mut r = w.reader();
+    let after = Position {
+        generation: 0,
+        sequence: first,
+    };
+    assert!(r.start_after(after).unwrap());
+    let len = w.fs.read(&w.path(all[2])).unwrap().len() as u64;
+    let whole = r.sealed_bytes_ahead().unwrap();
+    w.fs.fail_opens(Some(&stem(all[2])));
+    assert!(matches!(
+        r.sealed_bytes_ahead(),
+        Err(ReaderError::Io { .. })
+    ));
+    w.fs.fail_opens(None);
+    w.fs.remove_file(&w.path(all[2])).unwrap();
+    assert_eq!(r.sealed_bytes_ahead().unwrap(), whole - len);
 }
 
 #[test]
@@ -354,6 +453,29 @@ fn a_segment_of_another_store_generation_or_file_id_is_misnamed_at_first_use() {
     }
 }
 
+fn flip_a_header_byte(w: &World, n: SegmentName) {
+    let b = w.fs.read(&w.path(n)).unwrap()[20];
+    w.fs.poke(&w.path(n), 20, &[b ^ 0x5A]);
+}
+
+/// Q-12818.
+#[test]
+fn a_hole_after_a_segment_whose_header_does_not_decode_is_still_incomplete() {
+    let mut w = world(5);
+    let all = w.sealed();
+    let wanted = [all_of(series_in(&w, all[3]))];
+    let (first, last) = w.sequences(all[2]);
+    flip_a_header_byte(&w, all[1]);
+    assert_eq!(w.reader().lookup(&wanted, &NONE).unwrap().complete, [true]);
+    w.fs.remove_file(&w.path(all[2])).unwrap();
+    let mut r = w.reader();
+    for _ in 0..2 {
+        assert_eq!(r.lookup(&wanted, &NONE).unwrap().complete, [false]);
+    }
+    record_lost(&w.fs, all[2].file_id, first, last);
+    assert_eq!(w.reader().lookup(&wanted, &NONE).unwrap().complete, [true]);
+}
+
 /// Q-12818.
 #[test]
 fn a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index() {
@@ -362,12 +484,8 @@ fn a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index() {
     let wanted = [all_of(series_in(&w, all[2]))];
     let commits = commits(&mut w);
     let want = w.reader().lookup(&wanted, &NONE).unwrap();
-    let damage = |w: &World, n| {
-        let b = w.fs.read(&w.path(n)).unwrap()[20];
-        w.fs.poke(&w.path(n), 20, &[b ^ 0x5A]);
-    };
     // Its own batches still read: it is scanned, and found to hold nothing wanted.
-    damage(&w, all[1]);
+    flip_a_header_byte(&w, all[1]);
     let got = w.reader().lookup(&wanted, &NONE).unwrap();
     assert_eq!(got.complete, [true]);
     assert_eq!(got.facts, want.facts);
@@ -379,7 +497,7 @@ fn a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index() {
     // Another segment's bytes under its name: the index would rule it out, the scan finds none of its own batches.
     w.fs.remove_file(&w.path(all[2])).unwrap();
     copy(&w, all[3], all[2]);
-    damage(&w, all[2]);
+    flip_a_header_byte(&w, all[2]);
     let mut r = w.reader();
     for _ in 0..2 {
         assert_eq!(r.lookup(&wanted, &NONE).unwrap().complete, [false]);

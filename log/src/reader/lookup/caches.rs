@@ -298,7 +298,7 @@ impl Caches {
     }
 
     /// Drops what is kept of one segment.
-    pub(super) fn drop_segment(&mut self, file_id: u64) {
+    pub(in crate::reader) fn drop_segment(&mut self, file_id: u64) {
         let index = self.index.remove(&file_id).map_or(0, |c| c.bytes);
         self.bytes -= index + self.maps.remove(&file_id).map_or(0, |c| c.bytes);
     }
