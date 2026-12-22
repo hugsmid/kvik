@@ -10,7 +10,8 @@ use kvik_log::fs::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space};
 use super::*;
 use crate::health::{LossKind, LossReport};
 
-/// The pages a test spoiled in the cache, by file, until the file's cached pages are dropped.
+/// The pages a test spoiled in the cache, by file, until the file's cached pages are dropped. A file has one name here,
+/// its sealed one: a handle opened before the seal reads the same pages.
 type Spoiled = Arc<Mutex<BTreeMap<PathBuf, (u64, Vec<u8>)>>>;
 
 /// The rig's files behind a page cache that can hold wrong bytes; the device never does.
@@ -74,7 +75,7 @@ impl Fs for Cached {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         Ok(Box::new(CachedFile {
             device: self.device.open(path, mode)?,
-            path: path.to_path_buf(),
+            path: path.with_extension("kvl"),
             spoiled: self.spoiled.clone(),
         }))
     }
@@ -140,6 +141,12 @@ fn unread(r: &Rig, fs: Arc<dyn Fs>, site: Site) -> (Arc<Writer>, SeriesId, FileD
         .try_open_on(fs, Job::ListOnly, Default::default())
         .unwrap();
     let id = define(&w);
+    if site == Site::Latest {
+        // Seeded before the segment seals, the latest values read on in its bytes and not from a series directory.
+        assert!(data_lost(w.reader().unwrap().losses().unwrap()).is_empty());
+        emit(&w, id, -2);
+        emit(&w, id, -1);
+    }
     if site == Site::Index {
         // The latest values read the segments before the page is spoiled; the fact index is built after it.
         emit(&w, id, 0);
@@ -163,7 +170,8 @@ fn a_withdrawn_segment_loss_leaves_losses_and_health_clean() {
             spoiled: spoiled.clone(),
         });
         let (w, id, d) = unread(&r, fs, site);
-        let batch = super::loss::batches(&r, w.store_id, &d)[0].0;
+        let read = usize::from(site == Site::Latest);
+        let batch = super::loss::batches(&r, w.store_id, &d)[read].0;
         lock(&spoiled).insert(segment_path(&r, &d), (batch, vec![0; 64]));
         let found = reported(&w, site);
         assert_eq!(found.len(), 1, "{site:?}: {found:#?}");
