@@ -7,6 +7,7 @@ mod passed;
 pub(crate) mod released;
 mod seeded;
 mod served;
+mod shutdown;
 mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
@@ -809,7 +810,7 @@ impl Writer {
         })
     }
 
-    /// Clean shutdown: final commit and mark sync, threads joined, lock released.
+    /// Clean shutdown: final commit and mark sync, threads joined, the last files written, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
         // Before the slot closes: the upload thread takes it (backup-81d 3.1).
@@ -825,59 +826,32 @@ impl Writer {
         let Some(log) = log else {
             return Ok(());
         };
-        let hub_fault = || self.hub.as_ref().and_then(|h| lock(&h.fault).clone());
         // The deliverer takes what is acknowledged, so that the series directory the shutdown writes covers it (A.18
         // Cadence).
         if let Some(h) = &self.hub {
-            h.run(|d, c| d.pump(c));
+            h.run(|d, c| {
+                d.pump(c);
+                d.stopping();
+            });
         }
-        // The registry file again, up to the mark the clean shutdown synced, while the store's lock is held: from the
-        // deliverer's index once it has taken the log up to that mark.
-        let shut = log.shutdown_then(|w| {
-            if lock(&self.own_fault).is_some() || hub_fault().is_some() {
-                return Ok(());
-            }
-            let _written = lock(&self.registry_written);
-            let floor = w.stats().max_series_id;
-            let mut file = None;
-            if let Some(h) = &self.hub {
-                h.run(|d, c| file = d.registry_file(c, floor));
-            }
-            match file {
-                Some(file) => kvik_log::registry::write(
-                    &*self.env.fs,
-                    &self.dir,
-                    self.store_id,
-                    self.env.clock.wall().0,
-                    &file,
-                )
-                .map(|_| ()),
-                None => Ok(()),
-            }
-        });
+        let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.
         lock(&self.watch).close();
         drop(lock(&self.scan).take());
-        // Every cursor file whose state changed, after the last mark sync; consumers waiting are woken.
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::ShutdownStopped);
+        // Again when the shutdown returned a fault, which writes no file: another writer may hold the lock by now, so no
+        // later call may write one either (Q-13298). Consumers waiting are woken.
         if let Some(h) = &self.hub {
             h.close();
-            if shut.is_ok()
-                && let Err(e) = h.run(|d, c| {
-                    let r = d.flush_all(c);
-                    d.close();
-                    r
-                })
-            {
-                h.failed(&e);
-            }
-            h.run(|_, _| ());
+            h.run(|d, _| d.close());
         }
         // A call offered before the log shut down is published under the decision lock: once it is free, every
         // such call is in the ring before the streams are told to close.
         drop(lock(&self.decider));
         self.fast.close();
         let written = shut.map_err(|f| WriteError::ReadOnly(self.fault_of(&f)))?;
-        if let Some(f) = hub_fault() {
+        if let Some(f) = self.hub_fault() {
             return Err(WriteError::ReadOnly(self.fault_of(&f)));
         }
         if let Err(e) = written {

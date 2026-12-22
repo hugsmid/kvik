@@ -252,7 +252,9 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
 - `Store` is `Clone + Send + Sync`; clones share the one writer. `Consumer` is `Send`, not `Clone`, and owns a share
   of the store. `Reader` is `Send + Sync` and owns its files; `store.reader()` gives one in process.
 - `shutdown(&self).await`: new calls on any clone return `Closed`; calls already queued are committed and
-  acknowledged; then the final commit, mark sync and cursor sync; the threads are joined and the lock released.
+  acknowledged; then the final commit and mark sync; the log's threads are joined; the cursor files are written; the
+  lock is released. A second open is refused as `Locked` until the cursor files are written. A confirmation that meets
+  a shutdown already begun returns `Closed` and is not kept, so what it confirmed may be delivered again (Q-13298).
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
 - Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
@@ -847,7 +849,8 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   `to` the last released position and delivery goes on at `to + 1`; that span can be read by event time only
   (Q-8305). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
-  gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
+  gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013). So does
+  one whose reader passed over facts it had not read, their segments released or removed meanwhile (Q-13296).
 - `Facts` holds the static read of its selection, range and view (`Current` or `History`) at each batch's cut: its
   `Opened` carries no rows and tells the consumer to drop what it held; the rows follow in `Appended` batches of at
   most `max_rows`, in event-time, series, position order, every live read of the session going on meanwhile. Until
@@ -883,10 +886,12 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   (a `Latest`'s whole result; a `Tail`'s says it goes on from `above`); positions found lost, by the session's read,
   by another read of the process or recorded by a start, are `Gap { first, last }` (drop what is held between them;
   a `Latest` is opened again), in the batch that first could carry a fact inside them, a batch the row limit stops
-  included. An error of the shared read, such as `NotAvailable` for a segment that cannot be read (Q-951), is
-  returned by every `next` it lasts (Q-1016).
-- A session whose `next` was not called for `cut_max_age` is closed: its next call returns `Closed(Idle)` for each
-  live read. Dropping
+  included. Facts a reader passed over because their segments were released or removed before it read them are
+  `Lagged` to a `Tail`, and every other live read of the session is read again at that batch's cut: opened again, or a
+  `Latest` judged and an `At` answered again (Q-13296). An error of the shared read, such as `NotAvailable` for a
+  segment that cannot be read (Q-951), is returned by every `next` it lasts (Q-1016).
+- A session whose `next` was not called for `cut_max_age` is closed: its next call, whether or not anything else read
+  meanwhile, returns `Closed(Idle)` for each live read at once. A `next` still waiting counts as being called. Dropping
   the session cancels them all. The model backend computes each batch again from its head; it has no resets or
   losses and no pacing.
 

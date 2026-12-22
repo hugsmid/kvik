@@ -5,6 +5,7 @@ use super::tests::{
     tail_is_owed, watched,
 };
 use crate::config::{LogConfig, ReaderConfig};
+use crate::durable::pause::{Call, Hold, Point};
 use crate::durable::tests::block_on;
 use crate::error::QueryError;
 use crate::read::{
@@ -262,12 +263,19 @@ fn a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit() {
     let t = session.open(tail_all(), LiveOptions::default()).unwrap();
     let mut held = std::collections::BTreeMap::new();
     apply(&mut held, &session.next(Duration::ZERO).unwrap().unwrap());
+    // The delivery thread reads each batch back once: it is held until the bytes are damaged and `next` waits, so that
+    // it finds the loss, and only then.
+    let reading = Hold::new(&w.dir, Point::DeliverRead);
     note(&w, &s, id, -3, "WAKE-ONE");
     let lost = note(&w, &s, id, -2, "WAKE-TWO");
     note(&w, &s, id, -1, "WAKE-THREE");
     poll(&w, &mut session, &mut held).unwrap();
     assert_eq!(held[&t].tail.len(), 3);
     w.damage(b"WAKE-TWO");
+    let reading = std::sync::Mutex::new(Some(reading));
+    let _waits = Call::new(&w.dir, Point::NextWaits, move || {
+        drop(reading.lock().unwrap().take());
+    });
     w.clock.advance(TICK);
     let started = std::time::Instant::now();
     let b = session.next(Duration::from_secs(20)).unwrap();

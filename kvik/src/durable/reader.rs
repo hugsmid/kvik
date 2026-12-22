@@ -99,7 +99,7 @@ impl kvik_log::writer::Clock for ReaderClock {
 /// See the module documentation.
 #[derive(Debug)]
 pub(crate) struct DurableReader {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     env: Env,
     /// For the loss states it reports (`ReaderConfig::repair`).
     repair: crate::config::RepairConfig,
@@ -506,6 +506,11 @@ impl DurableReader {
         self.end(v)
     }
 
+    /// The longest a cut lives and a live session goes uncalled.
+    pub(crate) fn cut_max_age(&self) -> Duration {
+        self.cut_max_age
+    }
+
     /// The shared tail of the live sessions on this reader.
     pub(crate) fn hub(&self) -> &Hub {
         &self.hub
@@ -639,11 +644,14 @@ impl DurableReader {
         {
             return Ok(v.clone());
         }
-        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
-            if let Some(c) = tail.and_then(Collector::failed) {
-                self.hub.finish(Some(c), self.monotonic(), self.cut_max_age);
+        let lag = |c: Option<Collector>| {
+            if c.is_some() {
+                self.hub.finish(c, self.monotonic(), self.cut_max_age);
                 self.hub.ring_pending();
             }
+        };
+        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
+            lag(tail.and_then(Collector::failed));
             e
         };
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
@@ -683,8 +691,9 @@ impl DurableReader {
                 },
             );
             match taken {
+                // Both reseeds end the round before the seed is tried: a failed one must not lose the lag (Q-1203).
                 Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     log.restart();
                     w.latest = None;
                 }
@@ -695,7 +704,7 @@ impl DurableReader {
                 Err(ReaderError::SegmentMissing { file_id })
                     if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
                 {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     w.latest = None;
                     passed_over = true;
                 }

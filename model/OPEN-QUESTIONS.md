@@ -368,6 +368,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 | Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
+| Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
+| Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
+| Q-13298 | `api.md` Handles and life cycle; §4 At-least-once | A confirmation that meets a shutdown already begun (provisional) |
 | Q-13299 | §2.3, §6; Q-13286, Q-13289 | The live value of a series whose newest facts are released, after a start with no series directory (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
@@ -3839,15 +3842,17 @@ each `Tail` gets `Lagged { from, to }` up to the batch's cut and continues there
 again (it coalesces by construction). `Lagged.from` is the position after the last one the `Tail` stood at. The lag
 is the session's, not a read's, so that one batch keeps one cut. Refreshes that read nothing keep one round for a run
 of them, so a subscriber not called holds a round per refresh that read something, not per refresh. A session whose
-`next` was not called for `cut_max_age` (any call counts, whatever it found) is marked idle by the next refresh from
-any call, holds nothing more, and its next call returns `Closed(Idle)` for each read; a read opened afterwards starts
-afresh.
+`next` was not called for `cut_max_age` (any call counts, whatever it found, and one still waiting counts as being
+called) is marked idle by the next refresh from any call, or by its own next call where none came first, holds nothing
+more, and that call returns `Closed(Idle)` for each read; a read opened afterwards starts afresh. Its own call judges
+the age once, before it counts as a poll itself, and closes ahead of the batch interval and of any wait.
 **Pinned by.** `kvik/src/durable/read/live/cases.rs`
 `a_slow_tail_gets_lagged_to_the_mark_and_the_shared_tail_stays_within_its_backlog`,
 `a_session_not_polled_for_the_cut_age_is_closed_as_idle`; `kvik/src/durable/read/live/lags.rs`; and
 `kvik/src/durable/read/live/waits.rs`
 `a_session_polled_through_a_spell_longer_than_the_cut_age_is_not_closed_in_either_process`,
-`refreshes_that_read_nothing_keep_one_round_for_a_session_not_called`.
+`refreshes_that_read_nothing_keep_one_round_for_a_session_not_called`; and
+`kvik/src/durable/read/live/idle_cases.rs`.
 
 ## Q-1014 — A row limit met inside one refresh's read
 Decided by the lead with roadmap 9.0d, for review.
@@ -5487,7 +5492,11 @@ Settled by the owner on 2026-11-26.
 returns those events again, so dropping the round's collector lost facts for every `Tail` with nothing said.
 **Decision.** The round finishes as not whole, so every session is told `Lagged`; its collector is never carried
 over, since a carried collector grows without bound while the fault lasts. A round that took nothing is dropped.
-**Pinned by.** `kvik/src/durable/read/live/lags.rs` `a_round_failing_after_taking_events_lags_the_tail_it_took_them_for`.
+**Amended.** A round that seeds again because a segment it had still to read was released, or removed and covered by
+the compacted files (Q-11661), also finishes as not whole, even if it took nothing: the seed starts above facts no
+round read. It finishes before the seed is tried, so a seed that fails leaves the lag in the shared tail.
+**Pinned by.** `kvik/src/durable/read/live/lags.rs` `a_round_failing_after_taking_events_lags_the_tail_it_took_them_for`;
+`kvik/src/durable/manifest/tests/released_start/live_reseed.rs`.
 
 ## Q-1460 — How a nodes block stores a node version
 Decided with roadmap 7.1b step 1 (`format-tree.md` T.9), provisional.
@@ -13928,7 +13937,8 @@ pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file
 `the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
 `an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
 A second covered missing segment met in the same round fails that call; the next call passes over it (the reseed is
-taken once per round so the round stays bounded).
+taken once per round so the round stays bounded). The live sessions of the reader are told of the reseed as a lag
+(Q-1203, Q-13296).
 **Settle by.** Settled as ruled.
 
 ## Q-11662 — Key lookups over a removed served segment after a start that passed over it
@@ -16713,6 +16723,48 @@ inferred: a lease holds no derived file.
 file is missing, and report an error only if no newer one took its place, in a change of its own with a test that
 replaces the file between the listing and the read.
 **Settle by.** The next change to `verify`, or the next failure of the test.
+
+## Q-13296 — Where the lag ends that a reader's new seed tells (lead)
+Lead, API. A `Tail` is open in a reader process whose reader stands at position 4. Positions 5 to 10 are committed and
+the segments are released through 6; the reader seeds again at 9. Positions 5 to 9 were never read by it, 10 was. The
+`Lagged` could end at the seed, 9, with 10 delivered in the same batch, or at the batch's cut, 10.
+**Provisional default (recommended).** At the batch's cut, by Q-1013: the lag is the session's, one per batch, so that
+every read of the session is at one cut. The facts still in the log above the seed are inside the `Lagged` and can be
+read statically, as the others can. Pinned by
+`a_live_tail_is_told_what_its_reader_skips_after_a_release` and
+`a_live_tail_is_told_what_its_reader_skips_over_a_removed_covered_segment`.
+A recovery entry in a segment the reader passes over is not read, so a `Tail` that had delivered a fact above that
+entry's `after` is told `Lagged` and no `Reset`; no test pins this.
+**Settle by.** The next change to what a lag carries, or the first consumer that needs the facts above the seed.
+
+## Q-13297 — The reference model says no `Lagged`, so `after` has no oracle (lead)
+Lead, model. A provisional stream that falls behind says `Lagged` with `after`, a position below every fact it missed.
+`after` was read once the stream's place in the ring was fixed, so a call made durable in between lay below it, and a
+reader that caught up from `after` never saw that call. The comparison with the reference model could not show this:
+its streams have no bound and never lag. The store opens a stream under the decision lock, which publishing a call
+also takes, so there the two could not meet; the fast path itself did not hold it.
+**Provisional default (recommended).** The model is unchanged. `after` is held by a property over the comparison's own
+scripts: it is below the first position of every recorded call missed, and not below the durable position at the open.
+Pinned as `a_lag_never_points_past_a_fact_it_missed` and
+`a_lag_names_a_position_below_every_call_it_missed_when_a_call_lands_as_the_stream_opens`
+(`kvik/src/durable/fast/tests/after.rs`).
+**Settle by.** The next change to the model's provisional streams.
+
+## Q-13298 — A confirmation that meets a shutdown already begun (lead)
+Lead, API. A consumer confirms a delivery on one thread while another shuts the store down. The confirmation is past
+its first closed check when the shutdown writes the cursor files and releases the store's lock. It could be answered
+`Ok` and lost, be written after the lock is released, over what a second process has written since, or be refused.
+**Provisional default (recommended).** Refused with `Closed` and not kept, so what it confirmed may be delivered again
+(`spec.md` §4 At-least-once). It is checked again once the deliverer is held, so a confirmation answered `Ok` is in
+the files a clean shutdown writes. The take of a consumer is refused in the same way, and may leave its routing change
+committed. Once a shutdown has taken what is acknowledged, only a clean shutdown's last write, under the lock, writes a
+cursor file: one that returns a fault writes none, not even one already due while it still joins its threads. Pinned as
+`a_confirm_that_meets_a_finished_shutdown_writes_no_cursor_file_and_answers_closed`,
+`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed`,
+`a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer` and
+`a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_writer_s_cursor_file_alone`
+(`kvik/src/durable/open/shutdown/tests.rs`).
+**Settle by.** The next change to what a shutdown waits for.
 
 ## Q-13299 — The live value of a series whose newest facts are released, after a start with no series directory (lead)
 Lead, reads. Found with Q-13286, not caused by it. After a loss is recorded no series directory of before it is kept, and
