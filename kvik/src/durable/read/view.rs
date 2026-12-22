@@ -108,6 +108,11 @@ impl View {
         &self.chunks
     }
 
+    /// [`View::chunks`], shared by every view of one manifest.
+    pub(crate) fn shared_chunks(&self) -> &Arc<Chunks> {
+        &self.chunks
+    }
+
     /// The latest values, the registry and the losses as of the cut.
     pub(crate) fn latest(&self) -> &Latest {
         &self.latest

@@ -1,0 +1,221 @@
+//! Losses the reading process has found and no start has recorded (Q-13287).
+
+use std::path::Path;
+
+use kvik_log::reader::{LogReader, ReadEvent};
+
+use super::*;
+use crate::durable::loss::{Finder, Latch};
+use crate::durable::pause::{Point, Run};
+use crate::durable::tree::job::INTERVAL;
+use crate::durable::tree::tests::found_loss_in;
+use crate::env::MemFs;
+use crate::health::LossKind;
+
+fn log(fs: &MemFs, dir: &Path) -> LogReader {
+    LogReader::open(kvik_log::reader::ReaderConfig::new(
+        dir,
+        Arc::new(fs.clone()),
+        Arc::new(kvik_log::writer::SystemClock::default()),
+        Some([1; 16]),
+        [0xac; 16],
+    ))
+    .unwrap()
+}
+
+/// Damages the batch of facts with `after` batches of facts after it.
+pub(in crate::durable) fn damage_batch(fs: &MemFs, dir: &Path, after: usize) {
+    let mut log = log(fs, dir);
+    let events = log.refresh().unwrap().events;
+    let _ = log.close();
+    let (file_id, offset) = events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Batch(b) => Some(b),
+            _ => None,
+        })
+        .filter(|b| {
+            let items = &b.content.items;
+            items
+                .iter()
+                .any(|i| matches!(i, kvik_log::content::Item::Fact(_)))
+        })
+        .nth_back(after)
+        .map(|b| (b.file_id, b.offset))
+        .expect("a batch of facts");
+    let segment = fs
+        .paths()
+        .into_iter()
+        .find(|p| {
+            p.starts_with(dir.join("log"))
+                && p.to_string_lossy().contains(&format!("{file_id:016x}"))
+        })
+        .unwrap();
+    fs.poke(&segment, offset as usize + 40, b"XXXXXXXX");
+}
+
+/// Reads the whole log and notes in `latch` the damage it finds, as any scanning reader of a process does.
+pub(in crate::durable) fn read_all(fs: &MemFs, dir: &Path, latch: &Latch) {
+    let mut log = log(fs, dir);
+    let u = log.refresh().unwrap();
+    let _ = log.close();
+    let found = Finder::default().apply(&u.events, u.state.durable);
+    assert_eq!(found.len(), 1, "the damage");
+    latch.note(&found);
+}
+
+#[test]
+fn a_reader_that_found_a_loss_no_start_has_recorded_answers_a_day_from_the_facts() {
+    let (st, _, before) = damaged("loss-unrecorded");
+    let r = reader(&st);
+    let (got, want, used) = day(&st, &r);
+    assert!(!r.seeded(), "it read the whole log, the damage with it");
+    let v = r.snapshot().unwrap();
+    assert!(v.lost_ranges().is_empty());
+    r.end(v).unwrap();
+    assert_eq!(used, 0);
+    assert_eq!(got, want);
+    assert!(before[0].contains("count: 103") && got[0].contains("count: 101"));
+    let lost = r.losses().unwrap();
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(
+        (lost[0].kind, lost[0].recorded),
+        (LossKind::DataLost, false)
+    );
+}
+
+/// Today's count, and the nodes it used.
+fn count(st: &Store, r: &Arc<DurableReader>) -> (u64, u64) {
+    let today = Window::calendar(CalendarWindow::Period(TODAY));
+    let used = NODES_USED.get();
+    let n = windows::window_of(r, &[st.id], &today, &Aggregate::Count).unwrap()[0].count;
+    (n, NODES_USED.get() - used)
+}
+
+/// It cannot know: its answer holds the lost facts until it reads the damage or a start records it.
+#[test]
+fn a_reader_that_has_not_read_the_damage_answers_from_the_tree() {
+    let st = whole("loss-unread");
+    let r = reader(&st);
+    assert_eq!(count(&st, &r).0, 103);
+    damage(&st);
+    let (n, used) = count(&st, &r);
+    assert!(n == 103 && used > 0);
+    assert!(r.losses().unwrap().is_empty());
+
+    read_all(&st.fs, &st.dir, r.latch());
+    assert_eq!(count(&st, &r), (101, 0));
+}
+
+/// A running store whose tree serves the day, its last batch but one then damaged and found by its process. Gives the
+/// day's reads before that.
+fn found_running(name: &str) -> (Store, Vec<String>) {
+    let mut st = whole(name);
+    st.w = open(&st, 1);
+    step(&st, Duration::ZERO);
+    let r = st.w.reader().unwrap();
+    let (before, want, used) = day(&st, &r);
+    assert!(used > 0);
+    assert_eq!(before, want);
+    damage(&st);
+    read_all(&st.fs, &st.dir, &st.w.latch);
+    (st, before)
+}
+
+/// Steps through a checkpoint and the backfill after it.
+fn checkpoints(st: &Store) {
+    for _ in 0..3 {
+        step(st, 2 * INTERVAL);
+    }
+}
+
+#[test]
+fn the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss() {
+    let (st, before) = found_running("loss-answered");
+    let r = st.w.reader().unwrap();
+    let (got, want, used) = day(&st, &r);
+    assert_eq!((used, &got), (0, &want));
+    assert_ne!(got, before);
+    let old = root(&st);
+    checkpoints(&st);
+    assert!(root(&st).floor > old.floor);
+    let (got, want, used) = day(&st, &r);
+    assert!(used > 0, "the tree written again");
+    assert_eq!(got, want);
+    assert_ne!(got, before);
+    // It has read the damage and cannot see that the tree was written after it (Q-13579).
+    let (got, want, used) = day(&st, &reader(&st));
+    assert_eq!((used, got), (0, want), "a reader process");
+    st.w.shutdown().unwrap();
+}
+
+/// The cut may hold facts the loss took, so the nodes folded from it are not taken for clean.
+#[test]
+fn a_loss_found_between_the_cut_and_the_discard_is_not_answered() {
+    let (st, _) = found_running("loss-between");
+    let r = st.w.reader().unwrap();
+    let w = st.w.clone();
+    let late = Run::new(&st.dir, Point::TreeCut, move || found_loss_in(&w, 1, 1));
+    step(&st, 2 * INTERVAL);
+    drop(late);
+    let first = root(&st);
+    assert!(!first.covered.is_empty());
+    assert_eq!(day(&st, &r).2, 0, "refused until the next checkpoint");
+    checkpoints(&st);
+    assert!(root(&st).floor > first.floor);
+    let (got, want, used) = day(&st, &r);
+    assert!(used > 0);
+    assert_eq!(got, want);
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts() {
+    let st = whole("loss-found-live");
+    let range = last_hours(&st, 10);
+    let step = Resolution::Step(Duration::from_secs(900));
+    let r = Reader::open(ReaderConfig::new(&st.dir).env(env(&st, 1))).unwrap();
+    let open = || {
+        let mut s = r.session();
+        let chart = Query::Buckets {
+            series: st.id,
+            range,
+            resolution: step,
+        };
+        let day = Query::Calendar {
+            series: st.id,
+            period: TODAY,
+            zone: None,
+            aggregate: Aggregate::Max,
+        };
+        for q in [chart, day] {
+            s.open(q, LiveOptions::default()).unwrap();
+        }
+        s
+    };
+    let mut kept = open();
+    let mut held = Live::default();
+    let used = NODES_USED.get();
+    drain(&st, &mut kept, &mut held);
+    assert!(NODES_USED.get() > used, "opened from the tree");
+    let before = held.clone();
+    damage(&st);
+    read_all(&st.fs, &st.dir, r.durable().unwrap().unwrap().latch());
+
+    let facts = reader(&st);
+    facts.no_tree.store(true, Ordering::Relaxed);
+    let chart = buckets_of(&facts, &[st.id], range, step).unwrap().remove(0);
+    let today = Window::calendar(CalendarWindow::Period(TODAY));
+    let day = windows::window_of(&facts, &[st.id], &today, &Aggregate::Max)
+        .unwrap()
+        .remove(0);
+    let want: Live = (Some(chart), Some((day.value, day.count)));
+    assert!(want.0 != before.0 && want.1 != before.1);
+    let used = NODES_USED.get();
+    drain(&st, &mut kept, &mut held);
+    assert_eq!(held, want, "the chart open since before the loss");
+    let mut new = Live::default();
+    drain(&st, &mut open(), &mut new);
+    assert_eq!(new, want, "a new chart");
+    assert_eq!(NODES_USED.get(), used);
+}

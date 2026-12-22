@@ -29,6 +29,8 @@ pub(super) struct Folds {
     /// Shed to stay within the window memory (live-54 §3.5): read from the source at each evaluation until the
     /// references of the pair change.
     shed: BTreeSet<(u32, i64)>,
+    /// [`TreeSeat::losses`](crate::durable::wfold_tree::TreeSeat::losses) when the folds held were last known good.
+    losses: u64,
     /// Source calls made by evaluations (`window_reopens`).
     pub(super) reopens: u64,
 }
@@ -50,6 +52,14 @@ impl Folds {
         {
             let r = read(&h.sp);
             h.fold.touched(t, r.as_ref());
+        }
+    }
+
+    /// Drops the folds held if the losses of the process have changed since the last call: a fold keeps the nodes it
+    /// was given, and they may hold facts of a loss found since (Q-13287). Those shed keep none.
+    fn losses_at(&mut self, losses: u64) {
+        if std::mem::replace(&mut self.losses, losses) != losses {
+            self.held.clear();
         }
     }
 
@@ -191,6 +201,9 @@ impl Deliverer {
         now: i64,
     ) -> (Evaluated, Vec<String>) {
         let key = (series, width);
+        if let Some(seat) = &self.tree {
+            self.folds.borrow_mut().losses_at(seat.losses());
+        }
         let shed = self.folds.borrow().shed.contains(&key);
         let found = self.folds.borrow_mut().held.remove(&key);
         let mut held = match found {

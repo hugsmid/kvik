@@ -563,13 +563,13 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
 }
 
 /// Whether a lost range in `found` begins at or below `through` and no lost range of the manifest holds it.
-pub(crate) fn lost_since(
-    found: &[crate::health::LossReport],
+pub(crate) fn lost_since<'a>(
+    found: impl IntoIterator<Item = &'a crate::health::LossReport>,
     recorded: &[LostRange],
     through: LogPos,
 ) -> bool {
     found
-        .iter()
+        .into_iter()
         .filter(|l| l.kind == LossKind::DataLost)
         .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
         .any(|(first, last)| first <= through && !positions_recorded(recorded, first, last))

@@ -274,8 +274,12 @@ impl Job {
         // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
+        // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
+        let found = self.latch.found_ranges();
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
+        #[cfg(test)]
+        crate::durable::pause::at(&self.dir, crate::durable::pause::Point::TreeCut);
         let k = cut.v().cut().durable;
         let synced = match self.marks.get() {
             // Section 5 step 2: the root names K only once the mark on stable storage does (Q-2180).
@@ -294,15 +298,7 @@ impl Job {
         #[cfg(feature = "tree-gauges")]
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
-        let files = st.files.as_mut().expect("started");
-        let answered = self.found_ranges();
-        let unrecorded = self.lost_below(files.root().checkpoint, &st.answered);
-        let discarded = files
-            .meet_losses(cut.v().lost_ranges(), unrecorded, wall, now)
-            .map_err(|e| e.to_string())?;
-        if discarded {
-            st.answered = answered;
-        }
+        let discarded = self.meet_losses(st, cut.v(), found, now)?;
         // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.
         if discarded
             || !rebuild.is_empty()

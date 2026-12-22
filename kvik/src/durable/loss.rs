@@ -6,6 +6,7 @@ mod finder;
 mod regions;
 mod served;
 pub(crate) mod stage;
+mod standing;
 mod watch;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -42,6 +43,7 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    standing: standing::Standing,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -80,6 +82,10 @@ impl Latch {
             // A region met again holds no fact a reader still took: its closed range was handed on when first met.
             if grew && f.closed.0 <= f.closed.1 {
                 s.closed.push(f.closed);
+            }
+            // A region at the tail is met again with a later last position.
+            if grew || !s.found.iter().any(|f| f.kind == l.kind && covers(f, l)) {
+                s.standing.changed();
             }
             hold(&mut s.found, l);
         }
@@ -157,9 +163,17 @@ impl Latch {
     /// already handed on stay taken.
     pub(crate) fn withdraw(&self, file_id: u64) {
         let mut s = self.lock();
+        let s = &mut *s;
         s.regions.withdraw(file_id);
-        s.found.retain(|f| f.file_id != Some(file_id));
+        s.found.retain(|f| {
+            let kept = f.file_id != Some(file_id);
+            if !kept {
+                s.standing.withdrawn(f);
+            }
+            kept
+        });
         s.withdrawn.push(file_id);
+        s.standing.changed();
     }
 
     /// The segments withdrawn after the first `*seen`, which then counts them all.
@@ -178,8 +192,9 @@ impl Latch {
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
     pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
         let mut s = self.lock();
-        if !s.gone.contains(&file) {
-            s.damaged.entry(file).or_insert(error);
+        if !s.gone.contains(&file) && !s.damaged.contains_key(&file) {
+            s.damaged.insert(file, error);
+            s.standing.changed();
         }
     }
 
@@ -188,11 +203,15 @@ impl Latch {
         let mut s = self.lock();
         s.damaged.remove(&file);
         s.gone.insert(file);
+        s.standing.changed();
     }
 
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
     pub(crate) fn unmark_damaged(&self, file: (u32, u64)) {
-        self.lock().damaged.remove(&file);
+        let mut s = self.lock();
+        if s.damaged.remove(&file).is_some() {
+            s.standing.changed();
+        }
     }
 
     /// The failure that marked compacted file `file` damaged, if it is marked.
@@ -216,7 +235,10 @@ impl Latch {
 
     /// Notes that a read refused compacted file `file` as a version refusal, for the rest of the process run.
     pub(crate) fn mark_unsupported(&self, file: (u32, u64)) {
-        self.lock().unsupported.insert(file);
+        let mut s = self.lock();
+        if s.unsupported.insert(file) {
+            s.standing.changed();
+        }
     }
 
     /// Every compacted file a read refused as a version refusal.

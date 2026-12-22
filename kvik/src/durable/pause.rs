@@ -29,6 +29,8 @@ pub(crate) enum Point {
     ManifestOpen,
     /// In the open, once the chunk job's manifest writer has opened or failed.
     ManifestOpened,
+    /// In the tree job's begin of a checkpoint, once its cut is taken.
+    TreeCut,
     /// In a settle's batch, under the tree job's state lock.
     SettleBatch,
 }
@@ -108,6 +110,28 @@ impl Drop for Gate {
     fn drop(&mut self) {
         disarm(&self.dir, self.point);
         let _ = self.release.send(());
+    }
+}
+
+/// Runs a call each time a thread reaches the point, until dropped.
+pub(crate) struct Run {
+    dir: PathBuf,
+    point: Point,
+}
+
+impl Run {
+    pub(crate) fn new(dir: &Path, point: Point, f: impl Fn() + Send + Sync + 'static) -> Run {
+        arm(dir, point, Arc::new(f));
+        Run {
+            dir: dir.to_path_buf(),
+            point,
+        }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        disarm(&self.dir, self.point);
     }
 }
 

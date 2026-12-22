@@ -361,6 +361,7 @@ impl Writer {
                 store_id: descriptor.store_id,
             }
         };
+        latch.set_recorded(&recorded);
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
             let job = Arc::new(tree::Job::new(tree::job::Parts {
@@ -630,7 +631,14 @@ impl Writer {
         // Not before those marks: with a rebuild owed the root's nodes may be wrong. No window is evaluated until a
         // consumer is taken, which the open's return allows.
         if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
-            h.tree(TreeSeat::new(w.dirty.clone(), &w.dir, &w.env, tree_id));
+            let latch = w.latch.clone();
+            h.tree(TreeSeat::new(
+                w.dirty.clone(),
+                latch,
+                &w.dir,
+                &w.env,
+                tree_id,
+            ));
         }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {

@@ -46,6 +46,7 @@ fn secs(ns: i64) -> Duration {
 /// A store of either backend with one consumer. The durable one's timers and tree run only when the test calls them.
 struct Side {
     config: StoreConfig,
+    fs: MemFs,
     clock: ManualClock,
     bounds: Bounds,
     s: Option<Store>,
@@ -67,7 +68,8 @@ impl Side {
     fn of(backend: Backend, name: &str, bounds: Bounds) -> Side {
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let mut env = Env::test(clock.clone());
-        env.fs = Arc::new(MemFs::new());
+        let fs = MemFs::new();
+        env.fs = Arc::new(fs.clone());
         env.background_timers = false;
         let config = StoreConfig::new(format!("wide-funnels/{name}"), "Etc/UTC")
             .create_if_missing(true)
@@ -79,6 +81,7 @@ impl Side {
             .env(env);
         let mut side = Side {
             config,
+            fs,
             clock,
             bounds,
             s: None,

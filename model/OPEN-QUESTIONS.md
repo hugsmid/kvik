@@ -311,12 +311,17 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
-| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (provisional) |
+| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (ruled by the lead) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
 | Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 | Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
+| Q-13578 | §5.6; Q-13287 | A found loss refuses the whole root, not the parts or nodes it touches (provisional, lead) |
+| Q-13579 | §5.6; Q-13287 | A reader process cannot see that the tree was written again for a loss it found (provisional, lead) |
+| Q-13580 | §6 Conditions; Q-13287, Q-750 | Facts the deliverer holds in memory from a range found lost since (provisional, lead) |
+| Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (provisional, lead) |
+| Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -6068,8 +6073,10 @@ Decided with the fix round of roadmap 7.1b step 3 (`job.rs` `checkpoint_at`), pr
 **Scenario.** A loss found this run below the root's K discards the tree (Q-1429). The comparison is with the
 manifest's lost ranges as they were at opening, so the same loss discarded the tree again at every later checkpoint
 that left a part.
-**Decision (provisional).** The job remembers the ranges of the losses each discard answered, and discards again only
-for a loss outside them. Test: `a_loss_found_while_running_discards_the_tree_once`.
+**Decision (provisional).** The process remembers the ranges of the losses the last discard answered, and the floor it
+raised, and discards again only for a loss outside them. Only losses found before the checkpoint's cut was taken are
+answered: the cut may hold facts of a later one. Until the discard no node is read over the loss (Q-13287). Tests:
+`a_loss_found_while_running_discards_the_tree_once`, `a_loss_found_between_the_cut_and_the_discard_is_not_answered`.
 
 ## Q-2183 — A checkpoint with nothing to write
 Decided with the fix round of roadmap 7.1b step 3 (`job.rs` `checkpoint_at`), provisional.
@@ -15261,10 +15268,10 @@ itself, its day or its series then holds the same readings at every position fro
 the position the reader has taken is not used; the next evaluation takes both again.
 One evaluation takes one such cut, not one for each unit: a 400-day seed asks for about 48,000 units. The tree stores no
 hour, so an hour is the merge of its four quarter-hours (spec §5.3) and is not answered unless all four are.
-Two limits stand. A loss found while the store runs discards the tree in the first step of the next checkpoint, due within an
-interval: until then a node may hold facts of the range recorded as lost, as a chart read through the tree may. And
-the parts a funnel's folds have opened are let go only when a fold next takes a cut, so a part merged away meanwhile keeps
-its descriptor and its bytes on disk until a late fact, a new fold or a stop: at most the parts of one root.
+A loss found or recorded at or below the root's K keeps every node from an evaluation from the next one on, until a
+checkpoint has discarded the tree and written it again (Q-13287). One limit stands: the parts a funnel's folds have
+opened are let go only when a fold next takes a cut, so a part merged away meanwhile keeps its descriptor and its bytes
+on disk until a late fact, a new fold or a stop: at most the parts of one root.
 Pinned in `a_checkpoints_root_and_its_clearing_are_seen_together`,
 `dirty_in_says_nothing_before_the_start_scan_has_filled_the_set`,
 `a_wide_window_is_deferred_until_the_start_scan_has_read_its_last_piece` and
@@ -15429,14 +15436,27 @@ count of 103 where its own facts give 101, and holds no recorded loss, though it
 damage before its first window. That lasts until the writer's process meets the damage, not only until the next
 start: a start records what it finds in the segments above the last sealed one, and damage in a sealed segment below a
 seeded start's directory is met only by its background scan, which a short run may not finish (Q-1115).
-**Provisional default.** Q-2182 stands: the writer's next checkpoint discards the tree for a loss its process found,
-once, and until then the tree may answer; a reader process over damage no start has recorded takes the tree. The start
-that records the loss finds the count different and discards the tree again, at the price of one more rebuild. The
-alternative is that a process refuses the tree once it has itself found a loss at or below K: each would then agree
-with its own facts, but not with a process that has not read the damage. Pinned, the writer:
-`a_loss_found_while_running_discards_the_tree_once`; the reader:
-`a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts`.
-**Settle by.** The change that records a loss while the store runs, or the first report of such a read.
+**Ruled.** The alternative first set down here. A process, writer or reader, that has itself found a loss at or below a
+root's K takes no node of that root from the moment it finds it, and its answers carry the loss as answers from facts
+do. One rule judges a root for a reader's cut and for the deliverer's window folds: the root's `lost` equals the count
+of recorded losses at or below its K (Q-13286), and the process has found none there that is neither recorded nor
+answered. A discard answers the losses found before the cut its checkpoint reads was taken, for nodes from the
+discarding root's floor on (Q-2182), so the writer's process takes the tree again once it is written again. A window
+fold drops the nodes it holds at the first evaluation after a loss is found or recorded. What the nodes of a wide
+operator no longer give is deferred (Q-12926). A found loss whose positions live compacted files serve (Q-10445) is none
+to a reader; the deliverer has no list of those files and refuses until the next checkpoint.
+Limits. A process that has not read the damage cannot know. An evaluation already running when the loss is found may
+finish on the nodes it has. A read of facts that passes over a range the process has found lost is complete, so a
+delivery made from facts over such a range is not flagged `unchecked`; health names the loss.
+Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
+`a_reader_that_found_a_loss_no_start_has_recorded_answers_a_day_from_the_facts`,
+`a_reader_that_has_not_read_the_damage_answers_from_the_tree`,
+`the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`,
+`a_loss_found_between_the_cut_and_the_discard_is_not_answered`,
+`a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts`; and
+`a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree`. Delivery, in
+`kvik/src/durable/deliver/wide_tests/losses.rs` and `kvik/src/durable/wfold_tree/tests/losses.rs`. The writer's discard:
+`a_loss_found_while_running_discards_the_tree_once`.
 
 ## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
 Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again
@@ -15493,3 +15513,47 @@ inferred: a lease holds no derived file.
 file is missing, and report an error only if no newer one took its place, in a change of its own with a test that
 replaces the file between the listing and the read.
 **Settle by.** The next change to `verify`, or the next failure of the test.
+
+## Q-13578 — A found loss refuses the whole root (lead)
+Lead, reads. A loss is a range of positions. Which periods and series its facts had is not known, and a part, unlike a
+root, names no position its nodes leave out.
+**Provisional default (adopted).** The rule is per root: a loss at or below its K refuses every node of it, also of
+series the loss never touched. The cost is charts from facts, and wide operators deferred, over the whole store until the
+tree is written again. The alternative, a part judged by the positions it was folded through, would keep parts older than
+the loss, but a late fact lets a part of any age hold any position up to K.
+**Settle by.** A store large enough that one damaged batch makes its charts too slow.
+
+## Q-13579 — A reader process and a tree written again for a loss it found (lead)
+Lead, reads. A reader process finds damage. The writer finds it too, discards the tree and writes it again without the
+lost facts. The root says how many recorded losses its nodes leave out, not which found ones, so the reader cannot tell
+that tree from the one before.
+**Provisional default (adopted).** The reader process answers from facts until the loss is recorded or the process ends:
+slower, never wrong. It lists the tree's directory at each such read, as over any root that does not fit (Q-13291).
+Pinned in `the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`.
+**Settle by.** The change that records a loss while the store runs.
+
+## Q-13580 — Facts the deliverer holds in memory from a range found lost since (lead)
+Lead, delivery. The deliverer keeps each series' recent facts in memory. A range it has read is then found lost: a window
+over those facts still counts them, where a reader that reads the log now does not.
+**Provisional default (adopted).** Unchanged: the facts were read whole, and the next start reads without them. A window
+fold no longer takes them from stored nodes (Q-13287), but does from memory. Dropping them there would be a change of its
+own.
+**Settle by.** The change that records a loss while the store runs.
+
+## Q-13581 — A backfill that starts below facts a compacted copy alone serves (lead)
+Lead, reads, correctness. Found while testing Q-13287, not caused by it. A backfill starts at the latest `t` the latest
+values give each series. After a restart over a released prefix whose range is recorded lost while live compacted files
+serve it (Q-10445), that latest `t` was lower than the latest fact served: the tree was written as covering the days
+above it with no entry, and a window over them counted 0 where the facts count 2. Measured in a test rig that removes
+the released segments by hand; whether a store reaches it by itself was not checked.
+**Provisional default (recommended).** Left as it is here. The fix is to take the latest `t` from the same source the
+backfill reads its facts from, in a change of its own with a test that settles twice across a restart.
+**Settle by.** Before a release with compaction and the tree both on by default.
+
+## Q-13582 — A tree written again for a loss whose segment then reads whole (lead)
+Lead, reads. Not caused by Q-13287. A read finds a region lost, a checkpoint discards the tree and writes it again
+without the region's facts, and a device read then finds the segment whole (Q-10420). Facts hold the region again; the
+nodes do not, and nothing marks them.
+**Provisional default (recommended).** Left as it is here. A loss withdrawn is no longer counted as answered, so the same
+damage found again discards again. The fix is for the withdrawal of an answered loss to discard the tree as well.
+**Settle by.** The next change to how a found loss is withdrawn.

@@ -174,8 +174,9 @@ impl Writer {
             stamp: None,
             positions: Some(positions),
         };
-        d.append(Body::LostRange(lost), wall)
+        d.append(Body::LostRange(lost.clone()), wall)
             .map_err(|_| self.append_failed())?;
+        self.latch.push_recorded(lost);
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
         self.latch.mark_lost((judged.desc.generation, f.file_id));
         drop(d);

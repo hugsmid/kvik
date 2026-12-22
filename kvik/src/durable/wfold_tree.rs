@@ -3,6 +3,7 @@
 //! (Q-12932). It answers a quarter-hour that is covered, unmarked and not stale, and an hour whose four are; anything
 //! else is no answer, and the fold decides whether it may read instead (Q-12926).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,8 +14,9 @@ use kvik_tree::root::Root;
 use kvik_tree::set::{DAY, QUARTER, covered, served};
 use kvik_tree::write::Identity;
 
+use super::loss::Latch;
 use super::tree::dirty::{Dirty, DirtyIn};
-use super::tree::read::{Parts, TreeAt};
+use super::tree::read::{Counted, Parts, TreeAt, count_lost, losses_fit};
 use crate::env::Env;
 use crate::fold;
 use crate::wfold::{Source, Sourced};
@@ -30,6 +32,8 @@ const PER_DAY: usize = (DAY / QUARTER) as usize;
 #[derive(Debug)]
 pub(crate) struct TreeSeat {
     dirty: Arc<Dirty>,
+    latch: Arc<Latch>,
+    counted: RefCell<Counted>,
     dir: PathBuf,
     env: Env,
     id: Identity,
@@ -42,9 +46,17 @@ pub(crate) struct TreeSeat {
 }
 
 impl TreeSeat {
-    pub(crate) fn new(dirty: Arc<Dirty>, dir: &Path, env: &Env, id: Identity) -> Self {
+    pub(crate) fn new(
+        dirty: Arc<Dirty>,
+        latch: Arc<Latch>,
+        dir: &Path,
+        env: &Env,
+        id: Identity,
+    ) -> Self {
         TreeSeat {
             dirty,
+            latch,
+            counted: RefCell::default(),
             dir: dir.to_path_buf(),
             env: env.clone(),
             id,
@@ -57,14 +69,28 @@ impl TreeSeat {
     }
 
     /// Whether `root` serves `series` to a reader that has taken every fact through `head`: a root above it holds
-    /// facts the reader has yet to take. A new store's root has the least K and covers everything. The header and the
-    /// reset stamp are defence: the root comes from this store's own job.
+    /// facts the reader has yet to take. A new store's root has the least K and covers everything. Its losses are
+    /// judged as a reader's are, less one thing: the seat has no list of compacted files, so it refuses over a found
+    /// loss they serve (Q-10445) until a discard has answered it. The header and the reset stamp are defence: the root
+    /// comes from this store's own job.
     fn fits(&self, root: &Root, series: u32, head: LogPos) -> bool {
+        let recorded = self.latch.recorded();
         root.header.generation == self.id.generation
             && root.header.store_id == self.id.store_id
             && root.reset == self.id.reset
             && root.checkpoint <= head
             && served(root, u64::from(series))
+            && losses_fit(
+                root,
+                |k| count_lost(&self.counted, &recorded, k),
+                |k, floor| self.latch.unanswered_below(&recorded, k, floor),
+            )
+    }
+
+    /// Differs from an earlier answer once nodes taken before that one may hold facts of a loss found or recorded
+    /// since.
+    pub(crate) fn losses(&self) -> u64 {
+        self.latch.changes()
     }
 
     fn cut(&self, series: u32, (from, to): (i64, i64), head: LogPos) -> Option<Cut> {

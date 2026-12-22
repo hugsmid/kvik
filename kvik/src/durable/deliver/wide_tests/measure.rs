@@ -25,6 +25,7 @@ fn on_disk(dir: &std::path::Path) -> Side {
         .env(env);
     let mut side = Side {
         config,
+        fs: MemFs::new(),
         clock,
         bounds: WIDE,
         s: None,

@@ -225,3 +225,72 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     assert!(now.floor > old.floor, "discarded");
     w.shutdown().unwrap();
 }
+
+/// The count of every fact, as a funnel's fold gives it from stored nodes; `None` when it is deferred. The facts are
+/// days old, so none is in the window's edges, which are read.
+fn folded(w: &Writer, id: SeriesId) -> Option<u64> {
+    const DAY: i64 = WEEK / 7;
+    let (now, width) = (2 * WEEK + 3 * DAY, 18 * DAY);
+    w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.hub.as_ref().unwrap().run(|d, c| {
+        d.pump(c);
+        let (ev, _) = d.window_node(id.0, width, now);
+        (!ev.deferred).then_some(ev.node.count)
+    })
+}
+
+#[test]
+fn a_funnel_after_a_file_recorded_lost_while_running_takes_no_node_until_the_tree_is_written_again()
+{
+    let (r, w, id, _) = two_files("lost-file-funnel", true);
+    let whole: u64 = settled(&r, &w, id).iter().sum();
+    assert_eq!(folded(&w, id), Some(whole));
+    let f = live_compacted(&w).into_iter().max_by_key(width).unwrap();
+    damage(&r, &f);
+    w.record_file_lost(call(&f)).unwrap();
+    let old = root(&r);
+    assert_eq!(folded(&w, id), None, "neither the held fold nor the root");
+    // The reader that ran knows no series of the released prefix (Q-13289); one opened now does.
+    *crate::durable::lock(&w.reader) = None;
+    put(&w, id, WEEK);
+    let left: u64 = settled(&r, &w, id).iter().sum();
+    assert!(root(&r).floor > old.floor);
+    assert!(left < whole + 1, "{left} of {whole} and one");
+    assert_eq!(folded(&w, id), Some(left));
+    w.shutdown().unwrap();
+}
+
+/// Q-10445: the damage loses no fact, so it takes no tree from a reader for the life of its process.
+#[test]
+fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
+    use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+    let (r, w, id, _) = two_files("lost-found-served", false);
+    let whole = settled(&r, &w, id);
+    w.shutdown().unwrap();
+    let reader = reader(&r);
+    damage_batch(&r.fs, &r.dir, 5);
+    read_all(&r.fs, &r.dir, reader.latch());
+    let k = root(&r).checkpoint;
+    assert!(reader.latch().unanswered_below(&[], k, u64::MAX));
+    for _ in 0..2 {
+        let (got, want, used) = counts(&reader, id);
+        assert_eq!(
+            (got.unwrap(), want.unwrap()),
+            (whole.clone(), whole.clone())
+        );
+        assert!(used > 0);
+    }
+    // The file that serves it is then found damaged itself, and the kept answer with it.
+    for f in live_compacted_files(&reader) {
+        reader.latch().mark_damaged(f, "bad".into());
+    }
+    assert_eq!(counts(&reader, id).2, 0);
+}
+
+fn live_compacted_files(r: &DurableReader) -> Vec<(u32, u64)> {
+    let v = r.snapshot().unwrap();
+    let files = v.chunks().files().iter();
+    let out = files.map(|f| (f.generation, f.file_id)).collect();
+    r.end(v).unwrap();
+    out
+}

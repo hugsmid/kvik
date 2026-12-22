@@ -23,6 +23,7 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 use crate::wfold::{Evaluated, SEED_READ_MAX, Source, Sourced};
 
 mod generated;
+mod losses;
 
 const S: i64 = 1_000_000_000;
 const HOUR: i64 = 3_600 * S;
