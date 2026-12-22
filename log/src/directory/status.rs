@@ -23,6 +23,8 @@ pub mod health {
     pub const DEGRADED: u8 = 1;
     /// Critical.
     pub const CRITICAL: u8 = 2;
+    /// The store turned read-only: its last file, which counts at any age until a writer replaces it (Q-13676).
+    pub const READ_ONLY: u8 = 3;
 }
 
 /// Status flag bits (A.18).

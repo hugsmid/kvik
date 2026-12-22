@@ -129,6 +129,8 @@ struct Maint {
 struct Info {
     stats: LogStats,
     reasons: Vec<Reason>,
+    /// When the ingest wait in `reasons` began, whatever its causes since (Q-13678).
+    waiting_since: Option<Duration>,
     fault: Option<Fault>,
     /// Raised at every turn that published something, with `progress_cv` notified.
     progress: u64,
@@ -438,6 +440,7 @@ impl Log {
             info: Mutex::new(Info {
                 stats,
                 reasons: Vec::new(),
+                waiting_since: None,
                 fault: None,
                 progress: 0,
                 progress_waiters: 0,
@@ -608,6 +611,12 @@ impl Log {
     /// The health reasons, as of the writer's last turn.
     pub fn reasons(&self) -> Vec<Reason> {
         lock(&self.shared.info).reasons.clone()
+    }
+
+    /// How long ingest has waited, as of the writer's last turn: from the first turn that published a wait, through
+    /// any change of its cause; `None` while it does not (Q-13678).
+    pub fn ingest_waited(&self) -> Option<Duration> {
+        self.watch().ingest_waited()
     }
 
     /// A handle that stops writes from another thread without keeping the store's lock alive.

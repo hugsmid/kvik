@@ -15144,9 +15144,9 @@ and clears the partial flag. The codes are ignorable, so an older reader takes t
 
 ## Q-13226 — Which reasons raise the status file's level (lead)
 Lead, format. Two reasons are information only: a restore's set-aside positions, and a disk filling below its warning.
-**Provisional default (recommended).** Those that need attention (`Reason::needs_attention`); the others are codes and
-leave the level `ok`.
-**Settle by.** The format freeze.
+**Ruled (22 December).** Those that need attention (`Reason::needs_attention`); the others are codes and leave the
+level `ok`. An ingest wait raises it only once it has lasted 10 s (Q-13678).
+**Settle by.** Settled: pinned in `kvik/src/durable/reasons/tests.rs`.
 
 ## Q-13227 — The exit status of `kvik health` (lead)
 Lead, command line. It was 0 whatever the table said.
@@ -15243,4 +15243,24 @@ tools take each other for a writer, and could turn away a writer that starts at 
 and only where the status file is out of date or absent. A writer refused the lock tries again ten times, 2 ms apart,
 before it fails with `Locked`. A file system with no shared lock gives no answer (`status writer unknown`), and that
 fails nothing. `FsFile::try_lock_shared` is a provided method that refuses as `Unsupported`.
+**Settle by.** The format freeze.
+
+## Q-13673 — What a store that turned read-only says of itself (lead)
+Lead, format. After a fault nothing was written, so the last status file, often `ok`, stood until it was out of date.
+**Provisional default (recommended).** One last status file with a level of its own, 3 `read_only`, which a reader from
+before it shows as "other" and counts as not `ok`. It is the only file operation after a fault, on `kvik-maint` and
+never on the writer's thread. It carries the codes of the file before it, since making them again can read the log. It
+is tried again after a growing wait while the store stays open, and once at a stop. Like every derived file it is not
+synced. A store whose maintenance thread itself panicked writes none; the lock then tells (Q-13674).
+**Settle by.** The format freeze.
+
+## Q-13678 — From when an ingest wait counts for the level (lead)
+Lead, format. A wait of a moment, as at the end of an open while the first segment is made, turned the file `degraded`
+and `kvik health` to exit 1.
+**Ruled (22 December).** From 10 s.
+**Provisional default (recommended).** Measured by the log's monotonic clock from the first writer's turn that
+published a wait to the look; a change of cause does not begin it again, a turn without a wait ends it. The code and
+the pressure flag are set at once, and `Store::health` lists the reason at once. Disk critical, disk low and a blocked
+seal raise the level at once by their own reasons. A load that waits often, and each time for less than 10 s, never
+raises the level; the pressure flag shows it.
 **Settle by.** The format freeze.

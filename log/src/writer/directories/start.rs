@@ -103,6 +103,13 @@ impl Directories {
         done
     }
 
+    /// Whether the start's first step has listed the derived files.
+    pub(super) fn listed(&self) -> bool {
+        self.starting
+            .as_ref()
+            .is_none_or(|s| !matches!(s.stage, Stage::Begin))
+    }
+
     /// Runs the start's first step now if it has not run, whatever the backoff; `false` if it fails.
     pub(super) fn begun(&mut self) -> bool {
         let Some(mut s) = self.starting.take() else {

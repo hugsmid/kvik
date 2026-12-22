@@ -153,6 +153,12 @@ impl Watch {
         lock(&self.shared.info).reasons.clone()
     }
 
+    /// As [`Log::ingest_waited`](super::Log::ingest_waited).
+    pub fn ingest_waited(&self) -> Option<Duration> {
+        let since = lock(&self.shared.info).waiting_since?;
+        Some(self.shared.clock.monotonic().saturating_sub(since))
+    }
+
     /// As [`Log::fault`](super::Log::fault).
     pub fn fault(&self) -> Option<Fault> {
         lock(&self.shared.info).fault.clone()

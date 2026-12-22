@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_log::content::Item;
 use kvik_log::directory::series::SeriesEntry;
-use kvik_log::directory::status::{counter, reason};
+use kvik_log::directory::status::{counter, health, reason};
 use kvik_log::entries::{Entry, Versioning};
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
@@ -274,6 +274,8 @@ impl SeriesFold {
 struct Parts {
     sources: Arc<Sources>,
     slot_count: u32,
+    /// The codes last given for the file: a store that turned read-only gives them again (Q-13673).
+    codes: Mutex<Vec<u16>>,
 }
 
 /// The seal hook of a durable store.
@@ -320,6 +322,7 @@ impl Hook {
         let _ = self.parts.set(Parts {
             sources,
             slot_count,
+            codes: Mutex::default(),
         });
     }
 }
@@ -338,10 +341,44 @@ fn pressure_follows_ingest_waiting_and_no_other_reason() {
 impl Parts {
     /// The level and codes the file carries (A.18), or `None` while the loss reports were never read.
     fn health(&self) -> Option<(u8, Vec<u16>)> {
-        self.sources.kept().map(|r| super::reasons::status(&r))
+        let waited = self.sources.reports.log.ingest_waited().unwrap_or_default();
+        self.sources
+            .kept()
+            .map(|r| super::reasons::status(&r, waited))
     }
 
-    /// A store that cannot write writes no status file either: a fault of the log's, its own or a cursor file's.
+    /// The process's counts, from memory.
+    fn counters(&self) -> Vec<(u16, u64)> {
+        let s = &self.sources;
+        let log = &s.reports.log;
+        let st = log.stats();
+        let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        let (waited, p50, p99, max) = {
+            let c = lock(&s.counters);
+            let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
+            sorted.sort_unstable();
+            let pct = |q: usize| {
+                sorted
+                    .get((sorted.len() * q / 100).min(sorted.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            (c.waited, pct(50), pct(99), c.max_latency)
+        };
+        vec![
+            (counter::QUEUE_DEPTH, log.queue_depth() as u64),
+            (counter::WAITED_NS, ns(waited)),
+            (counter::BATCHES, st.batches),
+            (counter::SYNCS, st.syncs),
+            (counter::COMMIT_P50_NS, ns(p50)),
+            (counter::COMMIT_P99_NS, ns(p99)),
+            (counter::COMMIT_MAX_NS, ns(max)),
+            (counter::SEALED_SEGMENTS, st.sealed_segments),
+        ]
+    }
+
+    /// Whether a fault made the store read-only: one of the log's, its own or a cursor file's. It then writes one
+    /// last status file (Q-13673).
     fn read_only(&self) -> bool {
         let r = &self.sources.reports;
         r.log.fault().is_some()
@@ -412,41 +449,30 @@ impl SealHook for Hook {
     fn status(&self) -> Option<StatusContent> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
         let (level, reasons) = p.health()?;
-        let s = &p.sources;
-        let log = &s.reports.log;
-        let st = log.stats();
-        let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        let (waited, p50, p99, max) = {
-            let c = lock(&s.counters);
-            let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
-            sorted.sort_unstable();
-            let pct = |q: usize| {
-                sorted
-                    .get((sorted.len() * q / 100).min(sorted.len().saturating_sub(1)))
-                    .copied()
-                    .unwrap_or_default()
-            };
-            (c.waited, pct(50), pct(99), c.max_latency)
-        };
+        lock(&p.codes).clone_from(&reasons);
+        let r = &p.sources.reports;
+        let mut counters = p.counters();
+        let free = r.env.fs.space(&r.dir).map_or(0, |s| s.free);
+        counters.push((counter::DISK_FREE, free));
         Some(StatusContent {
             health: level,
             partial: false,
             pressure: ingest_pressure(&reasons),
             reasons,
-            counters: vec![
-                (counter::QUEUE_DEPTH, log.queue_depth() as u64),
-                (counter::WAITED_NS, ns(waited)),
-                (counter::BATCHES, st.batches),
-                (counter::SYNCS, st.syncs),
-                (counter::COMMIT_P50_NS, ns(p50)),
-                (counter::COMMIT_P99_NS, ns(p99)),
-                (counter::COMMIT_MAX_NS, ns(max)),
-                (counter::SEALED_SEGMENTS, st.sealed_segments),
-                (
-                    counter::DISK_FREE,
-                    s.reports.env.fs.space(&s.reports.dir).map_or(0, |s| s.free),
-                ),
-            ],
+            counters,
+            slot_count: p.slot_count,
+        })
+    }
+
+    /// The codes are the last file's: making them again can read the log and write the growth sample.
+    fn last_status(&self, halted: bool) -> Option<StatusContent> {
+        let p = self.parts.get().filter(|p| halted || p.read_only())?;
+        Some(StatusContent {
+            health: health::READ_ONLY,
+            partial: false,
+            pressure: false,
+            reasons: lock(&p.codes).clone(),
+            counters: p.counters(),
             slot_count: p.slot_count,
         })
     }

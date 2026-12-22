@@ -235,13 +235,16 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
             _ if r.needs_attention() => health::DEGRADED,
             _ => health::OK,
         };
-        assert_eq!(status(&[r]), (level, want.into_iter().collect()));
+        assert_eq!(
+            status(&[r], WAIT_ATTENTION),
+            (level, want.into_iter().collect())
+        );
     }
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
-    let (level, codes) = status(&all);
+    let (level, codes) = status(&all, Duration::ZERO);
     assert_eq!(level, health::CRITICAL);
     assert_eq!(codes, (2..=20).chain([0xffff]).collect::<Vec<u16>>());
-    assert_eq!(status(&[]), (health::OK, Vec::new()));
+    assert_eq!(status(&[], WAIT_ATTENTION), (health::OK, Vec::new()));
 }
 
 #[test]
@@ -252,7 +255,7 @@ fn reasons_that_are_information_leave_the_level_ok_and_are_in_the_file() {
         .filter(|r| !r.needs_attention())
         .collect();
     assert_eq!(
-        status(&quiet),
+        status(&quiet, WAIT_ATTENTION),
         (health::OK, vec![reason::SET_ASIDE, reason::DISK_FILLING])
     );
 }
@@ -300,7 +303,7 @@ fn the_status_file_carries_the_codes_of_the_reasons_health_lists() {
             })
         });
         let level = u8::from(!codes.is_empty());
-        assert_eq!(status(&listed(w)), (level, codes.to_vec()));
+        assert_eq!(status(&listed(w), Duration::ZERO), (level, codes.to_vec()));
         assert_eq!(status_file(&fs, w).unwrap().health, level);
     };
     shows(&[]);
@@ -509,7 +512,7 @@ fn a_fault_writes_one_last_status_file_with_the_read_only_level() {
         fault(&r, &fs);
         until(&format!("{name}: no last status file"), || {
             r.clock.advance(Duration::from_secs(2));
-            shown().is_some_and(|f| f.health == 3)
+            shown().is_some_and(|f| f.health == health::READ_ONLY)
         });
         let last = shown().unwrap();
         assert_eq!((last.reasons, last.pressure, last.flags), (codes, false, 0));
@@ -623,6 +626,31 @@ fn an_ingest_wait_raises_the_level_only_from_ten_seconds() {
     }
     drop(calls);
     r.w.shutdown().unwrap();
+}
+
+#[test]
+fn disk_critical_raises_the_level_at_once_whatever_the_wait() {
+    let waits = |w| Reason::IngestWaiting(w);
+    let critical = Reason::DiskCritical { free: 1 };
+    let low = Reason::DiskLow { free: 1 };
+    let sealing = Reason::SealBlocked { file_id: 1 };
+    for waited in [Duration::ZERO, WAIT_ATTENTION] {
+        let level = |r: &[Reason]| status(r, waited).0;
+        let disk = waits(Wait::DiskFull);
+        assert_eq!(level(&[disk, critical.clone()]), health::CRITICAL);
+        assert_eq!(
+            level(&[waits(Wait::QueueFull), low.clone()]),
+            health::DEGRADED
+        );
+        assert_eq!(
+            level(&[waits(Wait::SealBlocked), sealing.clone()]),
+            health::DEGRADED
+        );
+    }
+    let short = WAIT_ATTENTION - Duration::from_nanos(1);
+    let one = [waits(Wait::QueueFull)];
+    assert_eq!(status(&one, short), (health::OK, vec![2]));
+    assert_eq!(status(&one, WAIT_ATTENTION), (health::DEGRADED, vec![2]));
 }
 
 #[test]
