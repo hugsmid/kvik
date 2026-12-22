@@ -16,22 +16,27 @@ fn open(name: &str) -> (Arc<Writer>, StoreConfig) {
     (w, c)
 }
 
-fn open_clocked(name: &str) -> (Arc<Writer>, StoreConfig, ManualClock) {
+pub(super) fn open_clocked(name: &str) -> (Arc<Writer>, StoreConfig, ManualClock) {
+    open_with(name, crate::config::Limits::default().consumer_queue)
+}
+
+pub(super) fn open_with(name: &str, queue: usize) -> (Arc<Writer>, StoreConfig, ManualClock) {
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(MemFs::new());
     env.background_timers = false;
-    let config = StoreConfig::new(PathBuf::from(format!("durable-unit/{name}")), "UTC")
+    let mut config = StoreConfig::new(PathBuf::from(format!("durable-unit/{name}")), "UTC")
         .create_if_missing(true)
         .env(env)
         .log(LogConfig {
             segment_size: 16 << 20,
             ..LogConfig::default()
         });
+    config.limits.consumer_queue = queue;
     (Writer::open(&config).unwrap(), config, clock)
 }
 
-fn gauge(w: &Writer, name: &str) -> SeriesId {
+pub(super) fn gauge(w: &Writer, name: &str) -> SeriesId {
     let spec = SeriesSpec::new(
         name,
         Kind::Gauge {
@@ -42,7 +47,7 @@ fn gauge(w: &Writer, name: &str) -> SeriesId {
     w.define(&spec).unwrap()
 }
 
-fn humidity(series: impl Into<SeriesKey>) -> Gate {
+pub(super) fn humidity(series: impl Into<SeriesKey>) -> Gate {
     Gate::levels(
         Input::value(series),
         [
@@ -55,7 +60,7 @@ fn humidity(series: impl Into<SeriesKey>) -> Gate {
     .stale_after(Duration::from_secs(600))
 }
 
-fn head(w: &Writer) -> crate::types::Position {
+pub(super) fn head(w: &Writer) -> crate::types::Position {
     w.stats().log.durable
 }
 
@@ -427,7 +432,7 @@ fn the_gate_limits_admit_the_last_gate_and_refuse_one_more() {
     assert_eq!(admit(&view_with(&[]), "new").unwrap(), 1);
 }
 
-fn emit(w: &Arc<Writer>, clock: &ManualClock, s: SeriesId, v: f64) {
+pub(super) fn emit(w: &Arc<Writer>, clock: &ManualClock, s: SeriesId, v: f64) {
     emit_all(
         w,
         &[crate::types::Reading::new(s, clock.wall(), Value::F64(v))],
@@ -468,7 +473,7 @@ fn states(ts: &[crate::gate::Transition]) -> Vec<Option<crate::gate::GateState>>
     ts.iter().map(|t| t.to.clone()).collect()
 }
 
-fn cursor(
+pub(super) fn cursor(
     w: &Writer,
 ) -> (
     Option<super::super::deliver::GatePoint>,

@@ -503,4 +503,6 @@ impl Writer {
 }
 
 #[cfg(test)]
+mod overflow_tests;
+#[cfg(test)]
 mod tests;
