@@ -682,7 +682,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   across the bucket's start.
 - Data is stored in UTC; a zone only defines calendar days and months. `calendar` takes site-zone days as spec §5.7
   defines them, also across a zone change; `calendar_in` and calendar windows that name a zone use that zone
-  throughout, evaluated as a window over the UTC data (spec §5.7).
+  throughout, evaluated as a window over the UTC data (spec §5.7). A period or calendar window with an edge outside the
+  range of `Timestamp` (whole UTC days: 1677-09-22 to 2262-04-10) is `QueryError::Invalid`, in both backends (Q-13043).
 - `interval` is an error for a displaced reading (spec §5.4).
 - Every result type carries the flag `restoring` while a restore is bringing detail back (spec §8 Restore);
   `WindowResult.flags` also carries `approximate_edges`, with `from` and `to` giving the span evaluated (spec §6

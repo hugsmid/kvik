@@ -15044,6 +15044,14 @@ their lost ranges and restored ends (`log/src/directory/joins.rs`,
 unlisted segments (Q-13159).
 **Settle by.** Settled; the limits themselves are Q-13158 and Q-13159.
 
+## Q-13043 — A calendar period outside the time range (lead)
+Lead, API. A timestamp holds 1677-09-21T00:12:43Z to 2262-04-11T23:47:16Z; a date can name any day of 9999 years.
+**Ruled (lead).** A calendar day, month or window with an edge outside the range is `QueryError::Invalid`, on every read
+path and in both backends; no edge is moved inward, so a day partly in the range is refused too. A `CalendarWindow`
+counted past the calendar's last year is refused the same way. Pinned in `kvik/tests/calendar_range.rs`,
+`a_day_whose_edge_does_not_fit_is_an_error` and `a_calendar_day_past_the_time_range_is_an_error`.
+**Settle by.** Settled.
+
 ## Q-13156 — A directory inside a store that is a link (lead)
 Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
 keep `log/` on another disk behind a link.

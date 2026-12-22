@@ -172,8 +172,9 @@ impl Fnv {
     }
 }
 
-fn nanos(ts: Timestamp) -> Nanos {
-    i64::try_from(ts.as_nanosecond()).expect("instant in range")
+fn nanos(ts: Timestamp) -> Result<Nanos, TreeError> {
+    i64::try_from(ts.as_nanosecond())
+        .map_err(|_| TreeError::Calendar(format!("{ts} is outside the time range")))
 }
 
 fn cal(e: jiff::Error) -> TreeError {
@@ -184,9 +185,10 @@ fn cal(e: jiff::Error) -> TreeError {
 /// A day whose local midnight does not exist starts at its first instant
 /// (§5.7): the end of the gap, which may be after midnight (Toronto on
 /// 31 March 1919 went from 23:30 to 00:30). A skipped date has an empty span.
-/// A day whose midnight occurs twice starts at the earlier (Q-77).
+/// A day whose midnight occurs twice starts at the earlier (Q-77). `Calendar` for a day with an edge outside the
+/// range of [`Nanos`] (Q-13043).
 pub fn day_span(zone: &TimeZone, date: Date) -> Result<(Nanos, Nanos), TreeError> {
-    let at = |d: Date| -> Result<Nanos, TreeError> { Ok(nanos(day_start(zone, d)?)) };
+    let at = |d: Date| -> Result<Nanos, TreeError> { nanos(day_start(zone, d)?) };
     let start = at(date)?;
     let end = at(date.tomorrow().map_err(cal)?)?;
     Ok((start, end.max(start)))
@@ -253,7 +255,7 @@ impl Month {
         let first = Date::new(self.year, self.month, 1).map_err(cal)?;
         Ok(Month::of(
             first
-                .checked_add(jiff::Span::new().months(k))
+                .checked_add(jiff::Span::new().try_months(k).map_err(cal)?)
                 .map_err(cal)?,
         ))
     }
@@ -599,7 +601,7 @@ pub fn window_span(
         CalendarWindow::Period(Period::Month(m)) => whole(zoning.month(db, m)?),
         CalendarWindow::Day(k) => {
             let d = today()?
-                .checked_add(jiff::Span::new().days(k))
+                .checked_add(jiff::Span::new().try_days(k).map_err(cal)?)
                 .map_err(cal)?;
             whole(vec![zoning.day(db, d)?])
         }
@@ -670,4 +672,48 @@ pub fn evaluate(tree: &SeriesTree, from: Nanos, to: Nanos, now: Nanos, inputs: &
 /// Whether a span's edges fall on minute boundaries.
 pub fn on_minutes(from: Nanos, to: Nanos) -> bool {
     floor_to(from, MINUTE) == from && floor_to(to, MINUTE) == to
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn a_day_whose_edge_does_not_fit_is_an_error() {
+        let db = Tzdb::bundled();
+        let zones = ["Etc/UTC", "Pacific/Kiritimati", "Pacific/Pago_Pago"];
+        for tz in zones.map(|z| db.zone(z).unwrap()) {
+            for d in [
+                date(1600, 1, 1),
+                // The range starts within the first and ends within the second.
+                date(1677, 9, 20),
+                date(2262, 4, 12),
+                date(2300, 1, 1),
+            ] {
+                let r = day_span(&tz, d);
+                assert!(matches!(r, Err(TreeError::Calendar(_))), "{d}: {r:?}");
+            }
+        }
+        let utc = &TimeZone::UTC;
+        for edge in [date(1677, 9, 21), date(2262, 4, 11)] {
+            assert!(day_span(utc, edge).is_err(), "one edge only: {edge}");
+        }
+        for whole in [date(1677, 9, 22), date(2262, 4, 10)] {
+            let (from, to) = day_span(utc, whole).unwrap();
+            assert_eq!(to - from, 86_400_000_000_000);
+        }
+    }
+
+    #[test]
+    fn a_window_counted_past_the_calendar_is_an_error() {
+        let (db, zone) = (Tzdb::bundled(), Zoning::Named("Etc/UTC".into()));
+        for k in [i32::MIN, -200_000, 200_000, i32::MAX] {
+            for w in [CalendarWindow::Day(k), CalendarWindow::Month(k)] {
+                let r = window_span(&zone, &db, w, 0);
+                assert!(matches!(r, Err(TreeError::Calendar(_))), "{w:?}: {r:?}");
+            }
+        }
+    }
 }
