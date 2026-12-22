@@ -42,7 +42,9 @@ that `record-lost` judges again under the writer (it cannot see the chunk job or
 same flags would do now, short of its device read-back and of whether the store can be written at all: the file it would record, or the refusal and the file that holds the range. With `--abandon-sources`
 both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
 position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
-configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
+configuration; abandoned segments are released under the owner's `log.release_after` after its next start. In a store
+with a backup `record-lost` is refused, since a copy may still come and the command attaches no bucket: the application
+records the loss after an attach (`LostRefusal::Backup` in `docs/api.md`, Q-13259). `lost-check` does not see this.
 
 `restore` restores a store from its bucket into the store directory (`Store::restore_in`, `docs/api.md` Restore);
 `--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file holds the backup key

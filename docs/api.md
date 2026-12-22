@@ -145,6 +145,7 @@ roadmap 8.5) are fixed too:
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
 | `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
+| `repair.copy_wait` | `Duration` | 1 h | ≥ 10 min and above `repair.lost_over`, else the open is refused; so with `lost_over` set to 1 h or more, set this too. How long the backup must have said nothing of a damaged file's copy before the file may be recorded lost (`LostRefusal::Backup`, Q-13022) |
 | `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1 |
 
 ## Core types (accepted at gate 3.3)
@@ -981,15 +982,28 @@ pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
 pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
     Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
     FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }
-// Checked in this order: the generation (NotCompacted), an existing loss (its report), ManifestHeld (Backup will go
-// here), NotCompacted, RangeUnsupported or JobHolds, the read-back, the listing, then LogHolds, FileHolds, InputsHeld.
+// Checked in this order: the generation (NotCompacted), an existing loss (its report), Backup for a file known as
+// damaged, ManifestHeld, NotCompacted, RangeUnsupported or JobHolds, the read-back, Backup again, the listing, then
+// LogHolds, FileHolds, InputsHeld.
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup: a verified copy of the file in the bucket may still replace it, and the
-// bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
-// unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only
-// once backup attach sets the copy's source (roadmap 8.1d). Each repair from a copy not yet named seen keeps the
+// already lost returns the same report. Backup: a copy of the file in the bucket may still replace it. It is refused
+// so, in a store with a backup (one attached in this run, or a copy or restore record in its manifest):
+//   - with no attach tried in this run: with no end (Q-13024). A call refused by its first checks is no try;
+//   - with every attach so far failed or given up: for repair.copy_wait from the first of them, or from when the file
+//     was found damaged if that is later;
+//   - with a backup attached: until the copy is judged lost, or for repair.copy_wait from the latest of the attach,
+//     the finding, the bucket's last answer for the file and the last turn that found the manifest held (Q-13022).
+// An answer is the object absent, other or bad, or whole; also one there that is not fetched for want of disk space,
+// or that this file system cannot swap in (Q-13023). An object there whose download gets no answer, or that the key
+// does not open, is none. The times are of this run and in memory. A file already damaged in health is refused before
+// it is read; any other is read back first and refused after a mismatch or an accepted IO error, which also brings its
+// copy, so a file whose copy may come is never recorded lost by the call that finds it damaged (Q-11303).
+// lost_check reads nothing and takes the file as damaged; Reader::lost_check never answers Backup, since a reader
+// does not know what the bucket said. Accepted limits: the thread that asks also
+// uploads, so one upload longer than repair.copy_wait lets the wait pass unasked; and the command line attaches no
+// backup, so it can only be refused (Q-13259). Each repair from a copy not yet named seen keeps the
 // damaged file beside its replacement (`CorruptionReport::kept`): one more copy of the file on disk until the
 // corruption is acknowledged and the writer has run for an hour, removed within the hour after (Q-11114). Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
@@ -1367,6 +1381,12 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. It is asked for
   beside the uploads, and with `scrub.period` `None` too. A local file that fails its hash at an upload is read next
   by the local check (Q-10247).
+- **Repair from a copy** (spec §8 Self-repair, stage 1). The same thread brings back a compacted file found damaged,
+  with `scrub.period` `None` too: one lookup at a time, backed off to one every 5 minutes, then one download and the
+  swap. A store opened again repairs nothing from the bucket until the application attaches the
+  backup again. The download is held in memory whole, as sent and as decrypted: measured, 2.0 times the file's size
+  above what the sink itself holds, until the plaintext is checked, then once until it is written. While a file waits,
+  its `CompactedFileDamaged` names what it waits for and how long recording it lost is still refused.
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:
 `export_series(&reader, id, &ExportOptions, writer)` for one file, `export_partitioned(&reader, id, &ExportOptions,

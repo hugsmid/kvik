@@ -12335,11 +12335,12 @@ whether it is a sixth lister).
 included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.
 
 ## Q-10860 — What starts and stops the `repair.copy_wait` hour
-Lead, durability. Settled.
+Lead, durability. Settled; the start of the wait is Q-13022.
 **Scenario.** A bucket that failed once and has answered since would, counted from the run's first `Waiting`, let
 `record_file_lost` through an hour later with a good copy in reach.
-**Ruling.** The wait counts unanswered tries in a row: any answer (`Plain`, `Retry`, `Lost`) starts it again; an
-answer that fails under the thresholds keeps the refusal, and the thresholds end it with `NoCopy`.
+**Ruling.** Any answer (`Plain`, `Retry`, `Lost`) starts the wait again, and the thresholds end it with `NoCopy`. An
+answer moves the wait and does not stop it: with no answer for the whole of it, the refusal ends.
+**Settle by.** Settled.
 
 ## Q-10861 — A left `N.copy.tmp` at start
 Lead. Settled.
@@ -13424,12 +13425,12 @@ names", "the file system gives files no identity", "the bucket is unreachable", 
 wait).
 
 ## Q-11110 — Where `repair.copy_wait` is set before backup attach
-Lead, API. Open, given a default.
-**Scenario.** Restore-83 A.4 names a new key `repair.copy_wait` (default 1 h). No `repair` section exists in the store
-configuration, and only backup attach (roadmap 8.1d) will set the copy's source.
-**Provisional default (recommended).** The crate-private setter that sets the source takes the wait; the public key
-arrives with attach, beside the source it governs. Nothing a user can set changes until then.
-**Settle by.** Backup attach's brief.
+Lead, API. Settled.
+**Scenario.** The wait had no public key while no source of copies could be set.
+**Ruling.** `RepairConfig::copy_wait`, default 1 h, at least 10 minutes and above `repair.lost_over`, else the open is
+refused: a shorter wait could pass between two answers of a bucket that is well. A user who set `lost_over` to 1 h or
+more must set it too. Pinned by `a_copy_wait_below_its_bounds_is_refused_at_open`.
+**Settle by.** Settled.
 
 ## Q-11111 — Which files the repair from a copy takes at this base
 Lead, durability. Open, given a default.
@@ -13514,12 +13515,14 @@ could not be written, synced or read: a download after 1 minute, doubling to 1 h
 that is gone.
 
 ## Q-11303 — `record_file_lost` on a file this run has not marked damaged
-Lead, API. Open, given a default.
-**Scenario.** With a source set, the call is refused `Backup` for a file no step has tried, so the wait never starts
-until a read marks the file.
-**Provisional default (recommended).** Refuse `Backup` only for a file in `Damaged::of`; otherwise go on to the
-read-back, whose mismatch quarantines the file and makes it a candidate.
-**Settle by.** Backup attach's brief.
+Lead, API. Settled.
+**Scenario.** The backup was attached hours ago, no read has met the damage, and the operator's call is the first to:
+the wait counted from the attach has passed, and the call would record a file lost beside its good copy.
+**Ruling.** A file not known as damaged is read back first. A mismatch, or an IO error the caller accepts as damage,
+marks and quarantines it and is then refused as `Backup` by the wait that begins there. Pinned by
+`record_file_lost_on_an_unmarked_file_reads_it_and_then_refuses` and
+`accept_unreadable_on_an_unmarked_file_refuses_and_brings_the_copy`.
+**Settle by.** Settled.
 
 ## Q-11304 — How `kvik verify` judges the side names
 Lead. Settled by the lead in the swap's review.
@@ -15232,37 +15235,51 @@ the days owed are read from the files until it is written.
 **Settle by.** The API freeze.
 
 ## Q-11994 — A read that held the old file marks the repaired one (lead)
-Lead, cost. A reader opened a damaged file before its copy was swapped in and meets the mismatch after it. Its mark
-names the repaired file, which is then fetched and swapped a second time. No fact is lost. The other half of the
-question, a candidate with neither a mark of this run nor a finding on the hot copy, is settled: there is none.
-**Provisional default.** Each file has a count of its repairs, taken before an open and given with the mark; a mark from
-an earlier count is ignored. Not built yet.
-**Settle by.** The next change of the repair from a copy.
+Lead, cost. Settled. A reader opened a damaged file before its copy was swapped in and meets the mismatch after it. Its
+mark would name the repaired file, which is then fetched and swapped a second time. No fact is lost. The other half of
+the question, a candidate with neither a mark of this run nor a finding on the hot copy, is settled: there is none.
+**Ruling.** Each file has a count of its repairs, taken before an open and given with the mark; a mark from an earlier
+count is ignored. The queries, the scheduled check and the chunk job give it, and the swap drops what the job had read
+of the old file. Pinned by `a_read_that_held_the_old_file_does_not_mark_the_repaired_one`,
+`a_check_that_held_the_old_file_does_not_mark_the_repaired_one` and
+`a_release_read_back_of_the_old_file_does_not_mark_the_repaired_one`.
+**Settle by.** Settled.
 
 ## Q-13022 — When `repair.copy_wait` starts (lead)
-Lead, API. The bucket answers for a damaged file and then falls silent, or never answers at all. From when does the
-wait run after which the loss may be recorded?
-**Provisional default.** From the file's mark or the attach, whichever is later, and again from each answer (Q-10860).
-Today it runs from this run's first unanswered try.
-**Settle by.** The rule of `record_file_lost` with a backup.
+Lead, API. Settled. The bucket answers for a damaged file and then falls silent, or never answers at all. From when
+does the wait run after which the loss may be recorded?
+**Ruling.** From the latest of the file's mark, the attach, the last answer and the last turn that found the manifest
+held; no try is needed to start it. It is in memory, so a restart starts it again. An object there whose download gets
+no answer is no answer. Pinned by `a_loss_is_refused_exactly_as_the_tables_say`.
+**Settle by.** Settled.
 
 ## Q-13023 — A store that cannot swap beside a whole copy (lead)
-Lead, durability. The file system makes no second names, so the swap is refused, while the bucket holds the copy
-whole. Is recording the file lost refused too?
-**Provisional default.** Yes, for `repair.copy_wait` from the last answer, while the chunk job may compact the file
-again at once. Today the refusal of the swap ends it.
-**Settle by.** As Q-13022.
+Lead, durability. Settled. The file system makes no second names, so the swap is refused, while the bucket holds the
+copy whole. Is recording the file lost refused too?
+**Ruling.** Yes, for `repair.copy_wait` from the last answer, while the chunk job may compact the file again at once: on
+another file system the copy would replace it. A damaged file that is gone altogether has nothing to keep, so its copy
+is put in its place without a second name.
+**Settle by.** Settled.
 
 ## Q-13024 — A backup that cannot be attached (lead)
-Lead, durability. The bucket is gone, its key is lost, or the store was restored and runs without one. The records name
-a copy, so recording a file lost is refused. May an operator ever do it?
-**Provisional default.** Yes, `repair.copy_wait` after the first attach tried in the run; with none tried the refusal has
-no end. The loss stays open while a copy may come, so a later attach still restores the file.
-**Settle by.** As Q-13022.
+Lead, durability. Settled. The bucket is gone, its key is lost, or the store was restored and runs without one. The
+records name a copy, so recording a file lost is refused. May an operator ever do it?
+**Ruling.** Yes, `repair.copy_wait` after the first attach tried in the run; with none tried the refusal has no end. A
+call refused by its first checks, before the bucket is asked anything, is no try. The loss stays open while a copy may
+come, so a later attach still restores the file.
+**Settle by.** Settled.
 
 ## Q-13025 — Compacting a damaged file again before its copy is given up (lead)
-Lead, durability. The bucket is silent and the damaged file's inputs are still on the disk. `spec.md` §8 puts the copy
-first, with no end to the wait. May the chunk job compact it again?
-**Provisional default.** Yes, from the first try the bucket leaves unanswered: nothing is lost by it. `repair.copy_wait`
-bounds the recording of a loss alone. Today the job waits for the copy.
-**Settle by.** As Q-13022.
+Lead, durability. Settled. The bucket is silent and the damaged file's inputs are still on the disk. May the chunk job
+compact the file again, or does the copy come first with no end?
+**Ruling.** The copy comes first only while no try has been made or the last one was answered; from the first try left
+unanswered the job may compact the file, since nothing is lost by it (`spec.md` §8 Corrupt block). `repair.copy_wait`
+bounds the recording of a loss alone. Pinned by `an_unanswered_try_lets_the_job_compact_the_file_again`.
+**Settle by.** Settled.
+
+## Q-13259 — Recording a file lost from the command line in a store with a backup (lead)
+Lead, API. An operator stops the application and runs `kvik record-lost` for a damaged file whose copy the manifest
+records. The command attaches no bucket, so no attach is ever tried in its run and the refusal of Q-13024 has no end.
+**Provisional default.** The refusal stands, and the application makes the call after an attach. Alternatives: a flag
+that gives up the copy, or a command that attaches the bucket first.
+**Settle by.** The command line's first release with a sink of its own (Q-10262).
