@@ -3,6 +3,7 @@
 
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
+use crate::QueryError;
 use crate::durable::reader::DurableReader;
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::windows::{nodes::NODES_USED, window_of};
@@ -129,8 +130,13 @@ fn lose_one(
     let _ = w.record_file_lost(call(&f));
     assert_eq!(lost_and_retired(w, &f), (true, true));
     let (got, want, _) = counts(&own, id);
-    // Equal in being refused: after a loss a running reader knows no series of a released prefix (Q-13289).
-    assert_eq!(got, want, "the reader that held the root");
+    // Q-13289: a running reader then knows no series of a released prefix.
+    let refused = Err(QueryError::UnknownSeries.to_string());
+    assert_eq!(
+        (&got, &want),
+        (&refused, &refused),
+        "the reader that held the root"
+    );
     let (got, want, _) = counts(&reader(r), id);
     let want = want.unwrap();
     assert_ne!(want, before, "the file's facts are gone");
