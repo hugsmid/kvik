@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use kvik_files::restore::RestoredFile;
-use kvik_sink_api::{BackupSink, SinkError};
+use kvik_sink_api::{BackupSink, SinkError, Stored};
 use sha2::{Digest, Sha256};
 
 use crate::envelope::{Envelope, EnvelopeError};
@@ -167,24 +167,21 @@ fn retry(v: Verdict) -> Tried {
     }
 }
 
-/// One lookup of one file's copy: `stat` of its key and, where it is absent, of the store descriptor, without which
-/// the absence counts for nothing (Q-82).
-pub(crate) async fn look_up<S: BackupSink>(
+/// One lookup of `key`: what the bucket reports, or why it is no answer yet. Where the key is absent the store
+/// descriptor is looked up too, without which the absence counts for nothing (Q-82).
+pub(crate) async fn reported<S: BackupSink>(
     sink: &S,
     keys: &Keys,
     cfg: &Judge,
-    f: &RestoredFile,
+    key: &str,
     state: &mut FetchState,
     now: Duration,
-) -> LookedUp {
+) -> Result<Stored, LookedUp> {
     let unanswered = |state: &mut FetchState, reason: String| {
         state.transient(cfg, now, reason);
         LookedUp::Unanswered
     };
-    match sink
-        .stat(&keys.file(&f.description, f.copy.restatement))
-        .await
-    {
+    Err(match sink.stat(key).await {
         Err(e) if e.is_transient() => unanswered(state, e.to_string()),
         Err(e) => LookedUp::Failed(e),
         Ok(None) => match sink.stat(&keys.store()).await {
@@ -199,11 +196,27 @@ pub(crate) async fn look_up<S: BackupSink>(
             Err(e) if e.is_transient() => unanswered(state, e.to_string()),
             Err(e) => LookedUp::Failed(e),
         },
-        Ok(Some(s)) if s.size != f.copy.size || s.sha256 != f.copy.sha256 => LookedUp::OtherContent,
-        Ok(Some(_)) => {
+        Ok(Some(s)) => return Ok(s),
+    })
+}
+
+/// One lookup of one file's copy, by [`reported`].
+pub(crate) async fn look_up<S: BackupSink>(
+    sink: &S,
+    keys: &Keys,
+    cfg: &Judge,
+    f: &RestoredFile,
+    state: &mut FetchState,
+    now: Duration,
+) -> LookedUp {
+    let key = keys.file(&f.description, f.copy.restatement);
+    match reported(sink, keys, cfg, &key, state, now).await {
+        Ok(s) if s.size != f.copy.size || s.sha256 != f.copy.sha256 => LookedUp::OtherContent,
+        Ok(_) => {
             state.present();
             LookedUp::Present
         }
+        Err(l) => l,
     }
 }
 

@@ -22,6 +22,7 @@ use crate::fetch::{FetchState, Judge, LookedUp, LostBy, Tried, fetch, look_up};
 use crate::keys::Keys;
 use crate::port::{ManifestPort, PortError};
 
+mod ask;
 mod pass;
 mod state;
 
@@ -65,8 +66,14 @@ pub enum CheckStep {
         /// The file.
         file: FileRef,
     },
-    /// An object judged lost that answers again was recorded as a copy (`0x27`).
+    /// An object judged lost that answers again, or one found for a damaged file no copy record named, was recorded
+    /// as a copy (`0x27`).
     Found {
+        /// The file.
+        file: FileRef,
+    },
+    /// The bucket holds no copy of a damaged file no copy record names; nothing is written (Q-12781).
+    NoCopy {
         /// The file.
         file: FileRef,
     },
@@ -82,6 +89,28 @@ pub enum CheckStep {
     },
     /// The step failed; a later call tries again.
     Failed(CheckError),
+}
+
+/// What the check did: the pass times as kept across restarts, the rest in this process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Figures {
+    /// The start of the latest pass (wall nanoseconds).
+    pub pass_start: Option<i64>,
+    /// The end of the last complete pass.
+    pub last_complete: Option<i64>,
+    /// What the latest pass listed.
+    pub listing: Listing,
+    /// Objects looked up by `stat`.
+    pub lookups: u64,
+    /// Copies recorded lost.
+    pub lost: u64,
+    /// Copies recorded damaged.
+    pub damaged: u64,
+    /// Objects downloaded by a pass and verified.
+    pub sampled: u64,
+    /// The bytes of those objects.
+    pub sampled_bytes: u64,
 }
 
 /// Why a step of the check failed.
@@ -121,6 +150,10 @@ pub struct BucketCheck<S, E> {
     tries: BTreeMap<FileRef, FetchState>,
     /// The back-off of listings.
     listing: FetchState,
+    /// The damaged files no copy record names, by key.
+    asked: BTreeMap<(FileRef, u32), ask::Asked>,
+    first_pass: bool,
+    figures: Figures,
 }
 
 /// Whether the file's copy must be in the bucket: verified there; or found damaged there, so that its removal by hand
@@ -211,6 +244,24 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             pass: None,
             tries: BTreeMap::new(),
             listing: FetchState::default(),
+            asked: BTreeMap::new(),
+            first_pass: true,
+            figures: Figures::default(),
+        }
+    }
+
+    /// Whether the store's first pass may start now (default yes); a later one follows the schedule alone.
+    pub fn allow_first_pass(&mut self, on: bool) {
+        self.first_pass = on;
+    }
+
+    /// What the check has done.
+    pub fn figures(&self) -> Figures {
+        Figures {
+            pass_start: self.state.as_ref().map(|s| s.pass_start),
+            last_complete: self.state.as_ref().and_then(|s| s.last_complete),
+            listing: self.listing(),
+            ..self.figures
         }
     }
 
@@ -251,9 +302,15 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         if let Some(s) = record_loss(port, &snap, local)? {
             return Ok(s);
         }
+        if let Some(s) = self.ask(port, &snap, mono).await? {
+            return Ok(s);
+        }
         if self.pass.as_ref().is_none_or(Pass::ended) {
             match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall) {
                 Due::Not { next } => return Ok(CheckStep::Idle { next }),
+                Due::Start(_) if self.state.is_none() && !self.first_pass => {
+                    return Ok(CheckStep::Idle { next: None });
+                }
                 Due::Resume => {}
                 Due::Start(s) => {
                     self.state = Some(s);
@@ -272,6 +329,14 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         if let Some(s) = pass.record(port, &snap)? {
             if let CheckStep::Judged { file, .. } | CheckStep::Found { file } = s {
                 self.tries.remove(&file);
+            }
+            match s {
+                CheckStep::Judged {
+                    reason: Reason::LostInBucket,
+                    ..
+                } => self.figures.lost += 1,
+                CheckStep::Judged { .. } => self.figures.damaged += 1,
+                _ => {}
             }
             return Ok(s);
         }
@@ -336,6 +401,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         let state = self.tries.entry(f).or_default();
         let judge = &self.cfg.judge;
         let open = snap.bucket_finding(f).map(|(_, r)| r);
+        self.figures.lookups += 1;
         match look_up(&self.sink, &self.keys, judge, &file, state, mono).await {
             LookedUp::Present => {
                 self.tries.remove(&f);
@@ -374,7 +440,11 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         let state = self.tries.entry(f).or_default();
         let key = Key::of(&file.description);
         let step = match fetch(&self.sink, env, &self.keys, judge, &file, state, mono).await {
-            Tried::Plain(_) => CheckStep::Sampled { file: f },
+            Tried::Plain(_) => {
+                self.figures.sampled += 1;
+                self.figures.sampled_bytes += file.copy.size;
+                CheckStep::Sampled { file: f }
+            }
             Tried::Retry(_) => return Ok(CheckStep::LookedUp),
             Tried::Unanswered => return Ok(retry(state, mono)),
             Tried::Lost(by) => {
