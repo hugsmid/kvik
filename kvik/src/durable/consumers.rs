@@ -17,6 +17,21 @@ use crate::error::Refusal;
 use crate::health::ConsumerStats;
 use crate::types::{Ack, Intent, Outcome, Reading};
 
+/// A take's hold on its name and slot, given up when the take ends however it ends.
+struct Taking<'a> {
+    hub: &'a Hub,
+    name: &'a str,
+    held: bool,
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.hub.run_quiet(|dl, _| dl.end_taking(self.name));
+        }
+    }
+}
+
 impl Writer {
     pub(super) fn hub(&self) -> Result<&Arc<Hub>, Error> {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -137,6 +152,11 @@ impl Writer {
         // Before the pumps below (Q-706). A take refused after this leaves the flag raised for the run, which
         // only costs emits the work they would skip.
         hub.consumer_coming();
+        let mut taking = Taking {
+            hub: &hub,
+            name,
+            held: false,
+        };
         let mut d = lock(&self.decider);
         let change = hub.run(|dl, c| -> Result<Option<Routing>, Error> {
             dl.pump(c);
@@ -161,14 +181,22 @@ impl Writer {
             if let Some(cycle) = view.cycle_with(Some(&change), None) {
                 return Err(Error::RouteCycle(cycle.join(" -> ")));
             }
+            // Nothing the take below refuses may be found once the change is committed.
+            dl.begin_taking(name, start, c)?;
             Ok(Some(change))
         })?;
         if let Some(change) = change {
+            taking.held = true;
             self.writable()?;
             self.commit_routing(&mut d, change)?;
         }
         drop(d);
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::TakeCommitted);
         let r = hub.run(|dl, c| {
+            if std::mem::take(&mut taking.held) {
+                dl.end_taking(name);
+            }
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
             dl.pump(c);
@@ -368,6 +396,9 @@ impl Writer {
         })
     }
 }
+
+#[cfg(test)]
+mod take_tests;
 
 #[cfg(test)]
 mod tests {

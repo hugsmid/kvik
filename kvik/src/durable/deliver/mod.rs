@@ -367,6 +367,8 @@ pub(crate) struct Deliverer {
     /// `after` among those entries.
     lost: BTreeMap<String, LogPos>,
     consumers: BTreeMap<String, Rt>,
+    /// Consumers whose take is committing its routing change: each holds its name, and a slot if it is new.
+    taking: BTreeSet<String>,
     /// Condition delivery sequences, per consumer and funnel, from 1 at every start (`spec.md` §4 Order).
     sequences: BTreeMap<(String, u32), u64>,
     capacity: usize,
@@ -589,6 +591,7 @@ impl Deliverer {
             resets: BTreeMap::new(),
             lost: BTreeMap::new(),
             consumers: BTreeMap::new(),
+            taking: BTreeSet::new(),
             sequences: BTreeMap::new(),
             capacity,
             max_consumers,

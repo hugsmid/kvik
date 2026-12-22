@@ -15211,3 +15211,12 @@ consumer stays live. A queue holds at most twice `limits.consumer_queue` this wa
 a catch-up that starts after everything queued, so no fact comes twice and only the transition's place is given up.
 Pinned in `kvik/src/durable/gates/overflow_tests.rs`.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13310 — A start point is read twice by a take that changes `emits` (lead)
+Lead, API. A take checks its slot and its start point before its routing change is committed, so that a refused take
+changes nothing. It then reads the start point again when the consumer is set up, since the last position has moved
+past the change. For `start: time` that is a second read of the log or of the compacted files, which can fail where
+the first did not: the take is then refused with its change committed.
+**Provisional default (recommended).** Accept it: it needs a file to turn unreadable between two reads, and the
+name then known starts with a resync at its next take, which loses nothing.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.

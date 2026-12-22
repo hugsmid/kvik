@@ -50,6 +50,54 @@ impl Deliverer {
         Ok(x.min(self.head))
     }
 
+    /// Whether `name` would be a new consumer; refused while a handle for it is live or being taken, and with no slot
+    /// free for a new one.
+    fn slot(&self, name: &str) -> Result<bool, Error> {
+        let known = self.consumers.get(name);
+        if known.is_some_and(|rt| rt.handle) || self.taking.contains(name) {
+            return Err(Error::ConsumerInUse(name.to_string()));
+        }
+        let taking = self.taking.iter();
+        let coming = taking.filter(|n| !self.consumers.contains_key(*n)).count();
+        if known.is_none() && self.consumers.len() + coming >= self.max_consumers {
+            return Err(Error::TooManyConsumers(self.max_consumers));
+        }
+        Ok(known.is_none())
+    }
+
+    /// The position before the start of a consumer that is new or has no cursor file; `None` for one that resumes.
+    fn first_point(
+        &self,
+        name: &str,
+        new: bool,
+        start: Start,
+        ctx: &Ctx<'_>,
+    ) -> Result<Option<LogPos>, Error> {
+        if new || self.consumers[name].dormant {
+            self.start_point(start, ctx).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Checks all that [`Deliverer::take`] refuses, and holds the slot and the name until
+    /// [`Deliverer::end_taking`], while the take commits its routing change.
+    pub(crate) fn begin_taking(
+        &mut self,
+        name: &str,
+        start: Start,
+        ctx: &Ctx<'_>,
+    ) -> Result<(), Error> {
+        let new = self.slot(name)?;
+        self.first_point(name, new, start, ctx)?;
+        self.taking.insert(name.to_string());
+        Ok(())
+    }
+
+    pub(crate) fn end_taking(&mut self, name: &str) {
+        self.taking.remove(name);
+    }
+
     /// Takes a handle for a consumer (`docs/api.md` `Store::consumer`; Q-131, Q-95):
     /// - a new consumer starts after the position before its start, with no resync (it has nothing to forget), its
     ///   cursor file written at once naming that position; facts after it up to the last position are replayed;
@@ -67,23 +115,10 @@ impl Deliverer {
         start: Start,
         ctx: &Ctx<'_>,
     ) -> Result<io::Result<()>, Error> {
-        let new = match self.consumers.get(name) {
-            Some(rt) if rt.handle => return Err(Error::ConsumerInUse(name.to_string())),
-            Some(_) => false,
-            None => {
-                if self.consumers.len() >= self.max_consumers {
-                    return Err(Error::TooManyConsumers(self.max_consumers));
-                }
-                true
-            }
-        };
+        let new = self.slot(name)?;
         let head = self.head;
         let lost = !new && self.consumers[name].dormant;
-        let point = if new || lost {
-            Some(self.start_point(start, ctx)?)
-        } else {
-            None
-        };
+        let point = self.first_point(name, new, start, ctx)?;
         let rt = self.consumers.entry(name.to_string()).or_default();
         let retake = rt.attached;
         let again = rt.attached.then_some(rt.forget).flatten();
