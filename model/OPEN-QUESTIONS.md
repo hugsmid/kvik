@@ -15010,3 +15010,29 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12826 — An index record that ends before it begins (lead)
+Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
+series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
+start, matches an inverted record for a range around both; the summary of sealed segments (`log/src/reader/spans.rs`)
+clips the range to the record first and would pass over it.
+**Provisional default.** A segment with such a record, or with records given out of order, is chosen for every range,
+as one whose index does not read. Two records of one series are joined. Pinned as
+`an_inverted_record_makes_its_segment_always_chosen` and `records_out_of_order_make_their_segment_always_chosen`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12827 — The commit time of a segment whose index does not read (lead)
+Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
+not read has none to give, and a placeholder of 0 joined with a real time would leave a whole block of segments
+unbounded.
+**Provisional default.** Such a segment takes the commit time of the run before it. Until a segment with a known
+commit time is taken, the times are placeholders, all replaced by the first one known; no series is summarised before
+that, so nothing was measured from them. Pinned as `the_first_known_commit_time_dates_the_segments_before_it`.
+**Settle by.** The change that makes lookups choose their segments by the summary, which also fills in a segment whose
+index reads later.
+
+## Q-12828 — A wanted range that ends before it begins (lead)
+Lead, reads. The walk may read a segment for a range whose `from` is above its `to`, though no fact can be in it.
+**Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
+`a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
