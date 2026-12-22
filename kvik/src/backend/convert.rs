@@ -213,8 +213,8 @@ pub(crate) fn error(e: km::engine::Error) -> Error {
             reason: other.to_string(),
         },
         E::Tree(km::tree::TreeError::UnknownZone(z)) => Error::UnknownZone(z),
-        E::Tree(km::tree::TreeError::Calendar(_)) => {
-            Error::InvalidQuery("calendar window outside the time range".into())
+        E::Tree(km::tree::TreeError::Calendar(m)) => {
+            Error::InvalidQuery(format!("calendar window: {m}"))
         }
         E::BadConfirm => Error::BadConfirm,
         E::UnknownPoint => Error::UnknownPoint,
