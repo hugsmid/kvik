@@ -38,9 +38,7 @@ impl Directories {
         if since.is_none_or(|d| d >= RETRY) {
             self.write_series(synced, now, wall);
         }
-        self.tail_due(synced).then(|| {
-            self.retry_in(Work::Series, now)
-                .map_or(RETRY, |d| d.max(RETRY))
-        })
+        self.tail_due(synced)
+            .then(|| self.retry_in(Work::Series, now).unwrap_or(RETRY))
     }
 }

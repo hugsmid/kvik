@@ -15076,3 +15076,13 @@ uncovered. A cheaper replay: a constant factor, with no bound.
 **Pinned by.** `log/tests/directories_tail.rs`; `kvik/src/durable/seed/tests/tail.rs`
 `a_bulk_writer_killed_in_an_open_segment_leaves_a_bounded_tail_above_the_seed`.
 **Settle by.** Settled.
+
+## Q-12707 — A start that wrote a recovery entry leaves readers without a series directory
+Lead, performance. A kill that tears the last batch makes the start write a recovery entry, so the mark carries a new
+reset stamp. The writer keeps the directory of the stamp before it (A.18 `DirectoryStart::keeps`) and starts from it,
+but a reader takes only a directory of the mark's stamp, so until the writer writes the next one every new reader,
+the store's own among them, reads the whole log: 3.3 s in place of 0.9 s for the first chart of a store of seven
+segments. Answers are right. The writer rewrites it only at a clean shutdown or when the cadence next asks (Q-12706
+asks at once when the tail is long). Older than Q-12706. **Provisional default (recommended).** Write the directory
+under the new stamp as soon as the start's first step has found the kept one, as `Directories::finish` does.
+**Settle by.** The next change to the start of the derived files.

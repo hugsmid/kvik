@@ -85,8 +85,8 @@ fn at(sequence: u64) -> Position {
     }
 }
 
-fn directories(fs: &MemFs, hook: Arc<dyn SealHook>, series_positions: u64) -> Directories {
-    let start = DirectoryStart {
+fn start_with(series_positions: u64) -> DirectoryStart {
+    DirectoryStart {
         generation: 0,
         stamp: None,
         reset_after: None,
@@ -96,7 +96,11 @@ fn directories(fs: &MemFs, hook: Arc<dyn SealHook>, series_positions: u64) -> Di
         series_bytes: SERIES_BYTES,
         series_positions,
         restored: Vec::new(),
-    };
+    }
+}
+
+fn directories(fs: &MemFs, hook: Arc<dyn SealHook>, series_positions: u64) -> Directories {
+    let start = start_with(series_positions);
     let opts = DirectoryOptions {
         hook: Some(hook),
         status_interval: None,
@@ -172,6 +176,40 @@ fn the_position_rule_writes_at_its_bound_and_not_before_while_the_starts_steps_a
     assert_eq!(covered(&fs), 200);
 }
 
+/// Entries as of the last position of the generation before.
+#[derive(Debug)]
+struct Older;
+
+impl SealHook for Older {
+    fn series(&self, _: Position, written_at: i64) -> Option<SeriesEntries> {
+        Current.series(at(500), written_at)
+    }
+}
+
+#[test]
+fn the_position_rule_counts_the_starts_generation_and_asks_nothing_without_a_hook() {
+    let run = |hook: Option<Arc<dyn SealHook>>| {
+        let start = DirectoryStart {
+            generation: 1,
+            ..start_with(100)
+        };
+        let opts = DirectoryOptions {
+            hook,
+            status_interval: None,
+        };
+        let fs = Arc::new(MemFs::new());
+        let mut d = Directories::new(fs, &dir(), STORE_ID, start, opts);
+        let synced = Position {
+            generation: 1,
+            sequence: 150,
+        };
+        d.run(synced, Duration::ZERO, T0);
+        (d.series_through(), d.series_due_at())
+    };
+    assert_eq!(run(Some(Arc::new(Older))), (Some(at(500)), Some(100)));
+    assert_eq!(run(None), (None, None));
+}
+
 /// Entries this many positions below the limit asked for.
 #[derive(Debug)]
 struct Lagging(u64);
@@ -216,4 +254,21 @@ fn positions_above_the_directory_stay_under_the_bound_at_any_rate() {
             prop_assert!(synced - covered(&fs) < bound);
         }
     });
+}
+
+#[test]
+fn a_series_directory_of_a_newer_version_is_never_due() {
+    let fs = MemFs::new();
+    directories(&fs, Arc::new(Current), 100).run(at(150), Duration::ZERO, T0);
+    let (_, p) = directory::generations(&fs, &dir(), Family::Series).remove(0);
+    let mut bytes = fs.read(&p).unwrap();
+    let mut h = kvik_log::header::FileHeader::decode(&bytes).unwrap();
+    h.format_major = 2;
+    bytes[..64].copy_from_slice(&h.encode());
+    fs.remove_file(&p).unwrap();
+    let f = fs.open(&p, kvik_log::fs::OpenMode::CreateNew).unwrap();
+    f.write_at(&bytes, 0).unwrap();
+    let mut d = directories(&fs, Arc::new(Current), 100);
+    d.run(at(1_000), Duration::ZERO, T0);
+    assert_eq!((d.series_due_at(), d.series_through()), (None, None));
 }
