@@ -3,6 +3,8 @@
 //! debug build panics, so these tests assert values, and run in both.
 
 mod common;
+#[path = "edge_values/property.rs"]
+mod property;
 
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
