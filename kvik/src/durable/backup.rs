@@ -158,6 +158,9 @@ pub(crate) struct Shared {
     pub(crate) progress: Progress,
     /// A failure no retry mends, or a panic of the thread: stalled at once from this monotonic instant.
     stuck: Option<(Duration, String)>,
+    /// When the step running now began (monotonic), of the uploads or of the check of the bucket, which the uploads
+    /// wait behind (Q-13167); `None` between steps.
+    step_since: Option<Duration>,
     /// The last step found nothing to do.
     pub(crate) idle: bool,
     /// Steps taken.
@@ -174,10 +177,19 @@ fn stalled(s: &Shared, now: Duration, stall_after: Duration) -> Option<(Duration
         let since = s.progress.failing_since.map_or(*at, |f| f.min(*at));
         return Some((since, e.clone()));
     }
-    let since = s.progress.failing_since?;
-    (now.saturating_sub(since) >= stall_after)
-        .then(|| (since, s.progress.last_error.clone().unwrap_or_default()))
+    let long = |since: &Duration| now.saturating_sub(*since) >= stall_after;
+    let failing = s.progress.failing_since.filter(long);
+    let step = s.step_since.filter(long);
+    match (failing, step) {
+        (Some(f), step) if step.is_none_or(|b| f <= b) => {
+            Some((f, s.progress.last_error.clone().unwrap_or_default()))
+        }
+        (_, step) => Some((step?, LONG_STEP.to_owned())),
+    }
 }
+
+/// Q-13167.
+const LONG_STEP: &str = "a backup step has run since then without an answer";
 
 /// A failure that a retry cannot mend stalls at once (3.1 Health).
 fn unmendable(e: &UploadError) -> bool {
@@ -529,7 +541,16 @@ impl Run {
                 .unwrap_or_else(|| "the upload thread panicked".into());
             lock(&self.shared).stuck = Some((mono(&*self.clock), text));
         }
-        lock(&self.shared).ended = true;
+        let mut s = lock(&self.shared);
+        s.step_since = None;
+        s.ended = true;
+    }
+
+    /// Notes the start of a step, which counts as a stall once it has run for `stall_after`.
+    fn begin(&self) -> Duration {
+        let now = mono(&*self.clock);
+        lock(&self.shared).step_since = Some(now);
+        now
     }
 
     fn stopped(&self) -> bool {
@@ -545,6 +566,7 @@ impl Run {
             s.progress.failing_since = Some(s.progress.failing_since.map_or(h, |f| f.min(h)));
         }
         s.steps += 1;
+        s.step_since = None;
         f(&mut s);
     }
 
@@ -568,8 +590,12 @@ impl Run {
         let Some(c) = checker else {
             return Some(max);
         };
+        self.begin();
         let wait = c.step(&*self.clock, idle, &self.stop)?;
-        lock(&self.shared).check = c.stats();
+        let mut s = lock(&self.shared);
+        s.step_since = None;
+        s.check = c.stats();
+        drop(s);
         Some(wait.map_or(max, |w| w.min(max)))
     }
 
@@ -580,7 +606,7 @@ impl Run {
             if self.stopped() {
                 break;
             }
-            let now = mono(&*self.clock);
+            let now = self.begin();
             let Some(step) = block_on_until(driver.step(now), &self.stop) else {
                 break;
             };

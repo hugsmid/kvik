@@ -105,9 +105,9 @@ pub enum Reason {
     /// A series' source clock appears skewed (spec §9 row 5; an addition of
     /// the model backend).
     ClockSkew(SeriesId),
-    /// Uploads have failed for longer than the stall limit.
+    /// Uploads have failed, or one step has gone without an answer, for the stall limit.
     BackupStalled {
-        /// When the failures began.
+        /// When the failures, or the step, began.
         since: Timestamp,
         /// Files queued.
         queued_files: u64,

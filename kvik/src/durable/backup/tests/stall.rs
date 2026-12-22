@@ -1,8 +1,73 @@
-//! When an at-once stall ends (Q-11552): only a step that finds nothing to do.
+//! What counts as a stall, since when, and when an at-once stall ends (Q-11552): only a step that finds nothing to do.
 
 use std::collections::VecDeque;
 
 use super::*;
+
+#[test]
+fn stalled_counts_from_the_first_failure_and_at_once_for_a_stuck_one() {
+    let hour = Duration::from_secs(3_600);
+    let mut s = Shared::default();
+    assert_eq!(stalled(&s, hour * 5, hour), None);
+    s.progress.failing_since = Some(hour);
+    s.progress.last_error = Some("down".into());
+    assert_eq!(stalled(&s, hour * 2 - Duration::from_nanos(1), hour), None);
+    assert_eq!(stalled(&s, hour * 2, hour), Some((hour, "down".into())));
+    s.progress.failing_since = None;
+    let nine = Duration::from_secs(9);
+    s.stuck = Some((nine, "bad".into()));
+    assert_eq!(stalled(&s, nine, hour), Some((nine, "bad".into())));
+    let five = Duration::from_secs(5);
+    s.progress.failing_since = Some(five);
+    assert_eq!(stalled(&s, nine, hour), Some((five, "bad".into())));
+}
+
+#[test]
+fn of_a_long_step_and_a_failure_that_both_stall_the_earlier_start_is_told() {
+    let hour = Duration::from_secs(3_600);
+    let secs = Duration::from_secs;
+    let mut s = Shared {
+        step_since: Some(secs(5)),
+        ..Shared::default()
+    };
+    let long = |at| Some((at, LONG_STEP.to_owned()));
+    assert_eq!(stalled(&s, hour + secs(4), hour), None);
+    assert_eq!(stalled(&s, hour + secs(5), hour), long(secs(5)));
+    s.progress.last_error = Some("down".into());
+    s.progress.failing_since = Some(secs(7));
+    assert_eq!(stalled(&s, hour * 2, hour), long(secs(5)));
+    s.progress.failing_since = Some(secs(3));
+    assert_eq!(stalled(&s, hour * 2, hour), Some((secs(3), "down".into())));
+}
+
+#[test]
+fn only_a_failure_no_retry_mends_stalls_at_once() {
+    let file = FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: 1,
+    };
+    assert!(unmendable(&UploadError::LocalHash { file }));
+    assert!(unmendable(&UploadError::TooLarge { file, size: 1 }));
+    assert!(unmendable(&UploadError::MarkerVersion {
+        sequence: 1,
+        version: 9
+    }));
+    assert!(unmendable(&UploadError::Envelope(
+        EnvelopeError::TooLarge { size: 1 }
+    )));
+    assert!(unmendable(&UploadError::Verify(VerifyError::Reported {
+        key: "k".into(),
+        expected: Stored::new(1, [0; 32]),
+        reported: None,
+    })));
+    assert!(unmendable(&UploadError::Verify(VerifyError::Sink(
+        SinkError::Exists { key: "k".into() }
+    ))));
+    assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
+    assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
+        SinkError::Transient { reason: "x".into() }
+    ))));
+}
 
 /// Steps in order, each with the `failing_since` its `progress` then reports; then `Held` for good.
 struct Script(VecDeque<(Step, Option<Duration>)>, Option<Duration>);
@@ -84,6 +149,29 @@ fn an_idle_step_ends_an_at_once_stall_and_its_start() {
     let s = lock(&shared);
     assert_eq!(s.stuck, None);
     assert_eq!(s.progress.failing_since, None);
+}
+
+/// Q-13167: only a step counts, never the wait after one.
+#[test]
+fn a_thread_that_waits_between_steps_or_has_ended_never_stalls() {
+    let hour = Duration::from_secs(3_600);
+    let error = SinkError::Transient { reason: "x".into() };
+    for step in [Step::Idle, Step::Held, Step::Retry { after: hour, error }] {
+        let (mut run, shared, stop, bell) = run_with();
+        run.tuning.idle_poll = hour;
+        let clock = crate::env::ManualClock::new(Timestamp(0));
+        run.clock = Arc::new(clock.clone());
+        let d = Script(VecDeque::from([(step, None)]), None);
+        let t = std::thread::spawn(move || run.go(Box::new(d)));
+        until("the script never ran", || lock(&shared).steps == 1);
+        clock.advance(hour * 100);
+        let now = mono(&clock);
+        assert_eq!(stalled(&lock(&shared), now, hour), None);
+        stop.store(true, Ordering::SeqCst);
+        bell.ring();
+        t.join().unwrap();
+        assert_eq!(stalled(&lock(&shared), now, hour), None);
+    }
 }
 
 fn stalled_since(s: &Store) -> Timestamp {

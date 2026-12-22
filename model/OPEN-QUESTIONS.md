@@ -15166,7 +15166,8 @@ under a much higher one. What a reader spends has to follow the objects there ar
 **Ruled (lead).** A reader visits only sequences that exist: those listed and those `stat` reports above them
 (`format.md` A.17 Last-uploaded marker), highest first, until one opens, and the uploads number on from that one. N
 objects that cannot be read cost N `get` (replaces that part of Q-1030). A restore still reports each as passed over.
-`backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`.
+`backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`. A step without
+an answer counts as a stall besides (Q-13167).
 
 ## Q-13166 — Markers the listing hides, and a sequence left free (lead)
 Durability, cost. The listing shows markers 1 to 7 and the bucket also holds 8 and 9. Doubling steps found the end of a
@@ -15178,3 +15179,14 @@ A marker beyond a sequence that is absent and that the listing hides is not foun
 sequence above the latest that opens, also one below a marker that cannot be read: a restore then reports that one as
 passed over until the next marker lands above it.
 **Settle by.** The first bucket whose listings are seen to lag (roadmap 8.4).
+
+## Q-13167 — A step without an answer is a stall, also one of the check of the bucket (lead)
+Durability, observability. A stall was counted from the first failure of a step, so a call to the bucket that neither
+fails nor returns left health `Ok` with nothing going up. The check of the bucket runs on the upload thread between two
+steps, and its failures never stall the uploads; while one of its calls does not return, the uploads wait too.
+**Proposed (lead, provisional).** One step that has run for `backup.stall_after` (1 hour) reports `BackupStalled` since
+its start and holds release, whether it is a step of the uploads or of the check; it ends when the step returns. A wait
+between two steps never counts. An object that takes longer than that to go up reports a stall until it is up; a larger
+`stall_after` is the way out on a slow line. Pinned in
+`kvik/src/durable/backup/tests/bucket_check/long_step.rs`.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).

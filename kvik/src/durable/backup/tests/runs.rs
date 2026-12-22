@@ -105,7 +105,9 @@ fn an_attach_after_the_job_started_holds_the_release_with_no_copy_recorded() {
     let s = open(&r);
     ingest(&r, &s, 8, 4);
     shut(s);
-    let s = open_release(&r);
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = open_with(&r, |c| release_config(c).backup(never_stalled()));
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let sink = Arc::new(HoldSink {
         spare: Some("/probe"),
         ..HoldSink::default()

@@ -106,6 +106,11 @@ fn ingest(r: &Rig, s: &Store, n: i64, per: i64) {
     r.seal(s, SRC);
 }
 
+/// For a test that holds one call while its clock runs on, and is about another row of the release rule (Q-13167).
+fn never_stalled() -> crate::BackupConfig {
+    crate::BackupConfig::default().stall_after(Duration::from_secs(10 * 365 * 86_400))
+}
+
 fn backup_reason(s: &Store) -> Option<Reason> {
     let reasons = match s.health() {
         crate::Health::Degraded { reasons } | crate::Health::ReadOnly { reasons, .. } => reasons,
@@ -240,53 +245,6 @@ fn attach_refuses_in_order_a_drill_a_read_only_store_and_a_second_attach() {
     ));
     assert!(precheck(false, None, &State::Detached).is_ok());
     assert!(precheck(false, None, &State::Refused(BackupRefusal::WrongKey)).is_ok());
-}
-
-#[test]
-fn stalled_counts_from_the_first_failure_and_at_once_for_a_stuck_one() {
-    let hour = Duration::from_secs(3_600);
-    let mut s = Shared::default();
-    assert_eq!(stalled(&s, hour * 5, hour), None);
-    s.progress.failing_since = Some(hour);
-    s.progress.last_error = Some("down".into());
-    assert_eq!(stalled(&s, hour * 2 - Duration::from_nanos(1), hour), None);
-    assert_eq!(stalled(&s, hour * 2, hour), Some((hour, "down".into())));
-    s.progress.failing_since = None;
-    let nine = Duration::from_secs(9);
-    s.stuck = Some((nine, "bad".into()));
-    assert_eq!(stalled(&s, nine, hour), Some((nine, "bad".into())));
-    let five = Duration::from_secs(5);
-    s.progress.failing_since = Some(five);
-    assert_eq!(stalled(&s, nine, hour), Some((five, "bad".into())));
-}
-
-#[test]
-fn only_a_failure_no_retry_mends_stalls_at_once() {
-    let file = FileRef {
-        kind: kind::LOG_SEGMENT,
-        file_id: 1,
-    };
-    assert!(unmendable(&UploadError::LocalHash { file }));
-    assert!(unmendable(&UploadError::TooLarge { file, size: 1 }));
-    assert!(unmendable(&UploadError::MarkerVersion {
-        sequence: 1,
-        version: 9
-    }));
-    assert!(unmendable(&UploadError::Envelope(
-        EnvelopeError::TooLarge { size: 1 }
-    )));
-    assert!(unmendable(&UploadError::Verify(VerifyError::Reported {
-        key: "k".into(),
-        expected: Stored::new(1, [0; 32]),
-        reported: None,
-    })));
-    assert!(unmendable(&UploadError::Verify(VerifyError::Sink(
-        SinkError::Exists { key: "k".into() }
-    ))));
-    assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
-    assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
-        SinkError::Transient { reason: "x".into() }
-    ))));
 }
 
 #[test]

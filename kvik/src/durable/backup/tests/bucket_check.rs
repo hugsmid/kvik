@@ -592,7 +592,7 @@ fn release_holds_from_the_finding_until_the_new_copy_is_uploaded() {
                 .lost_over(Duration::ZERO),
         );
         c.log.release_after = Some(40 * DAY);
-        c
+        c.backup(never_stalled())
     });
     crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let sink = Arc::new(Watch::default());
@@ -763,4 +763,5 @@ fn an_object_is_never_judged_lost_on_no_lookup() {
 
 mod copy_answers;
 mod local_files;
+mod long_step;
 mod steps;
