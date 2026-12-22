@@ -639,18 +639,6 @@ impl Job {
         }
     }
 
-    /// Before the open returns: starts the files when the start found a loss no lost range holds, so that no reader
-    /// opened after it is served a root with the lost facts folded in (Q-1429, Q-12956). A failure is the first
-    /// step's to retry.
-    pub(crate) fn start_over_loss(&self, synced: LogPos, now: Duration) {
-        if !self.lost_below(crate::durable::derived::END, &[]) {
-            return;
-        }
-        let mut st = lock(&self.state);
-        let _ = self.started_in(&mut st, synced, now);
-        self.publish(&st);
-    }
-
     /// Discards the started tree because the log above K was released (A2.3 (e)).
     fn discard_released(&self, st: &mut State, now: Duration) -> Result<(), String> {
         let answered = self.found_ranges();
@@ -678,13 +666,13 @@ impl Job {
             reset_after: self.reset_after,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
-        // Taken before the losses are compared with K: a root kept is below each of these, one discarded answers them.
-        let answered = self.found_ranges();
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {
             self.lost_below(k, &[]) || far(k)
         })
         .map_err(|e| format!("tree start: {e}"))?;
-        st.answered = answered;
+        if report.discarded {
+            st.answered = self.found_ranges();
+        }
         let k = files.root().checkpoint;
         st.files = Some(files);
         self.arm_wake(k);

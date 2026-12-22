@@ -11,8 +11,6 @@ mod drop_tests;
 pub(crate) mod gauge;
 pub(crate) mod job;
 #[cfg(test)]
-mod loss_tests;
-#[cfg(test)]
 mod mark_tests;
 #[cfg(test)]
 mod pace_tests;
