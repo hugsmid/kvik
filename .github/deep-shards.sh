@@ -108,6 +108,8 @@ files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
 files-cold      files cold_records
+files-moves     files move_plan
+files-unlink    files unlink_check
 files-restated  files restate_append
 files-release   files release_backup
 files-retire    files retire_check

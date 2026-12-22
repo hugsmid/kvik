@@ -304,6 +304,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10161 | `kvik-files` catalogue; `format.md` A.14 | Residence by identity epoch; TIER GONE covers field 3 and below (provisional) |
 | Q-10162 | `kvik-files` rebuild | A rebuild restates residence 2 for a file found only on cold (provisional) |
 | Q-10186 | `kvik-files` rebuild | A file found only on hot whose fold puts it on cold (provisional) |
+| Q-12796 | `kvik-files` moves; §8 Eviction, Retention class | What the move planner is told about each file (provisional) |
+| Q-12797 | `kvik-files` moves | The planner with hot and cold on one device (provisional) |
+| Q-12798 | `kvik-files` moves; §12 D4 | A file cold has no room for (provisional) |
+| Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -12054,7 +12058,7 @@ would then be looked for on hot. That is the false loss Q-3611 rules out.
 value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
 (measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
 `cold-tier.manifest`).
-**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+**Settle by.** The verified move (roadmap 8.1f), before anything writes residence 2.
 
 ## Q-10001 — The TIER GONE record's fields
 Lead, format. Open, given a default.
@@ -15010,3 +15014,42 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12796 — What the move planner is told about each file (lead)
+Lead, API. Open, given a default.
+**Scenario.** `move_plan` (`files/src/moves.rs`, roadmap 8.1e) needs each file's length, its seal time and
+the age and retention period of its series. The catalogue holds none of them, and a compacted file holds several
+series whose ages and periods differ.
+**Provisional default (recommended).** The caller passes them by file (`PlanFacts`, `FileFacts`): the longest age and
+the longest period over the file's series, and no period when any series is long-term, so a file never leaves hot
+before the last of its series would. A file with no facts is not planned. A segment with no known seal time does not
+move by age; under fill, segments leave in log order, which needs none.
+**Settle by.** The verified move (roadmap 8.1f), the first caller.
+
+## Q-12797 — The planner with hot and cold on one device (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** An operator points cold at another directory of the hot device and allows it
+(`cold_same_device`). Moving files there frees nothing. The plan could turn off fill moves only, or every move.
+**Provisional default (recommended).** The plan is empty on one device, allowed or not: a move by age would cost two
+copies of the bytes for the grace period and gain nothing.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12798 — A file cold has no room for (lead)
+Lead, behaviour. Open, given a default.
+**Scenario.** The next file of a plan would take cold below its low mark, and a smaller, later
+one would fit.
+**Provisional default (recommended).** The plan stops at the first file that does not fit. Skipping it would move
+current detail before older log segments (`spec.md` §12 D4) and leave the large file behind for ever. A file already
+copied to cold takes no new room.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12799 — When the second read-back counts, and a held manifest (lead)
+Lead, durability. Open, given a default.
+**Scenario.** The hot copy goes after a second read-back of the cold copy in the same run. Read at the
+start of the grace period, it says little more than the first one did; timed on the system clock, a clock jump could
+place it wrongly. The plan for `MoveHeld` also had no answer for a provisional rebuild, under which the store removes
+no file (`spec.md` §7).
+**Provisional default (recommended).** The read-back counts only if it matched, the file's cached pages were dropped
+first, and it started once the grace period had passed, all on the monotonic clock. `MoveHeld::Manifest` holds every
+unlink while the manifest is provisional or the catalogue is held.
+**Settle by.** The verified move (roadmap 8.1f).
