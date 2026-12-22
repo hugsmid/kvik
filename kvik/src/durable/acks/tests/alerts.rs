@@ -286,8 +286,10 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
     };
     let (losses, seen) = acks.acknowledging(&l);
     assert_eq!(seen, [finding]);
-    bodies.push(grown(3, 3, 7));
-    assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
+    for (first, last) in [(3, 7), (10, 11)] {
+        bodies.push(grown(3, first, last));
+        assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
+    }
     bodies.push(Body::Acknowledgement(Acknowledgement {
         losses,
         seen,

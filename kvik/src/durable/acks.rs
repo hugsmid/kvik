@@ -325,8 +325,8 @@ fn segment_findings(c: &Catalogue) -> Vec<(RecordPosition, RecordPosition, u64, 
 }
 
 /// The corruptions `l` came from (`spec.md` §8 Attention): its lost files' findings, and for its log-scoped part the
-/// latest finding, before each record, of the segment holding that record's first position, else its own range. A
-/// truncated tail is none.
+/// latest finding, before each record, of the segment holding that record's first position; its own range where its
+/// first record has none, whatever later records name (Q-12749). A truncated tail is none.
 fn causes(
     l: &kvik_files::catalogue::Loss,
     segments: &[(RecordPosition, RecordPosition, u64, Corruption)],
@@ -334,16 +334,14 @@ fn causes(
     let mut out: Vec<Corruption> = Vec::new();
     let first = l.log_named.first();
     if first.is_some_and(|r| r.cause != LossCause::TruncatedTail) {
-        for r in &l.log_named {
+        for (i, r) in l.log_named.iter().enumerate() {
             let found = segments
                 .iter()
                 .filter(|(a, b, e, _)| *e < r.identity_epoch && *a <= r.first && r.first <= *b)
                 .max_by_key(|(_, _, e, _)| *e)
                 .map(|(_, _, _, k)| *k);
-            out.extend(found.filter(|k| !out.contains(k)));
-        }
-        if out.is_empty() {
-            out.push(Corruption::Loss(l.identity()));
+            let own = (i == 0).then(|| Corruption::Loss(l.identity()));
+            out.extend(found.or(own).filter(|k| !out.contains(k)));
         }
     }
     out.extend(l.files.iter().map(|f| f.finding));

@@ -15048,7 +15048,9 @@ damage took. Counted apart they are two corruptions, so one damaged segment made
 **Provisional default (recommended).** As the model: a log-scoped loss with a record written after a finding of the
 segment holding that record's first position is the latest such finding's corruption. The finding names the loss, no
 range is listed, and acknowledging the loss names the finding seen. A range recorded before the finding stays a
-corruption of its own.
+corruption of its own. The loss's first log-scoped record alone decides that: a later record that grows the loss, or
+finds its range again, can add the finding it names but never removes the range, so the count and an unseen alert stay
+as they were (§8 Attention).
 **Settle by.** The step that records a segment's lost range.
 
 ## Q-12750 — The order and presence of the repair turn (lead)
