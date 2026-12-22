@@ -1469,6 +1469,42 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     assert_eq!(after, vec![live]);
 }
 
+/// §4 Resync: a reset point a paused catch-up has passed but not sent is
+/// carried by the `resync` sent when the entries after it are released.
+#[test]
+fn s4_resync_behind_the_log_carries_a_reset_point_passed_and_not_sent() {
+    let (mut m, s) = consumer_model();
+    m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
+    m.drain().unwrap();
+    m.ingest(vec![Reading::num(s, T0 + 1, 2.0)]).unwrap();
+    m.power_loss();
+    m.restart();
+    let reset = m.reset_points()[0];
+    m.define(
+        "site/pump-9/flow",
+        Kind::Gauge,
+        ValueType::Number,
+        "l/min",
+        10 * SECOND,
+    )
+    .unwrap();
+    m.ingest(vec![Reading::num(s, T0 + 2, 3.0)]).unwrap();
+    m.reconnect(C).unwrap();
+    m.catch_up(C, 2).unwrap();
+    assert!(m.in_catch_up(C));
+    assert_eq!(labels(&m.receive(C, 100).unwrap()), ["R3"]);
+    m.seal_active();
+    m.upload();
+    m.advance(91 * DAY);
+    assert!(!m.housekeeping().unwrap().is_empty(), "segments left hot");
+    m.catch_up(C, 100).unwrap();
+    let got = m.receive(C, 100).unwrap();
+    assert_eq!(got.len(), 1, "the resync alone");
+    let r = got[0].resync().unwrap();
+    assert_eq!(r.cause, kvik_model::engine::ResyncCause::CursorBehindLog);
+    assert_eq!(r.forget_above, Some(reset.forget_above));
+}
+
 /// §3 Recovery rule 3: a start whose own sync fails delivers nothing, not even
 /// a condition delivery on the timer.
 #[test]
