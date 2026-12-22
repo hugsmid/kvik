@@ -782,6 +782,8 @@ impl Writer {
                 d.pump(c);
                 d.stopping();
             });
+            // Before the log stops: a faulted shutdown releases the store's lock inside it (Q-13298).
+            h.cursor_writes_end();
         }
         let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.

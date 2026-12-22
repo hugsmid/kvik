@@ -20,6 +20,7 @@
 //! catch-up statistics (roadmap 5.3).
 
 mod confirm;
+mod cursors;
 mod folds;
 mod funnels;
 mod gate_history;
@@ -37,6 +38,7 @@ mod seeded;
 mod signal;
 mod take;
 
+pub(crate) use cursors::CursorError;
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
 pub(crate) use hub::Hub;
@@ -281,12 +283,17 @@ struct Rt {
     reset: Option<LogPos>,
     file_end: Option<u64>,
     dirty: bool,
+    /// Changes to that state in this run: a write clears `dirty` only when none was made since it began.
+    changes: u64,
+    /// `changes` at the confirmation of a resync carrying `forget_above`, until a write that covers it is synced:
+    /// nothing further is delivered meanwhile.
+    closing: Option<u64>,
     last_write: Option<i64>,
     /// The gate cursor the cursor file holds (field 4), for a consumer whose gates are not judged in this run.
     gate_saved: Option<kvik_log::cursor::GateCursor>,
     /// The last valid gate checkpoint the cursor file holds: replayed from at the first take, carried into a file
     /// written again (`format.md` A.15).
-    checkpoint: Option<kvik_log::cursor::Checkpoint>,
+    checkpoint: Option<Arc<kvik_log::cursor::Checkpoint>>,
     /// When the last checkpoint was written, on the monotonic clock.
     checkpoint_at: Option<i64>,
     /// The gate cursor moved since the last checkpoint was written (cond2 design §4.3).
@@ -728,7 +735,7 @@ impl Deliverer {
                     rt.latches = f.state.latches.iter().map(|l| (l.funnel, *l)).collect();
                     rt.reset = f.state.reset;
                     rt.gate_saved = f.state.gate;
-                    rt.checkpoint = f.checkpoint;
+                    rt.checkpoint = f.checkpoint.map(Arc::new);
                     rt.file_end = Some(f.end);
                     rt.behind = Some(next(f.state.position));
                     rt.resume = Some(d.head);

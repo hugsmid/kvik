@@ -324,10 +324,10 @@ impl Deliverer {
         if let Some(d) = self.hand_out(name) {
             return Ok(Some(d));
         }
-        // Nothing further while a resync awaits confirmation, nor while as many deliveries as the queue holds are
+        // Nothing further while a resync awaits confirmation or its cursor file, nor while as many deliveries as the queue holds are
         // handed out and not confirmed.
         let rt = &self.consumers[name];
-        if rt.gate.is_some() || rt.unconfirmed.len() >= self.capacity {
+        if rt.gate.is_some() || rt.closing.is_some() || rt.unconfirmed.len() >= self.capacity {
             return Ok(None);
         }
         self.tick(ctx);

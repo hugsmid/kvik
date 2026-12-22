@@ -7,7 +7,7 @@ use std::task::Waker;
 
 use kvik_log::entries::{Entry, RouteOp, Routing, Selection, consumer_name_ok};
 
-use super::deliver::Hub;
+use super::deliver::{CursorError, Hub};
 use super::routing::{add_change, emits_in, funnel_out};
 use super::{Decided, Emitted, Queued, Writer, lock};
 use crate::backend::Error;
@@ -55,14 +55,7 @@ impl Writer {
     pub(crate) fn tick(&self) {
         self.drive_repair();
         if let Some(h) = &self.hub {
-            let r = h.run(|d, c| {
-                d.pump(c);
-                d.tick(c);
-                d.flush_due(c)
-            });
-            if let Err(e) = r {
-                h.failed(&e);
-            }
+            h.tick();
         }
     }
 
@@ -105,15 +98,6 @@ impl Writer {
             },
         )?;
         *written = Some(st.mark_synced);
-        Ok(())
-    }
-
-    /// Writes the cursor files that are due; a failure turns the store read-only.
-    fn flush(&self, r: std::io::Result<()>) -> Result<(), Error> {
-        if let (Err(e), Some(h)) = (r, &self.hub) {
-            h.failed(&e);
-            return Err(Error::ReadOnly(e.to_string()));
-        }
         Ok(())
     }
 
@@ -181,7 +165,7 @@ impl Writer {
         super::pause::at(&self.dir, super::pause::Point::TakeCommitted);
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
-        let r = hub.run(|dl, c| {
+        let written = hub.take(name, start, |dl, c| {
             if std::mem::take(&mut taking.held) {
                 dl.end_taking(name);
             }
@@ -189,11 +173,11 @@ impl Writer {
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
             self.hub()?;
             dl.pump(c);
-            dl.take(name, start, c)
+            Ok(())
         })?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeSetUp);
-        self.flush(r)
+        self.written(written)
     }
 
     /// Adds a funnel: a routing change that takes effect at its position.
@@ -300,12 +284,18 @@ impl Writer {
         let hub = self.hub()?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
-        let r = hub.run(|dl, c| {
-            // Checked again once the deliverer is held: a shutdown may have written the last cursor files (Q-13298).
+        // Checked again once the deliverer is held: a shutdown may have written the last cursor files (Q-13298).
+        let written = hub.confirm(name, id, || self.hub().map(|_| ()))?;
+        self.written(written)
+    }
+
+    /// Answers a call whose cursor file write is over. One a shutdown kept from being written is not promised: a clean
+    /// one writes it last, a faulted one never (Q-13298).
+    fn written(&self, r: Result<bool, CursorError>) -> Result<(), Error> {
+        if !r? {
             self.hub()?;
-            dl.confirm(name, id, c)
-        })?;
-        self.flush(r)
+        }
+        Ok(())
     }
 
     /// The handle was dropped.

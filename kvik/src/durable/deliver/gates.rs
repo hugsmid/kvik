@@ -334,7 +334,7 @@ impl Deliverer {
                 .expect("looked up above");
             rt.gates = Some(GateRun::new(core));
             // The first cursor write after the first watch carries the gate cursor and a checkpoint.
-            rt.dirty = true;
+            rt.touch();
         }
         if let Feed::Routing(r) = feed
             && let (RouteOp::Watch, Some(g)) = (r.op, &r.gate)

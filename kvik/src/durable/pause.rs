@@ -37,6 +37,8 @@ pub(crate) enum Point {
     SettleBatch,
     /// In a confirmation and in the take of a consumer, past the closed check, before the deliverer is held.
     BeforeDeliverer,
+    /// In a cursor file write, before the file is touched, with no lock held.
+    CursorWrite,
     /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
     ShutdownCursors,
     /// In a shutdown, once the store's lock is free, before the deliverer is closed.

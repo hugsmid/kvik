@@ -1,10 +1,9 @@
 //! Taking a handle for a consumer (`docs/api.md` `Store::consumer`): the position before its start, a saved point
 //! judged against the resets since, and how a new, a lost and a known consumer start.
 
-use std::io;
-
 use kvik_log::writer::Position as LogPos;
 
+use super::cursors::Due;
 use super::{Ctx, Deliverer, next};
 use crate::backend::Error;
 use crate::consume::{ResyncCause, Start};
@@ -109,12 +108,14 @@ impl Deliverer {
     ///   start, whatever `start`;
     /// - in a restored store, the resync of one with no cursor to resume is of cause `GenerationChanged`, not
     ///   `NoCursor`, and follows a `GenerationChanged` delivery each time (Q-8960, Q-9182).
-    pub(crate) fn take(
+    ///
+    /// Returns when the cursor file is due to be written.
+    pub(super) fn take(
         &mut self,
         name: &str,
         start: Start,
         ctx: &Ctx<'_>,
-    ) -> Result<io::Result<()>, Error> {
+    ) -> Result<Option<Due>, Error> {
         let new = self.slot(name)?;
         let head = self.head;
         let lost = !new && self.consumers[name].dormant;
@@ -134,6 +135,7 @@ impl Deliverer {
             rt.evaluated.clear();
             rt.reset_open = false;
             rt.paused = false;
+            rt.closing = None;
             rt.view = None;
             rt.behind = Some(next(rt.cursor));
             rt.resume = Some(head);
@@ -143,7 +145,7 @@ impl Deliverer {
         self.gate_take(name, retake, ctx);
         let rt = self.consumers.get_mut(name).expect("inserted above");
         let Some(point) = point.or(again) else {
-            return Ok(Ok(()));
+            return Ok(None);
         };
         rt.dormant = false;
         rt.resume = None;
@@ -161,10 +163,10 @@ impl Deliverer {
                 ResyncCause::NoCursor
             };
             self.issue_resync(name, cause, Some(point), point, false, ctx);
-            return Ok(Ok(()));
+            return Ok(None);
         }
-        rt.dirty = true;
+        rt.touch();
         self.sync_runners(name, ctx.mono);
-        Ok(self.write_now(name, ctx))
+        Ok(Some(Due::Now))
     }
 }

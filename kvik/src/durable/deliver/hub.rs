@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 
 use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 
+use super::cursors::{CursorError, Due, Writes};
 use super::owed::Owed;
 use super::published::{Emits, Published};
 use super::signal::Signal;
 use super::{Ctx, Deliverer, Stamp};
+use crate::backend::Error;
+use crate::consume::{DeliveryId, Start};
 use crate::durable::clock::Clocks;
 use crate::durable::loss::Latch as LossLatch;
 use crate::env::Env;
@@ -46,6 +49,8 @@ pub(crate) struct Hub {
     acked: Mutex<Vec<(LogPos, Stamp)>>,
     /// Runs of the timers emits noted since the deliverer last took them ([`Hub::owe_timers`]).
     owed: Mutex<Owed>,
+    /// The cursor file writes running.
+    writes: Writes,
     /// [`IDLE_READ`], which a unit test may lengthen at open.
     idle_read: Duration,
     /// What the `kvik-deliver` thread waits on while no consumer is known (Q-3270).
@@ -74,7 +79,7 @@ fn idle_read() -> Duration {
     IDLE_READ
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -95,6 +100,7 @@ impl Hub {
             last_tick: Mutex::new(Instant::now()),
             acked: Mutex::new(Vec::new()),
             owed: Mutex::default(),
+            writes: Writes::default(),
             idle_read: idle_read(),
             signal: Arc::default(),
         })
@@ -133,8 +139,7 @@ impl Hub {
     pub(crate) fn owe_timers(&self) {
         // The clocks first ([`Owed::note`]).
         let at = self.stamp();
-        let watch = lock(&self.watch).clone();
-        if let Some(w) = watch {
+        if let Some(w) = self.watch() {
             let upto = w.durable();
             lock(&self.owed).note(upto, at);
         }
@@ -170,7 +175,7 @@ impl Hub {
     /// changed is woken by the next run, the `kvik-deliver` thread's at the latest, which the writer's progress
     /// wakes once a consumer is known (with none, no one waits on the deliverer).
     pub(crate) fn run_quiet<R>(&self, f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> R) -> R {
-        let watch = lock(&self.watch).clone();
+        let watch = self.watch();
         let mut d = lock(&self.deliverer);
         // The clocks are read once the deliverer is held: a call that waited for it acts at the time after the wait,
         // never at one from before it (a condition runner created in the past would fire early).
@@ -222,6 +227,77 @@ impl Hub {
     /// What a consumer bound to a live handle may emit.
     pub(crate) fn emits(&self, name: &str) -> Option<Arc<Emits>> {
         lock(&self.published).emits(name)
+    }
+
+    pub(super) fn writes(&self) -> &Writes {
+        &self.writes
+    }
+
+    pub(super) fn env(&self) -> &Env {
+        &self.env
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn watch(&self) -> Option<Watch> {
+        lock(&self.watch).clone()
+    }
+
+    /// Takes the batches acknowledged and runs the timers due, then makes the cursor file writes due.
+    pub(crate) fn tick(&self) {
+        let first = self.run(|d, c| {
+            d.pump(c);
+            d.tick(c);
+            self.next_due(d, None, c)
+        });
+        self.write_due(first);
+    }
+
+    /// Confirms a delivery and those handed out before it ([`Deliverer::confirm`]), `open` checked first in the same
+    /// turn. Returns once a cursor file write due at once is over: whether it was made, or may wait.
+    pub(crate) fn confirm(
+        &self,
+        name: &str,
+        id: DeliveryId,
+        open: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Result<bool, CursorError>, Error> {
+        self.change(name, |d, _| {
+            open()?;
+            d.confirm(name, id)
+        })
+    }
+
+    /// Takes a handle for a consumer ([`Deliverer::take`]) after `first` in the same turn. Returns once its cursor
+    /// file is written, if that is due: whether it was.
+    pub(crate) fn take(
+        &self,
+        name: &str,
+        start: Start,
+        first: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> Result<(), Error>,
+    ) -> Result<Result<bool, CursorError>, Error> {
+        self.change(name, |d, c| {
+            first(d, c)?;
+            d.take(name, start, c)
+        })
+    }
+
+    /// Runs `f`, which changes consumer `name`, and makes the cursor file write it leaves due.
+    fn change(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> Result<Option<Due>, Error>,
+    ) -> Result<Result<bool, CursorError>, Error> {
+        let begun = self.run(|d, c| {
+            let due = f(d, c)?;
+            Ok::<_, Error>(due.map(|due| (due, self.begin(d, name, due, c))))
+        })?;
+        let Some((due, first)) = begun else {
+            return Ok(Ok(true));
+        };
+        let wrote = self.finish(name, first);
+        Ok(wrote.map(|w| w || due == Due::Timed))
     }
 
     /// Holds the deliverer, for a test that makes a call wait for it.
@@ -307,19 +383,17 @@ impl Hub {
                     crate::durable::pause::at(&hub.dir, crate::durable::pause::Point::DeliverRead);
                     read_at = Instant::now();
                     sealed = now_sealed;
-                    let (r, next) = hub.run(|d, c| {
+                    let (first, next) = hub.run(|d, c| {
                         d.pump(c);
                         // Not when the pump made a run an emit owed.
                         if due && !d.ticked {
                             d.tick(c);
                         }
-                        (d.flush_due(c), d.gate_wait())
+                        (hub.next_due(d, None, c), d.gate_wait())
                     });
                     // A gate timer due before the next second wakes the thread for it (spec §6 Gates, Clock).
                     wait = next.filter(|_| timers);
-                    if let Err(e) = r {
-                        hub.failed(&e);
-                    }
+                    hub.write_due(first);
                 }
             })?;
         Ok(())

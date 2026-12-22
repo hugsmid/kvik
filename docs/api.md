@@ -24,7 +24,8 @@ the rest is filled in by the roadmap items named.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
-  5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
+  5.2: routing, funnel timers, those an emit found due among them, and the cursor writes due once a second, one
+  consumer at a time), and `kvik-scan` while a seeded start scans the log below its seed
   (Q-1115). A `Reader` owns no query thread: the first live session of the writer's process starts
   `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a reader whose streams hold
   query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns its
@@ -383,7 +384,7 @@ store.emit_with(&readings, Intent::Revise).await?;
   `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
   call's decision. While a routing change or an alias is decided, or a consumer taken, that decision waits for the
-  delivery's lock, which is held across the sync of a cursor file. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
+  delivery's lock, whose holder may be reading the log; no lock is held across a cursor file's write. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
   pass that held it left (Q-13316).
 - `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
   waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).

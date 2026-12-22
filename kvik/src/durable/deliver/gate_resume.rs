@@ -200,7 +200,7 @@ impl Deliverer {
         let mut reseeded: BTreeMap<_, _> = self.consumers[name]
             .checkpoint
             .as_ref()
-            .map(Snapshot::reseeded_in)
+            .map(|c| Snapshot::reseeded_in(c))
             .unwrap_or_default();
         reseeded.extend(
             core.states()
@@ -372,7 +372,7 @@ impl Deliverer {
             .held
             .as_ref()
             .map_or(run.core.frontier(), Snapshot::frontier);
-        let written = rt.checkpoint.as_ref().map(frontier_of);
+        let written = rt.checkpoint.as_deref().map(frontier_of);
         written != Some(at)
             && (rt.gate_dirty
                 || written.is_none()

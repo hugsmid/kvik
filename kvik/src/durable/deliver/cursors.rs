@@ -1,0 +1,391 @@
+//! Cursor file writes (`spec.md` §4 Consumer state; `format.md` A.15), in three parts: what to write is taken under
+//! the deliverer's lock, the file is written with no lock held, and the outcome is noted under the lock again. A
+//! consumer has at most one write at a time, since a write goes at the offset the one before it ended at.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+
+use kvik_log::cursor::{self, Checkpoint, CursorState};
+use kvik_log::writer::{Fault as LogFault, Position as LogPos, Watch};
+
+use super::hub::{Hub, lock};
+use super::{Ctx, Deliverer, Rt, SECOND};
+use crate::backend::Error;
+use crate::env::Env;
+
+/// When a cursor file write is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Due {
+    /// At once.
+    Now,
+    /// If a second has passed since the last write.
+    Timed,
+    /// At once, the last write before a clean shutdown: it carries a checkpoint if the gates moved.
+    Last,
+}
+
+/// Why a cursor file was not written.
+#[derive(Debug)]
+pub(crate) enum CursorError {
+    /// The mark could not be synced: the log's own fault, which says nothing of the cursor files. The change stays
+    /// to be written.
+    Log(LogFault),
+    /// The cursor file: never written again until a restart (`spec.md` §3 Write or sync failure).
+    File(io::Error),
+}
+
+impl From<CursorError> for Error {
+    fn from(e: CursorError) -> Error {
+        Error::ReadOnly(match e {
+            CursorError::Log(f) => f.to_string(),
+            CursorError::File(e) => e.to_string(),
+        })
+    }
+}
+
+/// A consumer's state to write.
+#[derive(Debug)]
+pub(super) struct Job {
+    state: CursorState,
+    /// A new checkpoint, or the one the file holds, carried into a file written again.
+    checkpoint: Option<Arc<Checkpoint>>,
+    fresh: bool,
+    file_end: Option<u64>,
+    store_id: [u8; 16],
+    wall: i64,
+    mono: i64,
+    /// [`Rt::changes`] when the state was taken.
+    changes: u64,
+}
+
+/// What a due write comes to.
+#[derive(Debug)]
+pub(super) enum Step<J> {
+    /// Nothing to write now; whether the file holds the consumer's state.
+    Done(bool),
+    /// Another write of the consumer's file runs.
+    Busy,
+    Write(J),
+}
+
+impl Job {
+    /// Writes the file; `None` when the mark could not be synced past what it names. With `watch`, a file naming a
+    /// position above the last synced mark forces a mark sync first (`spec.md` §3 Durable mark); a writer that has
+    /// stopped syncs no more.
+    fn write(
+        &self,
+        watch: Option<&Watch>,
+        env: &Env,
+        dir: &Path,
+    ) -> Result<Option<u64>, CursorError> {
+        let state = self.state.highest();
+        let fresh = self.checkpoint.as_ref().filter(|_| self.fresh);
+        let highest = fresh.map_or(state, |c| c.highest().max(state));
+        if let Some(w) = watch
+            && highest > w.mark_synced()
+            && w.sync_mark().map_err(CursorError::Log)? < highest
+        {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        crate::durable::pause::at(dir, crate::durable::pause::Point::CursorWrite);
+        let rec = cursor::Record {
+            state: &self.state,
+            checkpoint: self.checkpoint.as_deref(),
+            fresh: self.fresh,
+        };
+        cursor::append_record(
+            &*env.fs,
+            dir,
+            self.store_id,
+            self.state.position.generation,
+            self.wall,
+            rec,
+            self.file_end,
+        )
+        .map(Some)
+        .map_err(CursorError::File)
+    }
+}
+
+impl Rt {
+    /// Notes that the state the cursor file holds changed.
+    pub(super) fn touch(&mut self) {
+        self.dirty = true;
+        self.changes += 1;
+    }
+}
+
+impl Deliverer {
+    /// What a write of a consumer's cursor file that is `due` comes to; `busy`: one runs.
+    fn cursor_job(
+        &mut self,
+        name: &str,
+        due: Due,
+        busy: bool,
+        ctx: &Ctx<'_>,
+    ) -> Result<Step<Job>, CursorError> {
+        if self.closed || (self.stopping && due != Due::Last) {
+            return Ok(Step::Done(false));
+        }
+        if self.failed {
+            let e = io::Error::other("a cursor file write failed before");
+            return Err(CursorError::File(e));
+        }
+        let fresh = self.checkpoint_wanted(name, due == Due::Last, ctx.mono);
+        let Some(rt) = self.consumers.get(name) else {
+            return Ok(Step::Done(false));
+        };
+        if !rt.dirty && !fresh {
+            return Ok(Step::Done(true));
+        }
+        if due == Due::Timed && (busy || rt.last_write.is_some_and(|t| ctx.mono - t < SECOND)) {
+            return Ok(Step::Done(false));
+        }
+        if busy {
+            return Ok(Step::Busy);
+        }
+        let new = if fresh {
+            self.checkpoint_content(name).map(Arc::new)
+        } else {
+            None
+        };
+        let rt = &self.consumers[name];
+        let funnels: BTreeMap<u32, LogPos> = self
+            .view
+            .funnels(name)
+            .map(|(id, f)| (id, f.incarnation))
+            .collect();
+        let state = CursorState {
+            consumer: name.to_string(),
+            position: rt.cursor,
+            latches: rt
+                .latches
+                .values()
+                .filter(|l| funnels.get(&l.funnel) == Some(&l.incarnation))
+                .copied()
+                .collect(),
+            reset: rt.reset,
+            gate: match &rt.gates {
+                Some(run) => Some(super::gate_resume::cursor_out(run.confirmed)),
+                None => rt.gate_saved,
+            },
+        };
+        Ok(Step::Write(Job {
+            state,
+            fresh: new.is_some(),
+            checkpoint: new.or_else(|| rt.checkpoint.clone()),
+            file_end: rt.file_end,
+            store_id: self.store_id,
+            wall: ctx.wall,
+            mono: ctx.mono,
+            changes: rt.changes,
+        }))
+    }
+
+    /// Notes what a write came to: whether it was made. A change made since its state was taken stays to be written.
+    fn cursor_done(
+        &mut self,
+        job: Job,
+        wrote: Result<Option<u64>, CursorError>,
+    ) -> Result<bool, CursorError> {
+        let end = match wrote {
+            Ok(Some(end)) => end,
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                self.failed |= matches!(e, CursorError::File(_));
+                return Err(e);
+            }
+        };
+        let Some(rt) = self.consumers.get_mut(&job.state.consumer) else {
+            return Ok(false);
+        };
+        let covers = rt.changes == job.changes;
+        rt.file_end = Some(end);
+        rt.last_write = Some(job.mono);
+        rt.has_cursor = true;
+        rt.dirty &= !covers;
+        if job.fresh {
+            rt.checkpoint = job.checkpoint;
+            rt.checkpoint_at = Some(job.mono);
+            rt.gate_dirty &= !covers;
+        }
+        if rt.closing.is_some_and(|n| n <= job.changes) {
+            rt.closing = None;
+            rt.paused = false;
+            rt.reset_open = false;
+            self.changed(&job.state.consumer);
+        }
+        Ok(true)
+    }
+
+    /// Writes every cursor file whose state changed (clean shutdown, after the last mark sync and before the store's
+    /// lock is released), under one hold of the deliverer and once no other write runs ([`Hub::cursor_writes_end`]).
+    pub(crate) fn flush_all(&mut self, ctx: &Ctx<'_>) -> Result<(), CursorError> {
+        let names: Vec<String> = self.consumers.keys().cloned().collect();
+        for n in names {
+            if let Step::Write(job) = self.cursor_job(&n, Due::Last, false, ctx)? {
+                let wrote = job.write(ctx.watch, ctx.env, ctx.dir);
+                self.cursor_done(job, wrote)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The consumers whose cursor file is being written. A leaf lock: nothing else is taken under it.
+#[derive(Debug, Default)]
+pub(super) struct Writes {
+    state: Mutex<Running>,
+    /// Notified at the end of each write.
+    ended: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Running {
+    writing: BTreeSet<String>,
+}
+
+/// A consumer's one write, until dropped, however it ends.
+#[derive(Debug)]
+pub(super) struct Slot<'a> {
+    of: &'a Writes,
+    name: String,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        lock(&self.of.state).writing.remove(&self.name);
+        self.of.ended.notify_all();
+    }
+}
+
+impl Writes {
+    fn runs(&self, name: &str) -> bool {
+        lock(&self.state).writing.contains(name)
+    }
+
+    /// Takes a consumer's slot: under the deliverer's lock, where [`Writes::runs`] said it was free.
+    fn take(&self, name: &str) -> Slot<'_> {
+        lock(&self.state).writing.insert(name.to_owned());
+        Slot {
+            of: self,
+            name: name.to_owned(),
+        }
+    }
+
+    fn wait(&self, ended: impl Fn(&Running) -> bool) {
+        drop(
+            self.ended
+                .wait_while(lock(&self.state), |s| !ended(s))
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+}
+
+/// A write whose slot is taken.
+pub(super) type Held<'a> = (Job, Slot<'a>);
+
+impl Hub {
+    /// [`Deliverer::cursor_job`] with the consumer's slot taken for a write, in the turn `d` is held for.
+    pub(super) fn begin(
+        &self,
+        d: &mut Deliverer,
+        name: &str,
+        due: Due,
+        ctx: &Ctx<'_>,
+    ) -> Result<Step<Held<'_>>, CursorError> {
+        Ok(
+            match d.cursor_job(name, due, self.writes().runs(name), ctx)? {
+                Step::Done(b) => Step::Done(b),
+                Step::Busy => Step::Busy,
+                Step::Write(job) => Step::Write((job, self.writes().take(name))),
+            },
+        )
+    }
+
+    /// Writes the file with no lock held, then runs `after` with the outcome in the turn that notes it. A failed write
+    /// is the store's fault.
+    fn write<R>(
+        &self,
+        (job, slot): Held<'_>,
+        after: impl FnOnce(&mut Deliverer, &Ctx<'_>, Result<bool, CursorError>) -> R,
+    ) -> R {
+        let watch = self.watch();
+        let wrote = job.write(watch.as_ref(), self.env(), self.dir());
+        let r = self.run(|d, c| {
+            let r = d.cursor_done(job, wrote);
+            if let Err(CursorError::File(e)) = &r {
+                self.failed(e);
+            }
+            after(d, c, r)
+        });
+        drop(slot);
+        r
+    }
+
+    /// Carries a write of a consumer's cursor file that `first` began to its end: whether the file holds the state it
+    /// had. A write running already is waited for and does not count, as its state was taken before.
+    pub(super) fn finish(
+        &self,
+        name: &str,
+        first: Result<Step<Held<'_>>, CursorError>,
+    ) -> Result<bool, CursorError> {
+        let mut step = first?;
+        loop {
+            match step {
+                Step::Done(written) => return Ok(written),
+                Step::Write(held) => return self.write(held, |_, _, r| r),
+                Step::Busy => {
+                    self.writes().wait(|s| !s.writing.contains(name));
+                    step = self.run(|d, c| self.begin(d, name, Due::Now, c))?;
+                }
+            }
+        }
+    }
+
+    /// The first write due of a consumer after `after`, by name.
+    pub(super) fn next_due(
+        &self,
+        d: &mut Deliverer,
+        after: Option<&str>,
+        ctx: &Ctx<'_>,
+    ) -> Option<Held<'_>> {
+        let names: Vec<String> = d
+            .consumers
+            .keys()
+            .filter(|n| after.is_none_or(|a| n.as_str() > a))
+            .cloned()
+            .collect();
+        names.iter().find_map(|n| {
+            // A failure is the store's fault already.
+            match self.begin(d, n, Due::Timed, ctx) {
+                Ok(Step::Write(held)) => Some(held),
+                _ => None,
+            }
+        })
+    }
+
+    /// Makes the timed writes due from `first` on, one consumer at a time, each taken in the turn that notes the one
+    /// before it.
+    pub(super) fn write_due(&self, first: Option<Held<'_>>) {
+        let mut next = first;
+        while let Some(held) = next {
+            let name = held.1.name.clone();
+            next = self.write(held, |d, c, r| {
+                r.ok().and_then(|_| self.next_due(d, Some(&name), c))
+            });
+        }
+    }
+
+    /// Waits until no cursor file write runs: once [`Deliverer::stopping`] is set, none begins but the last
+    /// (Q-13298).
+    pub(crate) fn cursor_writes_end(&self) {
+        self.writes().wait(|s| s.writing.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests;

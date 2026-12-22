@@ -15300,3 +15300,20 @@ held only between the two is missed. That takes 1,024 emits with no turn of the 
 disk hangs. Likewise at most 65,536 acknowledgement instants are kept; a batch without one is taken as of the turn that
 takes it.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13318 — Which thread makes the timed cursor writes (lead)
+Lead, durability. A cursor file due once a second is written by a confirmation or by `kvik-deliver`, now with no lock
+held. If the disk hangs in a write of that thread, polls, confirmations of other consumers and emits go on, but nobody
+is left to take new batches unasked: a consumer waiting in `next` is not woken, and a condition on a silent series does
+not fire until some call takes the batches or runs the timers. This is the weakest point for an alarm on silence.
+**Provisional default (recommended).** The writes stay on `kvik-deliver`, with no new thread, one consumer at a time in
+name order. A caller that polls with a timeout is not affected. The alternative is a thread of its own for the files, woken by this one.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13320 — A confirmation that changes no latch while the file is being written (lead)
+Lead, durability. A consumer's file takes one write at a time. A confirmation that must be on disk before it returns (a
+latch, a gate transition, a resync carrying `forget_above`, a take) waits for the running write and then makes its own.
+**Provisional default (recommended).** One that is due at most once a second does not wait: it returns, and its position
+is written by the next write due, as when it comes within a second of the last write today. After a crash the
+deliveries since the file's position come again, as they do then.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
