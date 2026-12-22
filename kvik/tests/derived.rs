@@ -75,18 +75,22 @@ fn emit(s: &Store, readings: &[Reading]) -> u64 {
         .map_or(0, |p| p.sequence)
 }
 
-/// The store's own reads agree with an entry: every fact up to `through`, the latest `t` and the live fact.
+/// The store's own reads agree with an entry: every fact up to `through`, the latest `t` and the live fact; a series
+/// with no entry has no fact up to `through`.
 fn check(s: &Store, d: &SeriesDirectory, ids: &[SeriesId]) {
     let all = Timestamp(0)..Timestamp(i64::MAX);
     let r = s.reader();
     for id in ids {
-        let e = d.entries.iter().find(|e| e.series_id == id.0).unwrap();
         let facts: Vec<_> = r
             .facts(*id, all.clone(), View::History)
             .unwrap()
             .map(Result::unwrap)
             .filter(|f| f.position.sequence <= d.through.sequence)
             .collect();
+        let Some(e) = d.entries.iter().find(|e| e.series_id == id.0) else {
+            assert!(facts.is_empty(), "series {id:?} has facts and no entry");
+            continue;
+        };
         assert_eq!(e.fact_count, facts.len() as u64, "series {id:?}");
         assert_eq!(e.orphan_count, 0);
         assert_eq!(
@@ -105,6 +109,19 @@ fn check(s: &Store, d: &SeriesDirectory, ids: &[SeriesId]) {
             );
         }
     }
+}
+
+/// Seals run in real time, so on a loaded machine one can come before a series' first reading.
+#[test]
+fn a_series_directory_sealed_before_the_first_reading_of_a_series_agrees_with_the_store() {
+    let w = World::new("derived-before-reading");
+    let s = open(&w);
+    let ids = [0, 1].map(|k| block_on(s.define_series(gauge(&format!("site/dev/m{k}")))).unwrap());
+    let first = emit(&s, &[num(ids[0], 0, 0.0)]);
+    let d = wait_for(&w, first);
+    emit(&s, &[num(ids[1], 0, 1.0)]);
+    check(&s, &d, &ids);
+    block_on(s.shutdown()).unwrap();
 }
 
 #[test]
