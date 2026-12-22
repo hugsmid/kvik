@@ -15,7 +15,8 @@ use kvik_files::rebuild::{
     Answer, Finality, FoundLoss, Location, Place, RebuildPlan, plan, rebuild_manifest, resolve,
 };
 use kvik_files::record::{
-    AckedLoss, Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, Publish, Record, Restated,
+    AckedLoss, Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, OUTCOME_RESTORED, Publish, Record,
+    Restated,
 };
 use kvik_files::release::expected_positions;
 use kvik_files::tier::{CopyVerified, DeepCopy};
@@ -302,6 +303,41 @@ fn a_scanned_gap_wider_than_the_withdrawn_segment_widens_no_loss_where_each_part
         [(11, 11, 14), (15, 15, 20), (21, 21, 25)]
     );
     assert_eq!(p.rebuild_record().unwrap().losses_restated, 0);
+}
+
+#[test]
+fn a_scanned_gap_of_two_generations_over_a_withdrawn_segment_is_recorded() {
+    let mut above = lost(0, 0, 9, LossCause::Corruption, false);
+    (above.identity.0, above.first.0, above.last.0) = (1, 1, 1);
+    let mut h = history(vec![Body::LostRange(above), Body::Empty]);
+    h.losses[0].last = (1, 3);
+    let p = rebuilt(&h, &[WITHDRAWN + 2]);
+    assert_withdrawn(&p.catalogue, "two generations");
+    assert_eq!(p.rebuild_record().unwrap().losses_restated, 1);
+}
+
+/// Q-13093: the segment is never listed again, so its loss is not opened again.
+#[test]
+fn a_rebuild_states_no_loss_again_over_a_withdrawn_segment_whose_loss_is_closed_as_restored() {
+    let closing = Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, 15),
+            first: (0, 15),
+            last: (0, 20),
+        }],
+        outcome: Some(OUTCOME_RESTORED),
+        restored: Some(6),
+        ..Acknowledgement::default()
+    };
+    let mut h = history(vec![Body::Acknowledgement(closing), Body::Empty]);
+    for scanned in [vec![gap_over_two()], vec![]] {
+        h.losses = scanned;
+        let p = rebuilt(&h, &[WITHDRAWN + 2]);
+        assert!(p.catalogue.is_withdrawn(seg_ref(2)));
+        assert_eq!(losses(&p.catalogue), [(11, 11, 14), (15, 15, 20)]);
+        assert_eq!(p.rebuild_record().unwrap().losses_restated, 0);
+        assert!(p.catalogue.loss((0, 15)).unwrap().acknowledged);
+    }
 }
 
 #[test]

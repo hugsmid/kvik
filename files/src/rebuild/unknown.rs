@@ -83,11 +83,9 @@ pub(super) fn restate_acknowledged(
         }) else {
             continue;
         };
-        // Q-9831: where a valid record of the identity is in the catalogue, this one widens it and repeats its cause.
-        let widened = old.loss(identity).and_then(|v| v.log.as_ref());
         restated.push(LostRange {
-            extends: widened.is_some(),
-            cause: widened.map_or(LossCause::Unknown, |v| v.cause),
+            // Q-9831: a valid record of the identity is in the catalogue; this one widens it.
+            extends: old.loss(identity).is_some_and(|v| v.log.is_some()),
             ..bare(identity, first, last, segment.file_id)
         });
     }

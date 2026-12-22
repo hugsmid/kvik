@@ -105,6 +105,17 @@ impl Loss {
         self.log_records.iter().map(|(_, a, b)| (*a, *b))
     }
 
+    /// [`Loss::log_records`] less those one of `restored`, this identity's closings in force, covers from above.
+    pub(super) fn log_records_open(
+        &self,
+        restored: Vec<Closing>,
+    ) -> impl Iterator<Item = (RecordPosition, RecordPosition)> {
+        self.log_records
+            .iter()
+            .filter(move |(e, a, b)| !restored.iter().any(|c| c.epoch > *e && c.covers(*a, *b)))
+            .map(|(_, a, b)| (*a, *b))
+    }
+
     /// The latest record that names it, either part.
     pub fn latest(&self) -> &LostRange {
         &self.latest
@@ -320,6 +331,17 @@ impl Catalogue {
                 l.acknowledged = log && files;
             }
         }
+    }
+
+    /// The closings of outcome 1 under `identity` that close what they name.
+    pub(super) fn restored_under(&self, identity: RecordPosition) -> Vec<Closing> {
+        self.acks
+            .get(&identity)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.outcome == OUTCOME_RESTORED && !self.closing_void(c))
+            .copied()
+            .collect()
     }
 
     /// Whether a closing record of outcome 1 no longer closes what it names: a lost-range record written after it

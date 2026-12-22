@@ -64,20 +64,30 @@ impl Catalogue {
     }
 
     /// Whether recorded log-scoped losses, each record's own range and all taken as a union, hold every position of
-    /// `d`'s range. [`super::Loss::log`] is no measure of it: it spans the gap between two records of one identity.
+    /// `d`'s range, one generation's. A record closed as restored in full under its identity holds nothing (Q-13093).
+    /// [`super::Loss::log`] is no measure of it: it spans the gap between two records of one identity.
     pub fn losses_hold(&self, d: &FileDescription) -> bool {
-        d.range
-            .is_some_and(|(first, last)| self.not_recorded_lost(first, last, &[]).is_empty())
+        d.range.is_some_and(|(first, last)| {
+            let open = self
+                .losses
+                .iter()
+                .flat_map(|(id, l)| l.log_records_open(self.restored_under(*id)))
+                .collect();
+            first.0 == last.0 && inside(&union(open), first, last)
+        })
     }
 
-    /// The runs of `first..=last`, positions of one generation, that neither a recorded log-scoped loss nor a range of
-    /// `more` holds.
+    /// The runs of `first..=last` that neither a recorded log-scoped loss, closed or not (Q-13093), nor a range of
+    /// `more` holds; the whole of a range of two generations.
     pub(crate) fn not_recorded_lost(
         &self,
         first: RecordPosition,
         last: RecordPosition,
         more: &[LostRange],
     ) -> Vec<(RecordPosition, RecordPosition)> {
+        if first.0 != last.0 {
+            return vec![(first, last)];
+        }
         let held = union(
             self.losses
                 .values()

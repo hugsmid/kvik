@@ -391,8 +391,12 @@ fn losses_hold_no_range_of_two_generations() {
     d.range = Some(((0, 5), (1, 3)));
     let mut l = lost(0, 0, 9, LossCause::Corruption, false);
     (l.identity.0, l.first.0, l.last.0) = (1, 1, 1);
-    let c = fold(vec![Body::Sealed(vec![d.clone()]), Body::LostRange(l)]);
-    assert!(!c.losses_hold(&d));
+    let mut across = l.clone();
+    (across.identity, across.first, across.last) = ((0, 5), (0, 5), (1, 3));
+    for l in [l, across] {
+        let c = fold(vec![Body::Sealed(vec![d.clone()]), Body::LostRange(l)]);
+        assert!(!c.losses_hold(&d));
+    }
 }
 
 /// Each kind of record that can name segment 2.

@@ -15272,3 +15272,17 @@ would vanish in silence.
 hold its whole range: it has no row to give. The planner and the count a release checks do not pass it, so both wait
 until it is withdrawn again. The other way is to refuse the start, which closes a store that has lost nothing more.
 **Settle by.** The step that writes the record.
+
+## Q-13093 — A loss closed as restored in full, over a segment to withdraw (lead)
+Lead, durability. A segment's positions 11 to 20 were recorded lost, the segment was then restored from its copy and
+an outcome 1 entry closed the loss. The records still hold 11 to 20, while the segment has its facts again: counted as
+lost, a withdrawal would be folded, a start would account for the segment gone, and compaction's prefix rule would
+pass it (Q-13092). Nothing writes an outcome 1 over a log-scoped loss yet.
+**Provisional default (recommended).** A log-scoped record whose range a later outcome 1 entry of its own identity
+covers holds nothing, in all three. An entry of another identity takes nothing away: one over a merged file that spans
+a withdrawn segment would otherwise unrecord that segment's loss. A lost range after the entry that meets its range
+opens the loss again (`format.md` A.14 `0x24`), and the record counts again, whole; the reference model counts only the
+positions of the later range, so it withdraws less. What a rebuild states again over a segment already withdrawn counts
+every record, closed or not: its file ref is never listed again, so a second loss over the range would only open a
+closed one. The other way is that every record counts, closed or not.
+**Settle by.** The step that swaps a sealed segment from its copy, or the step that writes the record, the first.
