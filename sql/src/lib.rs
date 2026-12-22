@@ -16,25 +16,30 @@ mod exec;
 mod filters;
 mod functions;
 mod guard;
+mod stop;
 mod tables;
 
 use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::DataFusionError;
 use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::physical_plan::execute_stream;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use futures::StreamExt;
 use kvik::{QueryError, QueryStats, Reader, Snapshot};
 
 pub use datafusion;
 pub use exec::Scan;
+pub use stop::Cancel;
 
 use exec::Counters;
+use stop::Stop;
 use tables::Ctx;
 
 /// A refused or failed statement.
@@ -65,6 +70,20 @@ pub enum SqlError {
         /// The limit.
         limit: usize,
     },
+    /// More grouping sets than [`SqlOptions::max_grouping_sets`]: refused before it is planned (Q-13044).
+    #[error("sql: {sets} grouping sets, above the limit of {limit}")]
+    TooManyGroupingSets {
+        /// The grouping sets counted; `usize::MAX` for that many or more.
+        sets: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// [`SqlOptions::deadline`] passed before the statement ended (Q-13044).
+    #[error("sql: the statement's deadline passed")]
+    DeadlinePassed,
+    /// The statement's [`Cancel`] was cancelled before it ended (Q-13044).
+    #[error("sql: the statement was cancelled")]
+    Cancelled,
     /// The statement did not parse, plan or run.
     #[error("sql: {0}")]
     Engine(DataFusionError),
@@ -110,6 +129,11 @@ pub struct SqlOptions {
     /// an expression, and so the engine thread's stack, and the planning time, which grows with its square. Tables and
     /// queries a statement names are held to the same limit (Q-11421).
     pub max_operators: usize,
+    /// Grouping sets a statement may ask for (`CUBE`, `ROLLUP`, `GROUPING SETS`), refused above before planning
+    /// (Q-13044): the planner's memory grows with them and is not counted in `memory_pool`.
+    pub max_grouping_sets: usize,
+    /// The longest a statement may run, its wait for a slot included; `None`, the default, for no limit (Q-13160).
+    pub deadline: Option<Duration>,
 }
 
 impl Default for SqlOptions {
@@ -118,6 +142,8 @@ impl Default for SqlOptions {
             memory_pool: 64 << 20,
             batch_rows: 8_192,
             max_operators: 1_024,
+            max_grouping_sets: 4_096,
+            deadline: None,
         }
     }
 }
@@ -152,9 +178,18 @@ pub struct SqlAnswer {
 /// for the caller's own context and runtime; the result reads the counters. The caller keeps the [`kvik::Statement`]
 /// that holds the slot, and its context decides which statements run: nothing here refuses one (Q-11281).
 pub fn register(ctx: &SessionContext, snapshot: Snapshot) -> Result<Registered, SqlError> {
+    register_stopping(ctx, snapshot, Stop::default())
+}
+
+fn register_stopping(
+    ctx: &SessionContext,
+    snapshot: Snapshot,
+    stop: Stop,
+) -> Result<Registered, SqlError> {
     let c = Ctx {
         snap: snapshot,
         counters: Arc::new(Counters::default()),
+        stop,
     };
     ctx.register_table(
         "facts",
@@ -232,8 +267,14 @@ fn stack_bytes(max_operators: usize) -> usize {
 }
 
 /// Plans and runs `sql` on this thread's own current-thread runtime, sending each batch to `tx`; every plan, task
-/// and runtime of the statement is dropped before it returns, a partition's task never polled included (Q-11280).
-fn execute(ctx: SessionContext, sql: &str, tx: SyncSender<RecordBatch>) -> Result<u64, SqlError> {
+/// and runtime of the statement is dropped before it returns, a partition's task never polled included (Q-11280),
+/// and so when `stop` ends it.
+fn execute(
+    ctx: SessionContext,
+    sql: &str,
+    stop: &Stop,
+    tx: SyncSender<RecordBatch>,
+) -> Result<u64, SqlError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .build()
@@ -241,11 +282,12 @@ fn execute(ctx: SessionContext, sql: &str, tx: SyncSender<RecordBatch>) -> Resul
     runtime.block_on(async {
         let plan = ctx.state().create_logical_plan(sql).await?;
         guard::queries_only(&plan)?;
-        let mut stream = ctx
-            .execute_logical_plan(plan)
-            .await?
-            .execute_stream()
-            .await?;
+        stop.check()?;
+        let planned = ctx.execute_logical_plan(plan).await?;
+        let tasks = Arc::new(planned.task_ctx());
+        let plan = stop.over(planned.create_physical_plan().await?)?;
+        stop.check()?;
+        let mut stream = execute_stream(plan, tasks)?;
         let mut rows = 0u64;
         while let Some(b) = stream.next().await {
             let b = b?;
@@ -287,19 +329,45 @@ impl Sql {
         &self,
         reader: &Reader,
         sql: &str,
+        each: impl FnMut(&RecordBatch) -> Result<(), SqlError>,
+    ) -> Result<SqlStats, SqlError> {
+        self.run_until(reader, sql, &Stop::new(None, self.options.deadline), each)
+    }
+
+    /// As [`Sql::run`], ended by `cancel` too: [`SqlError::Cancelled`] once the operator at work has made its batch
+    /// (Q-13161). A wait for a slot is not ended early, and a handle already cancelled reads nothing.
+    pub fn run_with(
+        &self,
+        reader: &Reader,
+        sql: &str,
+        cancel: &Cancel,
+        each: impl FnMut(&RecordBatch) -> Result<(), SqlError>,
+    ) -> Result<SqlStats, SqlError> {
+        let stop = Stop::new(Some(cancel), self.options.deadline);
+        self.run_until(reader, sql, &stop, each)
+    }
+
+    fn run_until(
+        &self,
+        reader: &Reader,
+        sql: &str,
+        stop: &Stop,
         mut each: impl FnMut(&RecordBatch) -> Result<(), SqlError>,
     ) -> Result<SqlStats, SqlError> {
-        guard::shallow(sql, self.options.max_operators)?;
-        guard::narrow(sql, self.options.max_operators)?;
+        let o = &self.options;
+        guard::shallow(sql, o.max_operators)?;
+        guard::narrow(sql, o.max_operators, o.max_grouping_sets)?;
+        stop.check()?;
         let statement = reader.statement()?;
+        stop.check()?;
         let ctx = self.context()?;
-        let registered = register(&ctx, statement.snapshot().clone())?;
+        let registered = register_stopping(&ctx, statement.snapshot().clone(), stop.clone())?;
         let (tx, rx) = sync_channel(1);
         let rows = std::thread::scope(|scope| {
             let engine = std::thread::Builder::new()
                 .name("kvik-sql".into())
                 .stack_size(stack_bytes(self.options.max_operators))
-                .spawn_scoped(scope, move || execute(ctx, sql, tx))
+                .spawn_scoped(scope, move || execute(ctx, sql, stop, tx))
                 .map_err(engine_error)?;
             let stopped = rx.iter().find_map(|b| each(&b).err());
             drop(rx);

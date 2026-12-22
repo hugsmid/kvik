@@ -1,13 +1,15 @@
-//! What a statement may be before it runs: shallow enough to plan (Q-11282) and a query (Q-11281).
+//! What a statement may be before it runs: shallow and narrow enough to plan (Q-11282, Q-13044) and a query (Q-11281).
 
 use std::ops::ControlFlow;
 
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::logical_expr::LogicalPlan;
-use datafusion::sql::sqlparser::ast::{ObjectName, Query, Visit, Visitor};
+use datafusion::sql::parser::{CopyToSource, DFParser, Statement};
+use datafusion::sql::sqlparser::ast::{
+    Expr, GroupByExpr, GroupByWithModifier, ObjectName, Query, Visit, Visitor,
+};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::keywords::Keyword;
-use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::SqlError;
@@ -41,45 +43,124 @@ pub(crate) fn shallow(sql: &str, limit: usize) -> Result<(), SqlError> {
     Ok(())
 }
 
-/// Refuses a statement naming more than `limit` tables and queries, wherever they stand (a `FROM` list, a join, a
-/// subquery, a CTE): the planner's memory grows with the square of a join list and none of it is counted (Q-11421).
-pub(crate) fn narrow(sql: &str, limit: usize) -> Result<(), SqlError> {
-    struct Count {
-        n: usize,
-        limit: usize,
-    }
-    impl Count {
-        fn add(&mut self) -> ControlFlow<()> {
-            self.n += 1;
-            if self.n > self.limit {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    impl Visitor for Count {
-        type Break = ();
-        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.add()
-        }
-        fn pre_visit_relation(&mut self, _: &ObjectName) -> ControlFlow<()> {
-            self.add()
-        }
-    }
+/// Refuses, before it is planned, a statement naming more than `limit` tables and queries, wherever they stand (a
+/// `FROM` list, a join, a subquery, a CTE), or of more than `sets` grouping sets: the planner's memory grows with the
+/// square of a join list and with the grouping sets, and none of it is counted (Q-11421, Q-13044).
+pub(crate) fn narrow(sql: &str, limit: usize, sets: usize) -> Result<(), SqlError> {
     // A statement that does not parse is left to the engine to refuse.
-    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+    let Ok(statements) = DFParser::parse_sql(sql) else {
         return Ok(());
     };
-    let mut count = Count { n: 0, limit };
-    let _ = statements.visit(&mut count);
-    if count.n > limit {
+    let mut count = Count {
+        operators: 0,
+        limit,
+        sets: 0,
+    };
+    for s in &statements {
+        count.statement(s);
+    }
+    if count.operators > limit {
         return Err(SqlError::TooComplex {
-            operators: count.n,
+            operators: count.operators,
             limit,
         });
     }
+    if count.sets > sets {
+        return Err(SqlError::TooManyGroupingSets {
+            sets: count.sets,
+            limit: sets,
+        });
+    }
     Ok(())
+}
+
+struct Count {
+    /// Tables and queries.
+    operators: usize,
+    limit: usize,
+    /// Grouping sets of every `GROUP BY` that has any.
+    sets: usize,
+}
+
+impl Count {
+    fn add(&mut self) -> ControlFlow<()> {
+        self.operators += 1;
+        if self.operators > self.limit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    fn statement(&mut self, s: &Statement) {
+        let _ = match s {
+            Statement::Statement(s) => s.visit(self),
+            Statement::Explain(e) => {
+                self.statement(&e.statement);
+                ControlFlow::Continue(())
+            }
+            Statement::CopyTo(c) => match &c.source {
+                CopyToSource::Query(q) => q.visit(self),
+                CopyToSource::Relation(_) => ControlFlow::Continue(()),
+            },
+            _ => ControlFlow::Continue(()),
+        };
+    }
+}
+
+impl Visitor for Count {
+    type Break = ();
+    fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+        self.add()
+    }
+    fn pre_visit_relation(&mut self, _: &ObjectName) -> ControlFlow<()> {
+        self.add()
+    }
+    fn pre_visit_group_by(&mut self, g: &GroupByExpr) -> ControlFlow<()> {
+        self.sets = self.sets.saturating_add(grouping_sets(g).unwrap_or(0));
+        ControlFlow::Continue(())
+    }
+}
+
+/// `2^n`, at most `usize::MAX`.
+fn subsets(n: usize) -> usize {
+    u32::try_from(n)
+        .ok()
+        .and_then(|n| 1usize.checked_shl(n))
+        .unwrap_or(usize::MAX)
+}
+
+/// The grouping sets of one `GROUP BY`: the product over its items; `None` for a plain one.
+fn grouping_sets(g: &GroupByExpr) -> Option<usize> {
+    let (items, modifiers): (&[Expr], _) = match g {
+        GroupByExpr::All(m) => (&[], m),
+        GroupByExpr::Expressions(e, m) => (e, m),
+    };
+    let modified = modifiers.iter().filter_map(|m| match m {
+        GroupByWithModifier::Rollup => Some(items.len().saturating_add(1)),
+        GroupByWithModifier::Cube => Some(subsets(items.len())),
+        GroupByWithModifier::GroupingSets(e) => sets_of(e),
+        GroupByWithModifier::Totals => None,
+    });
+    items
+        .iter()
+        .filter_map(sets_of)
+        .chain(modified)
+        .reduce(usize::saturating_mul)
+}
+
+/// The grouping sets of one item of a `GROUP BY`; `None` for an expression.
+fn sets_of(e: &Expr) -> Option<usize> {
+    match e {
+        Expr::Cube(items) => Some(subsets(items.len())),
+        Expr::Rollup(items) => Some(items.len().saturating_add(1)),
+        Expr::GroupingSets(lists) => Some(lists.iter().fold(0, |n, list| {
+            let nested = list.iter().filter_map(sets_of);
+            n.saturating_add(nested.fold(1, usize::saturating_mul))
+        })),
+        Expr::Nested(e) => sets_of(e),
+        _ => None,
+    }
 }
 
 /// Refuses a plan holding anything but a query (Q-11281): an allow-list, so a plan kind the engine adds is refused.

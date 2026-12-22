@@ -17,6 +17,7 @@ use crate::out::{Cell, Table};
 fn error(e: SqlError) -> Error {
     match e {
         SqlError::Query(q) => Error::Query(q),
+        SqlError::DeadlinePassed | SqlError::Cancelled => Error::Sql(e.to_string()),
         SqlError::Engine(ref d)
             if !matches!(
                 d.find_root(),
@@ -106,6 +107,15 @@ pub fn sql(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_statement_stopped_is_a_failure_and_one_refused_is_a_usage_error() {
+        for e in [SqlError::DeadlinePassed, SqlError::Cancelled] {
+            assert!(matches!(error(e), Error::Sql(_)));
+        }
+        let refused = SqlError::TooManyGroupingSets { sets: 9, limit: 8 };
+        assert!(matches!(error(refused), Error::Usage(_)));
+    }
 
     #[test]
     fn the_read_line_names_rows_facts_calls_and_the_wait() {

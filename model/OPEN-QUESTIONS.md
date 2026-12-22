@@ -15052,6 +15052,15 @@ counted past the calendar's last year is refused the same way. Pinned in `kvik/t
 `a_day_whose_edge_does_not_fit_is_an_error` and `a_calendar_day_past_the_time_range_is_an_error`.
 **Settle by.** Settled.
 
+## Q-13044 — When a SQL statement stops, and how many grouping sets it may have (lead)
+Lead, API. A statement had no time limit, and one that hands over no batch gave its caller no point to stop it; the
+engine plans every grouping set of a `CUBE` before it counts any memory.
+**Ruled (lead).** `SqlOptions::deadline`, counted from the call, and `Cancel`, a handle given to `Sql::run_with`; either
+ends the statement with an error of its own, and its plans are dropped and its slot given up before the call returns
+(Q-11280). A statement of more than `SqlOptions::max_grouping_sets` (4,096) is refused on the parsed statement, before
+it is planned. Pinned in `sql/tests/limits.rs`.
+**Settle by.** Settled; the default deadline is Q-13160, how promptly a statement stops Q-13161.
+
 ## Q-13156 — A directory inside a store that is a link (lead)
 Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
 keep `log/` on another disk behind a link.
@@ -15080,7 +15089,24 @@ Lead, limits. A reader looks by name for every file id a listing lacks below the
 it may have; a mark far past the listed segments made that walk as long as the mark says.
 **Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for; a reader already
 caught up counts the absent ids it passes over. Above it the read fails as damage (`ReaderError::GapTooLong`,
-`Corrupt`), the same at every call. Segments are removed as a prefix, which no listing-based walk counts, so the gaps of
-a store the writer made stay far below. A reader idle while more than 65,536 segments were removed past the one it
-followed meets the same error, and a new one opens.
+`Corrupt`), the same at every call. Segments are removed as a prefix, and the walk starts at the lowest listed, so the
+gaps of a store the writer made stay far below. A reader whose followed segment was removed is told so first, as before.
+**Settle by.** The API freeze.
+
+## Q-13160 — The default deadline of a SQL statement (lead)
+Lead, defaults. Q-13044 gives a statement a deadline; the default decides what an application gets that sets none.
+**Provisional default.** None: a report over years of facts may rightly run for minutes, and no figure fits both a small
+device and a server. The README tells an application that runs its users' SQL to set one. `kvik sql` sets none: its user
+stops it from the terminal.
+**Settle by.** The API freeze.
+
+## Q-13161 — How promptly a SQL statement stops (lead)
+Lead, limits. The engine's operators are not interruptible; a statement can be stopped only where one is polled.
+**Provisional default.** The deadline and the handle are checked before each batch of every operator and before each
+native call. Work inside one batch is not interrupted: the dearest found is a join on a condition beyond equality,
+which compares one batch with every row of its other side. Measured on a 4-core cloud machine, release build, under a
+deadline of 100 ms: 13 s against 1,000,000 rows and 106 s against 7,000,000 at 8,192 rows a batch, 3 s and 21 s at
+1,024; with an equality of few values beside the condition, 23 s against 1,000,000. A recursion, a cross join and a
+window stopped within 5 ms. Nor is planning interrupted, nor the wait for a query slot, which `admission_wait` bounds.
+Alternatives: a smaller `SqlOptions::batch_rows`, which stops sooner; or a check inside the join's condition.
 **Settle by.** The API freeze.
