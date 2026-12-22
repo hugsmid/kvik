@@ -184,7 +184,7 @@ impl Writer {
         } else {
             deliver::Below::default()
         };
-        watch.restore_below(restored.rows.iter());
+        watch.restore_below(&restored.rows);
         let served_unread = note_served(
             &mut decider,
             &env,

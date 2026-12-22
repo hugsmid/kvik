@@ -215,6 +215,24 @@ mod tests {
         }
     }
 
+    /// Q-12810.
+    #[test]
+    fn a_seed_from_compacted_files_lists_the_possible_loss_of_a_recovery_entry_they_hold() {
+        let r = kvik_log::entries::Recovery {
+            after: 1,
+            tail_bytes: 180,
+            stamp: None,
+            boot_id: [1; 16],
+            mark_state: kvik_log::entries::MarkState::Readable,
+            id_floor: 0,
+            readable_commits: 1,
+            consumers: Vec::new(),
+        };
+        let losses = Latest::below(vec![(pos(2), 0, Entry::Recovery(r))]).losses(&[]);
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].kind, crate::health::LossKind::PossibleLoss);
+    }
+
     #[test]
     fn a_seed_holds_no_entry_above_its_durable_position() {
         let rows = (1..=5)

@@ -15054,8 +15054,11 @@ Found by the release property; every run of the history shows it. A torn tail le
 compacted and released, then the machine loses power: the next start reads the kept log with no seed, and
 `Store::losses()` no longer listed the unacknowledged `possible_loss` until a later seeded start. Deliveries were
 right, as the deliverer takes reset points from the registry file.
-**Settled (applied).** An unseeded start gives the loss watch the recovery entries of the compacted files, as it gives
-the registry theirs (Q-4401). Pinned by `a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss`.
+A reader process opened before a new series directory was written missed it too.
+**Settled (applied).** An unseeded start gives the loss watch, and an unseeded reader its state, the recovery entries of
+the compacted files, as the registry is given theirs (Q-4401). Pinned by
+`a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss` and
+`a_seed_from_compacted_files_lists_the_possible_loss_of_a_recovery_entry_they_hold`.
 
 ## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
 Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step

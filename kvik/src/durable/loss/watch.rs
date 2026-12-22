@@ -46,15 +46,8 @@ impl Watch {
     }
 
     /// Takes the recovery entries compacted files hold below the log this watch reads (Q-12810).
-    pub(crate) fn restore_below<'a>(
-        &mut self,
-        entries: impl Iterator<Item = &'a (LogPos, i64, Entry)>,
-    ) {
-        self.finder
-            .seed_recoveries(entries.filter_map(|(p, _, e)| match e {
-                Entry::Recovery(r) => Some((*p, r.clone())),
-                _ => None,
-            }));
+    pub(crate) fn restore_below(&mut self, rows: &[(LogPos, i64, Entry)]) {
+        self.finder.seed_below(rows);
     }
 
     /// A watch that takes `part` items at a time.

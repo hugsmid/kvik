@@ -201,21 +201,15 @@ impl Pair {
         self.await_sealed(&s);
         settle_retrying(|| s.settle());
         self.d = Some(s);
-        let mut last = None;
         for _ in 0..RELEASE_STARTS {
             if sealed_names(&self.w).len() < 2 {
                 break;
             }
             self.stop_durable();
             self.d = Some(self.w.open());
-            // Before the job's first turn, if it can be: a turn held waits a minute of real time.
+            // A turn that runs before this is held, and waits a minute of real time: the next start tries again.
             self.advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
-            let held = self.await_release();
-            let state = (sealed_names(&self.w).len(), held);
-            if last.as_ref() == Some(&state) {
-                break;
-            }
-            last = Some(state);
+            self.await_release();
         }
         self.stop_durable();
         self.w.release = false;
@@ -288,8 +282,8 @@ impl Pair {
         }
     }
 
-    /// Waits until only the highest sealed segment is left or the job has named one reason for a while; that reason.
-    fn await_release(&self) -> Option<String> {
+    /// Waits until only the highest sealed segment is left or nothing has changed for a while.
+    fn await_release(&self) {
         let (mut last, mut same) = (None, 0);
         while sealed_names(&self.w).len() > 1 && same < 40 {
             std::thread::sleep(Duration::from_millis(5));
@@ -298,7 +292,6 @@ impl Pair {
             same = if now == last { same + 1 } else { 0 };
             last = now;
         }
-        last.and_then(|l| l.1)
     }
 }
 
@@ -306,7 +299,8 @@ impl Pair {
 const GRACE: Duration = Duration::from_secs(3_600);
 
 /// A segment's release record and its unlink take a start each, as the store's own readers lease the epoch they
-/// opened at (chunk track design 6.4 row 3).
+/// opened at (chunk track design 6.4 row 3); the rest are for turns held or late by timing. A segment held by a lost
+/// range stays after them all.
 const RELEASE_STARTS: usize = 12;
 
 /// The sealed segments in the log directory.
