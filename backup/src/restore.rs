@@ -281,6 +281,8 @@ pub enum RestoreError {
 pub struct RestoreConfig {
     /// Full or drill.
     pub mode: PlanMode,
+    /// The store to restore, for a bucket that holds several; `None`: the only one there (Q-13039).
+    pub store_id: Option<[u8; 16]>,
     /// Failed fetches of one file before it is lost (Q-82).
     pub lost_tries: u32,
     /// How long one file's fetches fail before it is lost (Q-82).

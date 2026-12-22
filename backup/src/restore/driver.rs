@@ -329,6 +329,9 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 lost,
                 ..
             } => {
+                if self.cfg.store_id.is_some_and(|id| id != store_id) {
+                    return Err(invalid("the directory holds a restore of another store id"));
+                }
                 if record.drill != self.drill() {
                     return Err(invalid("the directory holds a restore of the other mode"));
                 }
@@ -355,7 +358,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
     }
 
     async fn fresh(&mut self, wall: i64) -> Result<Prepared, RestoreError> {
-        let store_id = find_store(&self.sink).await?;
+        let store_id = find_store(&self.sink, self.cfg.store_id).await?;
         let keys = Keys::new(store_id);
         let env = (self.envelope)(store_id);
         check_key(&self.sink, &env, &keys).await?;

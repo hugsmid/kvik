@@ -16,7 +16,7 @@ kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
-kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
+kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--store-id <id>] [--drill]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
@@ -108,6 +108,8 @@ same commands without `--drill` bring the store back.
 - An empty variable counts as absent. Credentials come from these variables only: no argument, profile or credential
   file is read, and no message shows the secret or the token.
 - `--bucket` is a name or `s3://name`, with no key prefix.
+- `--store-id` is 32 hexadecimal digits, for a bucket that holds more than one store: without it the restore ends with
+  the ids it found. It is the first part of every object's key.
 - An endpoint is `https://host[:port]`, addressed path-style (`https://host/bucket/key`). `http` is accepted only for a
   loopback host. Without an endpoint the bucket is part of the host name, unless its name holds a dot (Q-12986).
 - Proxies named in the environment are not used: the host must be reachable directly.

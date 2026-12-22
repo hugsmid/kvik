@@ -5,7 +5,10 @@ use std::io::Write;
 use std::path::Path;
 
 use kvik::env::{Env, Fs, OpenMode};
-use kvik::{BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, SinkError, Store};
+use kvik::{
+    BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, RestoreOptions, SinkError,
+    Store,
+};
 
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
 
@@ -17,7 +20,10 @@ pub fn run<S: BackupSink + 'static>(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let Command::Restore {
-        key_file, drill, ..
+        key_file,
+        store_id,
+        drill,
+        ..
     } = &a.command
     else {
         return Err(Error::Usage("not a restore command".into()));
@@ -28,11 +34,13 @@ pub fn run<S: BackupSink + 'static>(
     } else {
         RestoreMode::Full
     };
+    let mut options = RestoreOptions::new(mode);
+    options.store_id = *store_id;
     let end = crate::block_on(Store::restore_in(
         &a.store,
         sink,
         Encryption::Key(key),
-        mode,
+        options,
         env.clone(),
     ))
     .map_err(Error::Restore)?;
@@ -61,12 +69,17 @@ pub(crate) fn exit_code(e: &BackupError) -> u8 {
 /// What to do about a failed restore, where the error alone does not say.
 pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
     Some(match e {
-        BackupError::NoStore => "check --bucket: it must name the bucket the store backs up to",
+        BackupError::NoStore => {
+            "check --bucket: it must name the bucket the store backs up to; and --store-id, if it was given"
+        }
         BackupError::WrongKey | BackupError::Refused(BackupRefusal::WrongKey) => {
             "check --key-file: it must hold the key the store was backed up with"
         }
         BackupError::NotEmpty => "give --store a new or empty directory",
-        BackupError::SeveralStores { .. } | BackupError::Refused(BackupRefusal::OtherStore) => {
+        BackupError::SeveralStores { .. } => {
+            "check --bucket, or say which of these stores to restore with --store-id <id>"
+        }
+        BackupError::Refused(BackupRefusal::OtherStore) => {
             "a bucket must hold one store: check --bucket"
         }
         BackupError::Refused(BackupRefusal::NoConditionalWrites | BackupRefusal::NoChecksums) => {
@@ -83,6 +96,9 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
         }
         BackupError::RestoreFailed { reason, .. } if reason.contains("other mode") => {
             "give --store an empty directory: a drill and a full restore cannot share one"
+        }
+        BackupError::RestoreFailed { reason, .. } if reason.contains("another store id") => {
+            "give --store an empty directory, or the --store-id it was begun with"
         }
         BackupError::BrokenChain { .. } => {
             "running it again gives the same answer: the bucket lacks a record"
@@ -157,15 +173,7 @@ fn key(fs: &dyn Fs, path: &Path) -> Result<[u8; 32], Error> {
         return Ok(k);
     }
     let text = std::str::from_utf8(&b).map(str::trim).unwrap_or_default();
-    let bad = || unreadable(&"not 32 bytes or 64 hexadecimal digits");
-    if text.len() != 64 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(bad());
-    }
-    let mut k = [0u8; 32];
-    for (i, byte) in k.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
-    }
-    Ok(k)
+    crate::files::unhex(text).ok_or_else(|| unreadable(&"not 32 bytes or 64 hexadecimal digits"))
 }
 
 #[cfg(test)]
@@ -191,7 +199,11 @@ mod tests {
         says(BackupError::WrongKey, "--key-file");
         says(BackupError::NotEmpty, "new or empty directory");
         let store_ids = vec![[1; 16], [2; 16]];
-        says(BackupError::SeveralStores { store_ids }, "hold one store");
+        says(BackupError::SeveralStores { store_ids }, "--store-id");
+        says(
+            BackupError::Refused(BackupRefusal::OtherStore),
+            "hold one store",
+        );
         let refusal = BackupRefusal::NoConditionalWrites;
         says(BackupError::Refused(refusal), "does not probe");
         says(
@@ -208,6 +220,11 @@ mod tests {
             reason: "the directory holds a restore of the other mode".into(),
         };
         says(other, "empty directory");
+        let id = BackupError::RestoreFailed {
+            file_id: 0,
+            reason: "the directory holds a restore of another store id".into(),
+        };
+        says(id, "--store-id");
         let chain = BackupError::BrokenChain {
             generation: 1,
             epoch: 2,

@@ -256,6 +256,7 @@ pub static NONCE: AtomicU64 = AtomicU64::new(1_000);
 pub fn cfg(mode: PlanMode) -> RestoreConfig {
     RestoreConfig {
         mode,
+        store_id: None,
         lost_tries: 3,
         lost_over: 10 * MIN,
         retry_first: Duration::from_secs(1),

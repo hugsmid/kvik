@@ -44,7 +44,15 @@ pub(super) async fn list_all<S: BackupSink>(
     }
 }
 
-pub(super) async fn find_store<S: BackupSink>(sink: &S) -> Result<[u8; 16], RestoreError> {
+/// The store to restore: `wanted`, if the bucket reports its `STORE`, else the only one listed.
+pub(super) async fn find_store<S: BackupSink>(
+    sink: &S,
+    wanted: Option<[u8; 16]>,
+) -> Result<[u8; 16], RestoreError> {
+    if let Some(id) = wanted {
+        let there = sink.stat(&Keys::new(id).store()).await?.is_some();
+        return there.then_some(id).ok_or(RestoreError::NoStore);
+    }
     let ids: BTreeSet<[u8; 16]> = list_all(sink, "")
         .await?
         .iter()

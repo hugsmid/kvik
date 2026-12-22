@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::RestoreMode;
+use crate::{RestoreMode, RestoreOptions};
 
 /// A bucket that counts its `get`s and answers no more than `limit` of them.
 struct Count {
@@ -51,9 +51,9 @@ fn restore(
     r: &Rig,
     sink: &Arc<Count>,
     dir: &str,
-    mode: RestoreMode,
+    options: impl Into<RestoreOptions>,
 ) -> Result<Position, BackupError> {
-    block_on(Store::restore_in(dir, sink.clone(), KEY, mode, r.env()))
+    block_on(Store::restore_in(dir, sink.clone(), KEY, options, r.env()))
 }
 
 #[test]
@@ -113,4 +113,62 @@ fn an_object_that_does_not_open_is_named_by_restore_and_by_the_stall() {
     };
     assert!(error.starts_with(&format!("{key}: ")), "{error}");
     shut(s);
+}
+
+/// Objects of another store beside those of `sink`; its id.
+fn with_another_store(sink: &Count) -> [u8; 16] {
+    let id = [0; 16];
+    sink.inner.set(&Keys::new(id).store(), b"x");
+    id
+}
+
+#[test]
+fn a_bucket_of_two_stores_restores_the_one_asked_for() {
+    let r = Rig::new();
+    let (sink, keys) = filled(&r, 10);
+    let alone = restore(&r, &sink, "alone", RestoreMode::Drill).unwrap();
+    let other = with_another_store(&sink);
+    let e = restore(&r, &sink, "none", RestoreMode::Drill).unwrap_err();
+    let ids = vec![other, keys.store_id()];
+    assert!(
+        matches!(&e, BackupError::SeveralStores { store_ids } if *store_ids == ids),
+        "{e:?}"
+    );
+    for (dir, mode) in [("drill", RestoreMode::Drill), ("full", RestoreMode::Full)] {
+        let one = RestoreOptions::new(mode).store_id(keys.store_id());
+        assert_eq!(restore(&r, &sink, dir, one).unwrap(), alone);
+        let t = r.open(dir).unwrap();
+        assert!(t.series("site/a/power").is_ok());
+        shut(t);
+    }
+}
+
+#[test]
+fn an_unknown_store_id_is_no_store() {
+    let r = Rig::new();
+    let (sink, _) = filled(&r, 10);
+    let one = RestoreOptions::new(RestoreMode::Full).store_id([9; 16]);
+    let before = sink.inner.objects();
+    let e = restore(&r, &sink, "none", one).unwrap_err();
+    assert!(matches!(e, BackupError::NoStore), "{e:?}");
+    assert_eq!(sink.inner.objects(), before);
+}
+
+#[test]
+fn a_resume_under_another_store_id_is_refused() {
+    let r = Rig::new();
+    let (sink, keys) = filled(&r, 10);
+    let end = restore(&r, &sink, "again", RestoreMode::Drill).unwrap();
+    let other = with_another_store(&sink);
+    let of = |id| RestoreOptions::new(RestoreMode::Drill).store_id(id);
+    let e = restore(&r, &sink, "again", of(other)).unwrap_err();
+    assert!(e.to_string().contains("another store id"), "{e}");
+    assert_eq!(
+        restore(&r, &sink, "again", of(keys.store_id())).unwrap(),
+        end
+    );
+    assert_eq!(
+        restore(&r, &sink, "again", RestoreMode::Drill).unwrap(),
+        end
+    );
 }

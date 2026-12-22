@@ -1141,7 +1141,8 @@ its own prefix, which the engine never sees.
   `<sid>/uploaded/<generation>/` its last-uploaded markers in sequence order. Generation 0 has no claim marker; it
   counts as claimed (`spec.md` §8 Generations). A reader ignores a key under `<sid>/` that this table does not name,
   and a key that does not start with a store id (32 lower-case hex digits and `/`). A restore finds the store id by
-  listing from the first key: none is `NoStore`, more than one `SeveralStores`; `attach_backup` refuses a bucket
+  listing from the first key: none is `NoStore`, more than one `SeveralStores`; one given a store id asks `stat` for
+  its `STORE` instead. `attach_backup` refuses a bucket
   holding a key under another store id (`OtherStore`).
 - **Uploaded forms (the plaintext).** `STORE` and a sealed log segment: the local file, byte for byte, so its
   plaintext SHA-256 is the one the manifest records. A manifest record: `previous` `u64`, the epoch of the record

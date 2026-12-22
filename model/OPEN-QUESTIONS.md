@@ -15169,11 +15169,13 @@ objects that cannot be read cost N `get` (replaces that part of Q-1030). A resto
 `backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`. A step without
 an answer counts as a stall besides (Q-13167).
 
-## Q-13039 — Which object a restore could not read
+## Q-13039 — Which object a restore could not read, and which store it restores
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
 damage, and an operator has to know which object to look at.
 **Ruled (lead).** The errors of the restore driver about an object give its key, `RestoreFailed`'s reason and the
-stall of an upload that meets one start with it, and `SeveralStores` tells the ids. The refusal stays.
+stall of an upload that meets one start with it, and `SeveralStores` tells the ids. The refusal stays. A restore takes
+an optional store id (`RestoreOptions::store_id`, `kvik restore --store-id`), so a bucket with a key under a second id
+still restores the first; without one more than one store is refused as before.
 
 ## Q-13166 — Markers the listing hides, and a sequence left free (lead)
 Durability, cost. The listing shows markers 1 to 7 and the bucket also holds 8 and 9. Doubling steps found the end of a
@@ -15206,3 +15208,20 @@ it only after `backup.stall_after`.
 restore. A reply damaged on its way is told the same way, and the stall ends with the first step that finds nothing to
 do.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-13169 — How `Store::restore` takes its options (lead)
+API. A restore needs a store id besides its mode, and Q-961's two switches (`accept_unmarked`,
+`accept_earlier_state`) will need a place too. A further parameter for each would change every caller each time.
+**Proposed (lead, provisional).** `Store::restore` and `restore_in` take `impl Into<RestoreOptions>`, a non-exhaustive
+struct with `new(mode)` and one method per option; `RestoreMode` converts to it, so a call that passes a mode alone is
+unchanged. The two switches would join it.
+**Settle by.** The API freeze.
+
+## Q-13175 — An attach to a bucket that holds another store's keys (lead)
+API. A restore given a store id accepts a bucket that holds several stores. The store it restores then attaches its
+backup to that bucket and is refused as `OtherStore`.
+**Proposed (lead, provisional).** The refusal stays: one bucket for one store keeps a listing, a lifecycle rule and a
+credential about one store, and the attach has no way to ask which was meant. Before such a store attaches, its
+objects are copied to a bucket of their own (a new, empty one is refused as `BackupMissing`), or the other store's are
+moved away.
+**Settle by.** The API freeze.

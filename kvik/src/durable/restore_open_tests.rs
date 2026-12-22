@@ -165,7 +165,7 @@ impl Rig {
             dir.into(),
             sink,
             &Encryption::Key(KEY),
-            &RestoreMode::Full,
+            &RestoreMode::Full.into(),
             &env,
             &ThreadPause,
         ))
@@ -694,7 +694,7 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &mode,
+        &mode.into(),
         &r.env(),
         &ThreadPause,
     ))

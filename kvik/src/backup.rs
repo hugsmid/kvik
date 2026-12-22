@@ -49,6 +49,38 @@ pub struct RestoreScope {
     pub time: Option<Range<Timestamp>>,
 }
 
+/// How [`Store::restore`](crate::Store::restore) runs (spec §8 Restore); a [`RestoreMode`] alone converts to one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RestoreOptions {
+    /// What the restore does.
+    pub mode: RestoreMode,
+    /// The store to restore from a bucket that holds several; `None`: the only one there.
+    pub store_id: Option<[u8; 16]>,
+}
+
+impl RestoreOptions {
+    /// `mode`, of the only store in the bucket.
+    pub fn new(mode: RestoreMode) -> Self {
+        Self {
+            mode,
+            store_id: None,
+        }
+    }
+
+    /// Sets `store_id`.
+    pub fn store_id(mut self, store_id: [u8; 16]) -> Self {
+        self.store_id = Some(store_id);
+        self
+    }
+}
+
+impl From<RestoreMode> for RestoreOptions {
+    fn from(mode: RestoreMode) -> Self {
+        Self::new(mode)
+    }
+}
+
 /// What [`Store::rebuild`](crate::Store::rebuild) recomputes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

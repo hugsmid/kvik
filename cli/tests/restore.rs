@@ -174,6 +174,20 @@ fn an_empty_bucket_exits_1_with_no_store() {
 }
 
 #[test]
+fn a_bucket_of_two_stores_restores_the_one_store_id_names() {
+    let (f, sink) = bucket();
+    sink.set(&Keys::new([0; 16]).store(), b"x");
+    let args = format!("restore --store {DST} --bucket mem --key-file key --drill");
+    let e = restore(&f, &args, sink.clone()).unwrap_err();
+    let id: String = f.store_id().iter().map(|b| format!("{b:02x}")).collect();
+    let text = e.to_string();
+    assert!(text.contains(&id) && text.contains("--store-id"), "{text}");
+    let out = restore(&f, &format!("{args} --store-id {id}"), sink).unwrap();
+    assert!(out.starts_with("drill of restored done"), "{out}");
+    assert!(series_in(&f, DST).contains("site/meter/power"));
+}
+
+#[test]
 fn a_wrong_key_exits_1() {
     let (f, sink) = bucket();
     write(&f, "other", &[9; 32]);

@@ -22,7 +22,7 @@ use kvik_log::writer::{GenerationStart, init_generation_in};
 use kvik_sink_api::BackupSink;
 
 use crate::BackupRefusal;
-use crate::backup::{Encryption, RestoreMode};
+use crate::backup::{Encryption, RestoreMode, RestoreOptions};
 use crate::env::{Env, Fs, OpenMode};
 use crate::error::{BackupError, OpenError};
 use crate::types::Position;
@@ -77,11 +77,11 @@ pub(crate) fn restorer<S: BackupSink + 'static>(
     dir: PathBuf,
     sink: S,
     key: &Encryption,
-    mode: &RestoreMode,
+    options: &RestoreOptions,
     env: &Env,
 ) -> Result<Box<dyn RestoreDriver>, BackupError> {
     let Encryption::Key(key) = key.clone();
-    let mode = match mode {
+    let mode = match options.mode {
         RestoreMode::Full => PlanMode::Full,
         RestoreMode::Drill => PlanMode::Drill,
         RestoreMode::Partial(_) => {
@@ -104,14 +104,15 @@ pub(crate) fn restorer<S: BackupSink + 'static>(
             entropy.fill(&mut b);
             u64::from_le_bytes(b)
         }),
-        config(mode),
+        config(mode, options.store_id),
     )))
 }
 
 /// Q-82's thresholds and the retry delays; not configurable yet (Q-8275).
-fn config(mode: PlanMode) -> RestoreConfig {
+fn config(mode: PlanMode, store_id: Option<[u8; 16]>) -> RestoreConfig {
     RestoreConfig {
         mode,
+        store_id,
         lost_tries: 3,
         lost_over: Duration::from_secs(600),
         retry_first: Duration::from_secs(1),
@@ -163,11 +164,11 @@ pub(crate) async fn restore<S: BackupSink + 'static>(
     dir: PathBuf,
     sink: S,
     key: &Encryption,
-    mode: &RestoreMode,
+    options: &RestoreOptions,
     env: &Env,
     pause: &dyn Pause,
 ) -> Result<Position, BackupError> {
-    let driver = restorer(dir.clone(), sink, key, mode, env)?;
+    let driver = restorer(dir.clone(), sink, key, options, env)?;
     restore_with(driver, dir, env, pause).await
 }
 

@@ -1195,6 +1195,9 @@ pub struct Verified { .. }       // Verified::check(sink, key, &expected).await:
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
 let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
 let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+// Both take `impl Into<RestoreOptions>`: a mode alone, or with a store id for a bucket that holds several stores
+let end = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new(RestoreMode::Drill).store_id(id)).await?;
+pub struct RestoreOptions { pub mode: RestoreMode, pub store_id: Option<[u8; 16]> }   // non-exhaustive; new(mode), From<RestoreMode>
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
@@ -1245,7 +1248,10 @@ only, boxed `Send` futures):
   is safe. `BackupError::Sink` carries a `SinkError`.
 - **Restore.** A restore finds the store id by listing the bucket (keys start at the store id; there is no key
   prefix) and fails with `NoStore` on none and `SeveralStores` on more than one, whose text gives the ids in
-  hexadecimal, at most 8, and the count of the rest. An object that does not open or decode fails the restore with its
+  hexadecimal, at most 8, and the count of the rest. With `RestoreOptions::store_id` it restores that store and does
+  not list the bucket for others; `NoStore` then means that the bucket holds no `STORE` under that id, and an unfinished
+  restore of another store id in the directory is `RestoreFailed`. `attach_backup` refuses such a bucket all the same
+  (Q-13175). An object that does not open or decode fails the restore with its
   key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, reported as
   `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
   lost. A full restore probes the bucket

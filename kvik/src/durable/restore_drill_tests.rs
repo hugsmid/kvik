@@ -18,7 +18,7 @@ impl Rig {
             dir.into(),
             sink,
             &Encryption::Key(KEY),
-            &mode,
+            &mode.into(),
             &self.env(),
             &ThreadPause,
         ))
@@ -542,7 +542,7 @@ fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &RestoreMode::Drill,
+        &RestoreMode::Drill.into(),
         &r.env(),
         &ClockPause(r.clock.clone()),
     ))

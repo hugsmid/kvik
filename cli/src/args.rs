@@ -63,8 +63,8 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
-    /// `kvik restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]`:
-    /// `Store::restore` into the store directory (`docs/api.md` Restore, Q-10262).
+    /// `kvik restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>]
+    /// [--store-id <id>] [--drill]`: `Store::restore` into the store directory (`docs/api.md` Restore, Q-10262).
     Restore {
         /// The bucket to restore from, a bare name or `s3://name`.
         bucket: String,
@@ -74,6 +74,8 @@ pub enum Command {
         endpoint: Option<String>,
         /// The file holding the backup key.
         key_file: PathBuf,
+        /// The store to restore, when given: for a bucket that holds several.
+        store_id: Option<[u8; 16]>,
         /// A drill: read-only, claims and uploads nothing.
         drill: bool,
     },
@@ -188,7 +190,8 @@ commands:
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
                                as a reader, preview what record-lost would do now; writes only its lease
-  restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
+  restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>]
+          [--store-id <id>] [--drill]
                                restore a store from its bucket into the store directory; --drill: read-only;
                                credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, for
                                temporary ones, AWS_SESSION_TOKEN
@@ -217,6 +220,7 @@ options:
   --endpoint <url>             restore: an S3-compatible service, https://host[:port]
                                (or AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL; default: AWS in the region)
   --key-file <path>            restore: the backup key, 32 bytes or 64 hexadecimal digits
+  --store-id <id>              restore: which store, 32 hexadecimal digits, in a bucket that holds several
   --drill                      restore: a drill, read-only, claiming and uploading nothing
 ";
 
@@ -316,6 +320,7 @@ impl Args {
                 region: None,
                 endpoint: None,
                 key_file: PathBuf::new(),
+                store_id: None,
                 drill: false,
             },
             Some("lost-check") => Command::LostCheck {
@@ -403,12 +408,14 @@ impl Args {
                     aggregate(Some(&name))?;
                     a.read.agg = Some(name);
                 }
-                "--bucket" | "--region" | "--endpoint" | "--key-file" | "--drill" => {
+                "--bucket" | "--region" | "--endpoint" | "--key-file" | "--store-id"
+                | "--drill" => {
                     let Command::Restore {
                         bucket,
                         region,
                         endpoint,
                         key_file,
+                        store_id,
                         drill,
                     } = &mut a.command
                     else {
@@ -421,6 +428,13 @@ impl Args {
                             *endpoint = Some(filled("--endpoint", value("--endpoint")?)?);
                         }
                         "--key-file" => *key_file = PathBuf::from(value("--key-file")?),
+                        "--store-id" => {
+                            let id = crate::files::unhex(&value("--store-id")?);
+                            *store_id =
+                                Some(id.ok_or_else(|| {
+                                    usage("--store-id takes 32 hexadecimal digits")
+                                })?);
+                        }
                         _ => *drill = true,
                     }
                 }
