@@ -542,9 +542,9 @@ fn a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice() {
             .map(|p| p.record.body)
             .collect();
         assert!(bodies.iter().any(publishes), "{first:?}: not restated");
-        for i in 0..bodies.len() - 1 {
+        for (i, body) in bodies.iter().enumerate().take(bodies.len() - 1) {
             // Without the loss record nothing names the file lost.
-            if matches!(bodies[i], RecordBody::LostRange(_)) {
+            if matches!(body, RecordBody::LostRange(_)) {
                 continue;
             }
             let what = format!("{first:?}, then {i}");
