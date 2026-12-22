@@ -175,6 +175,9 @@ impl StoreConfig {
                 reason: reason.into(),
             })
         };
+        if self.tiers.cold.is_some() {
+            return bad("tiers.cold", "not supported yet");
+        }
         let l = &self.log;
         if !(16 << 20..=1 << 30).contains(&l.segment_size) || !l.segment_size.is_multiple_of(4_096)
         {
@@ -723,17 +726,18 @@ impl Default for Limits {
     }
 }
 
-/// Tier configuration (spec §8). Not used by the model backend.
+/// Tier configuration (spec §8). Nothing leaves the hot tier in this version: a `cold` path is refused at open, and
+/// the other two are accepted and not used (Q-13028, Q-13235).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TierConfig {
-    /// The cold tier's path, if any.
+    /// The cold tier's path, if any. Not supported yet: `Some` refuses the open with [`OpenError::Config`].
     pub cold: Option<PathBuf>,
     /// Age after which revision chunks and sealed log segments leave the hot
-    /// tier once verified elsewhere (default 90 days).
+    /// tier once verified elsewhere (default 90 days). Not used in this version.
     pub eviction_age: Duration,
     /// Fill ratio above which verified files leave the hot tier (default
-    /// 0.7).
+    /// 0.7). Not used in this version.
     pub fill_threshold: f64,
 }
 

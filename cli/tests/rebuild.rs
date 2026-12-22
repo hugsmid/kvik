@@ -52,7 +52,7 @@ fn verify_beside_an_unfinished_rebuild_marker_does_not_warn() {
     assert!(out.contains("REBUILD"), "{out}");
 }
 
-/// Q-8820: `derived/disk-samples`, saved by any health or status call, is a known name (`format.md` A.12).
+/// Q-8820: `derived/disk-samples`, saved by any writer, is a known name (`format.md` A.12).
 #[test]
 fn verify_after_a_health_call_accepts_the_disk_samples_file() {
     let mut f = Fixture::new();

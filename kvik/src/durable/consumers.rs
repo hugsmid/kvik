@@ -299,7 +299,7 @@ impl Writer {
 
     /// Per-consumer statistics.
     pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
-        self.hub.as_ref()?.run(|dl, _| dl.stats(name))
+        self.hub.as_ref()?.run(|dl, c| dl.stats(name, c))
     }
 
     /// Readings a consumer emits through its own handle (`spec.md` §4 Routing): a reading on a series outside its

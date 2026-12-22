@@ -116,6 +116,7 @@ fn tree(fs: &MemFs, but: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 }
 
 fn rebuilt_reason(w: &Writer) -> Option<(u64, bool)> {
+    crate::durable::reasons::tests::agree(w);
     match w.health() {
         Health::Degraded { reasons } => reasons.into_iter().find_map(|r| match r {
             Reason::ManifestRebuilt { epoch, provisional } => Some((epoch, provisional)),

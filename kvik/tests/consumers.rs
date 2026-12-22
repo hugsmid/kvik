@@ -14,9 +14,9 @@ use common::block_on;
 use common::world::{World, drain, gauge, num, ready, resync};
 use kvik::env::{Fs, OpenMode};
 use kvik::{
-    Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery, DeliveryKind,
-    Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause, SavedPoint, Select,
-    Start, Store, TriggerCause,
+    Backend, Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery,
+    DeliveryKind, Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause,
+    ResyncPart, SavedPoint, Select, Start, Store, TriggerCause,
 };
 
 /// A consumer taken for the first time: it is sent no resync (Q-131).
@@ -700,4 +700,169 @@ fn a_condition_routed_between_polls_is_evaluated_at_the_next() {
         .collect();
     assert_eq!(triggers, vec![(cond, ConditionState::True)]);
     block_on(s.shutdown()).unwrap();
+}
+
+/// The states of the condition deliveries among `ds`.
+fn triggers(ds: &[Delivery]) -> usize {
+    ds.iter()
+        .filter(|d| matches!(d.kind, DeliveryKind::Trigger(_)))
+        .count()
+}
+
+/// Two consumers with the same condition on one series: `kept` takes each delivery as it comes, `slow` takes none
+/// until the end. Each value of `vs` is emitted a second apart. Returns how many condition deliveries each was sent
+/// and the store's count of those not delivered.
+fn kept_up_and_slow(name: &str, first_facts: i64, vs: &[f64], again: bool) -> (usize, usize, u64) {
+    let w = World::quiet(name);
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 4;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let h = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+    let mut kept = new_consumer(&s, "kept", Select::None);
+    let mut slow = new_consumer(&s, "slow", Select::None);
+    block_on(slow.route(Funnel::facts(Select::Ids(vec![h])))).unwrap();
+    for c in [&mut kept, &mut slow] {
+        block_on(c.route(condition(g))).unwrap();
+    }
+    for i in 0..first_facts {
+        block_on(s.emit(&[num(h, i, 1.0)])).unwrap();
+        w.clock.advance(Duration::from_secs(1));
+    }
+    let (mut all, mut some) = (0, 0);
+    for (i, v) in vs.iter().enumerate() {
+        block_on(s.emit(&[num(g, first_facts + i as i64, *v)])).unwrap();
+        w.clock.advance(Duration::from_secs(1));
+        all += triggers(&drain(&mut kept));
+    }
+    if again {
+        drop(slow);
+        slow = block_on(s.consumer("slow", Start::Now, Select::None)).unwrap();
+    }
+    for d in drain(&mut slow) {
+        some += triggers(std::slice::from_ref(&d));
+        if let DeliveryKind::Resync(ResyncPart { funnels, .. }) = &d.kind {
+            some += funnels.iter().filter(|f| f.transition).count();
+        }
+    }
+    let n = s.stats().delivery.transitions_not_delivered;
+    block_on(s.shutdown()).unwrap();
+    (all, some, n)
+}
+
+/// Spec §4 Overflow, Q-13232: a state sent on re-attaching is delivered, not skipped as well.
+#[test]
+fn condition_transitions_skipped_in_catch_up_are_counted() {
+    let (on, off) = (20.0, 5.0);
+    let flips: Vec<f64> = [on, off].into_iter().cycle().take(11).collect();
+    for n in 4..=11 {
+        let (all, some, skipped) = kept_up_and_slow("skipped", 0, &flips[..n], false);
+        assert_eq!(all, n, "every change of {n} is a transition");
+        assert_eq!(skipped, (all - some) as u64, "of {n}, {some} delivered");
+        assert_eq!(skipped > 0, n > 5, "of {n}");
+    }
+}
+
+#[test]
+fn a_condition_transition_that_finds_the_queue_full_is_counted() {
+    let (on, off) = (20.0, 5.0);
+    for (vs, want, again) in [
+        (&[on][..], (1, 1, 0), (1, 1, 0)),
+        (&[on, off], (2, 0, 2), (2, 1, 1)),
+        (&[on, off, on], (3, 1, 2), (3, 1, 2)),
+    ] {
+        assert_eq!(kept_up_and_slow("full", 4, vs, false), want, "{vs:?}");
+        // Taken again with nothing confirmed, its resync sends the state now as a transition.
+        assert_eq!(kept_up_and_slow("full-again", 4, vs, true), again, "{vs:?}");
+    }
+}
+
+/// Taken again, its resync gives the state it last confirmed, which is news of no transition.
+#[test]
+fn transitions_skipped_back_to_the_confirmed_state_are_counted_when_the_consumer_is_taken_again() {
+    let w = World::quiet("skipped-confirmed");
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 1;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let h = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+    let mut c = new_consumer(&s, "alarms", Select::None);
+    block_on(c.route(Funnel::facts(Select::Ids(vec![h])))).unwrap();
+    block_on(c.route(condition(g))).unwrap();
+    block_on(s.emit(&[num(g, 0, 20.0)])).unwrap();
+    assert_eq!(triggers(&drain(&mut c)), 1);
+    let count = || s.stats().delivery.transitions_not_delivered;
+    // The first fills the queue.
+    for (id, t, v) in [(h, 1, 1.0), (g, 2, 5.0), (g, 3, 20.0)] {
+        w.clock.advance(Duration::from_secs(1));
+        block_on(s.emit(&[num(id, t, v)])).unwrap();
+    }
+    // The deliverer takes the batches on its own thread; the last transition may still be sent.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while count() < 1 {
+        assert!(std::time::Instant::now() < deadline, "none counted");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(c);
+    let mut c = block_on(s.consumer("alarms", Start::Now, Select::None)).unwrap();
+    let ds = drain(&mut c);
+    assert_eq!(triggers(&ds), 0);
+    assert!(ds.iter().all(|d| match &d.kind {
+        DeliveryKind::Resync(ResyncPart { funnels, .. }) => funnels.iter().all(|f| !f.transition),
+        _ => true,
+    }));
+    assert_eq!(count(), 2);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// A transition held back whose funnel is removed before the consumer re-attaches is never sent.
+#[test]
+fn a_transition_skipped_for_a_funnel_then_removed_is_counted() {
+    let w = World::quiet("skipped-removed");
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 1;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let mut c = new_consumer(&s, "alarms", Select::None);
+    block_on(c.route(Funnel::facts(Select::All))).unwrap();
+    let cond = block_on(c.route(condition(g))).unwrap();
+    block_on(s.emit(&[num(g, 0, 20.0)])).unwrap();
+    let count = || s.stats().delivery.transitions_not_delivered;
+    s.tick().unwrap();
+    assert_eq!(count(), 0, "its state may still be sent");
+    block_on(c.unroute(cond)).unwrap();
+    drain(&mut c);
+    assert_eq!(count(), 1);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn the_age_of_a_cursor_grows_until_the_consumer_confirms() {
+    for b in [Backend::Durable, Backend::Model] {
+        let w = World::quiet("cursor-age");
+        let s = block_on(Store::open(w.config().backend(b))).unwrap();
+        let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+        let mut c = new_consumer(&s, "log", Select::None);
+        block_on(c.route(Funnel::facts(Select::All))).unwrap();
+        let age = || s.consumer_stats("log").unwrap().cursor_age;
+        let secs = |n| Some(Duration::from_secs(n));
+        let two = |t| block_on(s.emit(&[num(g, t, 1.0), num(g, t + 1, 1.0)])).unwrap();
+        two(0);
+        drain(&mut c);
+        assert_eq!(age(), secs(0), "{b:?}: at the head");
+        w.clock.advance(Duration::from_secs(5));
+        assert_eq!(age(), secs(0), "{b:?}: still at the head");
+        two(10);
+        assert_eq!(age(), secs(5), "{b:?}: the batch at the cursor is 5 s old");
+        w.clock.advance(Duration::from_secs(3));
+        assert_eq!(age(), secs(8), "{b:?}");
+        let first = c.try_next().unwrap().unwrap();
+        assert_eq!(age(), secs(8), "{b:?}: taken, not confirmed");
+        block_on(c.confirm(first.id)).unwrap();
+        assert_eq!(age(), secs(3), "{b:?}: inside the second batch");
+        w.clock.advance(Duration::from_secs(1));
+        drain(&mut c);
+        assert_eq!(age(), secs(0), "{b:?}: at the head again");
+        block_on(s.shutdown()).unwrap();
+    }
 }

@@ -88,7 +88,6 @@ impl Drill {
                 generation: self.report.generation,
                 restored_end: Some(self.report.restored_end),
                 report: Some(self.report.clone()),
-                ..Default::default()
             },
             ..Default::default()
         }

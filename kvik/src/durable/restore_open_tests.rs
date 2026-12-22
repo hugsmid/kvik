@@ -245,7 +245,7 @@ fn a_restored_store_opens_in_its_generation_and_serves_the_restored_log() {
         assert_eq!(history(&dst, id), want);
     }
     let st = dst.stats().restore;
-    assert!(st.generation >= 1 && !st.restoring && !st.drill, "{st:?}");
+    assert!(st.generation >= 1 && !st.drill, "{st:?}");
     assert_eq!(st.restored_end, Some(end));
     let id = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
     emit(&dst, id, 100, 1.0);
@@ -770,6 +770,8 @@ fn reads_of_a_restored_store_serve_no_set_aside_fact_before_or_after_a_reopen() 
     assert!(!past.is_empty());
     for _ in 0..2 {
         let dst = r.open(DST).unwrap();
+        crate::durable::reasons::tests::agree(dst.writer().unwrap());
+        assert!(!set_aside_reports(&dst).is_empty() && !dst.health().needs_attention());
         let served: Vec<Position> = history(&dst, a).iter().map(|f| f.position).collect();
         assert!(!served.is_empty());
         assert!(served.iter().all(|p| *p <= end), "{served:?}");

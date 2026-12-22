@@ -65,6 +65,7 @@ pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
 mod reader_refresh_tests;
+mod reasons;
 mod rebuild;
 #[cfg(test)]
 mod registering;
@@ -387,12 +388,12 @@ pub(crate) struct Writer {
     scrub: Option<Arc<scrub::Handle>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
-    /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
-    disk: Mutex<crate::disk::Watch>,
+    /// What health is built from, shared with the seal hook, which writes it to the status file.
+    sources: Arc<reasons::Sources>,
     /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
     restore: Option<Restore>,
     /// The attached backup (backup-81d 3.1).
-    pub(crate) backup: backup::Backup,
+    pub(crate) backup: Arc<backup::Backup>,
     /// Sealed segments are listed in the manifest in this run, so a backup has files to upload (Q-10520).
     lists_segments: bool,
     /// The repair from a verified copy's state in this run (restore-83 2.4).

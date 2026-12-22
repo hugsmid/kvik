@@ -270,6 +270,19 @@ impl Fixture {
         (String::from_utf8(out).unwrap(), done)
     }
 
+    /// The table of `health`, whose exit status may be 1 only for a status file written while an emit waited: the
+    /// writer writes it again within a second of the wait's end.
+    pub fn health(&self) -> String {
+        let (out, done) = self.run_both("health", self.env.clone());
+        match done {
+            Err(kvik_cli::Error::Unhealthy { reasons }) => {
+                assert_eq!(reasons, ["status degraded", "ingest_waiting"], "{out}");
+            }
+            done => done.unwrap(),
+        }
+        out
+    }
+
     /// Every file of the store with its bytes.
     pub fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut v: Vec<_> = self

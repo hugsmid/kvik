@@ -2870,7 +2870,8 @@ only the reasons it carries. A store that turns read-only writes no file more (`
 a file older than twice its interval says nothing about the writer, which A.18 tells a reader. The interval is the design's 60 s as a constant: no `status_interval`
 configuration key is added before 9.0e, so no user promise changes here. The pressure flag is written clear and the
 slot count 0; their fields are reserved in A.18.
-**Open.** The configuration key (`api.md`), and losses in the status file.
+**Settled (22 December), by Q-13027.** The file carries every reason the store lists, losses included, and the flag is
+clear. The configuration key stays open: the interval is a constant.
 
 ## Q-779 — Group numbers once compacted log segments are removed locally
 Recorded by roadmap 9.0a; settled at its review (technical), before roadmap 9.0b1 reads groups.
@@ -8819,7 +8820,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-774 | 9.0c | The derived files' layout, names and generations; decided by the lead with roadmap 9.0a; read as laid out by 9.0c's reader (Q-1003); for review |
 | Q-775 | 6.3b | The log directory checked by trailers until the manifest lists sealed segments; recorded by roadmap 9.0a |
 | Q-776 | 9.0c | The writer's subset of the saved-point rule for a series directory across a reset; recorded by roadmap 9.0a; 9.0c's reader continues only a file of the current stamp, and checks the lost positions (Q-1003); for review |
-| Q-778 | 9.0g | The status file's health, interval and reserved pressure fields; recorded by roadmap 9.0a |
+| Q-778 | 9.0g | The status file's health, interval and reserved pressure fields; recorded by roadmap 9.0a; its reasons settled by Q-13027 |
 | Q-779 | 6.3e | Group numbers once compacted log segments are removed locally; settled at 9.0a's review ("not local" bit); 6.3e writes the bit |
 | Q-780 | 8.3 | The log directory across a generation change: restored ends in the root; recorded by roadmap 9.0a |
 | Q-754 | 9.0f | The lookup's batch maps across a reset stamp or generation, for reader processes; recorded by roadmap 11.0 |
@@ -11433,10 +11434,10 @@ decoded root in the reader and reloads it only when the newest root's name chang
 **Settle by.** before S8 is called met at ten years. Lead.
 
 ## Q-8650 — The disk estimator samples when health or statistics are read
-Lead, defaults. Open.
+Lead, defaults. Settled.
 Design retention-local-cold §3 asks for hourly samples. They are taken when `health()` or `stats()` runs and an hour has passed, so a store whose application never asks has no estimate.
-**Provisional default (recommended).** Keep it; move the sample onto the maintenance thread if an application is found that never asks.
-**Settle by.** The tier mover (R5), which has a periodic step.
+**Settled (22 December), with Q-13027.** The status file is made once a second from the reasons `Store::health` lists, days left included, so another process saw no estimate of a store whose application never asks, nor of any store until it first asked. The maintenance thread takes the hour's sample as it makes the file; a health or statistics call still takes one that is due.
+**Settle by.** Settled: pinned in `kvik/src/durable/disk_ladder_tests.rs` and `kvik/src/durable/reasons/tests.rs`.
 
 ## Q-8651 — Where the growth samples are kept
 Lead, format. Open.
@@ -15999,6 +16000,73 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
 
+## Q-13026 — A sealed segment that fails its checks before any record lists it (lead)
+Lead, durability. The listed segments of a generation are a prefix of its sealed ones, so such a segment stops the
+listing for good: nothing behind it is backed up, compacted or released, and only the damaged one was named.
+**Ruled (22 December), first half.** `Reason::ListingBlocked` names the segment and counts what waits behind it, and
+the backup's queue counts it all (Q-13029). Whether the listing may go on past it is designed apart.
+**Settle by.** The design that lets the listing go on past a damaged segment.
+
+## Q-13027 — The status file carries the store's own reasons before 1.0 (lead)
+Lead, API and format. The file held the log's reasons only, so another process, `kvik health` included, saw a store
+with a stalled backup or a lost range as well.
+**Ruled (22 December).** One place builds the reasons for `Store::health` and the file; the file gets a code for each
+and clears the partial flag. The codes are ignorable, so an older reader takes the file. Settles Q-778.
+**Settle by.** Settled: pinned in `kvik/src/durable/reasons/tests.rs`, `cli/tests/health_stalled.rs` and
+`log/tests/directory_golden.rs`.
+
+## Q-13028 — `StoreConfig::tiers` with a cold path (lead)
+Lead, API. The path was accepted and read by nothing: the user got no error and no cold tier. Refusing it after 1.0
+would break callers.
+**Ruled (22 December).** Both backends refuse it at open: `OpenError::Config { key: "tiers.cold", .. }`, "not
+supported yet".
+**Settle by.** Settled: pinned in `kvik/tests/api.rs`. The refusal goes when the cold tier is built.
+
+## Q-13029 — What the backup's queue counts (lead)
+Lead, statistics. A failed `put` ended the step before the queue was counted, so a stalled backup said that nothing
+waited; and a sealed segment no manifest record lists was in no queue.
+**Ruled (22 December).** Every file with no copy, listed or not, counted while the sink fails too. During a retry's
+wait a manifest record written since counts the queue again; the wait is not shortened and nothing else is published.
+`queued_records` is as of the last step, whose read of the manifest it needs.
+**Settle by.** Settled: pinned in `backup/tests/upload.rs` and the backup's unit tests.
+
+## Q-13030 — Condition transitions skipped in a catch-up (lead)
+Lead, statistics. The specification counts them; only those of gates were.
+**Ruled (22 December).** They are counted in `transitions_not_delivered`, those of a consumer behind and the one that
+finds the queue full.
+**Settle by.** Settled: pinned in `kvik/tests/consumers.rs`.
+
+## Q-13031 — How often the writer reads the tzdata release (lead)
+Lead, time zones. The text said at open, about once a minute and at each local midnight, and a report in health. The
+code reads it at open. The built-in source always answers the embedded release, so only an application with a source
+of its own could see a difference.
+**Ruled (22 December).** The text is amended: at open only in this version. Nothing is built.
+**Settle by.** The first version that reads the host's own tzdata.
+
+## Q-13032 — Clock jumps on the durable store (lead)
+Lead, statistics. The text promised each jump with its size; `ClockStats` of the durable store is always its default,
+and only the model backend raises `Reason::ClockSkew`.
+**Ruled (22 December).** Marked as not measured by the durable store. Nothing is built.
+**Settle by.** The roadmap item that measures them.
+
+## Q-13033 — Time behind for a consumer (lead)
+Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
+**Ruled (22 December).** `ConsumerStats.cursor_age`: now less the commit time of the batch at the cursor, zero with
+nothing committed after it. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may match
+little.
+**Settle by.** A health reason for a consumer, after 1.0.
+
+## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
+Lead, API. A zero that means "not measured" reads as "none".
+**Ruled (22 December).** What no step builds yet is taken out; what the model backend alone sets says so.
+**Settle by.** Settled, with Q-13234.
+
+## Q-13035 — A manifest held with compaction off (lead)
+Lead, API. A start that found the manifest unusable, or could not clean up `data/`, kept the cause to itself; with
+compaction off nothing said that the store runs with no manifest writer.
+**Ruled (22 December).** One reason, `Reason::ManifestHeld`, with the cause.
+**Settle by.** Settled: pinned in the manifest's unit tests.
+
 ## Q-13036 — What makes an object under a claim's key a claim
 Owner, format and durability. Amends Q-340. A claim marker was 12 plain bytes, read by whether its key exists, so an
 object there that is no claim counted as one.
@@ -16377,6 +16445,80 @@ note on a row that stays `ok`; a part above the mark stays an error. Pinned as
 `a19_a_part_over_a_recorded_loss_is_a_note_not_an_error` and `a19_label_part_through_ahead_of_mark_is_an_a19_error`.
 **Reason.** Neither can be put right in a released binary, and no byte a store writes changes.
 **Settle by.** Decided for 1.0.
+
+## Q-13226 — Which reasons raise the status file's level (lead)
+Lead, format. Two reasons are information only: a restore's set-aside positions, and a disk filling below its warning.
+**Provisional default (recommended).** Those that need attention (`Reason::needs_attention`); the others are codes and
+leave the level `ok`.
+**Settle by.** The format freeze.
+
+## Q-13227 — The exit status of `kvik health` (lead)
+Lead, command line. It was 0 whatever the table said.
+**Provisional default (recommended).** 1, after the table, while the tool's own reader needs attention or a status file
+in force has a level other than `ok`; 0 for a stale, absent or partial file, since a store that is shut down is well.
+A wait of ingest in force when the file was written counts too, until the writer writes it again a second later.
+**Settle by.** The next public interface review.
+
+## Q-13228 — How fresh the losses in the status file are (lead)
+Lead, format. The losses come from the log, which the maintenance thread must not read at each look.
+**Provisional default (recommended).** As of the last change the process saw (a loss found, recorded, acknowledged or
+closed), and read again every 60 s while a loss is open or a read failed. With none known the hook reads nothing.
+**Settle by.** A measurement of the look's cost on a store with an open loss.
+
+## Q-13229 — When `ListingBlocked` is raised (lead)
+Lead, API. A segment still being described also holds back those behind it, for a moment. A damaged segment with
+nothing behind it has its own reason.
+**Provisional default (recommended).** While the first segment of a generation without a description is one the log
+reports damaged or unreadable and at least one sealed segment lies behind it; one reason per generation.
+**Settle by.** With Q-13026.
+
+## Q-13230 — Do queued bytes count unlisted segments, the damaged one included? (lead)
+Lead, statistics. A damaged segment cannot be uploaded as it is.
+**Provisional default (recommended).** Yes, both: `queued_files` and `queued_bytes` speak of the same files, those with
+no copy. The release rule does not read them.
+**Settle by.** With Q-13026.
+
+## Q-13231 — Is `ManifestHeld` raised with compaction on, and for an undecided manifest? (lead)
+Lead, API. With compaction on, `CompactionBehind` says "held" an hour later. An undecided manifest waits for a
+rebuild, which `ManifestRebuilt` already reports.
+**Provisional default (recommended).** With compaction on as well; nothing for an undecided one.
+**Settle by.** The next public API review.
+
+## Q-13232 — What the count of skipped transitions means (lead)
+Lead, statistics. The text promised a count per funnel; the field is one total, gates included. A skipped transition
+whose state is then sent on re-attaching would be both delivered and skipped if counted as it is skipped, and a count
+must not go down.
+**Provisional default (recommended).** One total. The last transition skipped of a condition funnel is held back until
+the consumer re-attaches, is sent a resync, or the funnel is removed, and counted then unless its state is sent. So
+over a run the total is the transitions a consumer that kept up is sent less those this one is sent, and it is up to
+one per funnel short while a consumer is behind. A resync sends a state only where it differs from the last one
+emitted, or, for a consumer taken again, from the last one confirmed.
+**Settle by.** The next public API review.
+
+## Q-13233 — The age of a cursor whose batch is not in memory (lead)
+Lead, statistics. A seeded start holds no commit time at or below its seed. The first one it holds is of a later
+batch, so the age taken from it is too small, and most so for a consumer that is stuck. A lost range or a released
+prefix does the same.
+**Provisional default (recommended).** Below the seed the commit time is read from the log once for each value of the
+cursor, an answer of none kept too. Where no batch found holds the cursor the age is `None`, as it is before the first
+batch and for a consumer known and not yet started.
+**Settle by.** The next public API review.
+
+## Q-13234 — Which of them go, and which are marked (lead)
+Lead, API. Every struct and enum concerned is non-exhaustive, so each can come back without breaking a caller.
+**Provisional default (recommended).** Out: `SeriesStats` `orphaned_facts`, `interval_displaced`, `scale_raises`,
+`rounded` and `out_of_range`; `RestoreStats` `restoring`, `files_left` and `bytes_left`;
+`LogStats.loss_identities_rebuilt`; `Reason::RestoreFailed`; `Fault::ManifestCorrupt`; `OpenError::StoreIdMismatch` and
+`OpenError::UnsupportedPlatform`. Marked as the model backend's: `SeriesStats.counter_regressions`,
+`Reason::ClockSkew` and `ClockStats`. `MaintenanceStats.release_errors` shows the release's `step_errors`, counted and
+never shown.
+**Settle by.** The interface freeze.
+
+## Q-13235 — `eviction_age` and `fill_threshold` set to other values (lead)
+Lead, API. Nothing is evicted, so neither has an effect. Both have defaults, so a refusal could only name a value that
+differs from them.
+**Provisional default (recommended).** Accepted whatever the value, and documented as not used in this version.
+**Settle by.** The roadmap item that builds eviction, which sets their limits.
 
 ## Q-13266 — From which time a new expected interval is taken (lead)
 **Scenario.** A gauge defined at 60 s without a staleness limit (so 180 s) is slowed to one reading every 10 minutes

@@ -230,6 +230,14 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     w.shutdown().unwrap();
 }
 
+/// The `DataLost` reasons the status file and `Store::health` give (`format.md` A.18).
+fn lost_reasons(w: &Writer) -> [usize; 2] {
+    [w.sources.kept().unwrap(), w.sources.now()].map(|all| {
+        let lost = |r: &&crate::health::Reason| matches!(r, crate::health::Reason::DataLost(_));
+        all.iter().filter(lost).count()
+    })
+}
+
 /// The record of a loss stays once the file is back from its copy, so the root's count and the manifest's agree before
 /// and after the loss is closed as restored (Q-13286; a tree built between the two is Q-12881).
 #[test]
@@ -263,12 +271,14 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert!(matches!(step(&w), CopyStep::Waiting { .. }));
     r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
+    assert_eq!(lost_reasons(&w), [1, 1]);
     let (got, want, _) = counts(&reader(&r), id);
     assert_ne!(want.as_ref(), Ok(&whole), "the file's facts are gone");
     assert_eq!(got, want);
 
     source.set(Answer::Copy);
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
+    assert_eq!(lost_reasons(&w), [0, 0], "restored and closed");
     let (got, want, used) = counts(&reader(&r), id);
     assert_eq!((got.as_ref(), want.as_ref()), (Ok(&whole), Ok(&whole)));
     assert_eq!((used, root(&r)), (0, old.clone()), "the root is of before");

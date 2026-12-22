@@ -122,6 +122,7 @@ impl SealHook for NoSeries {
     fn status(&self) -> Option<StatusContent> {
         Some(StatusContent {
             health: 0,
+            partial: false,
             pressure: false,
             reasons: Vec::new(),
             counters: Vec::new(),

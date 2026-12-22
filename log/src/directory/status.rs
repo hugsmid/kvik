@@ -27,7 +27,7 @@ pub mod health {
 
 /// Status flag bits (A.18).
 pub mod flag {
-    /// The level covers only the reasons the file can carry (until `kvik health`, roadmap 9.0e).
+    /// The level covers only some of the store's reasons: a file of a writer that did not write them all.
     pub const PARTIAL: u8 = 1;
 }
 
@@ -71,6 +71,34 @@ pub mod reason {
     pub const SEAL_BLOCKED: u16 = 5;
     /// A manifest record was rebuilt.
     pub const MANIFEST_REBUILT: u16 = 6;
+    /// A sealed segment fails its checks.
+    pub const SEGMENT_DAMAGED: u16 = 7;
+    /// A sealed segment cannot be read.
+    pub const SEGMENT_UNREADABLE: u16 = 8;
+    /// Corruptions repeat.
+    pub const STORAGE_SUSPECT: u16 = 9;
+    /// The loss reports could not be read.
+    pub const LOSSES_UNKNOWN: u16 = 10;
+    /// A restore set positions aside.
+    pub const SET_ASIDE: u16 = 11;
+    /// Local data could not be read where a decision needed it.
+    pub const LOCAL_DATA_UNREADABLE: u16 = 12;
+    /// The summary tree is behind.
+    pub const TREE_BEHIND: u16 = 13;
+    /// Compaction is behind.
+    pub const COMPACTION_BEHIND: u16 = 14;
+    /// A file system is filling.
+    pub const DISK_FILLING: u16 = 15;
+    /// A compacted file is damaged.
+    pub const COMPACTED_FILE_DAMAGED: u16 = 16;
+    /// Uploads have failed for longer than the stall limit.
+    pub const BACKUP_STALLED: u16 = 17;
+    /// The bucket was refused at attach.
+    pub const BACKUP_REFUSED: u16 = 18;
+    /// A sealed segment stops the listing of those behind it.
+    pub const LISTING_BLOCKED: u16 = 19;
+    /// The manifest is held.
+    pub const MANIFEST_HELD: u16 = 20;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }

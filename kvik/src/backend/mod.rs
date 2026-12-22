@@ -1684,7 +1684,6 @@ impl Slot {
                 sync_interval: std::time::Duration::ZERO,
                 sync_time: None,
                 manifest_rebuilds: 0,
-                loss_identities_rebuilt: 0,
             },
             disk: DiskStats {
                 free: self.model.free_bytes(),
@@ -1715,19 +1714,32 @@ impl Slot {
         Some(st)
     }
 
-    pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
+    pub(crate) fn consumer_stats(&mut self, name: &str) -> Option<ConsumerStats> {
+        let now = self.now();
         let c = self.consumers.get(name)?;
+        let at = self.model.disk.cursors.get(&c.id).copied();
         Some(ConsumerStats {
-            cursor: self
-                .model
-                .disk
-                .cursors
-                .get(&c.id)
-                .copied()
-                .map_or(Position::ORIGIN, pos),
+            cursor: at.map_or(Position::ORIGIN, pos),
+            cursor_age: at.and_then(|p| self.cursor_age(p, now)),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
         })
+    }
+
+    /// Now less the commit time of the batch that holds `p`; zero at the head.
+    fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
+        if pos(p) >= self.head() {
+            return Some(std::time::Duration::ZERO);
+        }
+        let batches = self.model.disk.files.values().flat_map(|f| &f.batches);
+        let committed = batches
+            .filter(|b| b.last().is_some_and(|e| e.position >= p))
+            .find_map(|b| b.first().filter(|e| e.position <= p))?
+            .received_at;
+        let age = now.0.saturating_sub(committed);
+        Some(std::time::Duration::from_nanos(
+            u64::try_from(age).unwrap_or(0),
+        ))
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.

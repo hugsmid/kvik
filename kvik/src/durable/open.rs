@@ -532,14 +532,6 @@ impl Writer {
                 move |n| lock(&c).start_regions += n,
             )
         });
-        hook.share(
-            log.watch(),
-            counters.clone(),
-            own_fault.clone(),
-            env.fs.clone(),
-            &dir,
-            slot_count,
-        );
         if let Some(h) = &hub {
             hook.registry(cover_registry(
                 h.clone(),
@@ -603,10 +595,36 @@ impl Writer {
             own_fault: own_fault.clone(),
             log: log.watch(),
             hub: hub.as_ref().map(Arc::downgrade).unwrap_or_default(),
+            failed: AtomicBool::new(false),
         });
+        let backup = Arc::new(super::backup::Backup::new(
+            config.backup,
+            config.scrub.period,
+            gauge,
+        ));
+        let sources = Arc::new(super::reasons::Sources {
+            reports: reports.clone(),
+            counters: counters.clone(),
+            rebuilds: manifest.as_ref().map(|m| m.rebuilds.clone()),
+            held: manifest.as_ref().and_then(|m| m.hold.as_ref()?.reason()),
+            appends: manifest.as_ref().is_some_and(|m| m.slot.is_some()),
+            tree: tree_job.clone(),
+            job: job_report.clone(),
+            scrub: scrub_handle.clone(),
+            copy: copy.clone(),
+            set_aside: restore
+                .as_ref()
+                .map(|r: &super::Restore| r.reports.clone())
+                .unwrap_or_default(),
+            limits: config.limits.clone(),
+            disk: Mutex::default(),
+            backup: backup.clone(),
+            last: Mutex::default(),
+        });
+        hook.share(sources.clone(), slot_count);
         let w = Arc::new(Writer {
             restore,
-            copy: copy.clone(),
+            copy,
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
@@ -647,11 +665,11 @@ impl Writer {
             job_task: job,
             scrub: scrub_handle,
             published,
-            disk: Mutex::default(),
+            sources,
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, config.scrub.period, gauge),
+            backup,
             lists_segments,
         });
         if rebuild_owed {

@@ -196,7 +196,7 @@ const BACK_WINDOW: u64 = 1 << 16;
 
 /// Reads the log after `through` less `span` up to `through`, part by part, with a reader of its own; from the log's
 /// start when `span` reaches it or the reader cannot start there. Returns whether it read from the log's start.
-fn read_window(
+pub(super) fn read_window(
     (dir, env): (&Path, &Env),
     through: LogPos,
     span: u64,
