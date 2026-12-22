@@ -613,10 +613,7 @@ impl Run {
                 }
                 Step::Failed(e) => {
                     let stuck = unmendable(&e).then(|| (now, e.to_string()));
-                    let one_file = matches!(
-                        e,
-                        UploadError::LocalHash { .. } | UploadError::TooLarge { .. }
-                    );
+                    let one_file = checker.as_deref().is_some_and(|c| c.one_file(&e));
                     if let (UploadError::LocalHash { file }, Some(c)) = (&e, checker.as_deref()) {
                         c.suspect(*file);
                     }

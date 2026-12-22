@@ -1,6 +1,7 @@
 //! The scheduled check of the bucket on the `kvik-backup` thread (repair design 2.7; Q-10257): its schedule, its
 //! figures, and what it tells [`Answers`](crate::durable::repair::copy::Answers).
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -10,12 +11,13 @@ use kvik_backup::LocalStore;
 use kvik_backup::check::{BucketCheck, CheckConfig, CheckStep};
 use kvik_backup::envelope::ChunkedXChaCha;
 use kvik_backup::fetch::Judge;
-use kvik_backup::keys::Keys;
+use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::port::ManifestPort;
+use kvik_backup::upload::UploadError;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_log::fs::{Fs, OpenMode};
-use kvik_sink_api::BackupSink;
+use kvik_sink_api::{BackupSink, SinkError, VerifyError};
 
 use super::port::StorePort;
 use super::{Gauge, Tuning, block_on_until, mono};
@@ -30,6 +32,7 @@ use crate::time::Timestamp;
 pub(super) struct Checker {
     /// `None` with `scrub.period` off.
     check: Option<BucketCheck<Arc<dyn BackupSink>, ChunkedXChaCha>>,
+    keys: Keys,
     port: StorePort,
     fs: Arc<dyn Fs>,
     dir: PathBuf,
@@ -75,6 +78,7 @@ impl Checker {
         });
         Self {
             check,
+            keys: Keys::new(w.store_id),
             port,
             fs: w.env.fs.clone(),
             dir: w.dir.clone(),
@@ -92,6 +96,18 @@ impl Checker {
     pub(super) fn suspect(&self, f: FileRef) {
         if let Some(h) = &self.scrub {
             h.suspect(f.kind, f.file_id);
+        }
+    }
+
+    /// Whether an upload stopped at one file: the bucket is then this store's, and the check may run on. Other content
+    /// under a file's key is for the check to find, as that takes the file out of the queue (Q-12777).
+    pub(super) fn one_file(&self, e: &UploadError) -> bool {
+        match e {
+            UploadError::LocalHash { .. } | UploadError::TooLarge { .. } => true,
+            UploadError::Verify(VerifyError::Sink(SinkError::Exists { key })) => {
+                matches!(self.keys.parse(key), Some(ObjectName::File { .. }))
+            }
+            _ => false,
         }
     }
 
@@ -171,6 +187,7 @@ impl Checker {
     }
 }
 
+/// Only a file that is not found is absent: one that fails to open for another reason may be whole (Q-12778).
 pub(super) fn on_disk(fs: &dyn Fs, dir: &std::path::Path, c: &Catalogue, f: FileRef) -> bool {
     let Some(g) = c.file(f).map(|e| e.description.generation) else {
         return false;
@@ -180,5 +197,5 @@ pub(super) fn on_disk(fs: &dyn Fs, dir: &std::path::Path, c: &Catalogue, f: File
         kind::COMPACTED => final_path(dir, g, f.file_id),
         _ => return false,
     };
-    fs.open(&path, OpenMode::Read).is_ok()
+    !matches!(fs.open(&path, OpenMode::Read), Err(e) if e.kind() == ErrorKind::NotFound)
 }

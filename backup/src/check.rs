@@ -513,6 +513,10 @@ fn record_loss<M: ManifestPort>(
             continue;
         }
         if let Some((a, z)) = lost_with(snap, f, holds).first() {
+            // A release or a retirement recorded since `snap` may be why a file is not there; the next step asks again.
+            if port.snapshot().last_epoch() != snap.last_epoch() {
+                return Ok(None);
+            }
             port.append(Body::LostRange(loss_of(snap, *a, *z)))?;
             return Ok(Some(CheckStep::Lost { file: f }));
         }
@@ -527,8 +531,10 @@ fn verdict_body(v: &pass::Verdict, snap: &Catalogue) -> Option<(Body, CheckStep)
     if e.description != v.file.description || e.deep.as_ref() != Some(&v.file.copy) {
         return None;
     }
+    // Other content where the object was judged lost: nothing can be uploaded under the key any more (Q-12777).
+    let taken = v.reason == Some(Reason::DamagedInDeep) && may_return(e, snap);
     match v.reason {
-        Some(reason) if expected(e, snap) => {
+        Some(reason) if taken || expected(e, snap) => {
             let q = Quarantine {
                 file: e.description.clone(),
                 reason,

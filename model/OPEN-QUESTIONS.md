@@ -15033,7 +15033,9 @@ queued again would fail every upload step and stop the backup of everything afte
 **Proposed (lead, provisional).** `0x26` reason 3 (damaged in deep): the fold ends the file's verified mark in deep,
 so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
 is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
-removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. With no local copy the
+removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
+4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
+the check run on until a pass records it. With no local copy the
 positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
 rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
 a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
@@ -15046,7 +15048,9 @@ the fold drops its verified mark. Queued again, it fails the read of the local f
 other upload.
 **Proposed (lead, provisional).** Reason 4 is recorded and alerts; no lost range is written for a released segment,
 whose positions live compacted files hold; a file with an open finding about its copy and no local file is left out of
-the upload queue; a later restore judges the object itself. A copy record still waiting to go up when its object was
+the upload queue; a later restore judges the object itself. A file counts as not there only when the open finds none:
+one that does not open for any other reason stays owed and is no lost range, and a loss is written only if the
+manifest has not moved on since the disk was asked. A copy record still waiting to go up when its object was
 judged lost goes up unseen, since the finding after it ends its claim; held as Q-10414 holds it, it would stop the
 new upload for good. Pinned in `backup/tests/upload_judged.rs`.
 **Settle by.** The review of the bucket check.

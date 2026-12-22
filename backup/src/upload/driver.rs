@@ -567,9 +567,12 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(b)
     }
 
+    /// Only a file that is not found is absent; one that does not open stays owed, and its step fails (Q-12778).
     fn on_disk(&self, d: &FileDescription) -> bool {
-        self.local_path(d)
-            .is_ok_and(|p| self.local.fs.open(&p, OpenMode::Read).is_ok())
+        self.local_path(d).is_ok_and(|p| {
+            let f = self.local.fs.open(&p, OpenMode::Read);
+            !matches!(f, Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
     }
 
     fn local_size(&mut self, d: &FileDescription) -> u64 {
