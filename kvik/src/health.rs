@@ -361,6 +361,14 @@ pub enum BackupRefusal {
     /// The bucket holds no store while the manifest records a backup in it or a restore from it.
     #[error("the bucket holds no store, but the manifest records a backup in it")]
     BackupMissing,
+    /// The object under the claim key of a generation above the store's is not a claim of this store (Q-13173).
+    #[error(
+        "the object under the claim key of generation {generation} is not a claim of this store"
+    )]
+    ForeignClaim {
+        /// The generation.
+        generation: u32,
+    },
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).

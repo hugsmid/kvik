@@ -85,6 +85,14 @@ pub enum Refused {
         /// The highest generation claimed.
         by: u32,
     },
+    /// The object under the claim key of a generation above the store's is no claim of this store (Q-13173).
+    #[error(
+        "the object under the claim key of generation {generation} is not a claim of this store"
+    )]
+    ForeignClaim {
+        /// The generation.
+        generation: u32,
+    },
     /// The sink failed.
     #[error(transparent)]
     Sink(#[from] SinkError),
@@ -145,6 +153,15 @@ pub enum UploadError {
     Superseded {
         /// The highest generation claimed.
         by: u32,
+    },
+    /// The object under the claim key of a generation above the store's does not open as its claim. Not kept: uploads
+    /// go on once it is gone (Q-13036).
+    #[error("{key}: not a claim of this store for generation {generation}")]
+    ForeignClaim {
+        /// The generation.
+        generation: u32,
+        /// The object's key.
+        key: String,
     },
     /// The store's directory and its bucket no longer describe one history: the bucket holds a record above the
     /// manifest's last, a record unlike the manifest's of the same epoch, or (epoch 0) no claim of the store's

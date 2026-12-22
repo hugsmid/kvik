@@ -1,5 +1,8 @@
 //! The upload driver against the S3 sink over the fake bucket, and its attach checks (Q-162, Q-283).
 
+#[allow(dead_code)]
+#[path = "support/claim.rs"]
+mod claims;
 mod upload_support;
 
 use std::ops::Range;
@@ -7,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use claims::sealed_claim;
 use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::Keys;
@@ -242,8 +246,9 @@ fn q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation() 
     let h = sealed_store();
     let mem = Arc::new(MemSink::new());
     let keys = Keys::new(ID);
-    block_on(mem.put(&keys.claim(1), b"c".as_slice().into(), sha256(b"c"))).unwrap();
-    block_on(mem.put(&keys.claim(2), b"c".as_slice().into(), sha256(b"c"))).unwrap();
+    for g in [1, 2] {
+        mem.set(&keys.claim(g), &sealed_claim(ID, KEY, g, 5));
+    }
     let mut d = driver_over(&h, mem.clone());
     assert_eq!(probe(&mut d), Err(Refused::Superseded { by: 2 }));
     let puts = mem.puts();

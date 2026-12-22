@@ -100,8 +100,8 @@ pub struct RestoreReport {
     /// The commit time of the last fact restored; `None` when none of the log segments restored is in the
     /// directory, or the last of them cannot be read (Q-13171).
     pub last_commit: Option<Timestamp>,
-    /// Generations claimed between the two that hold no records: the restores that claimed them never finished
-    /// their first upload, or their records are gone from the bucket.
+    /// Generations taken between the two that hold no records: the restores that claimed them never finished their
+    /// first upload, their records are gone from the bucket, or the object under the claim's key is no claim.
     pub claims_passed_over: u32,
     /// An earlier last-uploaded marker was checked in place of the latest (Q-614).
     pub marker_fallback: Option<MarkerFallback>,

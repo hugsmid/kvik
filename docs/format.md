@@ -1113,11 +1113,11 @@ hot tier: `registry/<generation>-<file_id>.reg`.
   `through` is below the seed's or its generation differs (Q-1116).
 
 ## A.17 Deep tier: object keys, uploaded forms, claim marker, envelope
-Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with two exceptions: claim
-markers and checksum probes are stored unsealed, in the fixed forms given below, since their meaning lies in their
-key (Q-340). Backups are always encrypted: no other object holds plaintext, and neither exception holds any of the
-store's data. The sink's keys belong to kvik alone; a sink that shares a bucket maps them under
-its own prefix, which the engine never sees.
+Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with one exception: a checksum
+probe is stored unsealed, in the fixed form given below, since its meaning lies in its key (Q-340). Backups are always
+encrypted: no other object holds plaintext, and a checksum probe holds none of the store's data. An earlier build put
+claim markers unsealed (Claim marker, below; Q-13036). The sink's keys belong to kvik alone; a sink that shares a
+bucket maps them under its own prefix, which the engine never sees.
 
 - **Keys.** `<sid>` is the store id (A.1) as 32 lower-case hex digits; every key starts with it. Keys are ASCII,
   at most 128 bytes, hex lower-case and zero-padded as in A.12.
@@ -1126,7 +1126,7 @@ its own prefix, which the engine never sees.
 <sid>/log/<generation:8 hex>-<file_id:16 hex>.kvl    a sealed log segment, under its local name
 <sid>/log/<generation:8 hex>-<file_id:16 hex>-<restatement:8 hex>.kvl   the same, with its restatement where that is not zero
 <sid>/manifest/<generation:8 hex>/<epoch:16 hex>     one manifest record
-<sid>/claims/<generation:8 hex>                      a generation claim marker
+<sid>/claims/<generation:8 hex>                      a generation claim marker, sealed like the rest (Q-13036)
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
 <sid>/probe                                          the conditional-write probe
 <sid>/files/<kind:2 hex>/<generation:8 hex>-<file_id:16 hex>   a file of any other kind (A.1)
@@ -1160,11 +1160,18 @@ its own prefix, which the engine never sees.
   names the record of its generation and manifest uploaded before it, and a restore checks that chain (Q-610 to
   Q-612). A record carried by a rebuild is uploaded under its new epoch with field 100 (A.14).
   The store id is bound by the envelope (key derivation and associated data), not repeated in the plaintext.
-- **Claim marker** (12 bytes, exactly, unsealed): 0 generation `u32`, that of its key; 4 reset nonce `u64`, the
-  claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id and the generation are in the
-  key, and a claim is read by whether its key exists (`stat`, Q-163), so the marker holds no store id or version. The nonce makes
-  each attempt's marker unique (Q-161). A marker is written once; a restore that restarts before its restore record claims the next generation and never puts a
-  marker again.
+- **Claim marker** (an envelope; the plaintext is 12 bytes exactly): 0 generation `u32`, that of its key; 4 reset
+  nonce `u64`, the claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id is bound by the
+  envelope and the version is the envelope's, so the marker holds neither. The nonce makes each attempt's marker unique
+  (Q-161), and the seal is deterministic, so a repeated put sends the same bytes. It is read in two ways, never mixed
+  (Q-13036). **Taken**: a restore or a drill looks for a free generation by whether a claim's key exists (`stat`,
+  Q-163), whatever lies there. **Claimed**: a generation above a store's or a restore's own supersedes it only when the
+  object opens under the store's key, is 12 bytes and names the generation of its key; each key above is asked for by
+  `stat`, in ascending order until one is absent, and each object reported is read, so an object that is no claim hides
+  none above it. A claim an earlier build put is the 12 bytes unsealed: its generation is taken, it supersedes nothing,
+  and it still counts as the own claim of the store it made, which is asked for by `stat` alone. A marker
+  is written once; a restore that restarts before its restore record claims the next generation and never puts a marker
+  again.
 - **Last-uploaded marker** (Q-614; an envelope; the version 1 plaintext is 60 bytes exactly): 0 magic ASCII `KVKM`; 4
   version `u16` (1); 6 reserved (2); 8 generation `u32`, that of its key; 12 reserved (4); 16 sequence `u64`, that
   of its key, from 1; 24 `epoch` `u64`, the last record of the generation uploaded when it was put; 32 `open` `u64`,
@@ -1211,8 +1218,9 @@ its own prefix, which the engine never sees.
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no
-  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), and a bucket holding a claim
-  above the store's generation (`BackupError::Superseded`; Q-10592); a restore reports a
+  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), a bucket holding a claim
+  above the store's generation (`BackupError::Superseded`; Q-10592), and one with an object under the claim key of a
+  generation above it that is no claim of this store, when no claim above it is (`ForeignClaim`; Q-13173); a restore reports a
   wrong key as `WrongKey` (`api.md` Backup and restore). A bucket that passes keeps one probe object for ever; the
   engine never deletes. Versioning or object lock cannot be probed through the sink and is the operator's to
   confirm. A drill writes nothing and does not probe. A restore reports a refusal as `RestoreError::Refused`

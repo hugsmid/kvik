@@ -927,7 +927,8 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
-pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
+pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing,
+    ForeignClaim { generation: u32 } }   // non-exhaustive
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
 pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost | PossibleLoss */,
@@ -1274,7 +1275,7 @@ only, boxed `Send` futures):
   drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
   commit time of the last fact restored. That is read from the last sealed log segment up to the restored end which is
   in the directory, so a segment recorded lost gives way to the one before it, and it is `None` when none is there or that one cannot be read
-  (Q-13171). `claims_passed_over` counts the generations between the two that are claimed and hold no
+  (Q-13171). `claims_passed_over` counts the generations between the two that are taken and hold no
   records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
   checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
   left out (Q-613). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
@@ -1318,16 +1319,19 @@ only, boxed `Send` futures):
   with `UploadError::MarkerVersion { sequence, version }` on a marker of a version it does not read met on the way.
   A full restore whose `prepare` fails after its claim, retried on the same driver, runs in the generation it claimed
   while no higher one is claimed; a new driver, or a new process, claims the next (Q-266).
-- **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
-  restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
-  the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
+- **Superseded writer.** The upload driver asks for the claim above its generation before each record upload, and
+  reads one that is there; once a restore has claimed one, every step fails with `UploadError::Superseded { by }` and
+  nothing more is uploaded, and the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
   reasons }` with `Reason::Superseded { generation }` among the reasons, `emit`, `define_series`, consumer writes and `shutdown` are refused with that fault,
   the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
   as after a disk fault. The state is not written down: after a restart the store takes ingest until
   `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
   in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
   restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
-  backup with a drill.
+  backup with a drill. Only a claim that opens under the store's key does this (Q-13036). With no such claim above, an
+  object under a claim's key that is none fails each step with `UploadError::ForeignClaim { generation, key }`: health
+  is `BackupStalled` at once with the key in its error, the store goes on taking ingest, and the uploads go on once the
+  object is gone. The engine never removes it; a store restored by an earlier build put its claim unsealed (Q-13172).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1351,8 +1355,10 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
 - **Refused buckets.** `attach_backup` probes the bucket (A.17) before its first upload, and a restore before it
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
-  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
-  bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
+  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing, ForeignClaim
+  { generation } }` (`BackupMissing`: the bucket holds no `STORE` while the manifest records a copy in it or a restore
+  from it; `ForeignClaim`: the object under the claim key of a generation above the store's is not a claim of this
+  store, Q-13173); a bucket holding a claim
   above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
   format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.

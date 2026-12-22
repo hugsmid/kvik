@@ -442,7 +442,8 @@ fn a_diverged_or_superseded_backup_judges_no_object() {
             let a = block_on(s.define_series(gauge("site/c/power"))).unwrap();
             emit(&s, a, 1_000, 1.0);
             r.seal(&s, SRC);
-            sink.mem.set(&keys.claim(1), b"claim");
+            sink.mem
+                .set(&keys.claim(1), &superseded::sealed_claim(&s, 1));
             sink.free();
             until("never superseded", || w(&s).backup.superseded().is_some());
         } else {

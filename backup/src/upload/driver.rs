@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::queue::{backed_up_through, fresh_copy, queue, ready, take};
 use super::{BackupDriver, Progress, Refused, Step, UploadConfig, UploadError};
+use crate::claim;
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::{Keys, ObjectName};
 use crate::marker::Summary;
@@ -374,25 +375,20 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.manifest.snapshot()
     }
 
-    /// Q-265: before each record `put` the claims above `g` are read by `stat`, in ascending order; claims leave no
-    /// gap (Q-305), so one `stat` tells whether a restore has superseded `g`.
+    /// Q-265: before each record `put` the claims above `g` are read; claims leave no gap (Q-305), so with none above
+    /// `g` it is one `stat`. A claim is kept for the process; another object there is not, so uploads go on once it is
+    /// gone (Q-13036).
     pub(super) async fn check_claims(&mut self, g: u32) -> Out<()> {
-        let mut top = g;
-        while let Some(next) = top.checked_add(1) {
-            if self
-                .sink
-                .stat(&self.keys.claim(next))
-                .await
-                .map_err(sink_stop)?
-                .is_none()
-            {
-                break;
-            }
-            top = next;
+        let found = claim::above(&self.sink, &self.envelope, &self.keys, g)
+            .await
+            .map_err(sink_stop)?;
+        if let Some(by) = found.claimed {
+            self.superseded = Some(by);
+            return Err(Stop::Fail(UploadError::Superseded { by }));
         }
-        if top > g {
-            self.superseded = Some(top);
-            return Err(Stop::Fail(UploadError::Superseded { by: top }));
+        if let Some(generation) = found.foreign {
+            let key = self.keys.claim(generation);
+            return Err(Stop::Fail(UploadError::ForeignClaim { generation, key }));
         }
         Ok(())
     }

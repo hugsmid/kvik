@@ -48,6 +48,10 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
     };
     assert!(unmendable(&UploadError::LocalHash { file }));
     assert!(unmendable(&UploadError::TooLarge { file, size: 1 }));
+    assert!(unmendable(&UploadError::ForeignClaim {
+        generation: 1,
+        key: "k".into()
+    }));
     assert!(unmendable(&UploadError::MarkerVersion {
         sequence: 1,
         version: 9

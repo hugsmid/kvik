@@ -83,6 +83,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             }
         }
         // Q-10410: a restore puts its claim before it reads its source, so a bucket without it predates the restore.
+        // By `stat` alone: a claim put before claims were sealed counts for the store it made (Q-13036).
         if g >= 1
             && self
                 .sink

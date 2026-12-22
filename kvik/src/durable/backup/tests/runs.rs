@@ -365,7 +365,10 @@ fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
     let sink = Arc::new(MemSink::new());
     attach(&s, sink.clone()).unwrap();
     wait_idle(&s);
-    sink.set(&Keys::new(w(&s).store_id).claim(1), b"claim");
+    sink.set(
+        &Keys::new(w(&s).store_id).claim(1),
+        &superseded::sealed_claim(&s, 1),
+    );
     // 3.4: the claims read runs with the next upload, so writes succeed until a sealed file sends one.
     until("writes went on after the claim", || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2))).is_err()

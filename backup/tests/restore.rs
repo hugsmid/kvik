@@ -49,7 +49,7 @@ fn a_full_restore_claims_generation_one_uploads_its_record_and_installs_every_fi
     assert_installed(&fs, &src, &[]);
     let after = sink.objects();
     let keys = Keys::new(ID);
-    let marker = ClaimMarker::decode(&after[&keys.claim(1)]).unwrap();
+    let marker = claim_in(&after, ID, KEY, 1);
     assert_eq!(
         marker,
         ClaimMarker {
@@ -119,11 +119,7 @@ fn a_claim_taken_by_another_restore_moves_to_the_next_generation() {
     let objects = bucket(&mut src);
     let sink = Arc::new(mem_with(&objects));
     let keys = Keys::new(ID);
-    let theirs = ClaimMarker {
-        generation: 1,
-        nonce: 1,
-    }
-    .encode();
+    let theirs = sealed_claim(ID, KEY, 1, 1);
     block_on(sink.put(&keys.claim(1), theirs.clone().into(), sha256(&theirs))).unwrap();
     let fs = MemFs::new();
     let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
@@ -139,11 +135,7 @@ fn a_higher_claim_after_the_record_supersedes_the_restore() {
     let fs = MemFs::new();
     block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(1)).unwrap();
     let keys = Keys::new(ID);
-    let later = ClaimMarker {
-        generation: 2,
-        nonce: 9,
-    }
-    .encode();
+    let later = sealed_claim(ID, KEY, 2, 9);
     block_on(sink.put(&keys.claim(2), later.clone().into(), sha256(&later))).unwrap();
     let r = block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(2));
     assert!(
@@ -494,11 +486,7 @@ fn a_drill_leaves_the_bucket_byte_identical_and_makes_no_put() {
     let mut src = source(ID, 3, true);
     let bucket = fake_bucket(&mut src);
     let keys = Keys::new(ID);
-    let claim = ClaimMarker {
-        generation: 1,
-        nonce: 4,
-    }
-    .encode();
+    let claim = sealed_claim(ID, KEY, 1, 4);
     block_on(
         bucket
             .sink()
@@ -700,7 +688,7 @@ fn check_finished(
             )
             .unwrap();
         assert_eq!(up, support::uploaded(0, &restores[0]));
-        let mine = ClaimMarker::decode(&after[&keys.claim(got.generation)]).unwrap();
+        let mine = claim_in(after, ID, KEY, got.generation);
         assert_eq!(mine.nonce, got.stamp.nonce);
     }
 }

@@ -42,7 +42,7 @@ pub struct LocalRestore {
 /// Drives a restore one file at a time.
 pub trait RestoreDriver: Send {
     /// Finds the store id, checks the key (`WrongKey` before any file is judged), fetches `STORE`, probes the bucket
-    /// (Full; format A.17 Probe, Q-214), reads the claims by `stat` (Q-163), claims (Full), reads the source records, plans, syncs the record in `MANIFEST`, uploads it
+    /// (Full; format A.17 Probe, Q-214), finds the first generation not taken by `stat` (Q-163), claims it (Full), reads the source records, plans, syncs the record in `MANIFEST`, uploads it
     /// and reads the claims again (Full). A directory with a restore record resumes; files and no record:
     /// [`RestoreError::NotEmpty`].
     fn prepare<'a>(&'a mut self, wall: i64) -> DriverFuture<'a, Result<Prepared, RestoreError>>;

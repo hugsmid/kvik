@@ -197,6 +197,7 @@ fn unmendable(e: &UploadError) -> bool {
         e,
         UploadError::MarkerVersion { .. }
             | UploadError::Object { .. }
+            | UploadError::ForeignClaim { .. }
             | UploadError::Verify(VerifyError::Reported { .. })
             | UploadError::Verify(VerifyError::Sink(SinkError::Exists { .. }))
             | UploadError::Envelope(EnvelopeError::TooLarge { .. })
@@ -217,6 +218,7 @@ fn refusal(r: Refused) -> Result<BackupRefusal, BackupError> {
         Refused::OtherStore { .. } => BackupRefusal::OtherStore,
         Refused::WrongKey => BackupRefusal::WrongKey,
         Refused::BackupMissing => BackupRefusal::BackupMissing,
+        Refused::ForeignClaim { generation } => BackupRefusal::ForeignClaim { generation },
         Refused::Superseded { by } => return Err(BackupError::Superseded { generation: by }),
         Refused::Sink(e) => return Err(BackupError::Sink(e)),
         r => {

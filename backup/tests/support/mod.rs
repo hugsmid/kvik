@@ -2,6 +2,11 @@
 //! in later), a sink wrapper that loses, damages or delays chosen objects and logs every call, and a step loop.
 #![allow(dead_code)]
 
+mod claim;
+
+#[allow(unused_imports)]
+pub use claim::{claim_in, sealed_claim};
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
