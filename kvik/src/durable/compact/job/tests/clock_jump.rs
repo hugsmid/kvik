@@ -79,3 +79,21 @@ fn a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work() {
     });
     w.shutdown().unwrap();
 }
+#[test]
+fn a_job_at_a_quarter_share_compacts_again_within_a_minute_of_a_one_hour_jump_in_a_step() {
+    let (r, w, jumped) = jumping("clock-jump-hour", Duration::from_secs(3_600), Some(0.25));
+    let id = w.store_id;
+    r.until("the jump", || {
+        r.clock.advance(Duration::from_millis(10));
+        jumped.load(Ordering::SeqCst)
+    });
+    // The steps left rest three times their length on a clock that moves only here, at a tenth of a second a look.
+    let mut since = Duration::ZERO;
+    r.until("caught up after the jump", || {
+        since += Duration::from_millis(100);
+        r.clock.advance(Duration::from_millis(100));
+        r.caught_up(&id)
+    });
+    assert!(since < Duration::from_secs(60), "{since:?} after the jump");
+    w.shutdown().unwrap();
+}

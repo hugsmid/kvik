@@ -343,7 +343,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12330 | §11 Health; Q-11596, Q-11661, Q-11920 | A carried pin that a served removed segment makes queries fail (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
-| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (settled: one step is charged at most two seconds) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14807,13 +14807,13 @@ segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_s
 **Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
 
 ## Q-11655 — A compaction job whose clock jumps mid-run can stay idle
-Lead, durability. Open. In the seed test rig, a seal moves the log's monotonic clock on by the seal interval (one
-hour). A compaction job running when that happens sometimes records a one-hour step and then makes no run: 19 of 200
-loaded rounds compacted nothing within 20 s while three sealed segments waited (runs 0, rows 0, lag 9 s). A job opened
-after the jump compacts at once. A real monotonic clock does not jump an hour, but a host suspend can look the same.
-**Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
-opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
-**Settle by.** Before compaction ships on by default.
+Lead, durability. Settled: built. In the seed test rig a seal moves the log's monotonic clock on by the seal interval
+(one hour). A compaction job stepping when that happens was charged an hour of work and rested a multiple of it: 19 of
+200 loaded rounds compacted nothing within 20 s while three sealed segments waited. A host suspend can look the same.
+**Decision.** The governor charges one step at most two seconds of work, so a step earns a rest of at most six seconds
+at a share of a quarter (`a_step_over_a_clock_jump_rests_no_longer_than_the_bound`,
+`a_job_at_a_quarter_share_compacts_again_within_a_minute_of_a_one_hour_jump_in_a_step`). A step that truly works longer
+than two seconds takes more than its share.
 
 ## Q-12330 — A carried pin that a served removed segment makes queries fail
 
@@ -14997,8 +14997,7 @@ hours inside a step would put compaction, listing and release off for a day afte
 them. Inferred from the code, not measured; a step lasts milliseconds, so it needs an unlucky suspend. Nothing is lost:
 the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
-**Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
-**Settle by.** The next change to the governor.
+**Decision.** Settled with Q-11655: the time one step is charged is capped at two seconds.
 
 ## Q-12867 — Where the size cap cuts a merge
 Lead, code. Open.

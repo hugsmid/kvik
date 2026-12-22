@@ -246,3 +246,27 @@ fn a_cpu_share_not_above_zero_or_not_a_number_is_refused() {
     }
     assert!(ShareConfig::for_cores(1).check().is_ok());
 }
+
+#[test]
+fn a_step_over_a_clock_jump_rests_no_longer_than_the_bound() {
+    let at = Duration::from_secs;
+    for (share, most) in [(0.25, 6), (0.5, 2), (0.1, 18)] {
+        let cfg = ShareConfig {
+            cpu_share: share,
+            ..ShareConfig::for_cores(4)
+        };
+        let idle = WriterState::default();
+        let mut g = Governor::new(cfg, Duration::ZERO);
+        assert_eq!(g.admit(at(1), None, &idle), Verdict::Go);
+        g.worked(at(1), at(3_601), None, &idle);
+        let Verdict::Wait { until, .. } = g.admit(at(3_601), None, &idle) else {
+            panic!("a step earns a rest");
+        };
+        assert!(
+            until <= at(3_601 + most) + Duration::from_micros(1),
+            "{until:?}"
+        );
+        assert_eq!(g.admit(at(3_602 + most), None, &idle), Verdict::Go);
+        assert_eq!(g.used().0, at(2));
+    }
+}
