@@ -2,7 +2,7 @@
 //!
 //! A record is an A.2 block whose body is `epoch: u64`, `generation: u32`, reserved `u32`, `written_at: i64`, then a
 //! field list. Canonical writing puts a record's own fields in ascending id order, then field 100 (the old epoch of a
-//! record carried into a rebuilt manifest), then the ignorable fields it was read with, in their order.
+//! record carried into a rebuilt manifest), then the ignorable fields it was read with, by id.
 
 use kvik_log::Element;
 use kvik_log::block::{FLAG_SKIPPABLE, MAX_BODY_LEN, encode_block};
@@ -622,7 +622,7 @@ impl Record {
         crate::residence::Residence::from_body(&body).transpose()?;
         crate::tier::TierGone::from_body(&body).transpose()?;
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
-        let ignorable = if known {
+        let mut ignorable: Vec<(u16, Vec<u8>)> = if known {
             fields::iter(list)
                 .filter(|&(id, _)| id >= 0x8000)
                 .filter(|&(id, _)| !(t == record_type::PUBLISH && id == FIELD_LEFT_OUT))
@@ -631,6 +631,8 @@ impl Record {
         } else {
             Vec::new()
         };
+        // Kept in the order `encode` writes them, so a record equals itself read back (Q-12966).
+        ignorable.sort_by_key(|(id, _)| *id);
         Ok(Self {
             epoch,
             generation,

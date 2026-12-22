@@ -15010,3 +15010,12 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12966 — The order of ignorable manifest fields read out of id order
+Lead, format. Fuzzing found that a manifest record whose ignorable fields are not in ascending id order decoded to a
+value unequal to its own encoding read back: `encode` writes them by id (Q-9751) and `Record::decode` kept the order of
+the file, as the sentence of `format.md` A.14 Canonical writing still said. No v1 writer writes such a record, and no
+bytes change.
+**Provisional default (recommended).** Ascending id order, repeats in the order read: the decoder keeps them so, and
+A.14 says so. Pinned by `ignorable_fields_out_of_id_order_round_trip_in_id_order`.
+**Settle by.** The 1.0 format freeze.
