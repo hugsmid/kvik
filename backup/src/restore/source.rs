@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use kvik_files::record::{Record, RecordError};
 use kvik_sink_api::{BackupSink, SinkError};
 
-use super::driver::{list_all, open};
+use super::store::{list_all, open};
 use super::{EarlierState, MarkerFallback, RestoreError};
 use crate::envelope::Envelope;
 use crate::keys::{Keys, ObjectName};

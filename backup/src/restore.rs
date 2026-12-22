@@ -20,6 +20,7 @@ mod driver;
 mod local;
 pub(crate) mod probe;
 mod source;
+mod store;
 
 pub use driver::{Restorer, local_restore};
 
