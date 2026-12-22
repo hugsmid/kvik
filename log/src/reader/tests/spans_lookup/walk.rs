@@ -463,12 +463,27 @@ const ALL: Ask = Ask {
     upto: None,
 };
 
-fn through(ops: Vec<(Op, Option<Ask>)>, caps: (usize, usize)) -> Result<(), TestCaseError> {
+/// The bytes of a summary: room for all, or one that is given up on the way; and the slots of its blocks, so few that a
+/// history fills several, where not as many as usual.
+fn spans() -> impl Strategy<Value = (usize, Option<u32>)> {
+    prop_oneof![
+        2 => Just((4 << 20, None)),
+        2 => Just((4 << 20, Some(2))),
+        1 => (300usize..600).prop_map(|cap| (cap, None)),
+    ]
+}
+
+fn through(
+    ops: Vec<(Op, Option<Ask>)>,
+    cap: usize,
+    (spans_cap, block_len): (usize, Option<u32>),
+) -> Result<(), TestCaseError> {
     let mut h = History::new();
     let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
     for l in &mut lives {
-        l.r.caches.limit(caps.0, PIECE);
-        l.r.caches.limit_spans(caps.1);
+        l.r.caches.limit(cap, PIECE);
+        l.r.caches.limit_spans(spans_cap);
+        l.r.caches.shorten_blocks(block_len);
     }
     for (op, ask) in ops {
         h = h.apply(op);
@@ -480,7 +495,9 @@ fn through(ops: Vec<(Op, Option<Ask>)>, caps: (usize, usize)) -> Result<(), Test
 }
 
 fn history(ops: Vec<(Op, Option<Ask>)>) {
-    through(ops, (4 << 20, 4 << 20)).unwrap();
+    for block_len in [None, Some(2)] {
+        through(ops.clone(), 4 << 20, (4 << 20, block_len)).unwrap();
+    }
 }
 
 #[test]
@@ -562,10 +579,11 @@ proptest! {
     #[test]
     fn a_lookup_through_the_spans_equals_the_walk(
         ops in prop::collection::vec((op(), prop::option::weighted(0.8, ask())), 1..16),
-        // Room for all, for few indexes, and for a summary that is given up on the way.
-        caps in (prop_oneof![Just(4 << 20), Just(500)], prop_oneof![3 => Just(4 << 20), 1 => 300usize..600]),
+        // Room for all the indexes, or for few.
+        cap in prop_oneof![Just(4 << 20), Just(500)],
+        spans in spans(),
     ) {
-        through(ops, caps)?;
+        through(ops, cap, spans)?;
     }
 
     #[test]
@@ -574,11 +592,12 @@ proptest! {
             (op(), prop::option::weighted(0.4, ask()), prop::collection::vec((any::<u16>(), -2i64..3), 0..4)),
             1..16,
         ),
-        spans_cap in prop_oneof![3 => Just(4 << 20), 1 => 300usize..600],
+        (spans_cap, block_len) in spans(),
     ) {
         let mut h = History::new();
         let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
         lives[0].r.caches.limit_spans(spans_cap);
+        lives[0].r.caches.shorten_blocks(block_len);
         for (op, ask, times) in ops {
             h = h.apply(op);
             for (k, beside) in times {

@@ -109,7 +109,7 @@ impl LogReader {
             }
             self.caches.drop_slots();
             self.caches.slots = Some(Slots {
-                spans: SealedSpans::within(self.caches.spans_cap),
+                spans: self.caches.no_spans(),
                 unexplained: Vec::new(),
                 adrift: Vec::new(),
                 low: None,

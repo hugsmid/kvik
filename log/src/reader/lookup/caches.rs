@@ -93,6 +93,9 @@ pub(in crate::reader) struct Caches {
     /// Lookups walk every index, as before the summary.
     #[cfg(test)]
     pub(super) spans_off: bool,
+    /// The slots of a block of the summary at first, if not as many as usual.
+    #[cfg(test)]
+    pub(super) block_len: Option<u32>,
     /// The most bytes held at any time, and the largest entry.
     #[cfg(test)]
     pub(super) peak: (usize, usize),
@@ -122,6 +125,8 @@ impl Default for Caches {
             lists_off: false,
             #[cfg(test)]
             spans_off: false,
+            #[cfg(test)]
+            block_len: None,
             #[cfg(test)]
             peak: (0, 0),
             #[cfg(test)]
@@ -315,6 +320,15 @@ impl Caches {
         self.bytes -= index + self.maps.remove(&file_id).map_or(0, |c| c.bytes);
     }
 
+    /// An empty summary.
+    pub(super) fn no_spans(&self) -> SealedSpans {
+        #[cfg(test)]
+        if let Some(len) = self.block_len {
+            return SealedSpans::sized(self.spans_cap, 1, len);
+        }
+        SealedSpans::within(self.spans_cap)
+    }
+
     pub(in crate::reader) fn spans(&self) -> Option<&SealedSpans> {
         self.slots.as_ref().map(|s| &s.spans)
     }
@@ -409,6 +423,11 @@ impl Caches {
     #[cfg(test)]
     pub(in crate::reader) fn limit_spans(&mut self, cap: usize) {
         self.spans_cap = cap;
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn shorten_blocks(&mut self, block_len: Option<u32>) {
+        self.block_len = block_len;
     }
 
     /// The bytes held, the summary's included, and the most held at any time.

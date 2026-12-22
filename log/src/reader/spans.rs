@@ -243,7 +243,7 @@ impl SealedSpans {
         Self::sized(cap, 1, BLOCK_LEN)
     }
 
-    fn sized(cap: usize, run_len: u32, block_len: u32) -> Self {
+    pub(super) fn sized(cap: usize, run_len: u32, block_len: u32) -> Self {
         debug_assert!(run_len > 0 && block_len > 0 && block_len.is_multiple_of(run_len));
         SealedSpans {
             extents: Vec::new(),
