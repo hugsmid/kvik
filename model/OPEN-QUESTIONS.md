@@ -15290,15 +15290,19 @@ years and no time.
 as a long expected interval is refused by its own name. A staleness limit in the definition makes either valid. The
 other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
 Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
+A log is not mended: one written by an earlier build without overflow checks can hold such a definition with a wrapped,
+negative limit, and replay takes the entry as it is written.
 **Settle by.** The 1.0 release.
 
 ## Q-13444 — Whole seconds past the time range (lead)
 **Scenario.** `Timestamp::from_secs` or `Span::from_secs` is given milliseconds by mistake, or a count over about
 9.2 thousand million seconds. The product is no `i64`; a build without overflow checks used to wrap it into another
-time.
-**Provisional default.** Both panic, in every build, as the operators beside them do. They are `const fn` without a
-`Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an unchecked
-count multiplies with `checked_mul` and builds `Timestamp(n)`.
+time. `Window::rolling` is given a width over 292 years, such as `Duration::MAX`, which is no `Span`.
+**Provisional default.** All three panic, in every build, as the operators beside them do. The first two are `const fn`
+without a `Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an
+unchecked count multiplies with `checked_mul` and builds `Timestamp(n)`, and one with an unchecked width converts it
+with `Span::try_from` and builds the window with `Window::between`. Pinned for the window by
+`a_rolling_window_past_292_years_panics` in `kvik/tests/edge_values.rs`.
 **Settle by.** The 1.0 release; a checked form can be added after it.
 
 ## Q-13445 — The most consumers a store can be opened for (lead)

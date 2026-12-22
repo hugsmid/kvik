@@ -164,7 +164,7 @@ roadmap 8.5) are fixed too:
 pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC; Timestamp::MIN is the least time
 pub struct Span(pub i64);          // signed ns; window offsets relative to now, either sign
                                    // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years),
-                                   // and so do Timestamp::from_secs and Span::from_secs, in every build (Q-13444)
+                                   // and so do Timestamp::from_secs, Span::from_secs and Window::rolling, in every build (Q-13444)
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
 pub enum Quality { Good, Estimated, Suspect, Bad }
