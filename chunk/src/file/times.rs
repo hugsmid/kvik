@@ -264,6 +264,30 @@ mod tests {
         }
     }
 
+    /// C.11, Q-12979: on every known column, the lag included; an ignorable column's encoding is not read.
+    #[test]
+    fn an_undefined_encoding_is_refused_on_every_known_column() {
+        let good = encode_times(3, &rows(), None);
+        let mut at = 7;
+        for column in FIRST..=LAG {
+            assert_eq!(good[at], column);
+            let mut b = good.clone();
+            b[at + 1] = encoding::SCALED_DELTA + 1;
+            assert_eq!(
+                decode_times(&b),
+                Err(Bad::Unsupported(FileElement::TimesEncoding {
+                    column,
+                    encoding: encoding::SCALED_DELTA + 1,
+                }))
+            );
+            at += 2;
+            while good[at] & 0x80 != 0 {
+                at += 1;
+            }
+            at += 1;
+        }
+    }
+
     #[test]
     fn overlapping_rows_and_a_negative_lag_are_invalid() {
         let mut r = rows()[..2].to_vec();
