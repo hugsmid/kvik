@@ -627,6 +627,11 @@ fn a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above
 /// recovery entry the mark names is lost the answer is unknown. The model's `row_07b_…` step for step.
 #[test]
 fn row_07b_a_kept_point_is_void_above_k_after_a_power_loss_then_unknown_once_its_entry_is_lost() {
+    with_an_unknown_point();
+}
+
+/// Row 7b's history, whose saved point 1 is unknown at its end.
+fn with_an_unknown_point() -> Rig {
     let mut rig = Rig::new();
     let mut seen = Seen::default();
     // Q-2521: a start scan that runs late finds the facts and makes a checkpoint due at once, whose mark sync
@@ -678,6 +683,23 @@ fn row_07b_a_kept_point_is_void_above_k_after_a_power_loss_then_unknown_once_its
         PointCheck::Unknown,
         "the reset the mark names is lost"
     );
+    rig
+}
+
+#[test]
+fn a_take_refused_for_its_start_point_changes_nothing() {
+    let rig = with_an_unknown_point();
+    let (d, m) = (rig.d(), rig.m());
+    let before = d.stats().log.durable;
+    let start = Start::Position(rig.saved[1].durable);
+    let r = block_on(d.consumer("b", start, Select::All));
+    assert!(matches!(r, Err(ConsumerError::UnknownPoint)), "{r:?}");
+    assert_eq!(d.stats().log.durable, before);
+    assert_eq!(d.consumer_stats("b"), None);
+    let start = Start::Position(rig.saved[1].model);
+    let r = block_on(m.consumer("b", start, Select::None));
+    assert!(matches!(r, Err(ConsumerError::UnknownPoint)), "{r:?}");
+    assert_eq!(m.consumer_stats("b"), None);
 }
 
 /// Q-1630: a lost range at the tail, above the last kept record, is a reset point the model sends to a consumer
