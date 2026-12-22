@@ -58,7 +58,7 @@
 //! ```
 //! use std::time::Duration;
 //! use kvik::env::{Env, ManualClock};
-//! use kvik::{Aggregate, Backend, Kind, Reading, SeriesSpec, Store, StoreConfig, Value, ValueType, Window};
+//! use kvik::{Aggregate, Kind, Reading, SeriesSpec, Store, StoreConfig, Value, ValueType, Window};
 //!
 //! # fn block_on<F: std::future::Future>(f: F) -> F::Output {
 //! #     let mut f = std::pin::pin!(f);
@@ -67,10 +67,8 @@
 //! # }
 //! # block_on(async {
 //! let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
-//! // Windows are not on the durable backend yet: this example runs on the model.
 //! let config = StoreConfig::new("doc-example-store", "Europe/London")
 //!     .create_if_missing(true)
-//!     .backend(Backend::Model)
 //!     .env(Env::test(clock.clone()));
 //! let store = Store::open(config).await.unwrap();
 //!

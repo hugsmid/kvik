@@ -81,6 +81,19 @@ The rules behind these are in [spec §1](docs/spec.md#1-principles).
 
 ## A first look
 
+kvik is not on crates.io and needs Rust 1.100 or later. From an empty directory:
+
+```bash
+rustup toolchain install 1.100.0
+cargo new kvik-tour
+cd kvik-tour
+rustup override set 1.100.0
+cargo add kvik --git https://github.com/hugsmid/kvik
+cargo add pollster                            # a small executor; any other will do
+```
+
+Put this in `src/main.rs`:
+
 ```rust
 use std::time::Duration;
 
@@ -114,9 +127,25 @@ async fn tour(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The futures need no particular async runtime. This block is compiled with the `kvik` crate's documentation tests;
-[`kvik/examples/quickstart.rs`](kvik/examples/quickstart.rs) is a longer tour with a consumer and a condition
-(`cargo run -p kvik --example quickstart`), and [`docs/api.md`](docs/api.md) describes the whole interface.
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    pollster::block_on(tour("store".as_ref()))
+}
+```
+
+`cargo run` then writes one reading to a store in `store/` and prints its average. A new store takes about 129 MiB on
+disk, because two log segments are created at 64 MiB; `log.segment_size` lowers it (16 MiB at least).
+
+The futures need no particular async runtime. The first block is compiled with the `kvik` crate's documentation tests;
+[`kvik/examples/quickstart.rs`](kvik/examples/quickstart.rs) is a longer tour with a consumer and a condition,
+and [`docs/api.md`](docs/api.md) describes the whole interface. To run the longer tour, from a directory without a
+clone of kvik:
+
+```bash
+git clone https://github.com/hugsmid/kvik
+cd kvik
+cargo run -p kvik --example quickstart
+```
 
 ## How it works
 
@@ -200,6 +229,8 @@ protocols, user accounts and access control.
 ## Running the checks
 
 ```bash
+git clone https://github.com/hugsmid/kvik     # unless you have a clone
+cd kvik
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked                           # the default crates
