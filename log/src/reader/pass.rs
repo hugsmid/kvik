@@ -8,6 +8,7 @@ use super::{
 };
 use crate::batch::SegmentIdentity;
 use crate::content::BatchContent;
+use crate::error::FormatError;
 use crate::header::HEADER_LEN;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -201,12 +202,24 @@ impl LogReader {
                     path: path.clone(),
                     error,
                 };
-                let mut s = Scanner::resume(bytes, &id, limit, from)
-                    .map_err(refused)?
-                    .keeping_content();
+                let scanner = match Scanner::resume(bytes, &id, limit, from) {
+                    Ok(s) => Some(s.keeping_content()),
+                    // Re-sealed over its losses, the segment may end before the point a pass reached in it: nothing is
+                    // left in it, and the next segment's base judges what it lost.
+                    Err(FormatError::ScanPoint { .. })
+                        if whole && n.sealed && resumed.is_some() =>
+                    {
+                        None
+                    }
+                    Err(e) => return Err(refused(e)),
+                };
                 view.file_id = file_id;
                 view.segment_generation = n.generation;
                 view.resume = Some(from);
+                let Some(mut s) = scanner else {
+                    flush(&mut pending, n, events);
+                    continue;
+                };
                 loop {
                     let before = s.resume_point();
                     let Some(found) = s.next() else { break };
