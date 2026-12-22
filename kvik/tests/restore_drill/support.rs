@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use kvik::env::{Env, FixedEntropy, ManualClock, StdFs};
 use kvik::{
     Ack, Aggregate, Backend, BackupConfig, BackupError, ChangedAtKind, CompactionConfig,
-    Encryption, Fact, Health, LogConfig, LossReport, MaintenanceConfig, Outcome, Position,
-    QueryError, Reader, Reading, Reason, RestoreMode, ScrubConfig, SeriesId, SeriesInfo,
+    Encryption, Fact, FillLevel, Health, LogConfig, LossReport, MaintenanceConfig, Outcome,
+    Position, QueryError, Reader, Reading, Reason, RestoreMode, ScrubConfig, SeriesId, SeriesInfo,
     SeriesSpec, Store, StoreConfig, View, Window, WindowResult,
 };
 use kvik_log::batch::SegmentIdentity;
@@ -448,13 +448,21 @@ pub fn price(name: &str) -> SeriesSpec {
 }
 
 /// Whether health holds nothing against the store. The tree job's cut can expire under a clock that passes hours in a
-/// second, which slows reads and says nothing of the backup.
+/// second, which slows reads and says nothing of the backup; and the host's disk may be past the fill level of a notice,
+/// which changes no behaviour.
 pub fn healthy(s: &Store) -> bool {
     match s.health() {
         Health::Ok => true,
-        Health::Degraded { reasons } => reasons
-            .iter()
-            .all(|r| matches!(r, Reason::TreeBehind { .. })),
+        Health::Degraded { reasons } => reasons.iter().all(|r| {
+            matches!(
+                r,
+                Reason::TreeBehind { .. }
+                    | Reason::DiskFilling {
+                        level: FillLevel::Notice,
+                        ..
+                    }
+            )
+        }),
         _ => false,
     }
 }
