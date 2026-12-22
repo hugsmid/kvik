@@ -4,7 +4,7 @@ use kvik_files::record::Body;
 use kvik_log::manifest::LostRange;
 use kvik_model::engine::{ManifestOp, ManifestRecord};
 
-use super::base::{LOWER, UPPER};
+use super::base::{LOWER, ONE, TWO, UPPER};
 use super::*;
 use crate::error::WriteError;
 use crate::lost::RecordLostError;
@@ -99,6 +99,17 @@ fn row_11_a_log_loss_grown_after_it_closed_awaits_resend_from_the_new_record() {
     p.extend_loss(p.notes[2].1);
     p.opened_again();
     assert_eq!(p.alerting(), 1);
+}
+
+#[test]
+fn a_file_lost_where_a_grown_loss_ends_joins_it() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let first = p.lose(ONE);
+    let (own, last) = p.range(TWO);
+    p.extend_loss(own);
+    assert_eq!(p.w.losses()[0].last, Some(own));
+    assert_eq!(p.lose(TWO), first);
+    assert_eq!(p.w.losses()[0].last, Some(last));
 }
 
 /// The store writes the second file's record under the file's own first position, not the identity of the loss it
