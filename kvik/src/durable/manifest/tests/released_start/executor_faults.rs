@@ -47,6 +47,7 @@ fn a_failed_directory_sync_after_an_unlink_latches_the_executor() {
     assert!(lock(&fault).is_some(), "Q-7101: the store's fault is set");
     assert_eq!(rel.stats().released_segments, 0, "not counted released");
     assert_eq!(rel.stats().awaiting_why.as_deref(), Some("Fault"));
+    let recorded = m.appender.catalogue().last_epoch();
     let at = later(&r);
     for _ in 0..10 {
         assert_eq!(
@@ -54,13 +55,10 @@ fn a_failed_directory_sync_after_an_unlink_latches_the_executor() {
             Did::Faulted
         );
     }
-    let seg = FileRef {
-        kind: kind::LOG_SEGMENT,
-        file_id: descs[1].file_id,
-    };
-    assert!(
-        !m.appender.catalogue().released().contains_key(&seg),
-        "no record for the second"
+    assert_eq!(
+        m.appender.catalogue().last_epoch(),
+        recorded,
+        "no further record"
     );
     assert!(present(&r, &descs[1]), "the second is present");
 }

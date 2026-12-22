@@ -26,6 +26,8 @@ mod clock;
 mod compact;
 mod completion;
 mod consumers;
+#[cfg(test)]
+mod default_store_tests;
 mod deliver;
 mod derived;
 mod drill;

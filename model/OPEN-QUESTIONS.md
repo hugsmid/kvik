@@ -15049,3 +15049,32 @@ batch: 25 MB for a week of 100,000 batches of one row, 50 MB for 200,000.
 **Provisional default (recommended).** Keep: by that figure a merge passes the 32 MiB of the minimal class above
 about 130,000 batches in its period, one every five seconds for a week. Write the commit-time blocks from a second reading of the inputs if a real store passes it.
 **Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12874 — What a release takes from readers and consumers
+Lead, durability. Open.
+Two reads still asked the log for positions at or below C(g) and answered `NotAvailable` once a release had taken the
+segment: the live state of a series whose last fact lay there, and an as-of time in a reader that had read the
+segment before. Both now read the compacted files or pass over the segment. A consumer is different (X-7): in the
+process that delivered to it, one ten days behind is sent every fact, released positions included; after a restart a
+cursor in a released segment gets `CursorBehindLog` with the state now and no replay, though a reader still returns
+every fact.
+**Provisional default (recommended).** Keep the documented contract: the release waits for no consumer, and
+`log.release_after` is how long a stopped consumer may stay behind across a restart. A replay from compacted files
+would need position order over files sorted by series.
+Pinned by `live_state_and_as_of_time_of_a_quiet_series_stay_readable_once_its_segment_is_released`,
+`a_consumer_seven_days_behind_resumes_through_released_positions_with_every_fact_and_no_reset` and
+`a_consumer_behind_the_release_of_a_restarted_store_is_told_first_and_replays_nothing`.
+**Settle by.** Compaction on by default.
+
+## Q-12875 — How many segments one residence record names
+Lead, durability. Open.
+The executor wrote one residence record a segment and waited for every lease to pass it. A lease moves at each
+refresh, half an hour by default, so a store released about 2 segments an hour while it sealed 12, and its log grew
+without bound with release on (measured, stepped clock).
+**Provisional default (recommended).** As the spec and `format.md` allow, one record names the lowest segments that all
+pass the check, each as if those below it were gone, at most 256; each is checked again at its own unlink. With 64 MiB
+segments and two records an hour that is 9 MiB/s, about the default `maintenance.io_rate`. A merge that publishes a
+new holder between the record and the unlinks restarts the hold of the segments left.
+Pinned by `a_default_store_releases_a_day_of_segments_within_hours_of_their_hold` and
+`a_residence_record_names_the_passing_prefix_and_no_segment_the_check_holds`.
+**Settle by.** The 30-day measurement on a reference machine.

@@ -129,14 +129,21 @@ fn release_all(r: &Rig) -> Vec<Did> {
     panic!("no end: {out:?}")
 }
 
-/// Records the lowest compacted segment as released and unlinks nothing: an unreadable lease holds the unlink.
+/// Records the lowest compacted segment alone as released, with the unlink held by an unreadable lease.
 fn record_lowest(r: &Rig) -> PathBuf {
     let lease = write_junk_lease(r);
-    let did = release_all(r);
-    assert!(
-        matches!(did[..], [Did::Recorded(_), Did::Held(Held::Order)]),
-        "{did:?}"
-    );
+    let mut a = appender(r);
+    let mut c = a.catalogue().files();
+    let lowest = c.find(|f| f.description.kind == kind::LOG_SEGMENT);
+    let body = Residence {
+        segments: vec![lowest.unwrap().description.clone()],
+        residence: RELEASED_NO_COPY,
+    }
+    .to_body();
+    drop(c);
+    a.append(body, 20).unwrap();
+    drop(a);
+    assert_eq!(release_all(r), [Did::Held(Held::Order)]);
     lease
 }
 
