@@ -14,14 +14,7 @@ impl Rig {
         sink: Arc<MemSink>,
         mode: RestoreMode,
     ) -> Result<Position, BackupError> {
-        block_on(restore(
-            dir.into(),
-            sink,
-            &Encryption::Key(KEY),
-            &mode,
-            &self.env(),
-            &ThreadPause,
-        ))
+        self.restore_report(dir, sink, mode).map(|r| r.restored_end)
     }
 
     /// Opens `dir` without creating a store there.
@@ -542,7 +535,7 @@ fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &RestoreMode::Drill,
+        &RestoreMode::Drill.into(),
         &r.env(),
         &ClockPause(r.clock.clone()),
     ))

@@ -6,15 +6,18 @@ use std::path::Path;
 
 use kvik::env::{Env, Fs, OpenMode};
 use kvik::{
-    BackupError, BackupRefusal, BackupSink, Encryption, Position, RestoreMode, SinkError, Store,
+    BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, RestoreOptions, RestoreReport,
+    SinkError, Store,
 };
 use kvik_files::record::Body;
+use kvik_log::fs::read_file;
 use kvik_log::header::FileHeader;
-use kvik_log::manifest::LostRange;
+use kvik_log::manifest::{LostRange, MAX_MANIFEST_FILE};
 
+use crate::show::{Clock, position};
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
 
-/// Runs `restore` from `a` on `sink`, writing the restored end to `out`.
+/// Runs `restore` from `a` on `sink`, writing what it restored to `out`.
 pub fn run<S: BackupSink + 'static>(
     a: &Args,
     sink: S,
@@ -22,7 +25,10 @@ pub fn run<S: BackupSink + 'static>(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let Command::Restore {
-        key_file, drill, ..
+        key_file,
+        store_id,
+        drill,
+        ..
     } = &a.command
     else {
         return Err(Error::Usage("not a restore command".into()));
@@ -33,43 +39,82 @@ pub fn run<S: BackupSink + 'static>(
     } else {
         RestoreMode::Full
     };
-    let end = crate::block_on(Store::restore_in(
+    let mut options = RestoreOptions::new(mode);
+    options.store_id = *store_id;
+    let report = crate::block_on(Store::restore_in(
         &a.store,
         sink,
         Encryption::Key(key),
-        mode,
+        options,
         env.clone(),
     ))
     .map_err(Error::Restore)?;
     let lost = lost(&*env.fs, &a.store).map_err(Error::Restore)?;
-    let wrote = report(a, *drill, end, &lost, out);
+    let wrote = say(&a.store, &report, &lost, out);
     // Before a failed write, which ends as success for an output nobody reads.
     if !lost.is_empty() {
         return Err(Error::RestoredWithLosses(lost.len()));
     }
-    Ok(wrote?)
+    wrote
 }
 
-fn report(
-    a: &Args,
-    drill: bool,
-    end: Position,
+/// What `r` restored, a line each; the last few only when they have something to say (Q-13038).
+fn say(
+    dir: &Path,
+    r: &RestoreReport,
     lost: &[LostRange],
     out: &mut dyn Write,
-) -> std::io::Result<()> {
-    let what = if drill { "drill" } else { "restore" };
+) -> Result<(), Error> {
+    let what = if r.drill { "drill" } else { "restore" };
     let with = match lost.len() {
         0 => String::new(),
         1 => " with 1 range lost".into(),
         n => format!(" with {n} ranges lost"),
     };
+    let end = position(r.restored_end);
     writeln!(
         out,
-        "{what} of {} done{with}: restored end {}:{}",
-        a.store.display(),
-        end.generation,
-        end.sequence
+        "{what} of {} done{with}: restored end {end}",
+        dir.display()
     )?;
+    writeln!(
+        out,
+        "read generation {}, restored into generation {}",
+        r.source_generation, r.generation
+    )?;
+    match r.last_commit {
+        Some(t) => writeln!(
+            out,
+            "last fact committed at {}: check that this is the time you expect",
+            Clock::new(None)?.time(t)
+        )?,
+        None => writeln!(
+            out,
+            "no log segment was restored: the time of the last fact is unknown"
+        )?,
+    }
+    if r.claims_passed_over > 0 {
+        writeln!(
+            out,
+            "claimed generations without records passed over: {}",
+            r.claims_passed_over
+        )?;
+    }
+    if let Some(m) = &r.marker_fallback {
+        writeln!(
+            out,
+            "generation {}: the latest {} last-uploaded markers could not be read, marker {} was checked: facts \
+             after it may be missing",
+            m.generation, m.passed_over, m.used
+        )?;
+    }
+    if r.unnamed_files > 0 {
+        writeln!(
+            out,
+            "files in the bucket that no record names, left out: {}",
+            r.unnamed_files
+        )?;
+    }
     for l in lost {
         writeln!(
             out,
@@ -77,14 +122,15 @@ fn report(
             l.first.0, l.first.1, l.last.0, l.last.1
         )?;
     }
-    writeln!(out, "next: kvik verify --store {}", a.store.display())
+    writeln!(out, "next: kvik verify --store {}", dir.display())?;
+    Ok(())
 }
 
 /// The lost ranges the restore in `dir` recorded, in this run or an earlier one. Those its source had recorded are
 /// carried inside the restore record (`docs/format.md` A.14), so they are not among them.
 fn lost(fs: &dyn Fs, dir: &Path) -> Result<Vec<LostRange>, BackupError> {
     let path = dir.join(kvik_files::MANIFEST);
-    let bytes = read(fs, &path).map_err(|e| BackupError::Io {
+    let bytes = read_file(fs, &path, MAX_MANIFEST_FILE).map_err(|e| BackupError::Io {
         op: "read",
         path,
         kind: e.kind(),
@@ -101,19 +147,6 @@ fn lost(fs: &dyn Fs, dir: &Path) -> Result<Vec<LostRange>, BackupError> {
     Ok(of.collect())
 }
 
-fn read(fs: &dyn Fs, path: &Path) -> std::io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(std::io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        match f.read_at(&mut b[at..], at as u64)? {
-            0 => b.truncate(at),
-            n => at += n,
-        }
-    }
-    Ok(b)
-}
-
 /// The exit status of a failed restore: 75 where running it again may succeed (`Locked`, a transient or busy sink),
 /// else 1.
 pub(crate) fn exit_code(e: &BackupError) -> u8 {
@@ -127,12 +160,17 @@ pub(crate) fn exit_code(e: &BackupError) -> u8 {
 /// What to do about a failed restore, where the error alone does not say.
 pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
     Some(match e {
-        BackupError::NoStore => "check --bucket: it must name the bucket the store backs up to",
+        BackupError::NoStore => {
+            "check --bucket: it must name the bucket the store backs up to; and --store-id, if it was given"
+        }
         BackupError::WrongKey | BackupError::Refused(BackupRefusal::WrongKey) => {
             "check --key-file: it must hold the key the store was backed up with"
         }
         BackupError::NotEmpty => "give --store a new or empty directory",
-        BackupError::SeveralStores { .. } | BackupError::Refused(BackupRefusal::OtherStore) => {
+        BackupError::SeveralStores { .. } => {
+            "check --bucket, or say which of these stores to restore with --store-id <id>"
+        }
+        BackupError::Refused(BackupRefusal::OtherStore) => {
             "a bucket must hold one store: check --bucket"
         }
         BackupError::Refused(BackupRefusal::NoConditionalWrites | BackupRefusal::NoChecksums) => {
@@ -149,6 +187,9 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
         }
         BackupError::RestoreFailed { reason, .. } if reason.contains("other mode") => {
             "give --store an empty directory: a drill and a full restore cannot share one"
+        }
+        BackupError::RestoreFailed { reason, .. } if reason.contains("another store id") => {
+            "give --store an empty directory, or the --store-id it was begun with"
         }
         BackupError::BrokenChain { .. } => {
             "running it again gives the same answer: the bucket lacks a record"
@@ -225,15 +266,7 @@ fn key(fs: &dyn Fs, path: &Path) -> Result<[u8; 32], Error> {
         return Ok(k);
     }
     let text = std::str::from_utf8(&b).map(str::trim).unwrap_or_default();
-    let bad = || unreadable(&"not 32 bytes or 64 hexadecimal digits");
-    if text.len() != 64 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(bad());
-    }
-    let mut k = [0u8; 32];
-    for (i, byte) in k.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
-    }
-    Ok(k)
+    crate::files::unhex(text).ok_or_else(|| unreadable(&"not 32 bytes or 64 hexadecimal digits"))
 }
 
 #[cfg(test)]
@@ -259,7 +292,11 @@ mod tests {
         says(BackupError::WrongKey, "--key-file");
         says(BackupError::NotEmpty, "new or empty directory");
         let store_ids = vec![[1; 16], [2; 16]];
-        says(BackupError::SeveralStores { store_ids }, "hold one store");
+        says(BackupError::SeveralStores { store_ids }, "--store-id");
+        says(
+            BackupError::Refused(BackupRefusal::OtherStore),
+            "hold one store",
+        );
         let refusal = BackupRefusal::NoConditionalWrites;
         says(BackupError::Refused(refusal), "does not probe");
         says(
@@ -276,6 +313,11 @@ mod tests {
             reason: "the directory holds a restore of the other mode".into(),
         };
         says(other, "empty directory");
+        let id = BackupError::RestoreFailed {
+            file_id: 0,
+            reason: "the directory holds a restore of another store id".into(),
+        };
+        says(id, "--store-id");
         let chain = BackupError::BrokenChain {
             generation: 1,
             epoch: 2,

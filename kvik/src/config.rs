@@ -466,7 +466,7 @@ impl Default for ScrubConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackupConfig {
-    /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
+    /// Uploads failing, or one step without an answer, for this long report `Reason::BackupStalled` (default 1 hour).
     pub stall_after: Duration,
     /// Whether each scheduled check of the bucket downloads and verifies one object (default on, Q-12785).
     pub sample_download: bool,

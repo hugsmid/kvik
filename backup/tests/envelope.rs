@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use chacha20poly1305::{AeadInOut, KeyInit, XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, Mac};
 use kvik_backup::envelope::{CHUNK, ChunkedXChaCha, Envelope, EnvelopeError, fuzz};
-use kvik_backup::keys::Keys;
+use kvik_backup::keys::{ClaimMarker, Keys};
 use kvik_log::crc::crc32c;
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
@@ -392,6 +392,15 @@ fn golden_cases() -> Vec<(&'static str, String, Vec<u8>)> {
             "short.kve",
             k.claim(1),
             (0..=255u8).chain(*b"kvik").collect(),
+        ),
+        (
+            "claim.kve",
+            k.claim(2),
+            ClaimMarker {
+                generation: 2,
+                nonce: 0x0102_0304_0506_0708,
+            }
+            .encode(),
         ),
         (
             "restated.kve",

@@ -244,7 +244,8 @@ fn hex(s: &str, width: usize) -> Option<u64> {
 }
 
 /// A generation's claim marker (Q-198 (f), Q-161's suggestion): the claiming restore's reset-stamp nonce, so a `put` that
-/// succeeds proves the marker is this restore's. Provisional bytes: `generation: u32`, `nonce: u64`, little-endian.
+/// succeeds proves the marker is this restore's. Its bytes are the plaintext of the object ([`crate::claim`]):
+/// `generation: u32`, `nonce: u64`, little-endian.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimMarker {
     /// The generation claimed.

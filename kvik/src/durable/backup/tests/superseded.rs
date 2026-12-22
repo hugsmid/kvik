@@ -1,13 +1,27 @@
 //! backup-81d 3.4: a store a restore superseded is retired for the rest of the process (I-4), and attach reads the
 //! claims again after a restart (Q-10243).
 
+use kvik_backup::claim;
+use kvik_backup::keys::ClaimMarker;
+
 use super::*;
 use crate::backend::Error;
 use crate::consume::{Funnel, Select};
 use crate::{EmitError, Health, Reading, Value, WriteError};
 
+/// The object of a claim of `generation` as a restore of `s` puts it.
+pub(super) fn sealed_claim(s: &Store, generation: u32) -> Vec<u8> {
+    let id = w(s).store_id;
+    let marker = ClaimMarker {
+        generation,
+        nonce: 5,
+    };
+    claim::seal(&ChunkedXChaCha::new([7; 32], id), &Keys::new(id), &marker).unwrap()
+}
+
 fn claim(sink: &MemSink, s: &Store, generation: u32) {
-    sink.set(&Keys::new(w(s).store_id).claim(generation), b"claim");
+    let keys = Keys::new(w(s).store_id);
+    sink.set(&keys.claim(generation), &sealed_claim(s, generation));
 }
 
 /// New facts past every earlier one, sealed: the next record goes up after a claims read.
@@ -328,4 +342,79 @@ fn a_store_dropped_while_its_upload_thread_waits_on_the_sink_reopens_at_once() {
         s.health()
     );
     sink.hold(false);
+}
+
+/// Q-13036: only a claim that opens retires a store.
+#[test]
+fn an_object_that_is_no_claim_stops_uploads_with_a_reason_and_the_store_takes_readings() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 2, 2);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    let key = Keys::new(w(&s).store_id).claim(1);
+    sink.set(&key, b"claim");
+    more(&r, &s);
+    until("the object was never met", || backup_reason(&s).is_some());
+    let Some(Reason::BackupStalled { error, .. }) = backup_reason(&s) else {
+        panic!("{:?}", s.health());
+    };
+    assert!(error.contains(&key), "{error}");
+    let a = block_on(s.define_series(gauge("site/c/power"))).unwrap();
+    emit(&s, a, 2_000, 1.0);
+    assert!(
+        matches!(s.health(), Health::Degraded { .. }),
+        "{:?}",
+        s.health()
+    );
+    assert!(w(&s).backup.superseded().is_none());
+    assert!(w(&s).backup.gauge.read(Duration::ZERO).stalled);
+    assert_eq!(sink.objects()[&key], b"claim");
+    shut(s);
+}
+
+#[test]
+fn and_uploads_go_on_once_it_is_removed() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 2, 2);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    let key = Keys::new(w(&s).store_id).claim(1);
+    sink.set(&key, b"claim");
+    more(&r, &s);
+    until("the object was never met", || backup_reason(&s).is_some());
+    assert!(!all_copied(&s));
+    sink.remove(&key);
+    wait_idle(&s);
+    assert_eq!(backup_reason(&s), None);
+    shut(s);
+}
+
+/// Q-13173: refused at the attach, not attached and stalled.
+#[test]
+fn an_attach_beside_it_is_refused_with_its_own_reason_and_the_store_takes_readings() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 2, 2);
+    let sink = Arc::new(MemSink::new());
+    let key = Keys::new(w(&s).store_id).claim(1);
+    sink.set(&key, b"claim");
+    let e = attach(&s, sink.clone());
+    let refused = BackupRefusal::ForeignClaim { generation: 1 };
+    assert!(
+        matches!(&e, Err(BackupError::Refused(why)) if *why == refused),
+        "{e:?}"
+    );
+    assert_eq!(backup_reason(&s), Some(Reason::BackupRefused(refused)));
+    assert!(!s.stats().backup.attached);
+    assert!(w(&s).backup.superseded().is_none());
+    more(&r, &s);
+    sink.remove(&key);
+    attach(&s, sink).unwrap();
+    wait_idle(&s);
+    assert_eq!(backup_reason(&s), None);
+    shut(s);
 }

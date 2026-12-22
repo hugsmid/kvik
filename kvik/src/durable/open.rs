@@ -79,7 +79,7 @@ impl Writer {
             return Err(drill_refused(&dir));
         }
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
-        let restore_dir = super::restore::opening(&env.fs, &dir)?;
+        let (restore_dir, report) = super::restore::opening(&env.fs, &dir)?.unzip();
         env.set_aside = Arc::new(
             restore_dir
                 .as_ref()
@@ -555,8 +555,8 @@ impl Writer {
                 (log.watch(), published.clone()),
             )
         });
-        let restore = match &restore_dir {
-            Some(r) => {
+        let restore = match restore_dir.as_ref().zip(report) {
+            Some((r, report)) => {
                 let aside = r.start.set_aside.clone();
                 let reports =
                     super::set_aside::reports(&dir, &env, &aside).map_err(|e| OpenError::Io {
@@ -564,8 +564,7 @@ impl Writer {
                         source: io::Error::other(e.to_string()),
                     })?;
                 Some(super::Restore {
-                    generation: r.start.generation,
-                    end: r.end,
+                    report,
                     aside,
                     reports,
                 })

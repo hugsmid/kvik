@@ -2,6 +2,11 @@
 //! in later), a sink wrapper that loses, damages or delays chosen objects and logs every call, and a step loop.
 #![allow(dead_code)]
 
+mod claim;
+
+#[allow(unused_imports)]
+pub use claim::{claim_in, sealed_claim};
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -256,6 +261,7 @@ pub static NONCE: AtomicU64 = AtomicU64::new(1_000);
 pub fn cfg(mode: PlanMode) -> RestoreConfig {
     RestoreConfig {
         mode,
+        store_id: None,
         lost_tries: 3,
         lost_over: 10 * MIN,
         retry_first: Duration::from_secs(1),
@@ -410,6 +416,8 @@ pub enum Fault {
     Unlisted,
     /// Listings show it twice.
     ListedTwice,
+    /// Whole downloads fail as `TooLarge`: the object is above the sink's limit.
+    Oversize,
 }
 
 /// A sink over a [`MemSink`] that applies per-key faults and logs every call as (operation, key).
@@ -572,6 +580,10 @@ impl BackupSink for FaultSink {
                         .ok_or(SinkError::InvalidRange { key: key.into() }),
                 }
             }),
+            Some(Fault::Oversize) if range.is_none() => Err(SinkError::TooLarge {
+                size: 1 << 17,
+                limit: 1 << 16,
+            }),
             None
             | Some(
                 Fault::SlowGet(_)
@@ -581,7 +593,8 @@ impl BackupSink for FaultSink {
                 | Fault::OverwriteQuietly
                 | Fault::Pretend
                 | Fault::Unlisted
-                | Fault::ListedTwice,
+                | Fault::ListedTwice
+                | Fault::Oversize,
             ) => block_on(self.inner.get(key, range)),
         };
         Box::pin(async move { r })

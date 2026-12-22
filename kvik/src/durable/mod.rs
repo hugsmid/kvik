@@ -396,11 +396,10 @@ pub(crate) struct Writer {
     copy: Arc<repair_copy::Shared>,
 }
 
-/// What a restored store reports: its generation and end, and what the restores set aside.
+/// What a restored store reports: the latest restore, and what the restores set aside.
 #[derive(Debug)]
 pub(crate) struct Restore {
-    generation: u32,
-    end: Position,
+    report: crate::RestoreReport,
     aside: kvik_log::setaside::SetAside,
     reports: Vec<crate::health::SetAsideReport>,
 }

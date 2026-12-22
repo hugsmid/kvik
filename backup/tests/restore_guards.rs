@@ -6,7 +6,7 @@ mod support;
 use std::sync::Arc;
 
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
-use kvik_backup::keys::{ClaimMarker, Keys, ObjectName};
+use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::plan::{PlanError, PlanInput, PlanMode, RestorePlan};
 use kvik_backup::restore::{Prepared, RestoreDriver, RestoreError, Restorer};
 use kvik_backup::upload::Refused;
@@ -45,7 +45,7 @@ fn a_claim_rejected_with_nothing_stored_retries_the_same_generation() {
     let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
     assert_eq!(p.record.generation, 1);
     assert_eq!(sink.count("put", &claim), 3);
-    let mine = ClaimMarker::decode(&sink.inner.objects()[&claim]).unwrap();
+    let mine = claim_in(&sink.inner.objects(), ID, KEY, 1);
     assert_eq!(mine.nonce, p.record.stamp.nonce);
     assert_eq!(claims(&sink.inner.objects(), ID), [claim]);
 }
@@ -315,7 +315,7 @@ fn a_full_restore_retried_after_a_failure_past_its_claim_keeps_its_generation() 
     let (p, _) = restore(&mut r).unwrap();
     assert_eq!(p.record.generation, 1);
     assert_eq!(claims(&sink.inner.objects(), ID), [keys.claim(1)]);
-    let mine = ClaimMarker::decode(&sink.inner.objects()[&keys.claim(1)]).unwrap();
+    let mine = claim_in(&sink.inner.objects(), ID, KEY, 1);
     assert_eq!(mine.nonce, p.record.stamp.nonce);
 }
 
@@ -328,11 +328,7 @@ fn a_retry_past_its_claim_after_a_higher_claim_is_superseded_and_claims_nothing_
     let fs = MemFs::new();
     let mut r = restorer(sink.clone(), &fs, PlanMode::Full, KEY);
     assert!(block_on(r.prepare(1)).is_err());
-    let other = ClaimMarker {
-        generation: 2,
-        nonce: 99,
-    }
-    .encode();
+    let other = sealed_claim(ID, KEY, 2, 99);
     sink.inner.set(&keys.claim(2), &other);
     let again = block_on(r.prepare(1));
     assert!(

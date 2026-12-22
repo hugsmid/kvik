@@ -1056,8 +1056,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
-  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
-  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
+  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported. Two
+  ignorable fields say what the restore found, each written only when there is something to say, and nothing rules on
+  them (Q-13170): `0x8001` the files of the source generation in the bucket that no record read names, their count
+  `u64`; `0x8002` an earlier last-uploaded marker checked in place of the latest (A.17): 0 its generation `u32`, 4
+  reserved, 8 the sequence of the marker checked `u64`, 16 the count of later markers passed over `u64`. One that is
+  repeated or of another length is read as absent. In every range
+  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
@@ -1238,11 +1243,11 @@ hot tier: `registry/<generation>-<file_id>.reg`.
   `through` is below the seed's or its generation differs (Q-1116).
 
 ## A.17 Deep tier: object keys, uploaded forms, claim marker, envelope
-Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with two exceptions: claim
-markers and checksum probes are stored unsealed, in the fixed forms given below, since their meaning lies in their
-key (Q-340). Backups are always encrypted: no other object holds plaintext, and neither exception holds any of the
-store's data. The sink's keys belong to kvik alone; a sink that shares a bucket maps them under
-its own prefix, which the engine never sees.
+Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with one exception: a checksum
+probe is stored unsealed, in the fixed form given below, since its meaning lies in its key (Q-340). Backups are always
+encrypted: no other object holds plaintext, and a checksum probe holds none of the store's data. An earlier build put
+claim markers unsealed (Claim marker, below; Q-13036). The sink's keys belong to kvik alone; a sink that shares a
+bucket maps them under its own prefix, which the engine never sees.
 
 - **Keys.** `<sid>` is the store id (A.1) as 32 lower-case hex digits; every key starts with it. Keys are ASCII,
   at most 128 bytes, hex lower-case and zero-padded as in A.12.
@@ -1251,7 +1256,7 @@ its own prefix, which the engine never sees.
 <sid>/log/<generation:8 hex>-<file_id:16 hex>.kvl    a sealed log segment, under its local name
 <sid>/log/<generation:8 hex>-<file_id:16 hex>-<restatement:8 hex>.kvl   the same, with its restatement where that is not zero
 <sid>/manifest/<generation:8 hex>/<epoch:16 hex>     one manifest record
-<sid>/claims/<generation:8 hex>                      a generation claim marker
+<sid>/claims/<generation:8 hex>                      a generation claim marker, sealed like the rest (Q-13036)
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
 <sid>/probe                                          the conditional-write probe
 <sid>/files/<kind:2 hex>/<generation:8 hex>-<file_id:16 hex>   a file of any other kind (A.1)
@@ -1271,7 +1276,8 @@ its own prefix, which the engine never sees.
   `<sid>/uploaded/<generation>/` its last-uploaded markers in sequence order. Generation 0 has no claim marker; it
   counts as claimed (`spec.md` §8 Generations). A reader ignores a key under `<sid>/` that this table does not name,
   and a key that does not start with a store id (32 lower-case hex digits and `/`). A restore finds the store id by
-  listing from the first key: none is `NoStore`, more than one `SeveralStores`; `attach_backup` refuses a bucket
+  listing from the first key: none is `NoStore`, more than one `SeveralStores`; one given a store id asks `stat` for
+  its `STORE` instead. `attach_backup` refuses a bucket
   holding a key under another store id (`OtherStore`).
 - **Uploaded forms (the plaintext).** `STORE` and a sealed log segment: the local file, byte for byte, so its
   plaintext SHA-256 is the one the manifest records. A manifest record: `previous` `u64`, the epoch of the record
@@ -1284,11 +1290,18 @@ its own prefix, which the engine never sees.
   names the record of its generation and manifest uploaded before it, and a restore checks that chain (Q-610 to
   Q-612). A record carried by a rebuild is uploaded under its new epoch with field 100 (A.14).
   The store id is bound by the envelope (key derivation and associated data), not repeated in the plaintext.
-- **Claim marker** (12 bytes, exactly, unsealed): 0 generation `u32`, that of its key; 4 reset nonce `u64`, the
-  claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id and the generation are in the
-  key, and a claim is read by whether its key exists (`stat`, Q-163), so the marker holds no store id or version. The nonce makes
-  each attempt's marker unique (Q-161). A marker is written once; a restore that restarts before its restore record claims the next generation and never puts a
-  marker again.
+- **Claim marker** (an envelope; the plaintext is 12 bytes exactly): 0 generation `u32`, that of its key; 4 reset
+  nonce `u64`, the claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id is bound by the
+  envelope and the version is the envelope's, so the marker holds neither. The nonce makes each attempt's marker unique
+  (Q-161), and the seal is deterministic, so a repeated put sends the same bytes. It is read in two ways, never mixed
+  (Q-13036). **Taken**: a restore or a drill looks for a free generation by whether a claim's key exists (`stat`,
+  Q-163), whatever lies there. **Claimed**: a generation above a store's or a restore's own supersedes it only when the
+  object opens under the store's key, is 12 bytes and names the generation of its key; each key above is asked for by
+  `stat`, in ascending order until one is absent, and each object reported with the size of a sealed claim is read.
+  One of another size is no claim and is not read. An object that is no claim hides none above it. A claim an
+  earlier build put is the 12 bytes unsealed: its generation is taken, it supersedes nothing, and it still counts as
+  the own claim of the store it made, which is asked for by `stat` alone. A marker is written once; a restore that
+  restarts before its restore record claims the next generation and never puts a marker again.
 - **Last-uploaded marker** (Q-614; an envelope; the version 1 plaintext is 60 bytes exactly): 0 magic ASCII `KVKM`; 4
   version `u16` (1); 6 reserved (2); 8 generation `u32`, that of its key; 12 reserved (4); 16 sequence `u64`, that
   of its key, from 1; 24 `epoch` `u64`, the last record of the generation uploaded when it was put; 32 `open` `u64`,
@@ -1300,13 +1313,19 @@ its own prefix, which the engine never sees.
   checksum; reserved bytes zero; sequence at least 1; `1 ≤ open ≤ epoch`; the read range both 0, or
   `1 ≤ read_first ≤ read_last ≤ epoch` with `read_first = open` or `read_last < open`; generation and sequence those
   of its key. Objects are never
-  overwritten, so a generation's markers are a series with no gap in their sequences, and the latest is the one
-  that counts: a reader lists `<sid>/uploaded/<generation>/` and asks `stat` for the sequences after the highest
-  listed, doubling the step and then halving back, so a listing that lags hides no marker. A marker is put after
+  overwritten, so a generation's markers are a series numbered upward, and the latest is the one that counts: the
+  highest that opens, decodes and names its key. A reader lists `<sid>/uploaded/<generation>/` and reads the
+  sequences listed, highest first, until one does; a listing may lag, so it then asks `stat` for the sequence after
+  that one (after 0 with none) and after each listed one passed over, one at a time while it is reported, and reads
+  those found, highest first. Only sequences that exist are read: at most one `get` per object, and one `stat` more
+  than there are unlisted objects and listed ones read (Q-13037, Q-13166); one larger
+  than the sink reads counts as one that does not open. A marker is put after
   each record of its generation has been put and before any later object, never before: by the upload driver at
-  its next step, and by a full restore after its restore record (sequence 1). A put that meets another marker's
-  content under its key takes the next sequence. At its first step the upload driver reads the latest marker, the
-  records listed above it and those `stat` reports within 8 epochs after the highest it knows (as a restore asks,
+  its next step, and by a full restore after its restore record (sequence 1). It takes the first sequence above the
+  latest that is neither listed nor reported, so one that is free below a marker that cannot be read is used. A put
+  that meets another marker's content under its key takes the next sequence. At its first step the upload driver reads
+  the latest marker, the records listed above it and those `stat` reports within 8 epochs after the highest it knows
+  (as a restore asks,
   Q-612), checks that their uploaded forms chain from the marker's epoch (a break whose predecessor `stat` reports
   is a lagging listing: the step is retried), and puts a marker at once if they are ahead of it (a restart between a
   record and its marker, a latest marker that cannot be read where the one before names less, a bucket written
@@ -1318,7 +1337,8 @@ its own prefix, which the engine never sees.
   none when none can be read. A marker of a version it does not read stops its uploads
   (`UploadError::MarkerVersion`): an earlier version is never put after a later one that opens. The version is inside
   the envelope, so a later-version marker damaged so that its envelope does not open cannot be told from a damaged
-  version 1 marker and is passed over. The scan down has no bound: N unreadable markers in a row cost N `get` (Q-1030).
+  version 1 marker and is passed over. N markers that cannot be read cost N `get`, wherever their sequences lie
+  (Q-13037).
 - **Probe** (Q-162). The conditional-write probe at `<sid>/probe` is an envelope whose plaintext is never read. A
   checksum probe at `<sid>/probe/<nonce>` is unsealed: the 19 ASCII bytes `kvik checksum probe` (Q-340).
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to
@@ -1329,8 +1349,9 @@ its own prefix, which the engine never sees.
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no
-  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), and a bucket holding a claim
-  above the store's generation (`BackupError::Superseded`; Q-10592); a restore reports a
+  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), a bucket holding a claim
+  above the store's generation (`BackupError::Superseded`; Q-10592), and one with an object under the claim key of a
+  generation above it that is no claim of this store, when no claim above it is (`ForeignClaim`; Q-13173); a restore reports a
   wrong key as `WrongKey` (`api.md` Backup and restore). A bucket that passes keeps one probe object for ever; the
   engine never deletes. Versioning or object lock cannot be probed through the sink and is the operator's to
   confirm. A drill writes nothing and does not probe. A restore reports a refusal as `RestoreError::Refused`

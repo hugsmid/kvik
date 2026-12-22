@@ -160,13 +160,22 @@ impl Rig {
     }
 
     pub fn restore(&self, dir: &str, sink: Arc<MemSink>) -> Result<Position, BackupError> {
-        let env = self.env();
+        self.restore_report(dir, sink, RestoreMode::Full)
+            .map(|r| r.restored_end)
+    }
+
+    pub fn restore_report(
+        &self,
+        dir: &str,
+        sink: Arc<MemSink>,
+        mode: RestoreMode,
+    ) -> Result<RestoreReport, BackupError> {
         block_on(restore(
             dir.into(),
             sink,
             &Encryption::Key(KEY),
-            &RestoreMode::Full,
-            &env,
+            &mode.into(),
+            &self.env(),
             &ThreadPause,
         ))
     }
@@ -694,11 +703,12 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &mode,
+        &mode.into(),
         &r.env(),
         &ThreadPause,
     ))
-    .unwrap();
+    .unwrap()
+    .restored_end;
     let s = r.open(SRC).unwrap();
     for i in 4..8 {
         emit(&s, a, i, i as f64);
@@ -898,3 +908,6 @@ mod loss_tests;
 
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;
+
+#[path = "restore_report_tests.rs"]
+mod report_tests;

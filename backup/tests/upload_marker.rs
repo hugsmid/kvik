@@ -410,8 +410,8 @@ fn q614_a_catch_up_past_a_damaged_latest_marker_and_one_the_bucket_no_longer_hol
     h.sink.mem.remove(&keys.marker(0, latest - 1));
     h.sink.mem.remove(&keys.record(0, lost));
     let (_, mut d) = hiding(&h, &[]);
-    step_to_marker(&mut d, &h, latest + 1);
-    let next = marker(&h, latest + 1).unwrap().summary;
+    step_to_marker(&mut d, &h, latest - 1);
+    let next = marker(&h, latest - 1).unwrap().summary;
     assert_eq!(next.read, readable.read);
     assert_ne!(next.read, bucket_summary(&h).read);
 }
@@ -436,4 +436,38 @@ fn q614_a_transient_failure_reading_the_latest_marker_is_retried_and_not_passed_
     let step = run(&mut d, &mut Duration::default(), 1_000);
     assert!(matches!(step, Step::Idle), "{step:?}");
     assert_eq!(puts_since(&h, from), Vec::<String>::new());
+}
+
+/// Q-13037, Q-13166: a key far above the series does not move the numbering up to it, and is stepped over.
+#[test]
+fn markers_go_on_from_the_latest_that_opens() {
+    let mut h = Harness::new();
+    h.seal(10);
+    run_idle(&mut h.driver(), &mut Duration::default());
+    let keys = Keys::new(ID);
+    let n = all_markers(&h).len() as u64;
+    for s in [n + 2, u64::MAX] {
+        h.sink.mem.set(&keys.marker(0, s), b"x");
+    }
+    h.sink.mem.kill_at(Some(h.sink.mem.ops() + 10_000));
+    h.seal(10);
+    let from = h.events().len();
+    run_idle(&mut h.driver(), &mut Duration::default());
+    let put: Vec<String> = puts_since(&h, from)
+        .into_iter()
+        .filter(|k| matches!(keys.parse(k), Some(ObjectName::Marker { .. })))
+        .collect();
+    assert!(put.len() >= 2);
+    let want: Vec<String> = [n + 1]
+        .into_iter()
+        .chain(n + 3..)
+        .take(put.len())
+        .map(|s| keys.marker(0, s))
+        .collect();
+    assert_eq!(put, want);
+    let last = Keys::new(ID).parse(put.last().unwrap());
+    let Some(ObjectName::Marker { sequence, .. }) = last else {
+        panic!("{last:?}");
+    };
+    assert_eq!(marker(&h, sequence).unwrap().summary, bucket_summary(&h));
 }

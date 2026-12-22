@@ -217,7 +217,13 @@ fn check(dir: &Dir, ran: &Ran, what: &str, source: &str) {
     let next = format!("next: kvik verify --store {}", store.display());
     let lines: Vec<&str> = ran.out.lines().collect();
     assert!(lines[0].starts_with(what), "{}", ran.out);
-    assert_eq!(lines[1..], [next]);
+    assert_eq!(lines[1], "read generation 0, restored into generation 1");
+    assert!(
+        lines[2].starts_with("last fact committed at 2"),
+        "{}",
+        ran.out
+    );
+    assert_eq!(lines[3..], [next]);
     let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);
     assert_eq!(v.code, 0, "{}{}", v.out, v.err);
     assert_eq!(rows(&store), source);
