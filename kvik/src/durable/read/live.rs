@@ -774,7 +774,7 @@ mod rows_model;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod waits;
 
