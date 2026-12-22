@@ -73,7 +73,7 @@ struct Reach {
     released: u32,
     /// With the checkpoint in a released segment.
     past: u32,
-    /// Transitions replayed from a gate cursor or a checkpoint inside a batch.
+    /// Transitions replayed from a gate cursor inside a batch; a checkpoint is always at the end of one.
     inside: u32,
     /// No checkpoint in the cursor file (Q-13409).
     no_checkpoint: u32,
@@ -413,10 +413,7 @@ impl Book {
             mg::GatePoint::Transition(id) => id.at,
             mg::GatePoint::Frontier(f) => f.at,
         });
-        let inside = [Some(self.from.start.at), cursor]
-            .into_iter()
-            .flatten()
-            .any(|p| self.log.inside(p));
+        let inside = cursor.is_some_and(|p| self.log.inside(p));
         self.reach.inside += u32::from(inside && !self.got.is_empty());
         let timers = self.got.iter().filter(|(t, _)| t.id.due.is_some());
         for (t, _) in timers {
