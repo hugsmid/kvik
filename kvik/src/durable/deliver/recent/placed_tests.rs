@@ -1,10 +1,12 @@
 //! A read of the log placed at its first position by [`kvik_log::reader::LogReader::start_from`].
 
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 
 use kvik_log::reader::{LogReader, ReadBatch};
 
 use super::*;
+use crate::durable::compact::job::counting::{Bytes, Counting};
 use crate::durable::deliver::{before, next};
 use crate::durable::restore::open_tests::{Rig, emit, gauge, shut};
 
@@ -87,4 +89,32 @@ fn a_placed_read_returns_exactly_the_facts_of_its_span() {
             assert_eq!(read(&r, a.first, z.first).0.unwrap(), want);
         }
     }
+}
+
+/// An unplaced read passes over the whole log below its span, so parts the size of the span would refresh once a batch.
+#[test]
+fn an_unplaced_read_of_one_position_reads_no_more_than_one_of_the_whole_log() {
+    let (r, batches) = written();
+    let bytes = Arc::new(Bytes::default());
+    let mut env = r.env();
+    env.fs = Arc::new(Counting {
+        inner: env.fs.clone(),
+        bytes: bytes.clone(),
+    });
+    let read = |at: LogPos, to: LogPos| {
+        let mut log = crate::durable::start::log_reader(Path::new(DIR), &env).unwrap();
+        let from = bytes.read.load(Relaxed);
+        let got = read_positions(&mut log, at, to, false, &|_| false, &mut |_, _, _| {});
+        let read = bytes.read.load(Relaxed) - from;
+        log.close().unwrap();
+        (got.unwrap().0.len(), read)
+    };
+    let last = batches
+        .iter()
+        .rfind(|b| matches!(b.content.items[0], Item::Fact(_)))
+        .unwrap();
+    let (all, whole) = read(batches[0].first, next(last.last));
+    let (one, short) = read(last.first, next(last.first));
+    assert_eq!((all, one), (30, 1));
+    assert!(short <= whole, "{short} bytes, {whole} for the whole log");
 }
