@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use common::{BACKENDS, at, block_on, config_on, store_on};
 use kvik::{
-    Backend, CounterRules, DefineError, Kind, Reading, SeriesId, SeriesSpec, Store, Value,
-    ValueType,
+    Backend, CounterRules, DefineError, Kind, ParameterChange, Reading, RetentionClass, SeriesId,
+    SeriesSpec, Store, Timestamp, Value, ValueType,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -123,5 +123,38 @@ fn a_given_default_equals_an_unset_one() {
         same_series(b, "given-default", gauge(), again);
         let again = counter().counter(CounterRules::default());
         same_series(b, "given-default-rules", counter(), again);
+    }
+}
+
+/// Q-13272.
+#[test]
+fn a_definition_with_the_old_retention_class_is_refused_after_a_change_of_it() {
+    let class = RetentionClass::Diagnostic {
+        period: MINUTE * 60,
+    };
+    for b in BACKENDS {
+        let test = "retention-changed";
+        let (s, clock) = store_on(b, test);
+        let id = define(&s, gauge()).unwrap();
+        let change = ParameterChange::default().retention(class);
+        block_on(s.set_parameters(id, Timestamp::MIN, change)).unwrap();
+        let check = |s: &Store, when: &str| {
+            let old = define(s, gauge());
+            assert!(
+                matches!(
+                    old,
+                    Err(DefineError::Conflict {
+                        field: "definition"
+                    })
+                ),
+                "{b:?} {when}: {old:?}"
+            );
+            let new = define(s, gauge().retention(class));
+            assert_eq!(new.unwrap(), id, "{b:?} {when}");
+        };
+        check(&s, "in the same run");
+        block_on(s.shutdown()).unwrap();
+        let s = block_on(Store::open(config_on(b, test, &clock))).unwrap();
+        check(&s, "after a restart");
     }
 }

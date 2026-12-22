@@ -15258,3 +15258,14 @@ which every test of kvik turns on.
 **Provisional default.** `jiff` keeps its name and means jiff 0.2 for the life of kvik 1.x; a later major version gets
 a feature of its own beside it.
 **Settle by.** The 1.0 release.
+
+## Q-13272 — Whether a definition given again compares the retention class (lead)
+**Scenario.** An application defines a gauge at every start and once calls `set_parameters` with a diagnostic
+retention class. Its unchanged definition is then `Conflict { field: "definition" }`, in the same run and at every
+later start, until the definition gives the new class: `SeriesSpec::retention` has no "unset", so the default,
+long-term, reads as a statement. The same trap as Q-13269's, with another cause.
+**Provisional default.** The class is compared, as before. The other choice, to leave it out of the comparison, would
+let a definition that asks for a new class be taken without effect; making the field optional would tell the two
+apart. Pinned by `a_definition_with_the_old_retention_class_is_refused_after_a_change_of_it` in
+`kvik/tests/define_again.rs`, on both backends.
+**Settle by.** The 1.0 release: a change afterwards is one of behaviour or of the field's type.

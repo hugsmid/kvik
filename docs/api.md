@@ -273,7 +273,8 @@ returns its id. An expected interval, staleness limit, counter rules or lateness
 is not compared, so a changed default (`limits.default_lateness_bound`, or a built-in one) never refuses an
 application's own definition; the series keeps what was resolved when it was defined, and `series(id)` shows it. A
 field that is given is compared with the value in force, and `DefineError::Conflict { field }` names the first that
-differs (Q-13269).
+differs (Q-13269). The retention class cannot be left unset and is always compared: once changed through
+`set_parameters`, the definition must give the new class from then on (Q-13272).
 `set_parameters(id, effective_from, change)` takes the fields set in `change` as one entry, or refuses the whole call
 and writes nothing; an empty change writes nothing. A lateness bound judges readings with `t` at or after
 `effective_from`, replacing every bound set for a later time (Q-13267). An expected interval moves the staleness limit
@@ -344,7 +345,7 @@ pub async fn emit(&self, readings: &[Reading]) -> Result<Ack, EmitError>;       
 pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // never waits; Err(Busy(w))
 pub struct Pending;  /* impl Future<Output = Result<Ack, EmitError>> */              // may be dropped
 pub struct Ack { pub outcomes: Vec<Outcome> }                                        // one per reading, by index
-pub enum Outcome { Recorded { position: Position, durability: Durability, outranked: bool, unchecked: bool, rounded: bool, out_of_range: bool },
+pub enum Outcome { Recorded { position: Position, durability: Durability, outranked: bool, unchecked: bool },
                    Duplicate, Refused(Refusal) }
 impl Ack { pub fn first(&self) -> Option<Position>; pub fn last(&self) -> Option<Position>;
            pub fn duplicates_dropped(&self) -> u32; pub fn refused(&self) -> impl Iterator<Item = (usize, Refusal)>; }
