@@ -329,7 +329,7 @@ pub(crate) struct Writer {
     limits: Limits,
     /// Self-repair, read at open (repair-85c 2.4).
     repair: crate::config::RepairConfig,
-    pub(crate) driver: repair::driver::RepairDriver,
+    pub(crate) driver: Arc<repair::driver::RepairDriver>,
     log: RwLock<Option<Log>>,
     /// A fault of the start, or of a registry file write (`spec.md` §3 Write or sync failure).
     own_fault: Arc<Mutex<Option<LogFault>>>,
@@ -355,9 +355,9 @@ pub(crate) struct Writer {
     /// The losses the scanning readers of this process find (Q-200).
     latch: Arc<Latch>,
     /// The reader `losses` and `health` move (Q-927).
-    watch: Mutex<loss::Watch>,
-    /// The losses the start found and could not record (`spec.md` §3 Order of a start, step 3).
-    start_losses: Vec<LossReport>,
+    watch: Arc<Mutex<loss::Watch>>,
+    /// The loss reports and the closing step over parts the writer holds too, shared with the maintenance thread (Q-12045).
+    reports: Arc<loss::Reports>,
     /// The registry file's `through` as last written, and the lock of every write of the file (Q-1001).
     registry_written: derived::RegistryWritten,
     /// A seeded start's damage scan of the log below its seed, while it runs (Q-1115).

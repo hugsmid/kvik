@@ -448,12 +448,20 @@ impl Writer {
                 check: scrub_handle.clone(),
             })
         });
-        let task = (job.is_some() || scrub.is_some()).then(|| Task {
-            task: Box::new(super::scrub::Maintenance::new(
-                job.clone().map(compact::job::Shared),
-                examine,
-                scrub,
-            )),
+        let turn_reports: super::repair::turn::ReportsCell = Arc::default();
+        let turn = opening
+            .as_ref()
+            .filter(|_| super::repair::turn::runs())
+            .map(|_| super::repair::turn::Turn::new(slot_cell.clone(), turn_reports.clone()));
+        let task = (job.is_some() || scrub.is_some() || turn.is_some()).then(|| Task {
+            task: Box::new(
+                super::scrub::Maintenance::new(
+                    job.clone().map(compact::job::Shared),
+                    examine,
+                    scrub,
+                )
+                .with_repair(turn),
+            ),
             share,
         });
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
@@ -569,13 +577,32 @@ impl Writer {
             }
             None => None,
         };
+        let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
+        let watch = Arc::new(Mutex::new(watch));
+        let reports = Arc::new(super::loss::Reports {
+            dir: dir.clone(),
+            env: env.clone(),
+            store_id: descriptor.store_id,
+            watch: watch.clone(),
+            reader: reader.clone(),
+            start_losses,
+            latch: latch.clone(),
+            acks: acks.clone(),
+            repair: config.repair,
+            driver: driver.clone(),
+            closed: closed.clone(),
+            dropped: dropped.clone(),
+            own_fault: own_fault.clone(),
+            log: log.watch(),
+            hub: hub.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        });
         let w = Arc::new(Writer {
             restore,
             copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
+            driver,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -599,8 +626,8 @@ impl Writer {
             clocks,
             hub,
             latch,
-            watch: Mutex::new(watch),
-            start_losses,
+            watch,
+            reports: reports.clone(),
             registry_written,
             scan: Mutex::new(scan),
             bucket_warning: config.log.bucket_warning(),
@@ -644,6 +671,7 @@ impl Writer {
             })?;
         }
         w.drive_repair();
+        let _ = turn_reports.set(reports);
         Ok(w)
     }
 

@@ -389,9 +389,10 @@ impl Store {
     ///
     /// **Temporary.** With the model backend timers advance only when the
     /// store is called: here, and before every emit and delivery poll. The
-    /// durable backend runs self-repair's step here (closing a loss whose
-    /// re-send stage ended), as it does at each open and in `repair_done`
-    /// (Q-12045). This call will go.
+    /// durable backend also runs self-repair's step here (closing a loss
+    /// whose re-send stage ended), at once rather than when its maintenance
+    /// thread next looks; no loss needs this call (Q-12045). This call will
+    /// go.
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,

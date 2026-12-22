@@ -1,7 +1,7 @@
 //! What the manifest says is acknowledged and seen, read from the catalogue only (corruption-ack design 3.1 B1,
 //! section 5; `spec.md` §8 Acknowledging a loss, Attention).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kvik_files::catalogue::Catalogue;
@@ -212,6 +212,23 @@ impl Acks {
             l.state = stage(l, &facts);
             l.acknowledged = matches!(l.state, Some(LossState::Closed(_)));
         }
+    }
+
+    /// The recorded open identities whose wait passed by `now`, or that `noted` ends: a superset of what the driver's
+    /// step closes, without reading the log (Q-12045).
+    pub(crate) fn due(
+        &self,
+        repair: &RepairConfig,
+        now: i64,
+        noted: impl Fn(Position) -> bool,
+    ) -> BTreeSet<Position> {
+        let wait = i64::try_from(repair.resend_wait.as_nanos()).unwrap_or(i64::MAX);
+        self.losses
+            .iter()
+            .filter(|(_, r)| !r.acknowledged)
+            .filter(|(id, r)| r.written_at.saturating_add(wait) <= now || noted(**id))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands

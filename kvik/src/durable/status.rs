@@ -15,79 +15,9 @@ impl Writer {
         self.loss_reports().0
     }
 
-    /// Every loss report this process holds, and why the files could not be read, if they could not: the reports
-    /// the files hold, then those of the start that could not record them, then those of this process's reads,
-    /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
-    /// it caught up (Q-926, Q-927).
+    /// [`loss::Reports::loss_reports`].
     pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let (mut out, error, chunks) = self.held_reports();
-        if out.iter().any(|l| l.kind == LossKind::DataLost)
-            && let Some(chunks) = chunks.or_else(|| {
-                read::chunks::Chunks::try_read(&*self.env.fs, &self.dir, &self.store_id, u64::MAX)
-                    .ok()
-                    .map(Arc::new)
-            })
-        {
-            loss::unserved(&mut out, &chunks, &|f| self.latch.serves(f));
-        }
-        (out, error)
-    }
-
-    /// The reports of [`Writer::loss_reports`] with served positions kept, and the watch's catalogue view.
-    fn held_reports(
-        &self,
-    ) -> (
-        Vec<LossReport>,
-        Option<String>,
-        Option<Arc<read::chunks::Chunks>>,
-    ) {
-        let (read, records, chunks) = {
-            let mut w = lock(&self.watch);
-            let read = match self.catch_up(&mut w) {
-                Ok(()) => Ok(w.reports()),
-                Err(e) => Err(reader::query_error(&self.dir, e)),
-            };
-            let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
-            (read, loss::identities(w.recorded()), chunks)
-        };
-        let (read, error) = match read {
-            Ok(v) => (v, None),
-            Err(e) => (Vec::new(), Some(e.to_string())),
-        };
-        // Q-11596: the watch passes over a removed segment the compacted files serve; the process's reader does not.
-        let error = error.or_else(|| {
-            let r = lock(&self.reader).clone()?;
-            r.missing().map(|e| e.to_string())
-        });
-        let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
-        loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
-        loss::merge(&mut out, found, &records);
-        loss::merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
-            self.driver.held(l)
-        });
-        (out, error, chunks)
-    }
-
-    /// Catches the loss watch up, passing over a missing segment that lies wholly at or below C(g) as the key lookups
-    /// pass over damage there (Q-11333).
-    fn catch_up(&self, w: &mut loss::Watch) -> Result<(), kvik_log::reader::ReaderError> {
-        loop {
-            let missing = match w.catch_up(&self.latch) {
-                Err(kvik_log::reader::ReaderError::SegmentMissing { file_id }) => file_id,
-                r => return r,
-            };
-            let gone = kvik_log::reader::ReaderError::SegmentMissing { file_id: missing };
-            let Some(g) = w
-                .chunks(&*self.env.fs, &self.dir, &self.store_id)
-                .and_then(|c| c.below_in(missing))
-            else {
-                return Err(gone);
-            };
-            if !w.pass_over(start::log_reader(&self.dir, &self.env)?, g, missing)? {
-                return Err(gone);
-            }
-        }
+        self.reports.loss_reports()
     }
 
     /// Acknowledges `data_lost` losses in one manifest record (W5): each one's extent under every identity it stands
@@ -95,7 +25,7 @@ impl Writer {
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let acks = lock(&self.acks).clone();
-        let held = self.held_reports().0;
+        let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
         let (losses, seen) = held
             .iter()
@@ -121,39 +51,15 @@ impl Writer {
 
     fn close_step(&self) -> Result<usize, WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
-        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
         let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
             return Ok(0);
         };
-        if self.repair.acknowledge == crate::config::RepairAcknowledge::Manual {
-            return Ok(0);
-        }
-        let wall = self.env.clock.wall().0;
-        if repair::driver::due(&self.losses(), wall, &self.driver).is_empty() {
-            return Ok(0);
-        }
-        let hold = || slot.wait().map_err(|_| Error::Closed.write(&self.dir));
-        let before = {
-            let d = hold()?;
-            self.driver.note_catalogue(d.appender().catalogue());
-            repair::driver::closed(d.appender().catalogue())
-        };
-        let due = repair::driver::due(&self.losses(), wall, &self.driver);
-        if due.is_empty() {
-            return Ok(0);
-        }
-        // S4: a closing another writer added after `before` was read decides; the step writes only what is left.
-        let mut d = hold()?;
-        let now = repair::driver::closed(d.appender().catalogue());
-        let mut n = 0;
-        for l in &due {
-            n += repair::driver::close(&mut d, l, repair::driver::RESEND_ENDED, wall, |id| {
-                now.get(&id) > before.get(&id)
+        self.reports
+            .close_step(|| slot.wait())
+            .map_err(|e| match e {
+                loss::StepError::Busy(_) => Error::Closed.write(&self.dir),
+                loss::StepError::Refused(e) => Error::ReadOnly(e.to_string()).write(&self.dir),
             })
-            .map_err(|e| unwritable(&e.to_string()))?;
-            self.driver.forget(l);
-        }
-        Ok(n)
     }
 
     /// `repair_done` (repair-85c 2.4): ends the stage of a loss awaiting re-send; others write nothing. Under

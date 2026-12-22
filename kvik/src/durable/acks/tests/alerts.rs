@@ -6,9 +6,9 @@ use crate::error::Fault;
 use crate::time::Span;
 use kvik_files::record::Rebuild;
 
-const DAY: Duration = Duration::from_secs(24 * 3600);
+pub(super) const DAY: Duration = Duration::from_secs(24 * 3600);
 
-fn on_clock(name: &str, repair: RepairConfig) -> (Rig, ManualClock) {
+pub(super) fn on_clock(name: &str, repair: RepairConfig) -> (Rig, ManualClock) {
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
     let mut r = rig(name, false);
     r.config.env = Env::test(clock.clone());
@@ -17,7 +17,7 @@ fn on_clock(name: &str, repair: RepairConfig) -> (Rig, ManualClock) {
     (r, clock)
 }
 
-fn append(w: &Writer, body: Body) -> u64 {
+pub(super) fn append(w: &Writer, body: Body) -> u64 {
     let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     let mut d = slot.wait().unwrap();
     d.append(body, w.env.clock.wall().0).unwrap()
@@ -317,7 +317,7 @@ fn a_loss_recorded_before_its_segments_finding_is_a_corruption_of_its_own() {
     assert_eq!(count(&acks), Some(2));
 }
 
-fn fault(w: &Writer) {
+pub(super) fn fault(w: &Writer) {
     *crate::durable::lock(&w.own_fault) = Some(kvik_log::writer::Fault {
         op: kvik_log::writer::FaultOp::Sync,
         path: "x".into(),

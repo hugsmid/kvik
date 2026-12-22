@@ -25,6 +25,8 @@ pub(crate) enum Point {
     DeliverRead,
     /// In the tree job's call for the store's reader, on `kvik-maint`.
     TreeReaders,
+    /// In the repair turn's step, on `kvik-maint`.
+    RepairTurn,
     /// In the open, before the chunk job's manifest writer opens.
     ManifestOpen,
     /// In the open, once the chunk job's manifest writer has opened or failed.
