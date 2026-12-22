@@ -49,7 +49,7 @@ impl RepairDriver {
         self.attached.answers.refresh(c, judged);
     }
 
-    /// Whether a copy of damaged file `f` may still come (A1.4).
+    /// Whether a copy of damaged file `f` may still come (`spec.md` §8 Self-repair).
     pub(crate) fn copy_answer(&self, f: FileRef) -> CopyAnswer {
         Oracle {
             attachment: Attachment {

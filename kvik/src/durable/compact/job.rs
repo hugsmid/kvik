@@ -241,7 +241,6 @@ pub(crate) struct Compactor {
     latch: Arc<crate::durable::loss::Latch>,
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
-    /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
     /// The state of the repair from a verified copy.
     pub(crate) copy: Arc<crate::durable::repair_copy::Shared>,
     /// What the release rule reads of the backup (3.3).
