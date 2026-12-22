@@ -549,9 +549,9 @@ fn a_refused_bucket_and_a_wrong_key_are_reported() {
 }
 
 /// Q-12788: a restore's first mark names no segment, and a read as of a time looks in none above it. Any answer but
-/// the fact is wrong; the first commit of the restored store mends it, which a drill never makes.
+/// the fact is wrong. The writer of a full restore's store moves the mark soon after it opens; a drill has no writer.
 #[test]
-fn a_read_as_of_a_time_finds_nothing_in_a_restored_store_before_its_first_commit() {
+fn a_read_as_of_a_time_finds_nothing_in_a_drills_store() {
     let r = Rig::new("as-of-time-restored");
     let sink = Arc::new(FakeBucket::new().sink());
     let a = r.open("a");
@@ -570,13 +570,16 @@ fn a_read_as_of_a_time_finds_nothing_in_a_restored_store_before_its_first_commit
     for s in [&b, &c] {
         assert_eq!(read(&s.reader(), id, View::AsOf(p)).unwrap().len(), 1);
     }
-    for s in [&b, &c].map(|s| Reader::open(ReaderConfig::new(s.dir()).env(r.env())).unwrap()) {
-        assert_eq!(read(&s, id, view).unwrap(), []);
-    }
-    // The clock moves on, so that the commit is after the time asked for.
-    r.clock.advance(Duration::from_secs(1));
-    block_on(c.emit(&[num(id, 1, 1.0)])).unwrap();
-    assert_eq!(read(&c.reader(), id, view).unwrap().len(), 1);
+    let fresh = |s: &Store| {
+        let reader = Reader::open(ReaderConfig::new(s.dir()).env(r.env())).unwrap();
+        read(&reader, id, view).unwrap()
+    };
+    wait(
+        "the full restore's store to find the fact, with no commit",
+        || state(&c),
+        || (fresh(&c).len() == 1).then_some(()),
+    );
+    assert_eq!(fresh(&b), []);
     for s in [a, b, c] {
         let _ = block_on(s.shutdown());
     }
