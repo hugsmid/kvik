@@ -392,10 +392,19 @@ fn status_with(
     age_ns: i64,
     flags: u8,
 ) -> (String, Result<(), kvik_cli::Error>) {
+    let f = shut_without_status();
+    write_status(&f, interval_ns, health, age_ns, flags);
+    status_rows(&f)
+}
+
+fn shut_without_status() -> Fixture {
     let mut f = Fixture::new();
-    let id = f.store_id();
     f.shut();
     directory::remove_family(&f.fs, &f.dir, Family::Status).unwrap();
+    f
+}
+
+fn write_status(f: &Fixture, interval_ns: Option<u64>, health: u8, age_ns: i64, flags: u8) {
     let st = StatusFile {
         interval_ns,
         health,
@@ -409,8 +418,11 @@ fn status_with(
         file_id: 40,
         written_at: T0 - age_ns,
     };
-    let bytes = st.encode(frame, id).unwrap();
+    let bytes = st.encode(frame, f.store_id()).unwrap();
     directory::write_file(&f.fs, &f.dir, Family::Status, 40, &bytes).unwrap();
+}
+
+fn status_rows(f: &Fixture) -> (String, Result<(), kvik_cli::Error>) {
     let (out, done) = f.run_both("health", f.env.clone());
     let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("status ")).collect();
     (rows.join("\n"), done)
@@ -427,6 +439,83 @@ fn a_partial_status_file_says_so_and_fails_nothing_by_itself() {
     assert!(partial(&rows), "{rows}");
     let (rows, _) = status_with(Some(60 * S as u64), health::OK, 5 * S, 0);
     assert!(!partial(&rows), "{rows}");
+}
+
+#[test]
+fn a_partial_status_file_with_a_degraded_level_fails() {
+    let (rows, done) = status_with(Some(60 * S as u64), health::DEGRADED, 5 * S, flag::PARTIAL);
+    assert!(has(&rows, &["status", "partial", "true"]), "{rows}");
+    let e = done.unwrap_err().to_string();
+    assert!(e.contains("status degraded"), "{e}");
+}
+
+fn has(rows: &str, row: &[&str]) -> bool {
+    rows.lines()
+        .any(|l| l.split_whitespace().eq(row.iter().copied()))
+}
+
+/// Q-13674: a writer holds the store and has written no status since.
+#[test]
+fn a_stale_status_file_fails_while_a_writer_holds_the_store() {
+    let f = shut_without_status();
+    write_status(&f, Some(60 * S as u64), health::OK, 121 * S, 0);
+    let held = kvik_log::store::lock_dir(&f.fs, &f.dir).unwrap();
+    let (rows, done) = status_rows(&f);
+    let e = done.unwrap_err().to_string();
+    assert!(
+        e.contains("a writer holds the store and has written no status for 121 s"),
+        "{e}"
+    );
+    assert!(has(&rows, &["status", "writer", "running"]), "{rows}");
+    drop(held);
+    let (rows, done) = status_rows(&f);
+    assert!(done.is_ok(), "{done:?}");
+    assert!(has(&rows, &["status", "writer", "none"]), "{rows}");
+}
+
+#[test]
+fn an_absent_status_file_fails_only_while_a_writer_holds_the_store() {
+    let f = shut_without_status();
+    let held = kvik_log::store::lock_dir(&f.fs, &f.dir).unwrap();
+    let (rows, done) = status_rows(&f);
+    let e = done.unwrap_err().to_string();
+    assert!(
+        e.contains("a writer holds the store and has written no status file"),
+        "{e}"
+    );
+    assert!(has(&rows, &["status", "writer", "running"]), "{rows}");
+    drop(held);
+    let (rows, done) = status_rows(&f);
+    assert!(done.is_ok(), "{done:?}");
+    assert!(has(&rows, &["status", "writer", "none"]), "{rows}");
+}
+
+/// A file that says nothing of its own age, or a fresh one, asks nothing of the lock.
+#[test]
+fn a_held_lock_fails_nothing_beside_a_fresh_status_file_or_one_with_interval_zero() {
+    for (interval, age) in [(Some(60 * S as u64), 120 * S), (None, 300 * S)] {
+        let f = shut_without_status();
+        write_status(&f, interval, health::OK, age, 0);
+        let _held = kvik_log::store::lock_dir(&f.fs, &f.dir).unwrap();
+        let (rows, done) = status_rows(&f);
+        assert!(done.is_ok(), "{done:?}");
+        assert!(!rows.contains("writer"), "{rows}");
+    }
+}
+
+/// Q-13676: the last file of a store that turned read-only holds until a writer replaces it.
+#[test]
+fn a_read_only_status_file_fails_at_any_age_with_the_lock_free() {
+    for (interval, age) in [
+        (Some(60 * S as u64), 5 * S),
+        (Some(60 * S as u64), 9_000 * S),
+        (None, 5 * S),
+    ] {
+        let (rows, done) = status_with(interval, 3, age, 0);
+        let e = done.unwrap_err().to_string();
+        assert!(e.contains("status read_only"), "{e}");
+        assert!(has(&rows, &["status", "health", "read_only"]), "{rows}");
+    }
 }
 
 #[test]

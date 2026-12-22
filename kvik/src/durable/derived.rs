@@ -301,6 +301,20 @@ impl std::fmt::Debug for Hook {
 }
 
 impl Hook {
+    /// A second hook over a running store's `sources`, for a test to ask.
+    #[cfg(test)]
+    pub(crate) fn over(sources: Arc<Sources>) -> Hook {
+        let hook = Hook {
+            fold: Arc::new(SeriesFold::new(LogPos::default())),
+            parts: OnceLock::new(),
+            registry: OnceLock::new(),
+            tree: OnceLock::new(),
+            wake: OnceLock::new(),
+        };
+        hook.share(sources, 0);
+        hook
+    }
+
     /// Gives the hook what the status file is made from, once the log runs.
     pub(crate) fn share(&self, sources: Arc<Sources>, slot_count: u32) {
         let _ = self.parts.set(Parts {
