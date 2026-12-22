@@ -20,8 +20,8 @@
 # durable::tree 450 s, the rest of the lib small; kvik integration targets 650 s in all, of
 # which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower and
 # macOS about 2.3. Here at 1,024 cases (train 18): part c's library tests 590 s, durable::tree
-# 490 s, part e 450 s with its build, each led by one long property. Rebalance when a shard's
-# job nears 20 minutes.
+# 490 s, part e 450 s with its build, each led by one long property; part f 460 s on four test
+# threads (Q-12807). Rebalance when a shard's job nears 20 minutes.
 set -euo pipefail
 
 SHARDS='
