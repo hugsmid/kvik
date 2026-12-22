@@ -553,6 +553,11 @@ impl Appender {
         &self.compaction
     }
 
+    /// The file entries judging the rule for compacted files has looked at, the open's full judge included.
+    pub fn visited(&self) -> u64 {
+        self.judged.visited()
+    }
+
     /// Holds runs, merges, removals and releases while a record has not named `files`: a rebuild's
     /// [`crate::rebuild::RebuildPlan::held`] (compaction design §3.5, Q-2122).
     pub fn hold_unlocated(&mut self, files: impl IntoIterator<Item = FileRef>) {

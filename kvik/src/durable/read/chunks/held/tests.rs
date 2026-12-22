@@ -150,6 +150,14 @@ impl Held {
         )
     }
 
+    /// The view at `epoch` under `w`, which is what one read whole gives.
+    fn view_at(&mut self, epoch: u64, w: &ManifestWitness) -> Arc<Chunks> {
+        let got = self.cut_under(epoch, w).unwrap();
+        let whole = Chunks::at_cut(&self.fs, &self.dir, &self.store_id, epoch, w).unwrap();
+        assert_eq!(*got, whole);
+        got
+    }
+
     fn view(&mut self) -> Arc<Chunks> {
         self.cut().got.unwrap()
     }
@@ -277,6 +285,39 @@ fn a_new_cut_reads_only_the_records_added_and_visits_as_many_files_at_ten_times_
         // Two maps of at most two levels, each with one entry added.
         assert!(copied.max(copied_10) <= 4 * 64, "{copied} {copied_10}");
     }
+}
+
+#[test]
+fn a_cut_at_another_epoch_of_the_held_manifest_is_not_given_the_held_view() {
+    let mut h = history(3, 1);
+    h.append([run(&h.c, 1)]);
+    assert_eq!(h.view().files().len(), 4);
+    let (epoch, w) = h.d.cut_witness();
+    assert_eq!(h.view_at(epoch - 1, &w).files().len(), 3);
+}
+
+#[test]
+fn a_view_below_the_manifests_last_epoch_is_never_extended() {
+    let mut h = history(3, 2);
+    h.append([run(&h.c, 1)]);
+    h.d.retake_manifest();
+    let (epoch, w) = h.d.cut_witness();
+    assert_eq!(h.view_at(epoch - 1, &w).files().len(), 3);
+    assert_eq!(h.view_at(epoch, &w).files().len(), 4);
+    assert_eq!(h.view_at(epoch - 1, &w).files().len(), 3);
+    h.append([run(&h.c, 1)]);
+    assert_eq!(h.view().files().len(), 5);
+}
+
+#[test]
+fn a_held_view_is_not_extended_past_the_epoch_of_the_cut() {
+    let mut h = history(3, 2);
+    h.append([run(&h.c, 1)]);
+    assert_eq!(h.view().files().len(), 4);
+    h.append([run(&h.c, 1)]);
+    h.d.retake_manifest();
+    let (epoch, w) = h.d.cut_witness();
+    assert_eq!(h.view_at(epoch - 1, &w).files().len(), 4);
 }
 
 #[test]

@@ -188,15 +188,10 @@ proptest! {
             let mut r = Record::new(epoch, generation, T0, body);
             r.old_epoch = carried.then_some(epoch);
             let before = j.clone();
-            let said = j.check_publish_rule(&r);
-            prop_assert!(j == before);
-            let applied = j.apply(&r);
-            prop_assert_eq!(applied.as_ref().err(), said.as_ref().err());
-            let Ok(change) = applied else {
+            let Ok(change) = j.apply(&r) else {
                 prop_assert!(j == before);
                 continue;
             };
-            prop_assert_eq!(&said.unwrap(), j.verdict());
             assert_as_judged_in_full(&j);
             assert_change(before.catalogue(), j.catalogue(), &change);
             epoch += 1;
@@ -312,7 +307,7 @@ fn run_of(i: u64) -> Out {
 }
 
 /// `n` segments of one position, the first `compacted` of them each with a run; every ten runs but the last ten merged.
-fn history(n: u64, compacted: u64) -> JudgedCatalogue {
+fn history(n: u64, compacted: u64) -> Vec<Record> {
     let segs = (1..=n).map(|i| segment(i, i, i)).collect();
     let mut bodies = vec![Body::Sealed(segs)];
     bodies.extend((1..=compacted).map(|i| publish(vec![run_of(i)], Vec::new())));
@@ -320,16 +315,18 @@ fn history(n: u64, compacted: u64) -> JudgedCatalogue {
         let ins: Vec<_> = (k * 10 + 1..=k * 10 + 10).map(run_of).collect();
         bodies.push(merge_of(2 * FILES + k, &ins));
     }
-    let records: Vec<_> = (1..)
+    (1..)
         .zip(bodies)
         .map(|(epoch, b)| Record::new(epoch, 0, T0, b))
-        .collect();
-    JudgedCatalogue::new(Catalogue::replay(&records).unwrap())
+        .collect()
 }
 
-/// The files looked at for a seal, a run, a merge and a replacement after [`history`].
+/// The files looked at for a seal, a run, a merge and a replacement after [`history`], by the catalogue and by an
+/// appender alike.
 fn visits(n: u64, compacted: u64) -> Vec<u64> {
-    let mut j = history(n, compacted);
+    let records = history(n, compacted);
+    let mut j = JudgedCatalogue::new(Catalogue::replay(&records).unwrap());
+    let (_, mut a) = appender_with(&records);
     assert_eq!(j.verdict(), &Judgement::Holds);
     let last: Vec<_> = (compacted - 9..=compacted).map(run_of).collect();
     let merged = merge_of(3 * FILES, &last);
@@ -348,10 +345,13 @@ fn visits(n: u64, compacted: u64) -> Vec<u64> {
     ];
     let mut seen = Vec::new();
     for (epoch, b) in (j.catalogue().last_epoch() + 1..).zip(bodies) {
-        let before = j.visited();
-        let change = j.apply(&Record::new(epoch, 0, T0, b)).unwrap();
+        let before = (j.visited(), a.visited());
+        let change = j.apply(&Record::new(epoch, 0, T0, b.clone())).unwrap();
         assert!(matches!(change, Change::StillHolds { .. }));
-        seen.push(j.visited() - before);
+        assert_eq!(a.append(b, T0).unwrap(), epoch);
+        let after = (j.visited() - before.0, a.visited() - before.1);
+        assert_eq!(after.0, after.1, "the appender's");
+        seen.push(after.0);
     }
     seen
 }

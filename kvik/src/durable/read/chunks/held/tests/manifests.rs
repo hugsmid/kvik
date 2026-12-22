@@ -24,6 +24,7 @@ pub(super) enum Op {
     /// A record listing a segment and publishing a run over all that are uncovered.
     SealedRun,
     Merge(usize, usize),
+    /// Of a file of two rows or more: no layout counts none.
     MergeDroppingARow(usize),
     Replace(usize),
     Retire(usize),
@@ -97,8 +98,9 @@ pub(super) fn body(c: &Catalogue, op: &Op) -> Option<Body> {
             merge(c, &live[i..live.len().min(i + n)])
         }
         Op::MergeDroppingARow(i) => {
-            let mut p = published(merge(c, &[any_out(i)?]));
-            p.layouts[0].fact_count = p.layouts[0].fact_count.saturating_sub(1);
+            let old = any_out(i).filter(|x| x.1.fact_count > 1)?;
+            let mut p = published(merge(c, &[old]));
+            p.layouts[0].fact_count -= 1;
             Body::Publish(p)
         }
         Op::Replace(i) => {

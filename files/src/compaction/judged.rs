@@ -148,16 +148,6 @@ impl JudgedCatalogue {
         self.visited.load(Ordering::Relaxed)
     }
 
-    /// The verdict `r` would leave, without applying it.
-    pub fn check_publish_rule(&self, r: &Record) -> Result<Judgement, CatalogueError> {
-        self.catalogue.check(r)?;
-        Ok(match self.step(r) {
-            Step::Untouched => self.verdict.clone(),
-            Step::StillHolds(_) => Judgement::Holds,
-            Step::Full => self.after(r)?.verdict,
-        })
-    }
-
     /// Applies one record and judges what it changes. On an error nothing changes.
     pub fn apply(&mut self, r: &Record) -> Result<Change, CatalogueError> {
         let step = self.step(r);
