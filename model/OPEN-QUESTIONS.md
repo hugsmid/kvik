@@ -310,6 +310,13 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
+| Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
+| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (provisional) |
+| Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
+| Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
+| Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
+| Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
+| Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
 | Q-13406 | §6 Gates, Resume; §3 Order of a start | How long the commit times a gate replay reads are held (provisional, lead) |
 | Q-13407 | §6 Gates, Resume; §7 Release | A gate checkpoint in a released segment (provisional, lead) |
 | Q-13408 | §6 Gates, Identity; §2.1 Labels; Q-1582 | A batch of label changes alone moves a gate replay's frontier (provisional, lead) |
@@ -15192,6 +15199,94 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13286 — How a tree root says which losses its nodes leave out (lead)
+Lead, format. A tree checkpointed before a loss was recorded holds the lost facts in its nodes, and nothing in its root
+said so: the start that recorded the loss counted it as already known and kept the tree, republished under the new
+reset stamp, so a new reader answered a calendar day from a fact that was lost (Q-12906).
+**Provisional default (recommended).** The root holds `lost`, the number of distinct lost-range records that begin at
+or below its K, in four bytes that were reserved (T.12). A reader and the writer compare it for equality with the
+manifest's: a difference either way sends the read to facts and discards the tree. The alternatives: the number of lost
+positions, as A.18 has for a series directory, which misses a file-scoped record over positions already lost and a
+record of an older generation; or the manifest's epoch, which does not fit four bytes and changes with every publish.
+Cost: a store with a loss recorded below K rebuilds its tree once after the upgrade. Pinned in
+`kvik/src/durable/tree/loss_tests.rs`, `tree/src/write/loss_tests.rs` and
+`lost_at_counts_each_distinct_record_at_or_below_k`. This is the cause of Q-12906 and its pins; the merge that brings
+the two entries together marks that one settled by this one.
+**Settle by.** The next change to the tree root's format, or the freeze of the file formats.
+
+## Q-13287 — A loss no start has recorded, and the tree (lead)
+Lead, reads. A region below the root's K is damaged and no record names it, so the root's `lost` equals the manifest's
+count and the tree may still answer with the lost facts. Two scenarios. A read or a scrub of the writer's process finds
+the damage while the store runs. Or a reader process opens over it: it answers a calendar day from the tree with a
+count of 103 where its own facts give 101, and holds no recorded loss, though it read the whole log and so found the
+damage before its first window. That lasts until the writer's process meets the damage, not only until the next
+start: a start records what it finds in the segments above the last sealed one, and damage in a sealed segment below a
+seeded start's directory is met only by its background scan, which a short run may not finish (Q-1115).
+**Provisional default.** Q-2182 stands: the writer's next checkpoint discards the tree for a loss its process found,
+once, and until then the tree may answer; a reader process over damage no start has recorded takes the tree. The start
+that records the loss finds the count different and discards the tree again, at the price of one more rebuild. The
+alternative is that a process refuses the tree once it has itself found a loss at or below K: each would then agree
+with its own facts, but not with a process that has not read the damage. Pinned, the writer:
+`a_loss_found_while_running_discards_the_tree_once`; the reader:
+`a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts`.
+**Settle by.** The change that records a loss while the store runs, or the first report of such a read.
+
+## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
+Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again
+(as in Q-12661) leaves the count as it was, and so does a manifest rebuild that drops one record when another is added
+before the tree is next compared. The nodes may then differ from the facts while the counts agree.
+**Provisional default.** Accepted: it needs two faults below one K with no checkpoint or start between them. The
+alternative is a hash of the records, which does fit four bytes but turns a harmless rewrite of a record into a rebuild.
+**Settle by.** The next change to the tree root's format, or a run that shows it.
+
+## Q-13289 — A running reader after a loss is recorded over a released prefix (lead)
+Lead, reads. Found with Q-13286, not caused by the tree. A loss recorded below what a running reader has folded breaks
+its latest state, and it answers from a fact index read from the kept log (Q-1006). Where the segments with the series'
+definitions are released, that index has no definitions: they are only in the compacted files, and unlike the start and
+the deliverer (Q-4401) the reader does not take them from there. Scenario: a store of one series, its first two segments
+compacted, released and removed; one compacted file is recorded lost with `record_file_lost`. From then on the store's
+own reader answers every window with `UnknownSeries`, and settling the tree fails with the same error, until a restart.
+A reader opened after the record answers.
+**Provisional default (recommended).** Left as it is here: the read is refused, not wrong. The fix is to give the
+reader's fact index the entries of the compacted files below the kept log, as the other two do, in a change of its own.
+`a_window_after_a_recorded_file_loss_equals_the_fact_path_before_any_checkpoint` holds the running reader's answer equal
+with and without the tree, in either state.
+**Settle by.** Before a release that offers `record_file_lost` on a store with released segments.
+
+## Q-13290 — A file recorded lost inside a range already recorded: what the call returns (lead)
+Lead, API. Found with Q-13286. Scenario: a compacted file of a released prefix is recorded lost and the store restarts;
+the start records the whole released range as a log loss under the same identity, though live files still serve the
+rest. A second file of the same run is then recorded lost. Its record is written and the file retired, but the reports
+fold it into the wider loss, so the call finds none that names the file and returns `OutcomeUnknown` with a failed sync
+that did not happen.
+**Provisional default (recommended).** Left as it is here: the loss is recorded and every read leaves the file out. The
+call should return the report that absorbed the loss, in a change of its own; the same change should say whether the
+start is right to record positions live files serve. The second loss is met in
+`a_second_lost_file_over_the_same_positions_makes_the_tree_stale_again`.
+**Settle by.** The next change to `record_file_lost` or to its report.
+
+## Q-13291 — Settling a store whose tree is stale after a loss, with nothing new to write (lead)
+Lead, reads. Settling returns at once when the root's K is at the cut. After a loss recorded while the store runs, with
+no fact since, it therefore leaves the stale root on disk.
+**Provisional default (recommended).** Accepted: readers take facts from the moment the loss is recorded (§5.6), and the
+next checkpoint that has a fact to write, or the next start, discards the tree. The cost is charts read from facts until
+then, and a listing of the tree's directory at every such read: a reader remembers when it listed only where a root
+fitted, so a stale root is looked for again each time, with the tree turned off for as long as it stays on disk. The
+alternative is to count a root whose `lost` differs as not settled.
+**Settle by.** The next change to settling.
+
+## Q-13292 — `verify` on a running store and a status file replaced while it runs (lead)
+Lead, tools, tests. Found while testing Q-13286, not caused by it. A store keeps one status file. `verify` lists the
+store's files and then reads each; where the writer publishes a new status file in between, the listed one is gone and
+its row says `cannot read derived/status-….stat: no such file`, an error, on a sound store.
+`verify_with_no_lease_makes_no_writes_at_all` fails by it now and then with the writer running: measured on a loaded
+machine, 1 run in 136 with the change of Q-13286 and 1 in 136 without. That `verify` under a lease does the same is
+inferred: a lease holds no derived file.
+**Provisional default (recommended).** Left as it is here. The tool should list the family again when a listed derived
+file is missing, and report an error only if no newer one took its place, in a change of its own with a test that
+replaces the file between the listing and the read.
+**Settle by.** The next change to `verify`, or the next failure of the test.
 
 ## Q-13406 — How long the commit times a gate replay reads are held (lead)
 Lead, delivery. Open, given a default.

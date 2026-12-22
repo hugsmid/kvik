@@ -4,9 +4,10 @@
 mod files;
 
 use files::*;
+use kvik_log::manifest::{LossCause, LostRange};
 use kvik_tree::fuzz::{decode_part, decode_root, reframe};
 use kvik_tree::part::{Entry, Part, Run, TARGET_BODY};
-use kvik_tree::root::Root;
+use kvik_tree::root::{Root, lost_at};
 use kvik_tree::{EncodeError, Kind, MINUTE};
 use proptest::prelude::*;
 
@@ -126,6 +127,86 @@ fn root_round_trips() {
     let bytes = r.encode().unwrap();
     assert_eq!(Root::decode(&bytes).unwrap(), r);
     decode_root(&bytes);
+}
+
+#[test]
+fn a_root_round_trips_its_lost_count() {
+    let none = sample_root().encode().unwrap();
+    for lost in [1, 0x0102_0304, u32::MAX] {
+        let mut r = sample_root();
+        r.lost = lost;
+        let bytes = r.encode().unwrap();
+        assert_eq!(Root::decode(&bytes).unwrap(), r);
+        decode_root(&bytes);
+        assert_eq!(bytes.len(), none.len());
+        // T.12: body offset 20, after the A.1 header and the block's header.
+        let at = 64 + 16 + 20;
+        assert_eq!(bytes[at..at + 4], lost.to_le_bytes());
+        assert_eq!(none[at..at + 4], [0; 4]);
+    }
+}
+
+#[test]
+fn lost_at_counts_each_distinct_record_at_or_below_k() {
+    let log = |first: (u32, u64), last: (u32, u64)| LostRange {
+        identity: first,
+        first,
+        last,
+        file_id: 1,
+        offset: 0,
+        length: 1,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    let k = pos(3, 100);
+    let base = log((3, 10), (3, 20));
+    let extension = LostRange {
+        first: (3, 21),
+        last: (3, 30),
+        extends: true,
+        ..base.clone()
+    };
+    let file_scoped = LostRange {
+        file_id: 9,
+        positions: Some(4),
+        ..base.clone()
+    };
+    let older = log((2, 5_000), (2, 5_001));
+    let at_k = log((3, 100), (3, 140));
+    let above = log((3, 101), (3, 140));
+    let newer = log((4, 1), (4, 2));
+    for (n, lost) in [
+        (0, vec![]),
+        (1, vec![&base]),
+        (2, vec![&base, &extension]),
+        (2, vec![&base, &file_scoped]),
+        (2, vec![&older, &base]),
+        (2, vec![&base, &at_k]),
+        (1, vec![&base, &above]),
+        (1, vec![&base, &newer]),
+        (1, vec![&base, &base]),
+        (
+            5,
+            vec![
+                &base,
+                &extension,
+                &file_scoped,
+                &older,
+                &at_k,
+                &above,
+                &base,
+            ],
+        ),
+    ] {
+        let lost: Vec<LostRange> = lost.into_iter().cloned().collect();
+        assert_eq!(lost_at(&lost, k), n, "{lost:?}");
+    }
 }
 
 #[test]

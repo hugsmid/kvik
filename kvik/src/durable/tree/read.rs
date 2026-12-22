@@ -4,16 +4,18 @@
 //! them is asked for and kept in a [`BlockCache`] (design tree-memory section 7). Any doubt gives no tree, or facts
 //! for a part's period, and the read takes facts.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kvik_log::fs::Fs;
+use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
 use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
-use kvik_tree::root::{PartRef, Root};
+use kvik_tree::root::{PartRef, Root, lost_at};
 use kvik_tree::set::{DAY, above_floors, keep};
 
 use super::blocks::BlockCache;
@@ -350,6 +352,7 @@ pub(crate) struct Cache {
     served: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     decoded: u64,
+    counted: RefCell<Counted>,
     /// When the directory was last listed.
     listed_at: Option<Instant>,
     list_every: Duration,
@@ -367,6 +370,7 @@ impl Cache {
             stretch: None,
             served: 0,
             decoded: 0,
+            counted: RefCell::default(),
             listed_at: None,
             list_every: LIST_EVERY,
             #[cfg(test)]
@@ -423,14 +427,32 @@ impl Cache {
     }
 }
 
-/// Whether `r` may serve `cut`: of its store, generation and reset stamp, with K at or below P (T7's precondition).
-fn fits(r: &Root, store_id: [u8; 16], cut: &Cut) -> bool {
+/// The last [`lost_at`] and what it counted: every window asks it of the held root, and it hashes each record.
+type Counted = Option<(Arc<[LostRange]>, LogPos, u32)>;
+
+fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u32 {
+    let mut last = last.borrow_mut();
+    if let Some((of, at, n)) = &*last
+        && Arc::ptr_eq(of, lost)
+        && *at == k
+    {
+        return *n;
+    }
+    let n = lost_at(lost, k);
+    *last = Some((lost.clone(), k, n));
+    n
+}
+
+/// Whether `r` may serve `cut`, whose manifest records `lost` losses at or below a K: of its store, generation and
+/// reset stamp, with K at or below P (T7's precondition), and folded without the same losses at or below K (Q-13286).
+fn fits(r: &Root, store_id: [u8; 16], cut: &Cut, lost: impl FnOnce(LogPos) -> u32) -> bool {
     let p = cut.durable;
     r.header.generation == p.generation
         && r.header.store_id == store_id
         && r.reset == cut.stamp
         && r.checkpoint <= p
         && r.checkpoint.generation == p.generation
+        && r.lost == lost(r.checkpoint)
 }
 
 /// The tree for `cut`, if one may serve it.
@@ -440,6 +462,7 @@ pub(crate) fn at_cut(
     env: &Env,
     store_id: [u8; 16],
     cut: &Cut,
+    lost: &Arc<[LostRange]>,
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
@@ -447,12 +470,11 @@ pub(crate) fn at_cut(
         Some(r) => r,
         None => {
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
-            match c.root.as_ref().filter(|r| fresh && fits(r, store_id, cut)) {
+            let usable = |r: &Root| fits(r, store_id, cut, |k| count_lost(&c.counted, lost, k));
+            match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
-                    let (r, decoded) = newest_root_from(&*env.fs, dir, c.root.as_ref(), |r| {
-                        fits(r, store_id, cut)
-                    })?;
+                    let (r, decoded) = newest_root_from(&*env.fs, dir, c.root.as_ref(), usable)?;
                     c.listed_at = Some(Instant::now());
                     c.decoded += u64::from(decoded);
                     r
@@ -504,8 +526,30 @@ mod tests {
 
     use super::*;
 
+    fn lost(sequence: u64) -> LostRange {
+        LostRange {
+            identity: (2, sequence),
+            first: (2, sequence),
+            last: (2, sequence + 9),
+            file_id: 1,
+            offset: 0,
+            length: 1,
+            cause: kvik_log::manifest::LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: None,
+        }
+    }
+
     #[test]
-    fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_and_k_at_or_below_p() {
+    fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
+        let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
+            super::fits(r, id, cut, |k| lost_at(lost, k))
+        };
         let at = |generation, sequence| LogPos {
             generation,
             sequence,
@@ -524,6 +568,7 @@ mod tests {
             header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 2, 3, 0, [7; 16]),
             seq: 3,
             checkpoint: at(2, 100),
+            lost: 0,
             reset: stamp,
             next_file_id: 9,
             floor: 0,
@@ -533,8 +578,8 @@ mod tests {
             floors: Vec::new(),
             retired: Vec::new(),
         };
-        assert!(fits(&fit, [7; 16], &cut));
-        assert!(!fits(&fit, [8; 16], &cut), "another store");
+        assert!(fits(&fit, [7; 16], &cut, &[]));
+        assert!(!fits(&fit, [8; 16], &cut, &[]), "another store");
         type Alter = fn(&mut Root);
         let unfit: [(&str, Alter); 5] = [
             ("another generation", |r| r.header.generation = 3),
@@ -556,7 +601,39 @@ mod tests {
         for (why, alter) in unfit {
             let mut r = fit.clone();
             alter(&mut r);
-            assert!(!fits(&r, [7; 16], &cut), "{why}");
+            assert!(!fits(&r, [7; 16], &cut, &[]), "{why}");
+        }
+        let mut without = fit.clone();
+        without.lost = 1;
+        assert!(!fits(&fit, [7; 16], &cut, &[lost(100)]), "a loss it holds");
+        assert!(fits(&fit, [7; 16], &cut, &[lost(101)]), "a loss above K");
+        assert!(fits(&without, [7; 16], &cut, &[lost(50)]));
+        assert!(
+            !fits(&without, [7; 16], &cut, &[lost(50), lost(100)]),
+            "one loss of two"
+        );
+        assert!(!fits(&without, [7; 16], &cut, &[]), "a loss not recorded");
+    }
+
+    #[test]
+    fn the_kept_count_of_lost_ranges_is_taken_again_for_other_ranges_or_another_k() {
+        let last = RefCell::default();
+        let k = |sequence| LogPos {
+            generation: 2,
+            sequence,
+        };
+        let one: Arc<[LostRange]> = vec![lost(50)].into();
+        let two: Arc<[LostRange]> = vec![lost(50), lost(100)].into();
+        for (of, at, n) in [
+            (&one, 100, 1),
+            (&two, 100, 2),
+            (&two, 100, 2),
+            (&two, 99, 1),
+            (&two, 49, 0),
+            (&one, 49, 0),
+            (&one, 50, 1),
+        ] {
+            assert_eq!(count_lost(&last, of, k(at)), n, "{} at {at}", of.len());
         }
     }
 }

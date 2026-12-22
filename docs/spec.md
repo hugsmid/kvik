@@ -648,6 +648,12 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   restore and a registry entry that changes the series' nodes. A version changes whenever the node's bytes change,
   and a rebuild from the log gives the same `as_of`. The floor counts this tree's own discards and is not
   reproduced by a rebuild, so versions are compared only within one tree history (Q-8285). An outranked fact (§2.3) changes no node and no version.
+- A stored node is **stale after a loss** when a lost range (§3 Recovery) was recorded after the node was folded and
+  begins at or below the checkpoint of the node's root: it may hold a fact the loss took. Each root therefore says how
+  many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
+  records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
+  that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
+  stale. One no start has recorded is Q-13287.
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

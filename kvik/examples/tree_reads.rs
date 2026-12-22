@@ -242,6 +242,7 @@ fn merge(store: &Path) -> usize {
         wall: now,
         now: Duration::ZERO,
         reset_after: None,
+        lost: &[],
     };
     let (mut files, _) = TreeFiles::start(fs, store, id, at, |_| false).expect("start");
     let policy = Policy {

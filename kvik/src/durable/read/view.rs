@@ -99,7 +99,7 @@ impl View {
     }
 
     /// The manifest's lost ranges at the refresh.
-    pub(crate) fn lost_ranges(&self) -> &[LostRange] {
+    pub(crate) fn lost_ranges(&self) -> &Arc<[LostRange]> {
         &self.lost_ranges
     }
 
