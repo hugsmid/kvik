@@ -928,6 +928,11 @@ mod named;
 mod pass;
 mod released;
 mod segments;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "lookups do not choose their segments by it yet")
+)]
+mod spans;
 #[cfg(test)]
 mod tests;
 
