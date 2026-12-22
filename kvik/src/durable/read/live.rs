@@ -452,6 +452,11 @@ impl Session {
                 .filter(|_| !self.reader.fanout_failed.load(Ordering::SeqCst));
             match (&self.watch, bell) {
                 (Some(w), Some((b, seen))) if matches!(turn, Turn::Wait) && !w.stopped() => {
+                    #[cfg(test)]
+                    crate::durable::pause::at(
+                        &self.reader.dir,
+                        crate::durable::pause::Point::NextWaits,
+                    );
                     b.wait(seen, left.min(self.until_due()));
                 }
                 // Inside the batch interval with nothing rung since the last batch there is nothing to sleep out: the

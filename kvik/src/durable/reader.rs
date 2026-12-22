@@ -99,7 +99,7 @@ impl kvik_log::writer::Clock for ReaderClock {
 /// See the module documentation.
 #[derive(Debug)]
 pub(crate) struct DurableReader {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     env: Env,
     /// For the loss states it reports (`ReaderConfig::repair`).
     repair: crate::config::RepairConfig,

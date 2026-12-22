@@ -37,6 +37,8 @@ pub(crate) enum Point {
     ShutdownCursors,
     /// In a shutdown, once the store's lock is free, before the deliverer is closed.
     ShutdownStopped,
+    /// In a live session's `next`, with nothing to hand out, before it waits to be rung.
+    NextWaits,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
