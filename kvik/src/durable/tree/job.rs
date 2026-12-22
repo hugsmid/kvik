@@ -266,8 +266,9 @@ impl Job {
         out
     }
 
-    /// Copies what `behind` reads out of `st`.
+    /// Copies what `behind` reads out of `st`, and gives the dirty set the root a maintenance unit published.
     fn publish(&self, st: &State) {
+        self.show_root(st);
         let mut h = lock(&self.health);
         h.failed.clone_from(&st.failed);
         h.first_step = st.first_step;
@@ -629,6 +630,10 @@ impl Job {
             Ok(scan) => {
                 st.failed = None;
                 st.due = Some(now + self.until_due());
+                if scan.is_none() {
+                    self.dirty
+                        .serve_from(st.files.as_ref().expect("started").root());
+                }
                 st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
                 Ok(())
             }
@@ -648,6 +653,7 @@ impl Job {
             .map_err(|e| format!("tree start: {e}"))?;
         st.answered = answered;
         self.arm_wake(files.root().checkpoint);
+        self.show_root(st);
         Ok(())
     }
 

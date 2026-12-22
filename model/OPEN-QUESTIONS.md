@@ -334,6 +334,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
 | Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
 | Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (provisional, lead) |
+| Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8892,6 +8893,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
 | Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
 | Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
+| Q-12932 | 7.3 | With wide operators in use: whether anything else in the process should read the tree this way |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15096,4 +15098,23 @@ today, 4.1 ms and a 1.6 MB peak. Live rolling windows and gate windows are not b
 Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
 `a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred` and
 `a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12932 — How a reader in the writer's process takes the tree and what is dirty over it (lead)
+Lead, correctness. Open.
+**Scenario.** A window fold in the writer's process is offered a stored quarter-hour. It must not take one that lacks a
+fact the fold has been told of. A reader in another process reads the log above the root's K for that; the writer holds
+the marks in memory. Read one after the other, the marks and the root can miss each other: a checkpoint publishes a root
+at a higher K, clears the marks it covered, and a reader that finds the mark gone still holds the root from before, so
+the fact is in neither. A set read before the scan of the log at a start has ended is short by every fact above K.
+**Provisional default (adopted).** The dirty set holds the root its marks are over. A checkpoint clears its marks and
+replaces the root under one lock, and a reader takes both under that lock, once for a whole evaluation, so no order of
+separate reads is needed. The set gives no root until a start's scan has ended, or a start has found nothing to scan. A
+merge, a rebuild, a backfill or a discard replaces the root with the marks as they were. A quarter-hour without a mark at
+itself, its day or its series then holds the same readings at every position from the root's K on. A root whose K is above
+the position the reader has taken is not used; the next evaluation takes both again.
+One evaluation takes one such cut, not one for each unit: a 400-day seed asks for about 48,000 units. The tree stores no
+hour, so an hour is the merge of its four quarter-hours (spec §5.3) and is not answered unless all four are.
+Pinned in `a_checkpoints_root_and_its_clearing_are_seen_together` and
+`dirty_in_says_nothing_before_the_start_scan_has_filled_the_set`.
 **Settle by.** Wide operators in use (roadmap 7.3).

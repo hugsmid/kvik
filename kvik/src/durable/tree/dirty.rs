@@ -7,15 +7,19 @@
 //! series marked for rebuilding stays on the same terms (Q-2590).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use kvik_log::content::Item;
 use kvik_log::entries::Entry;
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::root::Root;
 use kvik_tree::set::{DAY, QUARTER};
 
 use super::super::lock;
 use super::super::registry::Registry;
+
+mod within;
+pub(crate) use within::DirtyIn;
 
 /// A dirty `(series, quarter-hour start)`.
 pub(crate) type Key = (u32, i64);
@@ -77,6 +81,8 @@ struct State {
     wake: Option<kvik_log::writer::MaintWake>,
     #[cfg(test)]
     woken: u64,
+    /// The root the marks are over; `None` until a start's scan of the log above its K has ended (Q-12932).
+    root: Option<Arc<Root>>,
     keys: HashMap<Key, Mark>,
     days: BTreeMap<Day, Mark>,
     rebuild: BTreeMap<u32, Mark>,
@@ -463,22 +469,10 @@ impl Dirty {
         )
     }
 
-    /// After a checkpoint at `k` that brought `keys` and `days` up to it and recorded `series` as rebuilding: clears
-    /// each mark no unsettled call made and none settled above `k`.
+    /// [`Dirty::checkpointed`] with the root left as it is.
+    #[cfg(test)]
     pub(crate) fn cleared(&self, keys: &[Key], days: &[Day], series: &BTreeSet<u32>, k: LogPos) {
-        let mut s = lock(&self.0);
-        for key in keys {
-            if s.keys.get(key).is_some_and(|m| m.within(k)) {
-                s.remove_key(key);
-            }
-        }
-        for d in days {
-            if s.days.get(d).is_some_and(|m| m.within(k)) {
-                s.remove_day(d);
-            }
-        }
-        s.rebuild
-            .retain(|x, m| !(series.contains(x) && m.within(k)));
+        lock(&self.0).clear(keys, days, series, k);
     }
 
     /// A set folding past `keys` pairs and escalating past `days` days.

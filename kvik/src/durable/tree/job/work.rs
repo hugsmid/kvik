@@ -304,6 +304,7 @@ impl Job {
             let files = st.files.as_mut().expect("started");
             files.discard(wall, now).map_err(|e| e.to_string())?;
             st.answered = answered;
+            self.show_root(st);
             discarded = true;
         }
         // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.
@@ -417,7 +418,8 @@ impl Job {
         if !damaged.is_empty() {
             st.scrub_due = None;
         }
-        self.dirty.cleared(&ck.keys, &ck.days, &ck.rebuild, k);
+        self.dirty
+            .checkpointed((&ck.keys, &ck.days, &ck.rebuild), k, files.root());
         Ok(Unit::Done)
     }
 
@@ -489,6 +491,13 @@ impl Job {
         }
     }
 
+    /// Gives the dirty set the files' root, if it is serving one (Q-12932).
+    pub(super) fn show_root(&self, st: &State) {
+        if let Some(f) = &st.files {
+            self.dirty.root_moved(f.root());
+        }
+    }
+
     /// Ends the task in hand after its last unit: a scan fills the dirty set and makes the first checkpoint due
     /// (Q-2521), a checkpoint hands its cut to the maintenance unless it ran at a stop.
     pub(super) fn ended(&self, st: &mut State, h: InHand, now: Duration) -> Option<InHand> {
@@ -502,6 +511,8 @@ impl Job {
                     st.due = Some(now);
                 }
                 self.dirty.fill(&s.keys, &s.series);
+                self.dirty
+                    .serve_from(st.files.as_ref().expect("started").root());
                 None
             }
             Task::Checkpoint(ck) => {
