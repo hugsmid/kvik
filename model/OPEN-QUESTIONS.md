@@ -322,6 +322,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13580 | §6 Conditions; Q-13287, Q-750 | Facts the deliverer holds in memory from a range found lost since (provisional, lead) |
 | Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (provisional, lead) |
 | Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (provisional, lead) |
+| Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -351,13 +352,13 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
 | Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (settled, lead) |
-| Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (provisional, lead) |
-| Q-12927 | §6 Conditions; Q-8112 | A wide operator over a series that stores no quarter-hours (provisional, lead) |
-| Q-12928 | §6 Conditions; Q-12926, Q-750 | Whether a deferred window evaluation degrades health (provisional, lead) |
-| Q-12929 | §6 Restart and resume; Q-12926 | What an on-change condition resumes from when its window is deferred (provisional, lead) |
-| Q-12930 | §6 Gates; Q-8112 | Gate windows wider than 24 hours on the durable backend (provisional, lead) |
-| Q-12931 | §6 Conditions; Q-8112 | A wide operator in a store without a summary tree (provisional, lead) |
-| Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (provisional, lead) |
+| Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (ruled by the lead) |
+| Q-12927 | §6 Conditions; Q-8112 | A wide operator over a series that stores no quarter-hours (ruled by the lead) |
+| Q-12928 | §6 Conditions; Q-12926, Q-750 | Whether a deferred window evaluation degrades health (ruled by the lead) |
+| Q-12929 | §6 Restart and resume; Q-12926 | What an on-change condition resumes from when its window is deferred (ruled by the lead) |
+| Q-12930 | §6 Gates; Q-8112 | Gate windows wider than 24 hours on the durable backend (ruled by the lead) |
+| Q-12931 | §6 Conditions; Q-8112 | A wide operator in a store without a summary tree (ruled by the lead) |
+| Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (ruled by the lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8919,11 +8920,16 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12760 | 7.3 | Settled with the tree-backed source: no version covers the prior reading, and nothing is keyed by one |
 | Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
 | Q-12927 | 7.3 | With the first caller that needs a wide operator over a state, or a gauge read less than once a minute |
-| Q-12928 | 7.3 | With wide operators in use: whether a deferral that lasts should be a reason of its own |
 | Q-12929 | 7.3 | With wide operators in use |
 | Q-12930 | 7.3 | With a gate window over stored nodes as of an older position |
 | Q-12931 | 7.3 | With wide operators in use |
 | Q-12932 | 7.3 | With wide operators in use: whether anything else in the process should read the tree this way |
+| Q-13578 | 7.3 | With a store large enough that one damaged batch makes its charts too slow |
+| Q-13579 | 8.5 | With the change that records a loss while the store runs |
+| Q-13580 | 8.5 | With the change that records a loss while the store runs |
+| Q-13581 | 9.1 | Before a release with compaction and the tree both on by default |
+| Q-13582 | 8.5 | With the next change to how a found loss is withdrawn |
+| Q-13583 | 7.4 | With a backfill measured on the target hardware |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15167,11 +15173,11 @@ Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node` and
 **Settle by.** The first caller that needs one (roadmap 7.3).
 
 ## Q-12926 — How much of a wide window one evaluation may read as readings (lead)
-Lead, memory and cost. Open.
+Lead, memory and cost. Ruled: the default is confirmed.
 **Scenario.** An operator over 400 days evaluates once a second. The stored tree is discarded, or a storm has marked the
 series, so no node is answered. Seeding the fold from readings takes 1.6 s and a heap peak of 694 MB, 111 ms and 48 MB at
 30 days (`docs/measurements/window-fold-nodes.md`), and every incomplete answer repeats it.
-**Provisional default (adopted).** An evaluation of a funnel's fold reads at most 24 hours of window time as readings:
+**Ruled.** An evaluation of a funnel's fold reads at most 24 hours of window time as readings:
 the hours and quarters its source answered no node for. The minutes and part quarters at the window's edges are not
 counted. The nodes are asked for first; past the bound the evaluation is deferred: it reads nothing, has no value, is
 counted among the unchecked evaluations, and the next one tries again, so it recovers by itself once the nodes are back.
@@ -15188,11 +15194,11 @@ Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
 cheap, and one window of the tree for a whole evaluation a seed (one is taken for each day now).
 
 ## Q-12927 — A wide operator over a series that stores no quarter-hours (lead)
-Lead, API. Open.
+Lead, API. Ruled: the default is confirmed.
 **Scenario.** An operator is routed over 30 days of a door's state, which has no expected interval, or of a gauge read
 every five minutes. The tree stores a quarter-hour only for a series with an expected interval of at most 60 s (spec
 §5.1), so no node of these is ever answered and every evaluation would be deferred (Q-12926).
-**Provisional default (adopted).** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours.
+**Ruled.** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours.
 The check is made once: raising a series' expected interval above 60 s later, which the durable backend does not support
 yet, would leave a funnel in force deferred, counted in `window_deferred` and in health (Q-12928), until it is lowered
 again or the funnel is removed. Such series have few readings, so a bound on readings in place of window time would
@@ -15201,28 +15207,32 @@ Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_t
 **Settle by.** The first caller that needs one (roadmap 7.3).
 
 ## Q-12928 — Whether a deferred window evaluation degrades health (lead)
-Lead, health. Open.
+Lead, health. Ruled: the default is confirmed, with a reason of its own for a deferral that lasts.
 **Scenario.** A store with a 30-day operator starts. Until the start's scan has ended, every evaluation of it is deferred
 (Q-12926) and counted in `evaluations_unchecked`, and the resync is flagged `unchecked`. Both counts feed
 `LocalDataUnreadable`, which holds until the next start: every start would degrade health for its whole run although
 no data is unreadable.
-**Provisional default (adopted).** A deferral is counted in `evaluations_unchecked` and in `window_deferred`, and a
+**Ruled.** A deferral is counted in `evaluations_unchecked` and in `window_deferred`, and a
 delivery it affects is flagged `unchecked` and counted. `LocalDataUnreadable` leaves out the evaluations and deliveries
 of which it is the only cause; one that also met data it could not read is counted there. A tree that stays behind has
 its own reason, `TreeBehind`.
 Only a deferral that passes by itself is left out. In a store opened with its tree off (Q-12931), or over a series that no
 longer stores quarter-hours (Q-12927), no node will ever be answered: an operator over 30 days that was to raise an alarm
 never can, so its evaluations and deliveries count in `LocalDataUnreadable` and hold health degraded until the next start.
+A deferral that will end can still take long: after a discard a 400-day operator waits for a backfill, inferred at about a
+day, beside checkpoints that succeed, so `TreeBehind` is silent. One that outlasts two checkpoint intervals is therefore
+`WindowDeferred`, which names the width and how long (Q-13583); with the tree off it is given beside
+`LocalDataUnreadable`, which names no cause to act on.
 Pinned in `a_deferred_evaluation_changes_no_condition_and_recovers_once_the_tree_is_back`,
-`real_damage_under_a_wide_window_still_degrades_health`, `a_deferral_that_no_tree_can_end_degrades_health` and
-`a_deferral_over_a_series_without_quarter_hours_does_not_pass_but_one_before_the_scan_does`.
-**Settle by.** Wide operators in use (roadmap 7.3).
+`real_damage_under_a_wide_window_still_degrades_health`, `a_deferral_that_no_tree_can_end_degrades_health`,
+`a_deferral_over_a_series_without_quarter_hours_does_not_pass_but_one_before_the_scan_does` and
+`a_deferral_with_the_tree_off_names_its_width_in_health`.
 
 ## Q-12929 — What an on-change condition resumes from when its window is deferred (lead)
-Lead, delivery. Open.
+Lead, delivery. Ruled: the default is confirmed.
 **Scenario.** An on-change condition over 30 days last delivered 20. The store restarts and the resync is made before the
 tree answers. Resumed from "no value", it would send a transition to none, and then 20 again once the tree is back.
-**Provisional default (adopted).** Its value now is not known, so it goes on from its latch: the resync carries the
+**Ruled.** Its value now is not known, so it goes on from its latch: the resync carries the
 latched value, no transition, and is flagged `unchecked`. The first evaluation that has a value compares it with the
 latch by the dead-band. With no latch the resync carries no value, as a transition. A threshold keeps its latch without a
 value already (§6 Restart and resume), and a deferred evaluation, which has no value, moves neither condition. A
@@ -15233,20 +15243,21 @@ Pinned in `a_deferred_resync_keeps_a_threshold_and_an_on_change_latch`,
 **Settle by.** Wide operators in use (roadmap 7.3).
 
 ## Q-12930 — Gate windows wider than 24 hours on the durable backend (lead)
-Lead, API. Open.
+Lead, API. Ruled: the default is confirmed.
 **Scenario.** Q-8112 caps a gate's window at 24 hours, but `watch` never checked it: a gate over 30 days was accepted, and
 its fold seeded from 30 days of facts. A gate is replayed as of its cursor, where stored nodes do not serve
 it (Q-12756).
-**Provisional default (adopted).** `watch` refuses a wider window `NotSupportedYet`, after the check that returns an equal
+**Ruled.** `watch` refuses a wider window `NotSupportedYet`, after the check that returns an equal
 gate in force. A wider gate a store already holds stays in force and is judged as before: its replay and its reseed are
-unchanged, and watching it again returns its id.
+unchanged, reading its whole width from the log without a bound, and watching it again returns its id. After an unwatch,
+or on a new store, it is refused, so an application that creates such a gate at its start fails on a new store.
 Pinned in `a_gate_window_over_the_cap_is_still_refused`.
 **Settle by.** A checked use of stored nodes as of an older position, the way to lift the cap.
 
 ## Q-12931 — A wide operator in a store without a summary tree (lead)
-Lead, API. Open.
+Lead, API. Ruled: the default is confirmed.
 **Scenario.** A store is opened with its tree off and an operator over 30 days is routed. No node will ever be answered.
-**Provisional default (adopted).** Refused `NotSupportedYet` at `route`. A funnel routed while the tree was on stays in
+**Ruled.** Refused `NotSupportedYet` at `route`. A funnel routed while the tree was on stays in
 force when the store is opened without it: routing it again returns its id, and its evaluations are deferred and counted,
 in health too (Q-12928), until the tree is on again.
 Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`
@@ -15254,13 +15265,13 @@ and `a_wide_funnel_in_force_is_returned_unchanged_when_routed_again`.
 **Settle by.** Wide operators in use (roadmap 7.3).
 
 ## Q-12932 — How a reader in the writer's process takes the tree and what is dirty over it (lead)
-Lead, correctness. Open.
+Lead, correctness. Ruled: the default is confirmed, its first limit replaced by Q-13287.
 **Scenario.** A window fold in the writer's process is offered a stored quarter-hour. It must not take one that lacks a
 fact the fold has been told of. A reader in another process reads the log above the root's K for that; the writer holds
 the marks in memory. Read one after the other, the marks and the root can miss each other: a checkpoint publishes a root
 at a higher K, clears the marks it covered, and a reader that finds the mark gone still holds the root from before, so
 the fact is in neither. A set read before the scan of the log at a start has ended is short by every fact above K.
-**Provisional default (adopted).** The dirty set holds the root its marks are over. A checkpoint clears its marks and
+**Ruled.** The dirty set holds the root its marks are over. A checkpoint clears its marks and
 replaces the root under one lock, and a reader takes both under that lock, once for a whole evaluation, so no order of
 separate reads is needed. The set gives no root until a start's scan has ended, or a start has found nothing to scan. A
 merge, a rebuild, a backfill or a discard replaces the root with the marks as they were. A quarter-hour without a mark at
@@ -15563,3 +15574,21 @@ nodes do not, and nothing marks them.
 **Provisional default (recommended).** Left as it is here. A loss withdrawn is no longer counted as answered, so the same
 damage found again discards again. The fix is for the withdrawal of an answered loss to discard the tree as well.
 **Settle by.** The next change to how a found loss is withdrawn.
+
+## Q-13583 — How long a window's deferral lasts before it is a health reason (lead)
+Lead, health. Two cases set the bound. With every stored part damaged, a wide funnel has no value until the first
+checkpoint writes them again, at most an interval and 20 s after a start (300 s without a value measured, with no
+checkpoint made in that time): that is for no one to act on. After a discard a backfill over 30 days of 20 series is
+inferred at hours, and over 400 days at about a day: an alarm that rests on it is silent all that time.
+**Provisional default (adopted).** More than two checkpoint intervals, 30 minutes. One interval lies on the edge of the
+first case; at three (45 minutes, as for `TreeBehind`) the second is said later for no gain. The time is from the first
+deferral in a row of a window, a series and a width, to its latest, not to now: a window no one has evaluated since the
+tree came back is not known to be deferred still. A value ends the row, and a window no runner reads is forgotten. A
+start begins a new count.
+Pinned in `kvik/src/durable/deliver/wide_tests/lasting.rs`:
+`a_deferral_over_every_damaged_part_ends_before_it_is_a_health_reason`,
+`a_deferral_that_outlasts_two_intervals_is_a_health_reason_that_names_the_width_and_how_long`,
+`the_reason_goes_with_the_first_evaluation_that_has_a_value`,
+`a_funnel_not_evaluated_since_the_tree_came_back_is_not_reported` and
+`a_removed_funnel_leaves_no_lasting_deferral`.
+**Settle by.** A backfill measured on the target hardware (gate 7.4).

@@ -154,6 +154,17 @@ pub enum Reason {
         /// since by a consumer's read of the log that no loss this process reports stands for (Q-929).
         regions: u64,
     },
+    /// Windows of funnels wider than 24 hours have had no value for more than two checkpoint intervals (30 minutes)
+    /// together: the summary tree does not answer enough of them (spec §2.4, Q-12928). Cleared by the first evaluation
+    /// that has a value.
+    WindowDeferred {
+        /// How many windows, each a series and a width; funnels that share one count once.
+        windows: u64,
+        /// The width of the one deferred longest.
+        width: Duration,
+        /// The time between the first and the latest of its deferrals in a row.
+        lasting: Duration,
+    },
     /// The summary tree's checkpoints are failing or overdue: reads stay correct, and slow down as they take more
     /// from facts (design 7.1b section 5).
     TreeBehind {
@@ -323,6 +334,17 @@ impl fmt::Display for Reason {
                 f,
                 "local data unreadable: {readings} readings recorded unchecked, {deliveries} deliveries and \
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
+            ),
+            Reason::WindowDeferred {
+                windows,
+                width,
+                lasting,
+            } => write!(
+                f,
+                "{windows} windows wider than 24 h without a value until the summary tree answers: for longest {} h wide, \
+                 {} s",
+                width.as_secs() / 3_600,
+                lasting.as_secs()
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
             Reason::CompactionBehind { lag, cause } => {

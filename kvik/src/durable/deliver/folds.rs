@@ -228,6 +228,7 @@ impl Deliverer {
             self.head,
         );
         let ev = held.fold.node(now, &mut src);
+        self.lasting.borrow_mut().evaluated(key, ev.deferred);
         if ev.deferred {
             self.deferred.set(true);
             if !src.has_tree() {

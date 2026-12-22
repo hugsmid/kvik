@@ -152,6 +152,7 @@ impl Hub {
         let acked = std::mem::take(&mut *lock(&self.acked));
         // Kept by the deliverer whatever `f` does: a call that takes no batch must not drop an instant (Q-1119).
         d.note_acked(acked);
+        d.at(mono);
         let ctx = Ctx {
             watch: watch.as_ref(),
             env: &self.env,

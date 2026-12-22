@@ -269,10 +269,12 @@ impl Writer {
             let c = lock(&self.counters);
             (c.unchecked_readings, c.start_regions)
         };
-        let ((deliveries, evaluations), consumer_regions) = self
+        let ((deliveries, evaluations), consumer_regions, deferral) = self
             .hub
             .as_ref()
-            .map(|h| h.run_quiet(|d, _| (d.unreadable(), d.regions_unreported())))
+            .map(|h| {
+                h.run_quiet(|d, _| (d.unreadable(), d.regions_unreported(), d.lasting_deferral()))
+            })
             .unwrap_or_default();
         let regions = start_regions + consumer_regions;
         if readings + deliveries + evaluations + regions > 0 {
@@ -283,6 +285,7 @@ impl Writer {
                 regions,
             });
         }
+        reasons.extend(deferral);
         if let Some(cause) = self.tree.as_ref().and_then(|t| t.behind()) {
             reasons.push(Reason::TreeBehind { cause });
         }

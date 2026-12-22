@@ -264,10 +264,10 @@ fn a_gate_window_over_the_cap_is_still_refused() {
     });
     w.commit_routing(&mut lock(&w.decider), change).unwrap();
     assert_eq!(w.watch("c", "stored", &over).unwrap(), GateId(7));
-    assert!(matches!(
-        w.watch("c", "wide", &over),
-        Err(Error::NotSupportedYet(_))
-    ));
+    let refused = |name| matches!(w.watch("c", name, &over), Err(Error::NotSupportedYet(_)));
+    assert!(refused("wide"));
+    w.unwatch("c", "stored").unwrap();
+    assert!(refused("stored"));
 }
 
 /// Q-8390: a reader must never judge a watch entry with a window as a value gate.

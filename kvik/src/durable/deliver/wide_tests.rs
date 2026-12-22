@@ -25,6 +25,7 @@ use crate::types::{Intent, Reading, SeriesId, Value};
 use crate::{Backend, Consumer, Store};
 
 mod generated;
+mod lasting;
 mod losses;
 mod measure;
 

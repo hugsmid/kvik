@@ -29,6 +29,7 @@ mod gates;
 mod held;
 mod hub;
 mod intake;
+mod lasting;
 mod recent;
 mod resync;
 mod seeded;
@@ -294,6 +295,7 @@ pub(crate) struct Deliverer {
     recent: recent::Recent,
     /// Window folds of condition funnels with an operator.
     folds: RefCell<folds::Folds>,
+    lasting: RefCell<lasting::Lasting>,
     /// Stored nodes for those folds; `None` in a store without a tree.
     tree: Option<TreeSeat>,
     /// The deliverer's half of `limits.window_memory`, over `recent` and every window fold (live-54 §3.5).
@@ -548,6 +550,7 @@ impl Deliverer {
                 window_budget,
             ),
             folds: RefCell::default(),
+            lasting: RefCell::default(),
             tree: None,
             window_budget,
             window_shed: 0,

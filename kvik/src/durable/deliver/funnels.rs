@@ -71,6 +71,7 @@ impl Deliverer {
             }
         }
         self.folds.borrow_mut().retain(&used);
+        self.lasting.borrow_mut().retain(&used);
     }
 
     /// The live-state fact of a series at `now` (`spec.md` §2.3): the current fact with the greatest `t ≤ now` that

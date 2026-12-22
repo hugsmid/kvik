@@ -478,9 +478,12 @@ enum Live { Value(Fact), None, Unknown }
   itself once the tree is back. `window_deferred` and `evaluations_unchecked` count it. What is delivered meanwhile is
   flagged `unchecked`: a stale-for trigger, which has no value, and a resync, in which a threshold or on-change
   condition keeps its latched state (Q-12929). A crossing that begins and ends inside a deferral is not delivered.
-  Health does not degrade for it (Q-12928); a tree that stays behind is `TreeBehind`. Opening the store with its tree
-  off leaves a wide operator in force deferred until it is opened with the tree again: its evaluations and flagged
-  deliveries do count in `LocalDataUnreadable`.
+  Health does not degrade for it (Q-12928) until a window has been deferred at every evaluation for more than two
+  checkpoint intervals, 30 minutes: `WindowDeferred` then names how many windows, the width of the one deferred longest
+  and for how long, until an evaluation has a value (Q-13583). A backfill of a wide window after the tree was discarded
+  can take hours. A tree that stays behind is `TreeBehind`. Opening the store with its tree off leaves a wide operator
+  in force deferred until it is opened with the tree again: its evaluations and flagged deliveries count in
+  `LocalDataUnreadable` too.
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
@@ -506,10 +509,13 @@ pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySe
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
 (`kvik_model::gate`); the durable backend judges them in the writer's process, one engine per consumer taken in
 the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s or a
-window wider than 24 hours is refused `NotSupportedYet` (Q-8153, Q-1583, Q-12930). Its cursor file holds the gate cursor
-and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
-receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
-a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
+window wider than 24 hours is refused `NotSupportedYet` (Q-8153, Q-1583, Q-12930). A wider gate that a store took before
+this limit stays in force and is judged as before, its whole width read from the log, without a bound on time or memory,
+at each seed, reseed and replay. Watching it again with the same spec returns its id, but after an unwatch, or on a new
+store, `watch` refuses it, so an application that creates such a gate at its start fails there. Its cursor file holds
+the gate cursor and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a
+crash, receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`,
+without a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
 transition moves the instance, across later restarts too), counted `gates_reseeded` (Q-2080, Q-2087, Q-2160). A
 consumer that watched and stopped before its first cursor write has no cursor file: its gates are rebuilt at the next
 start, so its start transitions never arrive and the resync carries their states. A reset point after the checkpoint (a recovery entry, a lost
@@ -939,6 +945,9 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     CompactionBehind { lag: Duration, cause: CompactionCause },
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
+    WindowDeferred { windows: u64, width: Duration, lasting: Duration },
+        // funnel windows wider than 24 hours (each a series and a width) without a value for more than 30 minutes
+        // together, as the summary tree does not answer; `width` and `lasting` are of the one deferred longest (Q-12928, Q-13583)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
@@ -1045,7 +1054,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               delivery reader passed over */, slow_path /* reads of the log for facts outside the deliverer's recent
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
 //               evaluations without every fact they rest on, delivered or not */, window_deferred /* of those, evaluations of a
-//               window wider than 24 hours put off until the tree answers, Q-12926 */, regions_unread /* damaged regions a
+//               window wider than 24 hours put off until the tree answers, Q-12926; a window put off for
+//               more than 30 minutes together is `Reason::WindowDeferred` */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
 //               /* gate transitions judged during a catch-up and not delivered */, gates_reseeded /* starts whose gates
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,

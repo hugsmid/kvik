@@ -8,7 +8,7 @@ use crate::durable::tree::tests::found_loss_in;
 use kvik_log::fs::Fs;
 
 /// Steps the tree until its first checkpoint after a discard and the backfill after it have ended.
-fn rebuild(r: &Side) {
+pub(super) fn rebuild(r: &Side) {
     for _ in 0..4 {
         r.checkpoint();
     }
