@@ -120,15 +120,7 @@ fn model_window(p: &Params, all: &[Reading], width: Nanos, now: Nanos) -> km::su
             (*t, v)
         })
         .collect();
-    let start = now - width;
-    if p.interval.is_some() {
-        return km::oracle::window(p, &all, start, now, now);
-    }
-    let until = p.credit_limit(now, now);
-    let a = all.partition_point(|(t, _)| *t < start);
-    let b = all.partition_point(|(t, _)| *t < until);
-    let core = km::summary::direct(p, start, until, &all[a..b]);
-    km::summary::with_stretches(p, core, all[..a].last(), until)
+    km::oracle::window(p, &all, now - width, now, now)
 }
 
 /// Runs `ops`, the source answering nodes by `masks` in turn. Every complete evaluation is compared with the model's
