@@ -13,26 +13,28 @@ summaries for charts in one library, with no database service.**
 kvik sits inside the application that talks to the devices. Readings go into a checksummed, append-only log and are
 synced to disk before they are acknowledged. The same library then pushes them to in-process consumers, evaluates
 conditions on them, keeps per-series summaries for charts over long ranges, and lets other processes read the files
-directly. Code that cannot wait for the disk can ask for readings as they arrive, marked as not yet saved. It is meant for home and building automation, energy monitoring, small industrial or laboratory
-installations and edge devices.
+directly. Code that cannot wait for the disk can ask for readings as they arrive, marked as not yet saved. kvik is
+meant for home and building automation, energy monitoring, small industrial or laboratory installations and edge
+devices.
 
 > [!IMPORTANT]
 > **Status: in development, not released. The file format and the interface may still change.**
 >
 > - **Works today**, on the durable store: defining series; writing, with acknowledgement after the sync; recovery
->   after a crash or power loss; reading facts, live state, windows, chart buckets and calendar days, in the writer
->   or in another process; consumers with conditions and durable cursors; the summary tree; restore from object
->   storage into an empty directory, full or as a drill (`Store::restore`); a [command-line tool](cli/); a
+>   after a crash or power loss; reading facts (stored readings), live state, windows, chart buckets and calendar days, in the writer
+>   or in another process; consumers with conditions and durable cursors; the summary tree; a [command-line tool](cli/); a
 >   [Parquet export](docs/export.md); and [SQL](sql/) as an optional crate.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
 >   (`compaction.enabled`). With it on, a compacted log segment is removed after `log.release_after`, 7 days by
->   default (`None` keeps every segment), and `Store::attach_backup` can upload the store to object storage; the
->   sink and the drivers are tested against a local fake.
+>   default (`None` keeps every segment); its readings stay in the chunk files. `Store::attach_backup` can then
+>   upload the store to object storage.
+> - **Built, tested only against a local stand-in for object storage:** that backup, and restore from it into an
+>   empty directory, in full or as a read-only drill (`Store::restore`).
 > - **Not built yet:** partial restore, moving files between storage tiers, decimal value types, labels in the
->   public interface, and durability levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists
+>   public interface, and durability levels chosen per series. [`kvik/README.md`](kvik/README.md) lists
 >   what each backend supports.
 >
-> 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates. The
+> 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates (reviews of the whole design so far). The
 > [specification](docs/spec.md) is at v0.2, with a slow, exact [reference model](model/) that the store is tested
 > against.
 
@@ -42,8 +44,8 @@ installations and edge devices.
   <tr>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-durable-dark.svg"><img src="docs/assets/icon-durable.svg" width="40" height="40" alt=""></picture><br>
-      <b>On disk before it counts</b><br>
-      A reading is synced to disk before it is acknowledged, summarised, read or delivered to a consumer.
+      <b>On disk first, by default</b><br>
+      A reading is synced to disk before it is acknowledged, summarised, read or delivered. The fast path is the one exception.
     </td>
     <td width="50%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-push-dark.svg"><img src="docs/assets/icon-push.svg" width="40" height="40" alt=""></picture><br>
@@ -115,7 +117,7 @@ async fn tour(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The futures need no particular async runtime. This block is compiled with the `kvik` crate's documentation tests;
-[`kvik/examples/quickstart.rs`](kvik/examples/quickstart.rs) is a longer tour with a consumer and a condition
+[`kvik/examples/quickstart.rs`](kvik/examples/quickstart.rs) is a longer tour with a consumer and a condition, in memory
 (`cargo run -p kvik --example quickstart`), and [`docs/api.md`](docs/api.md) describes the whole interface.
 
 ## How it works
@@ -123,20 +125,21 @@ The futures need no particular async runtime. This block is compiled with the `k
 ```mermaid
 flowchart TB
     A["Adapters (devices, APIs)"] -->|emit| I["Ingest: validate, stamp, de-duplicate"]
-    I --> L[("Log: arrival batches, checksummed")]
+    I --> L[("Log: batches, checksummed")]
     I -.->|"before the sync, only if asked for"| P["Provisional streams: accepted, then durable or withdrawn"]
     L -->|"sync, then move the durable mark"| M{{"Durable mark"}}
     M --> T["Summary tree and live state"]
-    M --> D["Delivery to consumers: live, catch-up, resync"]
+    M --> D["Delivery to consumers"]
     M --> R["Readers, also in other processes"]
     T --> R
     L -.->|"sealed segments (off by default)"| K["Compaction into per-series chunks"]
     K -.-> R
 ```
 
-Each batch is one commit and one sync; while a sync is in flight, new readings form the next batch. Only after the
-sync and the durable mark do the summary tree and live state update and consumers receive the batch. A consumer
-keeps a durable cursor, so after a restart it goes on from where it was. One that falls behind catches up from the log
+Each batch is one commit and one sync; while a sync is in flight, new readings form the next batch. The durable mark
+is the position up to which the log is known to be on disk. Only once it covers a batch do the summary tree and live
+state update and consumers receive it; provisional streams alone do not wait. A consumer keeps a durable cursor, so
+after a restart it goes on after the last delivery it confirmed. One that falls behind catches up from the log
 without blocking the writer or other consumers; if the log it needs is gone, it receives a `resync` with the present
 state. Readers open the same files without a
 lock and see everything up to the durable mark. [`docs/design.md`](docs/design.md) gives the design and
@@ -146,7 +149,7 @@ lock and see everything up to the durable mark. [`docs/design.md`](docs/design.m
 
 | What | Result | Where and how |
 |---|---|---|
-| Commit acknowledged after its sync, 10 series at 1 Hz | p50 2.3–2.5 ms, p99 2.7–2.8 ms over three runs | Consumer NVMe, ext4, Linux; [4.8 on the NVMe target](docs/measurements/4.8-linux-nvme-2026-11-15-201128.md) |
+| Commit acknowledged after its sync, 10 series at 1 Hz, default settings | p50 2.3–2.5 ms, p99 2.7–2.8 ms over three runs | Consumer NVMe, ext4, Linux; [4.8 on the NVMe target](docs/measurements/4.8-linux-nvme-2026-11-15-201128.md) |
 | Opening a 7-day store again (37 series, 512 MiB) | 0.40–0.44 s | Warm page cache, shared 4-core virtual machine; [seeded start](docs/measurements/seeded-start.md) |
 | A year chart of one gauge from the summary tree | 18 ms warm and 83 ms on the first read, against 75 ms and 101 ms from facts | One reading a minute, same machine class; [tree reads](docs/measurements/tree-reads.md) |
 | Chunk encoding against Parquet, synthetic per-second data | 8–14 % smaller than Parquet with ALP for decimal readings stored as `f64`, about 1 % as scaled `i64`; 23 % larger than a Parquet dictionary on one converted-value shape | [2.1 chunk encodings](docs/measurements/2.1-chunk-encodings.md) |
@@ -162,19 +165,20 @@ These are the uses kvik is designed for. It has not been proven in them yet.
 
 - **Automations and alarms that must survive a restart.** Conditions (levels with a separate clear level, hold times,
   staleness) are evaluated by the store. One that became true while a consumer was down, and still holds, is
-  delivered when the consumer resumes; one that came and went in that time is not, though its readings are kept.
-  History replayed during catch-up is flagged `replayed`, so a consumer can tell it from live data.
+  delivered when the consumer resumes. What came and went in that time is replayed, for up to 24 hours by default,
+  and flagged `replayed`, so a consumer can tell history from live data.
 - **Unattended, power-fragile edge sites.** There is no database service to install or keep alive, and recovery
-  after a power loss follows fixed, ordered rules and reports a truncated tail as `possible_loss` and a corrupt
+  after a power loss is automatic and reports a truncated tail as `possible_loss` and a corrupt
   range as `data_lost`.
 - **Data that needs a complete change history**, such as metering or production records: every fact and every
   correction is kept, and the store answers as-of reads. kvik makes no claim of regulatory compliance.
 - **Energy data.** Fixed-length interval series hold amounts per period, scheduled values take effect at their
   time, and forecast series keep every issue with its issue time.
 
-**Not planned for v1:** a network server, SQL in the engine (the optional crate [`kvik-sql`](sql/README.md) provides it), multiple writers, clustering, conditions over several series, or any
-form of deletion ([`docs/api.md`](docs/api.md#not-in-v1)). An application built on kvik adds its own device
-protocols, user accounts and access control.
+**Not planned for v1:** a network server, SQL in the engine (the optional crate [`kvik-sql`](sql/README.md) provides
+it), multiple writers, clustering, conditions over several series, or any form of deletion
+([`docs/api.md`](docs/api.md#not-in-v1)). An application built on kvik adds its own device protocols, user accounts
+and access control.
 
 ## Repository map
 
@@ -208,8 +212,8 @@ cargo run -p kvik --example quickstart        # a tour of the interface, on the 
 ```
 
 CI runs the tests on Linux, macOS and Windows. The deep property tests run with up to 10,000 random cases each on
-every change and up to 40,000 nightly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made and [SECURITY.md](SECURITY.md) for
-reporting vulnerabilities.
+every change and up to 40,000 nightly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made and
+[SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 ## Licence
 kvik is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). It is free for personal,
