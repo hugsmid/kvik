@@ -93,15 +93,29 @@ fn four_large_parts_over_a_merged_period_wait_and_a_fifth_merges_it() {
 
 #[test]
 fn the_largest_part_of_a_period_is_its_base() {
-    let mut v = late_days(&[10; 4]);
+    let mut v = late_days(&[10; 5]);
     v.push(year_part(1, 1, 1_000_000));
     v.push(year_part(2, 2, 10));
     assert!(
         year_plans(v.clone()).is_empty(),
         "the small part is an overlay, not a base under a large one"
     );
-    v.push(year_part(3, 3, 125_000 - 50));
+    v.push(year_part(3, 3, 125_000 - 60));
     assert!(takes(&year_plans(v), 1));
+}
+
+#[test]
+fn a_larger_day_part_starting_with_its_week_is_overlay_not_the_base_of_the_week() {
+    let w = year_start();
+    let mut parts = vec![
+        sized(pref(1, 1, Class::Merged, w, 7 * DAY), 1_000),
+        sized(pref(2, 2, Class::Merged, w, DAY), 2_000),
+    ];
+    parts.extend(late_days(&[1; 5]).split_off(1));
+    let cov = (2..=4).map(|l| all(l, w, w + 7 * DAY)).collect();
+    let p = plan(&root_with(parts, cov), w + 21 * DAY, &POLICY);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].inputs, vec![1, 2, 11, 12, 13, 14]);
 }
 
 #[test]

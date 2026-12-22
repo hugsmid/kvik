@@ -1,7 +1,6 @@
 //! The merge planner (design 7.1b section 5 Merges): a pure function of the root, `now` and the policy, as
 //! compaction's.
 
-use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use super::{cover_levels, covered, interleaved, rollups};
@@ -275,14 +274,13 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
 }
 
 /// Whether the live parts inside `m`'s period are enough to merge it again. Of several merged parts of one period only
-/// the largest is asked, the oldest of equals: a small one, such as a run of late deltas merged, would count the real
-/// base as its overlay. A delta is never the base, however large (Q-12767).
+/// the largest is asked: a small one, such as a run of late deltas merged, would count the real base as its overlay. A
+/// delta is never the base, however large (Q-12767).
 fn overlaid(root: &Root, m: &PartRef) -> bool {
-    let rank = |r: &PartRef| (Reverse(r.byte_len), r.seq, r.file_id);
     let (mut parts, mut bytes) = (0, 0);
     for r in root.parts.iter().filter(|r| r.file_id != m.file_id) {
         let same = (r.period_start, r.period_len) == (m.period_start, m.period_len);
-        if same && r.class != Class::Delta && rank(r) < rank(m) {
+        if same && r.class != Class::Delta && r.byte_len > m.byte_len {
             return false;
         }
         if inside(r, m.period_start, m.period_len) {
