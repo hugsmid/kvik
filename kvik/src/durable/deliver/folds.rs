@@ -163,11 +163,11 @@ impl Deliverer {
     }
 
     /// The funnel window `[now − width, now)` of `series` (spec §6 Windows). An incomplete source answer sets
-    /// `incomplete` (in `Src`), a deferred evaluation `deferred` (Q-12926).
+    /// `incomplete` (in `Src`), a deferred evaluation `deferred` (Q-12926) and, where no tree can end it, `incomplete`
+    /// too (Q-12928).
     pub(crate) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
         let (ev, states) = self.window_node(series, op.width, now);
         if ev.deferred {
-            self.deferred.set(true);
             // Not from the empty node: a count of it is 0.
             return WindowValue {
                 value: None,
@@ -207,16 +207,20 @@ impl Deliverer {
             d: self,
             sp: &held.sp,
         };
-        let ev = held.fold.node(
-            now,
-            &mut TreeSource::new(
-                facts,
-                self.tree.as_ref(),
-                (series, &held.sp.params),
-                (now.saturating_sub(width), now),
-                self.head,
-            ),
+        let mut src = TreeSource::new(
+            facts,
+            self.tree.as_ref(),
+            (series, &held.sp.params),
+            (now.saturating_sub(width), now),
+            self.head,
         );
+        let ev = held.fold.node(now, &mut src);
+        if ev.deferred {
+            self.deferred.set(true);
+            if !src.has_tree() {
+                self.incomplete.set(true);
+            }
+        }
         let states = held.sp.states.clone();
         let mut folds = self.folds.borrow_mut();
         folds.reopens += u64::from(ev.reopened);

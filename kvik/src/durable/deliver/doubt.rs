@@ -1,12 +1,13 @@
 //! What an evaluation or a delivery rests on that it did not have: facts that could not be read (Q-750), or a wide
 //! window whose stored nodes were not there, so that its evaluation was put off (Q-12926). Both are `unchecked`; only
-//! the first degrades health, since the second passes by itself (Q-12928).
+//! the first degrades health, since the second passes by itself; a deferral that no tree can end counts as the first too
+//! (Q-12928).
 
 use super::Deliverer;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Doubt {
-    /// A read met data it could not read.
+    /// A read met data it could not read, or a window was deferred with no tree to wait for.
     pub(super) incomplete: bool,
     /// A window evaluation was deferred.
     pub(super) deferred: bool,

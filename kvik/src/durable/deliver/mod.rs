@@ -314,7 +314,8 @@ pub(crate) struct Deliverer {
     closed_seen: usize,
     /// Reads of the log for facts outside the recent window.
     slow: Cell<u64>,
-    /// A read of the log for facts outside the recent window met data it could not read since this was last reset.
+    /// A read of the log for facts outside the recent window met data it could not read since this was last reset, or a
+    /// window was deferred with no tree to wait for (Q-12928).
     incomplete: Cell<bool>,
     /// A funnel's window evaluation was deferred since this was last reset (Q-12926).
     deferred: Cell<bool>,

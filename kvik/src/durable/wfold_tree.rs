@@ -57,7 +57,8 @@ impl TreeSeat {
     }
 
     /// Whether `root` serves `series` to a reader that has taken every fact through `head`: a root above it holds
-    /// facts the reader has yet to take. A new store's root has the least K and covers everything.
+    /// facts the reader has yet to take. A new store's root has the least K and covers everything. The header and the
+    /// reset stamp are defence: the root comes from this store's own job.
     fn fits(&self, root: &Root, series: u32, head: LogPos) -> bool {
         root.header.generation == self.id.generation
             && root.header.store_id == self.id.store_id
@@ -130,6 +131,11 @@ impl<'a, S> TreeSource<'a, S> {
         }
     }
 
+    /// Whether a node may ever be answered: the store has a tree and the series stores quarter-hours in it.
+    pub(crate) fn has_tree(&self) -> bool {
+        self.seat.is_some()
+    }
+
     /// Reads the day into `self.day`, unless it is there.
     fn read_day(&mut self, start: i64) -> Option<&DayOf> {
         if self.day.as_ref().is_none_or(|d| d.start != start) {
@@ -169,6 +175,7 @@ impl Cut {
                 .ok()
                 .and_then(|i| out.get_mut(i));
             if let Some(slot) = slot.filter(|s| s.is_some()) {
+                // T.9 lets a stale entry hold a node.
                 *slot = e.node.clone().filter(|n| !e.stale && n.body.kind() == kind);
             }
             true
@@ -191,6 +198,7 @@ impl<S: Source> Source for TreeSource<'_, S> {
         if let Some(s) = self.seat {
             s.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        // Defence: the fold asks for its own series inside its window.
         if series != self.series || from < self.window.0 || self.window.1 < to {
             return None;
         }

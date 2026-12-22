@@ -250,16 +250,17 @@ moment it is recorded: it is **outranked** when a fact of higher rank for its ke
   value is recorded unchecked and becomes current; completing the entry later does not demote it. So a source that
   revises readings must be declared versioned.
 - **Local data that cannot be read** (Q-750). A local fact the check needs that cannot be read during a run (damage
-  found after the start, or a file that cannot be read) is treated as on no local tier: an arriving fact that matches
-  no fact the engine can read is recorded, flagged unchecked and counted `duplicates_unchecked`, with its rank judged
-  on the facts that can be read; ingest never stops for it. A delivery decided without such data (whether a fact was
+  found after the start, or a file that cannot be read) is treated as on no local tier: an arriving fact that matches no
+  fact the engine can read is recorded, flagged unchecked and counted `duplicates_unchecked`, with its rank judged on
+  the facts that can be read; ingest never stops for it. A delivery decided without such data (whether a fact was
   outranked when committed, or the facts a condition or live state is evaluated over) is flagged `unchecked` and
   counted, as is an evaluation made without such data whether or not it delivers. Either holds health degraded
   (`local_data_unreadable`) until the next start. An evaluation put off only because the summary tree cannot answer
-  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not degrade health: it passes by itself
-  (Q-12928). A damaged region the start passes over, or a consumer's read of the
-  log meets, that no lost range records also holds it degraded, at every start, until the region is repaired or
-  recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule 2).
+  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not degrade health: it passes by itself,
+  unless the store keeps no nodes for the series at all, when it does degrade it (Q-12928). A damaged region the start
+  passes over, or a consumer's read of the log meets, that no lost range records also holds it degraded, at every start,
+  until the region is repaired or recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule
+  2).
 
 ### 2.5 Quality, invalid values, clock
 - Bad-quality facts stay in views but are ignored by summaries and do not refresh staleness (§12 D6).

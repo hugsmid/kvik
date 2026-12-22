@@ -15138,10 +15138,11 @@ Lead, API. Open.
 **Scenario.** An operator is routed over 30 days of a door's state, which has no expected interval, or of a gauge read
 every five minutes. The tree stores a quarter-hour only for a series with an expected interval of at most 60 s (spec
 §5.1), so no node of these is ever answered and every evaluation would be deferred (Q-12926).
-**Provisional default (adopted).** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours. The
-check is made once: raising a series' expected interval above 60 s later leaves a funnel in force deferred, counted in
-`window_deferred`, until it is lowered again or the funnel is removed. Such series have few readings, so a bound on
-readings in place of window time would serve them; not built.
+**Provisional default (adopted).** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours.
+The check is made once: raising a series' expected interval above 60 s later, which the durable backend does not support
+yet, would leave a funnel in force deferred, counted in `window_deferred` and in health (Q-12928), until it is lowered
+again or the funnel is removed. Such series have few readings, so a bound on readings in place of window time would
+serve them; not built.
 Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`.
 **Settle by.** The first caller that needs one (roadmap 7.3).
 
@@ -15155,8 +15156,12 @@ no data is unreadable.
 delivery it affects is flagged `unchecked` and counted. `LocalDataUnreadable` leaves out the evaluations and deliveries
 of which it is the only cause; one that also met data it could not read is counted there. A tree that stays behind has
 its own reason, `TreeBehind`.
-Pinned in `a_deferred_evaluation_changes_no_condition_and_recovers_once_the_tree_is_back` and
-`real_damage_under_a_wide_window_still_degrades_health`.
+Only a deferral that passes by itself is left out. In a store opened with its tree off (Q-12931), or over a series that no
+longer stores quarter-hours (Q-12927), no node will ever be answered: an operator over 30 days that was to raise an alarm
+never can, so its evaluations and deliveries count in `LocalDataUnreadable` and hold health degraded until the next start.
+Pinned in `a_deferred_evaluation_changes_no_condition_and_recovers_once_the_tree_is_back`,
+`real_damage_under_a_wide_window_still_degrades_health`, `a_deferral_that_no_tree_can_end_degrades_health` and
+`a_deferral_over_a_series_without_quarter_hours_does_not_pass_but_one_before_the_scan_does`.
 **Settle by.** Wide operators in use (roadmap 7.3).
 
 ## Q-12929 — What an on-change condition resumes from when its window is deferred (lead)
@@ -15188,8 +15193,8 @@ Pinned in `a_gate_window_over_the_cap_is_still_refused`.
 Lead, API. Open.
 **Scenario.** A store is opened with its tree off and an operator over 30 days is routed. No node will ever be answered.
 **Provisional default (adopted).** Refused `NotSupportedYet` at `route`. A funnel routed while the tree was on stays in
-force when the store is opened without it: routing it again returns its id, and its evaluations are deferred and counted
-until the tree is on again.
+force when the store is opened without it: routing it again returns its id, and its evaluations are deferred and counted,
+in health too (Q-12928), until the tree is on again.
 Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`
 and `a_wide_funnel_in_force_is_returned_unchanged_when_routed_again`.
 **Settle by.** Wide operators in use (roadmap 7.3).

@@ -497,25 +497,33 @@ fn a_deferral_that_no_tree_can_end_degrades_health() {
     assert!(!resync(&r.drain()).1);
     r.tick();
     assert_eq!(r.unreadable(), None);
+}
 
-    // A series that no longer stores quarter-hours, under a funnel in force.
-    let (r, _) = three_funnels("interval-raised");
-    let spec = SeriesSpec::new(
-        "a/b/g",
-        Kind::Gauge {
-            value: ValueType::F64,
-        },
-        "",
-    )
-    .expected_interval(Duration::from_secs(300))
-    .staleness(Duration::from_secs(1_000));
-    assert_eq!(
-        block_on(r.store().define_series(spec)).unwrap(),
-        r.ids[GAUGE]
-    );
-    r.tick();
-    assert_eq!(r.stats().window_deferred, 3);
-    assert_eq!(r.unreadable(), Some((0, 3)));
+/// Q-12928, Q-12927: nor over a series that stores no quarter-hours, whatever the tree does.
+#[test]
+fn a_deferral_over_a_series_without_quarter_hours_does_not_pass_but_one_before_the_scan_does() {
+    let mut r = Side::new("no-quarter-hours");
+    let value = ValueType::F64;
+    let sparse = SeriesSpec::new("a/b/sparse", Kind::Gauge { value }, "")
+        .expected_interval(Duration::from_secs(300));
+    let sparse = block_on(r.store().define_series(sparse)).unwrap();
+    r.restart(false);
+    let doubt = |id: SeriesId| {
+        let op = kvik_log::entries::RouteOperator {
+            aggregate: 1,
+            state: None,
+            width: 3 * DAY,
+        };
+        let now = r.now();
+        r.on(|d| {
+            d.take_doubt();
+            d.window_value(id.0, &op, now);
+            d.take_doubt()
+        })
+    };
+    let (sparse, gauge) = (doubt(sparse), doubt(r.ids[GAUGE]));
+    assert_eq!((sparse.deferred, sparse.incomplete), (true, true));
+    assert_eq!((gauge.deferred, gauge.incomplete), (true, false));
 }
 
 #[test]

@@ -477,8 +477,9 @@ enum Live { Value(Fact), None, Unknown }
   `window_deferred` and `evaluations_unchecked` count it. What is delivered meanwhile is flagged `unchecked`: a
   stale-for trigger, which has no value, and a resync, in which a threshold or on-change condition keeps its latched
   state (Q-12929). A crossing that begins and ends inside a deferral is not delivered. Health does not degrade for it
-  (Q-12928); a tree that stays behind is `TreeBehind`. Raising a series' expected interval above 60 s, or opening the
-  store with its tree off, leaves a wide operator in force deferred until that is undone.
+  (Q-12928); a tree that stays behind is `TreeBehind`. Opening the store with its tree off leaves a wide
+  operator in force deferred until it is opened with the tree again: its evaluations and flagged deliveries do count in
+  `LocalDataUnreadable`.
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
