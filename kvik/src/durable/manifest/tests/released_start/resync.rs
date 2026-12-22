@@ -148,6 +148,63 @@ fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behi
     );
 }
 
+/// Spec §4 Overflow, Q-12806: a consumer that fell behind live and whose next entry is released before it catches up is
+/// given what was queued, then one resync at the head that asks for no forgetting, and is live from there.
+#[test]
+fn a_catch_up_after_overflow_into_a_released_segment_ends_with_a_cursor_behind_log_resync() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let mut r = rig("resync-overflow", true);
+    r.config.limits.consumer_queue = 2;
+    // Few enough that catch-up has to read the log.
+    r.config.env.delivery_records = Some(4);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    emit(&w, id, 1_000, "ABOVE");
+    let mut drain = || {
+        let mut got = Vec::new();
+        while let Some(d) = c.try_next().unwrap() {
+            block_on(c.confirm(d.id)).unwrap();
+            got.push(d);
+        }
+        got
+    };
+    let got = drain();
+    let [first, second, resync] = &got[..] else {
+        panic!("two queued facts and a resync: {got:?}")
+    };
+    for (d, text) in [(first, "SEG-0"), (second, "NEXT-0")] {
+        assert!(
+            matches!(&d.kind, DeliveryKind::Fact(f) if f.value == Value::Text(text.into())),
+            "{d:?}"
+        );
+    }
+    let DeliveryKind::Resync(part) = &resync.kind else {
+        panic!("{resync:?}")
+    };
+    assert_eq!(
+        (part.cause, part.forget_above, part.last),
+        (ResyncCause::CursorBehindLog, None, true)
+    );
+    emit(&w, id, 1_001, "LIVE");
+    let after = drain();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(!after[0].flags.replayed);
+    assert_eq!(
+        after[0].position.sequence,
+        resync.position.sequence + 1,
+        "the resync is at the head"
+    );
+    assert_eq!(s.stats().delivery.refresh_errors, 0);
+    block_on(s.shutdown()).unwrap();
+}
+
 /// Spec §4 Resync (N3): a consumer whose cursor is in an abandoned segment still local is served that segment's
 /// entries before the resync over the released one above it.
 #[test]
