@@ -316,6 +316,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
+| Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15256,3 +15257,15 @@ no fact since, it therefore leaves the stale root on disk.
 next checkpoint that has a fact to write, or the next start, discards the tree. The cost is charts read from facts until
 then. The alternative is to count a root whose `lost` differs as not settled.
 **Settle by.** The next change to settling.
+
+## Q-13292 — `verify` on a running store and a status file replaced while it runs (lead)
+Lead, tools, tests. Found while testing Q-13286, not caused by it. A store keeps one status file. `verify` lists the
+store's files and then reads each; where the writer publishes a new status file in between, the listed one is gone and
+its row says `cannot read derived/status-….stat: no such file`, an error, on a sound store.
+`verify_with_no_lease_makes_no_writes_at_all` fails by it now and then with the writer running: measured on a loaded
+machine, 1 run in 136 with the change of Q-13286 and 1 in 136 without. That `verify` under a lease does the same is
+inferred: a lease holds no derived file.
+**Provisional default (recommended).** Left as it is here. The tool should list the family again when a listed derived
+file is missing, and report an error only if no newer one took its place, in a change of its own with a test that
+replaces the file between the listing and the read.
+**Settle by.** The next change to `verify`, or the next failure of the test.
