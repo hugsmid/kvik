@@ -71,7 +71,7 @@ fn description(n: SegmentName) -> Vec<u8> {
 }
 
 /// `record_released` with each segment's description carrying its last sequence, so the record bounds the prefix.
-fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
+pub(super) fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
     let mut fields: Vec<_> = segs
         .iter()
         .map(|&(n, last)| {

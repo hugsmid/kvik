@@ -15,6 +15,8 @@ enum Op {
     Seal,
     /// Releases so many of the lowest sealed segments, with their record.
     Release(u8),
+    /// Releases the lowest sealed segments of the newest generation, above what a restore brought back.
+    ReleaseOwn(u8),
     /// Removes a sealed segment with no record.
     Remove(u16),
     /// Damages a byte of a sealed segment, in the part of it given.
@@ -55,6 +57,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(n, facts, late)| Op::Write(n, facts, late)),
         4 => Just(Op::Seal),
         2 => (1u8..4).prop_map(Op::Release),
+        1 => (1u8..4).prop_map(Op::ReleaseOwn),
         2 => any::<u16>().prop_map(Op::Remove),
         2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
         1 => Just(Op::Restore),
@@ -183,10 +186,22 @@ impl History {
                 }
             }
             Op::Seal => self.seal(),
-            Op::Release(n) => {
-                let gone = &sealed[..sealed.len().min(n.into())];
+            Op::Release(n) | Op::ReleaseOwn(n) => {
+                let own = |s: &&SegmentName| s.generation == self.generation;
+                let gone: Vec<_> = match op {
+                    Op::ReleaseOwn(_) => {
+                        sealed.iter().filter(own).take(n.into()).copied().collect()
+                    }
+                    _ => sealed.iter().take(n.into()).copied().collect(),
+                };
+                let gone = &gone[..];
                 if !gone.is_empty() {
-                    record_released(&self.w.fs, gone);
+                    let last = |n: &SegmentName| {
+                        let of = self.facts.iter().filter(|f| f.file_id == n.file_id);
+                        of.map(|f| f.at.sequence).max().unwrap_or(0)
+                    };
+                    let lasts: Vec<_> = gone.iter().map(|n| (*n, last(n))).collect();
+                    record_released_through(&self.w.fs, &lasts);
                     remove(&self.w, gone);
                     self.released.extend(gone.iter().map(|n| n.file_id));
                 }
@@ -430,7 +445,9 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
         };
         if got.complete && want.complete {
             prop_assert_eq!(got.position, want.position, "at {}", at);
-            prop_assert_eq!(got.released, want.released, "at {}", at);
+            // A release below the answer may be the later record, which only the new reader has read.
+            prop_assert_eq!(got.released.is_some(), want.released.is_some(), "at {}", at);
+            prop_assert!(got.released <= want.released, "at {}", at);
         }
         // A gap above the answer, which a listing passes over.
         let told = !h.removed.is_empty() || stood;
@@ -472,8 +489,56 @@ fn a_segment_of_an_older_generation_released_after_a_restore_is_released() {
 }
 
 #[test]
+fn a_segment_released_above_the_restored_ones_is_released() {
+    let write = (Op::Write(3, 40, 0), None);
+    history(vec![
+        write,
+        (Op::Seal, None),
+        (Op::Restore, None),
+        write,
+        (Op::Seal, None),
+        write,
+        (Op::Seal, Some(ALL)),
+        (Op::ReleaseOwn(1), Some(ALL)),
+    ]);
+    // The one below it is damaged once it is in the summary.
+    history(vec![
+        (Op::Restore, Some(ALL)),
+        (Op::Damage(17, Part::Header, 0), None),
+        (Op::Seal, Some(ALL)),
+        (Op::ReleaseOwn(1), None),
+    ]);
+    // One of the two is not in the summary yet.
+    history(vec![
+        (Op::Restore, None),
+        (Op::Seal, None),
+        (Op::Write(1, 1, 0), Some(ALL)),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(2), None),
+    ]);
+}
+
+#[test]
 fn a_release_of_every_sealed_segment_is_said() {
     history(vec![(Op::Restore, None), (Op::Release(3), None)]);
+}
+
+/// Between them one is gone with no record, and the summary holds none of them.
+#[test]
+fn segments_released_below_and_above_one_that_is_gone_are_released() {
+    history(vec![
+        (Op::Write(1, 24, 0), None),
+        (
+            Op::Release(2),
+            Some(Ask {
+                upto: Some(0),
+                ..ALL
+            }),
+        ),
+        (Op::Remove(0), None),
+        (Op::Seal, None),
+        (Op::Release(1), None),
+    ]);
 }
 
 /// Facts were taken from the last of the three segments alone.

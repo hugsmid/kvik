@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use super::continuity::record_released;
+use super::continuity::{record_released, record_released_through};
 use super::lookup_properties::World;
 use super::*;
 use crate::block::{BLOCK_HEADER_LEN, BlockHeader, block_type, encode_block, read_block};

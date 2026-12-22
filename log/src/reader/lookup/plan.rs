@@ -182,7 +182,8 @@ impl LogReader {
                 .collect();
         }
         let first = self.lowest(&mark, &tail);
-        p.out.released = self.released_below(first, p.within.above);
+        let above = p.within.above;
+        p.out.released = self.released_of(first, above, &|r, id| r.holds_slot(id, &tail));
         self.caches.listed = Some(tail.iter().map(|n| n.file_id).collect());
         self.caches.by_slots = !empty;
         if empty {
@@ -200,6 +201,12 @@ impl LogReader {
             slots.find(|n| !past_mark(n, mark))
         });
         slot.or(tail.first().copied())
+    }
+
+    /// Whether the summary or `tail`, the segments past it, holds segment `file_id`.
+    pub(super) fn holds_slot(&self, file_id: u64, tail: &[SegmentName]) -> bool {
+        let slot = self.caches.spans().and_then(|s| s.slot_of(file_id));
+        slot.is_some() || tail.iter().any(|n| n.file_id == file_id)
     }
 
     /// Whether a segment a fact was taken from is gone though the summary never held it, and no record says why.
@@ -261,6 +268,7 @@ impl LogReader {
                     if live || p.out.segments_read > 0 {
                         return Err(e);
                     }
+                    left = true;
                 }
                 Left::Forgotten => left = true,
                 Left::Stays => self.needs_slot(slot, n, p),
@@ -357,8 +365,9 @@ impl LogReader {
         }
         self.judge_range(&all, p)?;
         let first = all.first().copied();
-        self.learn_released(first)?;
-        p.out.released = self.released_below(first, p.within.above);
+        self.learn_released(first, mark.generation)?;
+        let held = |_: &LogReader, id| listed.contains(&id);
+        p.out.released = self.released_of(first, p.within.above, &held);
         self.caches.listed = Some(ids(&all));
         Ok(())
     }

@@ -1,5 +1,7 @@
 //! What a lookup makes of segments that left since the summary took them, and of the gaps between those that stand.
 
+use std::ops::Bound;
+
 use super::plan::{Plan, meets};
 use super::slots::{Seen, TRIED};
 use super::*;
@@ -37,31 +39,73 @@ impl LogReader {
         match self.missing_or_released(n.file_id, n.generation) {
             e @ ReaderError::Released { .. } => {
                 self.release_slots();
-                // One below it that left with no record would hold the prefix back.
-                while let Some(low) = self.caches.spans().and_then(|s| s.present().next())
-                    && low < slot
-                    && !self.slot_there(low, &Seen::none())
-                    && matches!(self.slot_unrecorded(low, mark), Left::Forgotten)
-                {
-                    self.release_slots();
-                }
                 Left::Released(e)
             }
             ReaderError::SegmentMissing { .. } => {
                 self.release_slots();
-                self.slot_unrecorded(slot, mark)
+                self.forget_run(slot, mark.generation, false)
             }
             _ => Left::Stays,
         }
     }
 
-    /// [`LogReader::slot_left`] for one that the manifest, as held, does not name released.
-    fn slot_unrecorded(&mut self, slot: u32, mark: &MarkSlot) -> Left {
-        let served = self.served.contains_key(&mark.generation);
+    /// Lets every slot go whose segment is absent and that the manifest, as held, names released, and forgets that facts
+    /// were taken from them (L4).
+    pub(in crate::reader) fn release_slots(&mut self) {
+        self.release_front();
+        let highest = |r: &LogReader| Some(r.manifest.released.as_ref()?.segments.last()?.1);
+        // One below them that left with no record would hold the front back.
+        let lowest = |r: &LogReader| {
+            let spans = r.caches.spans()?;
+            let low = spans.present().next()?;
+            Some((low, spans.name(low)?))
+        };
+        while let Some((low, n)) = lowest(self)
+            && highest(self).is_some_and(|id| n.file_id < id)
+            && !self.slot_there(low, &Seen::none())
+            && matches!(self.forget_run(low, n.generation, false), Left::Forgotten)
+        {
+            self.release_front();
+        }
+        self.release_past();
+    }
+
+    /// Those past the lowest slot: a release of a restored store's own segments leaves the ones it was restored with
+    /// below them. All go at once, for a caller that looks up once more only (Q-12837).
+    fn release_past(&mut self) {
+        let (Some(released), Some(spans)) = (&self.manifest.released, self.caches.spans()) else {
+            return;
+        };
+        let low = spans.present().next().and_then(|k| spans.name(k));
+        let Some(low) = low.map(|n| (n.generation, n.file_id)) else {
+            return;
+        };
+        let past = released.segments.range(low..);
+        let past: Vec<_> = past
+            .filter_map(|&(generation, id)| Some((spans.slot_of(id)?, generation)))
+            .collect();
+        for (slot, generation) in past {
+            let stays = self.caches.spans().is_some_and(|s| s.is_present(slot));
+            if stays && !self.slot_there(slot, &Seen::none()) {
+                self.forget_run(slot, generation, true);
+            }
+        }
+    }
+
+    /// Forgets an absent slot and the absent ones beside it; with `released`, also those that the manifest, as held,
+    /// names released, which are not counted as vanished.
+    fn forget_run(&mut self, slot: u32, generation: u32, released: bool) -> Left {
+        let served = self.served.contains_key(&generation);
+        let named = |r: &LogReader, n: SegmentName| {
+            let of = r.manifest.released.as_ref();
+            of.is_some_and(|p| p.segments.contains(&(n.generation, n.file_id)))
+        };
         let stays = |r: &LogReader, n: SegmentName| {
-            let released = r.manifest.released.as_ref();
-            (!served && r.caches.stood.contains(&n.file_id))
-                || released.is_some_and(|p| p.segments.contains(&(n.generation, n.file_id)))
+            if named(r, n) {
+                !released
+            } else {
+                !served && r.caches.stood.contains(&n.file_id)
+            }
         };
         // Its absent neighbours go with it, so that the gap is between two that are there.
         let mut run = vec![slot];
@@ -90,10 +134,15 @@ impl LogReader {
                 break;
             }
         }
-        // Read before any slot is forgotten: without them the gap could not be noted.
+        let names = run
+            .iter()
+            .filter_map(|&k| self.caches.spans().and_then(|s| s.name(k)));
+        let (gone, vanished): (Vec<_>, Vec<_>) = names.partition(|&n| named(self, n));
+        // Read before any slot is forgotten: without them the gap could not be noted. One that records alone made
+        // needs none: a caller that does not serve it is told ([`LogReader::released_past`]).
         let [below, above] = beside;
-        let Some(ends) = self.ends_beside((below, above), (below.is_some(), below.is_some()))
-        else {
+        let ends = self.ends_beside((below, above), (below.is_some(), below.is_some()));
+        let Some(ends) = ends.or_else(|| vanished.is_empty().then_some((None, None))) else {
             return Left::Stays;
         };
         for (i, &k) in run.iter().enumerate() {
@@ -110,7 +159,11 @@ impl LogReader {
                 return Left::GivenUp;
             }
         }
-        self.caches.vanished += 1;
+        for n in gone {
+            self.caches.stood.remove(&n.file_id);
+            self.caches.drop_segment(n.file_id);
+        }
+        self.caches.vanished += u64::from(!vanished.is_empty());
         Left::Forgotten
     }
 
@@ -226,14 +279,15 @@ impl LogReader {
         }
     }
 
-    /// Has the manifest's record of what was released below segment `first`, the lowest, for
-    /// [`LogReader::released_below`].
+    /// Has the manifest's record of what was released, for [`LogReader::released_of`] with `first`, the lowest segment,
+    /// under a mark of `generation`: only a restored store releases above its lowest.
     pub(in crate::reader) fn learn_released(
         &mut self,
         first: Option<SegmentName>,
+        generation: u32,
     ) -> Result<(), ReaderError> {
         let whole = match first {
-            Some(n) => n.generation == 0 && self.base_by_name(n)? == Some(1),
+            Some(n) => generation == 0 && self.base_by_name(n)? == Some(1),
             None => false,
         };
         if !whole {
@@ -242,9 +296,41 @@ impl LogReader {
         Ok(())
     }
 
-    /// The epoch of the record that the manifest, as held, gives for released positions above `above` and below the
-    /// lowest segment, `first`, unless the caller serves them.
-    pub(in crate::reader) fn released_below(
+    /// The epoch of the record that the manifest, as held, gives for released positions above `above`, unless the
+    /// caller serves them: those below the lowest segment, `first`, and those of the segments above it that are not
+    /// `held`, by file id.
+    pub(in crate::reader) fn released_of(
+        &mut self,
+        first: Option<SegmentName>,
+        above: Option<Position>,
+        held: &dyn Fn(&LogReader, u64) -> bool,
+    ) -> Option<u64> {
+        let below = self.released_below(first, above);
+        below.or_else(|| self.released_past(first?, above, held))
+    }
+
+    /// [`LogReader::released_of`] for the segments above `from`.
+    pub(in crate::reader) fn released_past(
+        &self,
+        from: SegmentName,
+        above: Option<Position>,
+        held: &dyn Fn(&LogReader, u64) -> bool,
+    ) -> Option<u64> {
+        let released = self.manifest.released.as_ref()?;
+        let from = (from.generation, from.file_id);
+        let mut past = (released.segments)
+            .range((Bound::Excluded(from), Bound::Unbounded))
+            .peekable();
+        let &&(lowest, _) = past.peek()?;
+        let through = released.through.filter(|_| !released.unranged);
+        let answered = through.is_some_and(|t| {
+            let served = self.served.get(&lowest).copied().unwrap_or(0);
+            above.is_some_and(|a| a >= t) || (lowest == t.generation && t.sequence <= served)
+        });
+        (!answered && past.any(|&(_, id)| !held(self, id))).then_some(released.record)
+    }
+
+    fn released_below(
         &mut self,
         first: Option<SegmentName>,
         above: Option<Position>,

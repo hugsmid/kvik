@@ -52,8 +52,8 @@ impl LogReader {
                 }
             }
         }
-        // The file id of the segment that decides, 0 without one.
-        let mut from = 0;
+        // The segment that decides.
+        let mut from = None;
         let mut at = self.caches.spans().map_or(0, |s| s.slots());
         loop {
             let Some(spans) = self.caches.spans() else {
@@ -72,7 +72,7 @@ impl LogReader {
             match said {
                 Said::Found(p) => {
                     out.position = Some(p);
-                    from = n.file_id;
+                    from = Some(n);
                     break;
                 }
                 Said::Later => {}
@@ -96,7 +96,8 @@ impl LogReader {
             }
         }
         // A segment missing above the one that decides may hold a later position.
-        match self.judge_slots(&mark, asked.lost, from, &seen)? {
+        let above = from.map_or(0, |n| n.file_id);
+        match self.judge_slots(&mark, asked.lost, above, &seen)? {
             Gaps::Explained => {}
             Gaps::Stand => out.complete = false,
             Gaps::Again => {
@@ -105,10 +106,11 @@ impl LogReader {
             }
             Gaps::GivenUp => return Ok(None),
         }
-        if out.position.is_none() {
-            let first = self.lowest(&mark, &seen.tail);
-            out.released = self.released_below(first, None);
-        }
+        let held = |r: &LogReader, id| r.holds_slot(id, &seen.tail);
+        out.released = match from {
+            Some(n) => self.released_past(n, None, &held),
+            None => self.released_of(self.lowest(&mark, &seen.tail), None, &held),
+        };
         Ok(Some(out))
     }
 }

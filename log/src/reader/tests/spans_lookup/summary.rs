@@ -281,6 +281,53 @@ fn a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again() {
     assert_eq!((&fresh.facts, fresh.released), (&got.facts, got.released));
 }
 
+/// A restored store releases segments of its own generation while the ones it was restored with stay below them.
+#[test]
+fn segments_released_above_the_restored_ones_leave_and_are_said() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let (mut w, aside) = restore(w, 1);
+    w.seal(6);
+    let all = w.sealed();
+    let own = all.iter().position(|n| n.generation == 1).unwrap();
+    let last = w.sequences(all[own + 1]).1;
+    let committed = w
+        .reader()
+        .read_trailer(all[own])
+        .unwrap()
+        .1
+        .last_commit_time;
+    let mut standing = watched(&mut w, aside.clone()).0;
+    let before = look(&mut standing, &[all_of(1)]);
+    assert_eq!((whole(&before), before.released), (true, None));
+    let gone = &all[own..own + 2];
+    record_released_through(&w.fs, &[(gone[0], 0), (gone[1], last)]);
+    remove(&w, gone);
+    let got = standing.lookup(&[all_of(1)], &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let mut walks = watched(&mut w, aside.clone()).0;
+    walks.caches.spans_off();
+    let fresh = watched(&mut w, aside).0;
+    let mut facts = Vec::new();
+    for mut r in [standing, fresh, walks] {
+        for _ in 0..2 {
+            let got = look(&mut r, &[all_of(1)]);
+            assert!(whole(&got) && got.vanished == 0 && got.released.is_some());
+            let as_of = r.position_at(committed, &NONE).unwrap();
+            assert!(as_of.complete && as_of.position.is_some());
+            assert_eq!(as_of.released, got.released);
+            assert_eq!(r.position_at(i64::MAX, &NONE).unwrap().released, None);
+        }
+        r.serve_through(&[(1, last)].into());
+        let got = look(&mut r, &[all_of(1)]);
+        assert!(whole(&got) && got.released.is_none());
+        assert_eq!(r.position_at(committed, &NONE).unwrap().released, None);
+        facts.push(got.facts);
+    }
+    assert_eq!(facts[0], facts[1]);
+    assert_eq!(facts[0], facts[2]);
+}
+
 /// A segment released after it was planned, and one released in its place among others already read, are `Released`.
 #[test]
 fn a_segment_released_once_planned_or_above_one_read_is_released() {

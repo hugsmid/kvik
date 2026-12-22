@@ -23,8 +23,8 @@ pub struct CommitFind {
     pub durable: Position,
     /// The mark's reset stamp.
     pub stamp: crate::mark::ResetStamp,
-    /// With no `position`, the epoch of the record that released segments which may hold one, unless the caller serves
-    /// them ([`LogReader::serve_through`]): a cut below it is to expire (Q-12938).
+    /// The epoch of the record that released segments which may hold a later such position, or one if there is no
+    /// `position`, unless the caller serves them ([`LogReader::serve_through`]): a cut below it is to expire (Q-12938).
     pub released: Option<u64>,
 }
 
@@ -108,10 +108,15 @@ impl LogReader {
             }
         }
         let first = names.first().copied();
+        let held = |_: &LogReader, id| listed.contains(&id);
         for name in names.into_iter().rev() {
             match self.committed_in(name, asked)? {
                 Said::Found(p) => {
                     out.position = Some(p);
+                    if name.generation < mark.generation {
+                        self.learn_released(first, mark.generation)?;
+                        out.released = self.released_past(name, None, &held);
+                    }
                     return Ok(out);
                 }
                 Said::Later => {}
@@ -122,8 +127,8 @@ impl LogReader {
                 }
             }
         }
-        self.learn_released(first)?;
-        out.released = self.released_below(first, None);
+        self.learn_released(first, mark.generation)?;
+        out.released = self.released_of(first, None, &held);
         Ok(out)
     }
 

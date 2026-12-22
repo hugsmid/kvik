@@ -15187,6 +15187,11 @@ a `Released` is one lookup more, and only one. A `Tail` opened from a time, whos
 own, takes a second cut if the first ends. Pinned as
 `a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and, in both crates, the
 first of those above.
+A restored store releases segments of its own generation above the ones it was restored with, so what was released need
+not lie below the lowest segment: `Lookup::released` counts those above it too, and one `Released` lets every released
+segment of the summary go at once. Pinned as `segments_released_above_the_restored_ones_leave_and_are_said`,
+`a_segment_released_above_the_restored_ones_is_released` and
+`segments_released_below_and_above_one_that_is_gone_are_released`.
 **Settle by.** The next change to how a release is made while cuts are held.
 
 ## Q-12938 — `position_at` and the summary (lead)
@@ -15197,8 +15202,8 @@ misnamed segments below its answer, which it passes over today.
 segments past it, then its own, newest first and by name; without one it lists as before. Either way it reads each
 segment newer than its answer. By the summary it also knows of a segment that vanished above its answer, and is then
 incomplete, where a listing passes over the gap and gives an earlier position; a segment that vanished below the answer
-does not hold it back (Q-12696). `CommitFind::released` says that no position was found though released segments may
-hold one, and the caller expires an older cut by it (Q-12937). On both paths the segments a restore brought back count
+does not hold it back (Q-12696). `CommitFind::released` says that released segments may hold a later position than the
+one found, or one where none was, and the caller expires an older cut by it (Q-12937). On both paths the segments a restore brought back count
 before the restored store's first write too, when the mark names none; before, nothing was found then. Pinned as
 `position_at_through_the_spans_equals_the_listing`, `position_at_with_no_summary_lists_and_builds_none`,
 `position_at_past_a_segment_gone_is_never_an_earlier_one`,

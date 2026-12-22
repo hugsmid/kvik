@@ -119,11 +119,8 @@ impl LogReader {
                 self.caches.slots = None;
                 return built.map(|_| Step::GivenUp);
             };
-            if lows
-                .first()
-                .is_none_or(|(n, base)| n.generation > 0 || *base != 1)
-            {
-                // It names the released prefix.
+            if mark.generation > 0 || lows.first().is_none_or(|(_, base)| *base != 1) {
+                // It names what was released.
                 let _ = self.take_manifest();
             }
             let unexplained: Vec<_> = lows
@@ -511,7 +508,7 @@ impl LogReader {
 
     /// Lets the slots at the front that the manifest, as held, names released go, and forgets that facts were taken
     /// from them (L4).
-    pub(in crate::reader) fn release_slots(&mut self) {
+    pub(super) fn release_front(&mut self) {
         let (Some(released), Some(slots)) = (&self.manifest.released, &mut self.caches.slots)
         else {
             return;
