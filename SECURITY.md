@@ -20,7 +20,9 @@ reaches the store directory or a bucket the store reads from, is that measured f
 `log.segment_size` of 64 MiB, not a bound in seconds (Q-970). A store with a larger segment size logs a warning when it
 is given a bucket, since a crafted file in a bucket others can write then costs a start that many times more. The fuzz
 targets of the log segment and the manifest check these counts. Working memory, beyond the file and the read's results,
-is bounded by about two windows. Write access to the store directory can still destroy or alter data.
+is bounded by about two windows. The derived files are judged in one pass over their entries, and a reader looks by
+name for a limited number of segments no listing has (Q-13042, Q-13159). Write access to the store directory can still
+destroy or alter data.
 
 ## Reporting a vulnerability
 Please report suspected vulnerabilities privately through GitHub's private vulnerability reporting: open the
