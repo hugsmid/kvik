@@ -24,8 +24,8 @@ installations and edge devices.
 >   or in another process; consumers with conditions and durable cursors; the summary tree; a read-only
 >   [command-line tool](cli/); and a [Parquet export](docs/export.md).
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
->   (`compaction.enabled`). Removing compacted log segments is a separate setting, unset by default and not ready
->   for use; leave it unset.
+>   (`compaction.enabled`). With it on, a log segment whose data is all in chunk files is removed after 7 days
+>   (`log.release_after`; `None` keeps every segment).
 > - **Built:** backup to object storage while the store runs (`Store::attach_backup`), and restore from it into an
 >   empty directory, full or as a drill (`Store::restore`).
 > - **Not built yet:** partial restore, storage tiers, decimal value types, interval series with a calendar length (a
