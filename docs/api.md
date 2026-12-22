@@ -1295,7 +1295,7 @@ only, boxed `Send` futures):
   `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
   in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
   restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
-  backup with a drill.
+  backup with a drill ([`drill.md`](drill.md)).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1335,9 +1335,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
   a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
   with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
-  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
-  attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
+  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store whose manifest holds a copy or
+  restore record is a store with a backup too, and releases nothing until this run's attach. Compacted files go up from `data/` as segments do (same hash check, envelope and
   key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
   whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
