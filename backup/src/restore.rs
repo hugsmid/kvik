@@ -7,7 +7,7 @@ use std::time::Duration;
 use kvik_files::appender::AppendError;
 use kvik_files::desc::FileRef;
 use kvik_files::record::RecordError;
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::{RestoreFindings, RestoreRecord};
 use kvik_log::manifest::LostRange;
 use kvik_sink_api::SinkError;
 
@@ -31,6 +31,8 @@ pub struct LocalRestore {
     pub store_id: [u8; 16],
     /// The record.
     pub record: RestoreRecord,
+    /// What the restore found, as the record holds it.
+    pub findings: RestoreFindings,
     /// Files of its fetch set neither installed nor named by a lost-range record.
     pub unfinished: Vec<FileRef>,
     /// Above every log segment id its `MANIFEST` lists: the restored generation's first file id (Q-8961, Q-11441).
@@ -59,6 +61,8 @@ pub struct Prepared {
     pub record: RestoreRecord,
     /// The directory already held this record.
     pub resumed: bool,
+    /// What the restore found, as the record holds it: also on a resume, unlike the lists below (Q-13170).
+    pub findings: RestoreFindings,
     /// Files of the source generation in the bucket that no record read names, which the restore leaves out (Q-613);
     /// empty on a resume.
     pub unnamed: Vec<FileRef>,

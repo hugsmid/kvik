@@ -38,6 +38,7 @@ fn restore_paused(r: &Rig, dir: &str, sink: Arc<MemSink>) -> Position {
         &ClockPause(r.clock.clone()),
     ))
     .unwrap()
+    .restored_end
 }
 
 fn store_id(r: &Rig, dir: &str) -> [u8; 16] {

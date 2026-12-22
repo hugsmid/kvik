@@ -7,7 +7,7 @@ use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{Body, Record};
-use kvik_files::restore::{RestoreRecord, RestoredFile};
+use kvik_files::restore::{self, RestoreFindings, RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_log::mark::ResetStamp;
@@ -192,10 +192,10 @@ fn settled(
 pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, RestoreError> {
     let Found::Resume {
         store_id,
+        written,
         record,
         lost,
         next_file_id,
-        ..
     } = local::inspect(local)?
     else {
         return Ok(None);
@@ -212,6 +212,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
     Ok(Some(LocalRestore {
         store_id,
         next_file_id,
+        findings: RestoreFindings::of(&written.body),
         record: *record,
         unfinished,
     }))
@@ -445,7 +446,18 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             reported: &reported,
         })?;
         check_plan(&plan, generation, nonce, source_generation, self.drill())?;
-        let written = Record::new(1, generation, wall, plan.record.to_body());
+        let mut body = plan.record.to_body();
+        // Before the record is first written: a repeated upload sends the same bytes (Q-13170).
+        RestoreFindings {
+            unnamed: unnamed.len() as u64,
+            marker_fallback: fallback.as_ref().map(|f| restore::MarkerFallback {
+                generation: f.generation,
+                used: f.used,
+                passed_over: f.unreadable.len() as u64,
+            }),
+        }
+        .push(&mut body);
+        let written = Record::new(1, generation, wall, body);
         local::write_manifest(&self.local, store_id, &written, wall)?;
         let appender = local::open_appender(&self.local, store_id)?;
         let mut p = self
@@ -534,6 +546,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             store_id: keys.store_id(),
             record,
             resumed,
+            findings: RestoreFindings::of(&written.body),
             unnamed,
             marker_fallback: None,
             earlier_state: None,

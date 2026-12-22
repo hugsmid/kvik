@@ -157,6 +157,89 @@ fn a_full_restore_exits_0_and_opens_as_a_writer() {
     assert!(!s.stats().restore.drill && s.stats().restore.generation >= 1);
 }
 
+/// The lines `args` prints before `next:`, and the report of the store it leaves in `dir`.
+fn said(
+    f: &Fixture,
+    dir: &str,
+    mode: &str,
+    sink: Arc<MemSink>,
+) -> (Vec<String>, kvik::RestoreReport) {
+    let args = format!("restore --store {dir} --bucket mem --key-file key {mode}");
+    let out = restore(f, &args, sink).unwrap();
+    let config = kvik::StoreConfig::new(dir, "Etc/UTC").env(f.env.clone());
+    let s = block_on(kvik::Store::open(config)).unwrap();
+    let report = s.stats().restore.report.unwrap();
+    let mut lines: Vec<String> = out.lines().map(String::from).collect();
+    assert_eq!(
+        lines.pop().unwrap(),
+        format!("next: kvik verify --store {dir}")
+    );
+    (lines, report)
+}
+
+fn the_last(sink: &MemSink, prefix: &str) -> String {
+    let all = sink.objects();
+    all.keys().rfind(|k| k.starts_with(prefix)).unwrap().clone()
+}
+
+/// Q-13038.
+#[test]
+fn a_restore_prints_its_end_its_generations_and_the_time_of_the_last_fact() {
+    let (f, sink) = bucket();
+    for (dir, mode, what) in [("drilled", "--drill", "drill"), ("full", "", "restore")] {
+        let (lines, r) = said(&f, dir, mode, sink.clone());
+        let time = jiff::Timestamp::from_nanosecond(r.last_commit.unwrap().0.into()).unwrap();
+        let end = r.restored_end;
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{what} of {dir} done: restored end {}:{}",
+                    end.generation, end.sequence
+                ),
+                "read generation 0, restored into generation 1".into(),
+                format!("last fact committed at {time}: check that this is the time you expect"),
+            ]
+        );
+    }
+}
+
+/// Q-13038.
+#[test]
+fn a_restore_prints_what_it_passed_over_and_left_out() {
+    let (f, sink) = bucket();
+    let keys = Keys::new(f.store_id());
+    let mut n = 0;
+    let mut extra = || {
+        n += 1;
+        let (lines, _) = said(&f, &format!("drill-{n}"), "--drill", sink.clone());
+        lines[3..].to_vec()
+    };
+    assert_eq!(extra(), Vec::<String>::new());
+    let marker = the_last(&sink, &keys.markers_prefix(0));
+    let sequence = u64::from_str_radix(marker.rsplit('/').next().unwrap(), 16).unwrap();
+    sink.set(&marker, b"x");
+    let passed = format!(
+        "generation 0: the latest 1 last-uploaded markers could not be read, marker {} was checked: facts after it \
+         may be missing",
+        sequence - 1
+    );
+    assert_eq!(extra(), [passed.as_str()]);
+    let segment = sink.objects()[&the_last(&sink, &keys.log_prefix(0))].clone();
+    let other = format!("{}{:016x}.kvl", keys.log_prefix(0), 0xffff);
+    sink.set(&other, &segment);
+    let unnamed = "files in the bucket that no record names, left out: 1";
+    assert_eq!(extra(), [passed.as_str(), unnamed]);
+    said(&f, "full", "", sink.clone());
+    for k in sink.objects().keys() {
+        if k.starts_with(&keys.records_prefix(1)) || k.starts_with(&keys.markers_prefix(1)) {
+            sink.remove(k);
+        }
+    }
+    let claimed = "claimed generations without records passed over: 1";
+    assert_eq!(extra(), [claimed, passed.as_str(), unnamed]);
+}
+
 #[test]
 fn an_empty_bucket_exits_1_with_no_store() {
     let (f, _) = bucket();

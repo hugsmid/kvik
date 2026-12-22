@@ -3384,8 +3384,8 @@ Recorded when the owner's ruling on Q-614 was applied. To be settled by roadmap 
 `retry_first` and `retry_max`, since `MARKER_LISTING_TRIES` counts calls, not time. What an operator may accept after a
 marker failure is exactly the two switches, each an option of the restore call, off by default: `accept_unmarked`
 (a generation with no marker, restored without the check) and `accept_earlier_state` (Q-962);
-the fallback and the earlier state reach the operator in health next to the set-aside report (with Q-613's
-`unnamed`).
+the fallback and the count of `unnamed` files (Q-613) reach the operator in the restore's report and in
+`Stats.restore`, not in health (Q-13038); the earlier state joins them with its switch.
 **Model.** Not modelled.
 
 ## Q-980 — Batch syncs paced by a timer on an idle disk: group commit on a sync budget
@@ -15169,6 +15169,15 @@ objects that cannot be read cost N `get` (replaces that part of Q-1030). A resto
 `backup/src/marker.rs` `latest`, pinned in `backup/tests/marker.rs` and `backup/tests/restore_marker.rs`. A step without
 an answer counts as a stall besides (Q-13167).
 
+## Q-13038 — What a restore says it restored
+Lead, API. A bucket whose later objects are gone restores the state before them, and the call gave its end alone: a
+position tells an operator nothing about time, and the driver's findings (a marker passed over, files no record names)
+stopped at the driver.
+**Ruled (lead).** `Store::restore` returns a `RestoreReport` (`docs/api.md` What a restore restored), the store opened
+from the directory holds the same in `Stats.restore.report`, and `kvik restore` prints it: the end, the commit time of
+the last fact, both generations, the claimed generations without records between them, an earlier marker checked and the
+count of unnamed files. Pinned in `kvik/src/durable/restore_report_tests.rs` and `cli/tests/restore.rs`.
+
 ## Q-13039 — Which object a restore could not read, and which store it restores
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
 damage, and an operator has to know which object to look at.
@@ -15226,6 +15235,15 @@ so a repeated upload sends the same bytes. They hold counts, not lists: a record
 with the driver's `Prepared`. A build that does not know them skips them; a malformed one says nothing, since nothing
 rules on it.
 **Settle by.** The format freeze.
+
+## Q-13171 — The time of the last fact when its segment is not in the log (lead)
+API. `RestoreReport::last_commit` is read from the trailer of the last log segment restored. Every segment may be
+recorded lost, and a later open may find none: a release takes only segments of the generation in force today, but one
+that took restored segments would leave the report without its source.
+**Proposed (lead, provisional).** A segment that is not there gives way to the one before it, and with none left the
+time is `None`, not one kept elsewhere: the value matters when the restore ends, where it is compared with the time
+expected, and keeping it would take a record written after the files are installed.
+**Settle by.** The API freeze.
 
 ## Q-13175 — An attach to a bucket that holds another store's keys (lead)
 API. A restore given a store id accepts a bucket that holds several stores. The store it restores then attaches its

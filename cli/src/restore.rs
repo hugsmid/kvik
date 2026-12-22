@@ -6,13 +6,14 @@ use std::path::Path;
 
 use kvik::env::{Env, Fs, OpenMode};
 use kvik::{
-    BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, RestoreOptions, SinkError,
-    Store,
+    BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, RestoreOptions, RestoreReport,
+    SinkError, Store,
 };
 
+use crate::show::{Clock, position};
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
 
-/// Runs `restore` from `a` on `sink`, writing the restored end to `out`.
+/// Runs `restore` from `a` on `sink`, writing what it restored to `out`.
 pub fn run<S: BackupSink + 'static>(
     a: &Args,
     sink: S,
@@ -36,7 +37,7 @@ pub fn run<S: BackupSink + 'static>(
     };
     let mut options = RestoreOptions::new(mode);
     options.store_id = *store_id;
-    let end = crate::block_on(Store::restore_in(
+    let report = crate::block_on(Store::restore_in(
         &a.store,
         sink,
         Encryption::Key(key),
@@ -44,15 +45,54 @@ pub fn run<S: BackupSink + 'static>(
         env.clone(),
     ))
     .map_err(Error::Restore)?;
-    let what = if *drill { "drill" } else { "restore" };
+    say(&a.store, &report, out)?;
+    writeln!(out, "next: kvik verify --store {}", a.store.display())?;
+    Ok(())
+}
+
+/// What `r` restored, a line each; the last three only when they have something to say (Q-13038).
+fn say(dir: &Path, r: &RestoreReport, out: &mut dyn Write) -> Result<(), Error> {
+    let what = if r.drill { "drill" } else { "restore" };
+    let end = position(r.restored_end);
+    writeln!(out, "{what} of {} done: restored end {end}", dir.display())?;
     writeln!(
         out,
-        "{what} of {} done: restored end {}:{}",
-        a.store.display(),
-        end.generation,
-        end.sequence
+        "read generation {}, restored into generation {}",
+        r.source_generation, r.generation
     )?;
-    writeln!(out, "next: kvik verify --store {}", a.store.display())?;
+    match r.last_commit {
+        Some(t) => writeln!(
+            out,
+            "last fact committed at {}: check that this is the time you expect",
+            Clock::new(None)?.time(t)
+        )?,
+        None => writeln!(
+            out,
+            "no log segment was restored: the time of the last fact is unknown"
+        )?,
+    }
+    if r.claims_passed_over > 0 {
+        writeln!(
+            out,
+            "claimed generations without records passed over: {}",
+            r.claims_passed_over
+        )?;
+    }
+    if let Some(m) = &r.marker_fallback {
+        writeln!(
+            out,
+            "generation {}: the latest {} last-uploaded markers could not be read, marker {} was checked: facts \
+             after it may be missing",
+            m.generation, m.passed_over, m.used
+        )?;
+    }
+    if r.unnamed_files > 0 {
+        writeln!(
+            out,
+            "files in the bucket that no record names, left out: {}",
+            r.unnamed_files
+        )?;
+    }
     Ok(())
 }
 

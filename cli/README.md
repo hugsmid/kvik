@@ -94,7 +94,11 @@ kvik range --store <new empty dir> <series> --from <t> --to <t>
 rm -r <new empty dir>
 ```
 
-The drill passes when `restore` and `verify` both exit `0` and the rows read are those expected. After a disaster the
+`restore` prints what it restored: the end, the generations and the time of the last fact. Compare that time with the
+one you expect. It also says when claimed generations without records or unreadable last-uploaded markers were passed
+over, and when the bucket holds files that no record names.
+
+The drill passes when `restore` and `verify` both exit `0`, the time is right and the rows read are those expected. After a disaster the
 same commands without `--drill` bring the store back.
 
 | Setting | Read from, first match wins | When absent |

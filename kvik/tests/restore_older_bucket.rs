@@ -16,6 +16,8 @@ const END: Position = Position {
     generation: 1,
     sequence: 5,
 };
+/// The commit time of the last fact the bucket holds.
+const LAST: Timestamp = Timestamp(1_767_225_603_000_000_000);
 
 fn bucket() -> Arc<MemSink> {
     let mut rest = BUCKET;
@@ -49,8 +51,18 @@ fn a_bucket_written_before_claims_were_sealed_restores_as_a_drill_and_in_full() 
     assert_eq!(sink.objects()[&claim(1)].len(), 12);
     for (mode, claimed) in [(RestoreMode::Drill, false), (RestoreMode::Full, true)] {
         let dir = format!("older-bucket/{claimed}");
-        let end = block_on(Store::restore_in(&dir, sink.clone(), KEY, mode, w.env())).unwrap();
-        assert_eq!(end, END);
+        let got = block_on(Store::restore_in(&dir, sink.clone(), KEY, mode, w.env())).unwrap();
+        assert_eq!((got.drill, got.restored_end), (!claimed, END));
+        assert_eq!((got.source_generation, got.generation), (1, 2));
+        assert_eq!(got.last_commit, Some(LAST));
+        assert_eq!(
+            (
+                got.claims_passed_over,
+                got.marker_fallback,
+                got.unnamed_files
+            ),
+            (0, None, 0)
+        );
         assert_eq!(sink.objects().contains_key(&claim(2)), claimed);
         let s = block_on(Store::open(StoreConfig::new(&dir, "Etc/UTC").env(w.env()))).unwrap();
         let ten = (0..10).map(f64::from);

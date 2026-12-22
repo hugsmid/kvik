@@ -17,6 +17,7 @@ use kvik_backup::restore::{
 };
 use kvik_backup::uploaded::UploadedRecord;
 use kvik_files::record::{Body, Rebuild, Record};
+use kvik_files::restore::RestoreFindings;
 use kvik_log::fs::MemFs;
 use support::*;
 
@@ -707,4 +708,38 @@ fn a_marker_hidden_by_the_listing_is_found_beside_one_far_above_it() {
         sink.set(&marker_key(s), Some(Fault::Unlisted));
     }
     both(&sink, unreached(4, 4));
+}
+
+/// Q-13170: what the record keeps of the findings is what `prepare` lists, and a resume still has it.
+#[test]
+fn a_restores_findings_agree_with_its_lists_and_outlive_a_resume() {
+    let (src, s1, s2) = segments();
+    let named = src.segments[0].0.clone();
+    let mut other = named.clone();
+    other.file_id = 0xffff;
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    let key = |d| Keys::new(ID).file(d, 0);
+    sink.inner
+        .set(&key(&other), &sink.inner.objects()[&key(&named)]);
+    damage_marker(&sink, 4);
+    damage_marker(&sink, 3);
+    for mode in [PlanMode::Drill, PlanMode::Full] {
+        let fs = MemFs::new();
+        let first = block_on(restorer(sink.clone(), &fs, mode.clone(), KEY).prepare(100)).unwrap();
+        let fallback = first.marker_fallback.as_ref().unwrap();
+        let want = RestoreFindings {
+            unnamed: 1,
+            marker_fallback: Some(kvik_files::restore::MarkerFallback {
+                generation: 0,
+                used: 2,
+                passed_over: 2,
+            }),
+        };
+        assert_eq!(first.findings, want);
+        assert_eq!(first.unnamed.len(), 1);
+        assert_eq!((fallback.used, fallback.unreadable.len()), (2, 2));
+        let again = block_on(restorer(sink.clone(), &fs, mode, KEY).prepare(200)).unwrap();
+        assert!(again.resumed && again.unnamed.is_empty() && again.marker_fallback.is_none());
+        assert_eq!(again.findings, want);
+    }
 }

@@ -448,6 +448,9 @@ pub struct RestoreStats {
     pub files_left: u64,
     /// Bytes left.
     pub bytes_left: u64,
+    /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
+    /// of the directory at the open.
+    pub report: Option<crate::RestoreReport>,
 }
 
 /// Whether a loss is certain.

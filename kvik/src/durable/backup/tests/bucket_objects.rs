@@ -53,7 +53,7 @@ fn restore(
     dir: &str,
     options: impl Into<RestoreOptions>,
 ) -> Result<Position, BackupError> {
-    block_on(Store::restore_in(dir, sink.clone(), KEY, options, r.env()))
+    block_on(Store::restore_in(dir, sink.clone(), KEY, options, r.env())).map(|r| r.restored_end)
 }
 
 #[test]

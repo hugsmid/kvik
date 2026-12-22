@@ -73,6 +73,7 @@ fn go(
         &r.env,
         &ClockPause(r.clock.clone()),
     ))
+    .map(|r| r.restored_end)
 }
 
 fn st(r: &Rig) -> Option<Restored> {

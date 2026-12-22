@@ -1062,7 +1062,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
 //               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
 //               step failed; it never counts as a stalled backup */ }
-// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left,
+//               report: Option<RestoreReport> /* as Store::restore returned it, Q-13038 */ }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
@@ -1193,13 +1194,16 @@ pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, Inv
                      TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
-let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
-let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+let report: RestoreReport = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
+let report = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
 // Both take `impl Into<RestoreOptions>`: a mode alone, or with a store id for a bucket that holds several stores
-let end = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new(RestoreMode::Drill).store_id(id)).await?;
+let report = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new(RestoreMode::Drill).store_id(id)).await?;
 pub struct RestoreOptions { pub mode: RestoreMode, pub store_id: Option<[u8; 16]> }   // non-exhaustive; new(mode), From<RestoreMode>
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
+pub struct RestoreReport { pub store_id: [u8; 16], pub drill: bool, pub generation: u32, pub source_generation: u32, pub restored_end: Position,
+    pub last_commit: Option<Timestamp>, pub claims_passed_over: u32, pub marker_fallback: Option<MarkerFallback>, pub unnamed_files: u64 }   // non-exhaustive
+pub struct MarkerFallback { pub generation: u32, pub used: u64, pub passed_over: u64 }   // non-exhaustive
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
@@ -1265,6 +1269,15 @@ only, boxed `Send` futures):
   `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store.
+- **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
+  same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
+  drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
+  commit time of the last fact restored. That is read from the last sealed log segment up to the restored end which is
+  in the directory, so a segment recorded lost gives way to the one before it, and it is `None` when none is there or that one cannot be read
+  (Q-13171). `claims_passed_over` counts the generations between the two that are claimed and hold no
+  records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
+  checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
+  left out (Q-613).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
   go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
   `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
@@ -1299,7 +1312,7 @@ only, boxed `Send` futures):
   the listing does not show and `stat` reports is `ListingIncomplete`, retried; on the tenth consecutive `prepare`
   of one driver that finds it so (`MARKER_LISTING_TRIES`), `MarkerNotListed { generation, epoch, tries }`. The
   bound counts calls, so the caller paces its retries. Each is reported by `Store::restore` as the additive
-  `BackupError::Marker { generation, reason }`, and the switches reach it, with roadmap 8.3d (Q-961). The upload
+  `BackupError::Marker { generation, reason }`; the switches do not reach it yet (Q-961). The upload
   driver starts from the latest marker that can be read, passing over those that cannot as a restore does, and stops
   with `UploadError::MarkerVersion { sequence, version }` on a marker of a version it does not read met on the way.
   A full restore whose `prepare` fails after its claim, retried on the same driver, runs in the generation it claimed
