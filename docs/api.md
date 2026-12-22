@@ -744,8 +744,9 @@ pub enum Admission { Shared, Local }
   estimate passes it fails with `TooLarge { facts }` before it takes its cut or reads a block; the estimate covers
   every log segment an earlier read of the same reader met, however many, so a reader's first read, or one the estimate
   misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
-  again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
-  by it yet (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
+  again included, pass `max_scan`, and holds nothing after that item (Q-11170). In a store of many thousand segments
+  too, a read can so be refused by its estimate before it reads anything. Other heavy calls are not bounded by it yet
+  (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
   true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
 - A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
   longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with

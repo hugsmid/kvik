@@ -15243,6 +15243,6 @@ runs with compaction on, so whether it still fails depends on whether a compacti
 **Provisional default.** The read answers: it is a call that provably cannot need the segment (Q-12696), and nothing is
 missed. A segment above what the compacted files cover still ends it, pinned as
 `at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The test named above is unchanged
-and passes only when no compaction ran first: Q-1066 names it, so moving it to a store that never compacts waits for
-this ruling.
+and passes only when no compaction ran first (it failed 95 of 200 runs under load): Q-1066 names it, so moving it to a
+store that never compacts waits for this ruling.
 **Settle by.** Before this change is merged.
