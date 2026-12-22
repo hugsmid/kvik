@@ -223,6 +223,26 @@ mod tests {
         .to_body()
     }
 
+    /// File `file_id` lost over the positions of segment 1.
+    fn lost_file(file_id: u64) -> Body {
+        Body::LostRange(LostRange {
+            positions: Some(10),
+            identity: (0, 10),
+            first: (0, 10),
+            last: (0, 19),
+            file_id,
+            offset: 0,
+            length: 9,
+            cause: LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+        })
+    }
+
     /// The catalogue after `bodies`, whose first lists segments 1 to 3.
     fn after(bodies: &[Body]) -> Catalogue {
         let listed = Body::Sealed((1..=3).map(segment).collect());
@@ -324,25 +344,64 @@ mod tests {
             kind: kind::COMPACTED,
             ..segment(1)
         };
-        let lost = Body::LostRange(LostRange {
-            positions: Some(10),
-            identity: (0, 10),
-            first: (0, 10),
-            last: (0, 19),
-            file_id: 1,
-            offset: 0,
-            length: 9,
-            cause: LossCause::Corruption,
-            boot_id: [0; 16],
-            id_floor: 0,
-            time_before: None,
-            time_after: None,
-            extends: false,
-            stamp: None,
-        });
         assert_eq!(a.file_of(id, 1), segment(1).file_ref());
-        a.refresh(&after(&[found(&d, Reason::DamagedOnHot), lost]), []);
+        a.refresh(&after(&[found(&d, Reason::DamagedOnHot), lost_file(1)]), []);
         assert_eq!(a.file_of(id, 1), d.file_ref());
         assert_eq!(a.file_of(Position::new(0, 20), 1), segment(1).file_ref());
+    }
+
+    /// Such as a manifest rebuilt without its copy record: only a later copy record ends the judgement (I-19).
+    #[test]
+    fn a_judgement_outlives_the_copy_record_it_was_made_against() {
+        let (d, a) = (segment(1), Answers::default());
+        a.refresh(&after(&[copied(&d)]), [d.file_ref()]);
+        assert_eq!(of(&a, d.file_ref()), CopyAnswer::NoCopy);
+        a.refresh(&after(&[]), []);
+        assert_eq!(of(&a, d.file_ref()), CopyAnswer::NoCopy);
+    }
+
+    #[test]
+    fn a_loss_of_a_compacted_file_is_held_by_that_files_answer_not_its_segments() {
+        use crate::durable::repair::driver::RepairDriver;
+        use crate::health::{LossKind, LossReport, MarkState};
+
+        let gauge = std::sync::Arc::new(crate::durable::backup::Gauge::default());
+        gauge
+            .attached
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let d = FileDescription {
+            kind: kind::COMPACTED,
+            class: FileClass::Current,
+            inputs: vec![segment(1).file_ref()],
+            ..segment(1)
+        };
+        let log = [
+            found(&d, Reason::DamagedOnHot),
+            lost_file(1),
+            found(&d, Reason::LostInBucket),
+        ];
+        gauge.answers.refresh(&after(&log), []);
+        let driver = RepairDriver::new(gauge);
+        let report = |sequence| LossReport {
+            identity: Position::new(0, sequence),
+            kind: LossKind::DataLost,
+            cause: crate::LossCause::Corruption,
+            first: None,
+            last: None,
+            file_id: Some(1),
+            bytes: 0,
+            readable_commit_blocks: 0,
+            mark_state: MarkState::Readable,
+            boot_id: None,
+            commit_time_before: None,
+            commit_time_after: None,
+            cursors_missing: Vec::new(),
+            recorded: true,
+            acknowledged: false,
+            absorbed: Vec::new(),
+            state: None,
+        };
+        assert_eq!(driver.held(&report(10)), (false, false));
+        assert_eq!(driver.held(&report(20)), (true, false), "the segment's");
     }
 }

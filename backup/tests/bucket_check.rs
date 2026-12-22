@@ -10,9 +10,10 @@ use std::time::Duration;
 use check_support::*;
 use kvik_backup::check::CheckStep;
 use kvik_backup::envelope::Envelope;
-use kvik_backup::fake::{SinkFault, TestEnvelope};
+use kvik_backup::fake::{SinkFault, TestEnvelope, block_on};
 use kvik_backup::fetch::Judge;
 use kvik_backup::keys::Keys;
+use kvik_files::desc::FileRef;
 use kvik_files::quarantine::Reason;
 use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_log::fs::{Fs, OpenMode};
@@ -178,6 +179,27 @@ fn an_object_with_other_content_is_a_deep_finding_and_stalls_no_other_upload() {
         r.upload();
         assert!(r.verified(0));
     }
+}
+
+/// The other order of the events above (Q-12777).
+#[test]
+fn other_content_under_the_key_of_a_file_judged_lost_is_a_deep_finding_and_stalls_no_other_upload()
+{
+    let mut r = Run::new(2, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.pass();
+    assert_eq!(r.findings(), r.lost(0));
+    r.h.sink.mem.set(&r.key(0), b"another writer's bytes");
+    r.now += 30 * DAY;
+    r.pass();
+    let deep = (r.file(0).file_ref(), Reason::DamagedInDeep);
+    assert_eq!(r.findings()[1..], [deep]);
+    r.h.seal(50);
+    r.upload();
+    assert!(r.verified(2) && !r.verified(0));
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!(r.findings().len(), 2, "found once");
 }
 
 #[test]
@@ -377,6 +399,41 @@ fn a_crash_between_the_finding_and_its_lost_range_writes_the_range_once() {
     r.now += 30 * DAY;
     r.pass();
     assert_eq!((r.losses().len(), r.findings().len()), (1, 1));
+}
+
+/// The segment is released, and its file unlinked, between the read of the manifest and that of the disk.
+#[test]
+fn a_file_released_while_the_disk_is_asked_is_no_lost_range() {
+    let mut r = evicted(every(5 * MIN));
+    loop {
+        match r.step() {
+            CheckStep::Judged { .. } => break,
+            CheckStep::Retry { after } => r.now += after,
+            CheckStep::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    let f = r.file(1).file_ref();
+    let released = Residence {
+        segments: vec![r.file(1)],
+        residence: RELEASED_DEEP,
+    };
+    let app = r.h.app();
+    let asked = std::sync::Once::new();
+    let local = |g: FileRef| {
+        if g == f {
+            asked.call_once(|| {
+                lock(&app).append(released.to_body(), T0).unwrap();
+            });
+        }
+        g != f
+    };
+    let wall = T0 + r.now.as_nanos() as i64;
+    let check = r.check.as_mut().unwrap();
+    let step = block_on(check.step(&mut r.h.port(), r.now, wall, &local));
+    assert!(asked.is_completed(), "{step:?}");
+    r.pass();
+    assert_eq!((r.findings(), r.losses()), (r.lost(1), vec![]));
 }
 
 /// The sink dies at each operation of a pass in turn, and the process goes on or starts again.

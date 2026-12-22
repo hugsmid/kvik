@@ -6,7 +6,7 @@ mod upload_support;
 use std::time::Duration;
 
 use kvik_backup::keys::Keys;
-use kvik_backup::upload::{BackupDriver, Step};
+use kvik_backup::upload::{BackupDriver, Step, UploadError};
 use kvik_files::catalogue::Tier;
 use kvik_files::desc::FileDescription;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
@@ -133,6 +133,35 @@ fn a_released_segment_judged_lost_with_no_local_file_stalls_no_other_upload() {
     idle(&mut d);
     assert!(verified(&h, &s2) && !verified(&h, &s1));
     assert_eq!(d.progress().queued_files, 0);
+}
+
+#[test]
+fn a_file_judged_lost_whose_local_file_does_not_open_stays_owed() {
+    let mut h = Harness::new();
+    let s1 = h.seal(10);
+    let mut d = h.driver();
+    idle(&mut d);
+    h.sink.mem.remove(&key(&s1));
+    judge(&h, &s1, Reason::LostInBucket);
+    let name = SegmentName {
+        generation: 0,
+        file_id: s1.file_id,
+        sealed: true,
+    };
+    h.fs.fail_opens(Some(&name.to_string()));
+    let failed = loop {
+        match kvik_backup::fake::block_on(d.step(Duration::ZERO)) {
+            Step::Progress => {}
+            s => break s,
+        }
+    };
+    assert!(
+        matches!(failed, Step::Failed(UploadError::Io(_))),
+        "{failed:?}"
+    );
+    h.fs.fail_opens(None);
+    idle(&mut d);
+    assert!(verified(&h, &s1));
 }
 
 /// Its copy record waits to go up when its object is judged lost: the record does not hold the new upload.

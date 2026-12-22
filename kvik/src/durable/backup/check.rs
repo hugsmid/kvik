@@ -171,7 +171,7 @@ impl Checker {
     }
 }
 
-fn on_disk(fs: &dyn Fs, dir: &std::path::Path, c: &Catalogue, f: FileRef) -> bool {
+pub(super) fn on_disk(fs: &dyn Fs, dir: &std::path::Path, c: &Catalogue, f: FileRef) -> bool {
     let Some(g) = c.file(f).map(|e| e.description.generation) else {
         return false;
     };
