@@ -23,6 +23,9 @@ pub struct AskStep {
     pub did: Option<CheckStep>,
     /// How long until a file is due, if one is asked for.
     pub next: Option<Duration>,
+    /// The file the bucket answered about: absent, other content, or a download whole or bad. An object whose
+    /// download then gets no answer, or that the key does not open, is no answer.
+    pub answered: Option<FileRef>,
 }
 
 /// One file under the key its next upload would use.
@@ -82,10 +85,12 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             return AskStep {
                 did: None,
                 next: None,
+                answered: None,
             };
         }
         let snap = port.snapshot();
-        let did = match self.ask_one(port, &snap, mono).await {
+        let mut answered = None;
+        let did = match self.ask_one(port, &snap, mono, &mut answered).await {
             Ok(s) => s,
             Err(e) => Some(CheckStep::Failed(e)),
         };
@@ -98,6 +103,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         AskStep {
             did,
             next: next.map(|t| t.saturating_sub(mono)),
+            answered,
         }
     }
 
@@ -106,6 +112,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         port: &mut M,
         snap: &Catalogue,
         mono: Duration,
+        answered: &mut Option<FileRef>,
     ) -> Result<Option<CheckStep>, CheckError> {
         let files: BTreeMap<Key, &FileEntry> =
             wanted(snap).into_iter().map(|e| (key(e), e)).collect();
@@ -137,6 +144,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         let stored = match reported(&self.sink, &self.keys, judge, &object, state, mono).await {
             Ok(s) => s,
             Err(LookedUp::Lost) => {
+                *answered = Some(k.0);
                 a.answer = Some(Answer::NoCopy);
                 return Ok(Some(no_copy));
             }
@@ -145,9 +153,13 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 state.transient(judge, mono, e.to_string());
                 return Err(e.into());
             }
-            Err(_) => return Ok(Some(CheckStep::LookedUp)),
+            Err(_) => {
+                *answered = Some(k.0);
+                return Ok(Some(CheckStep::LookedUp));
+            }
         };
         if !e.is_live() {
+            *answered = Some(k.0);
             a.answer = Some(Answer::Present);
             return Ok(Some(CheckStep::LookedUp));
         }
@@ -161,7 +173,11 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             },
         };
         let env = &self.envelope;
-        match fetch(&self.sink, env, &self.keys, judge, &file, state, mono).await {
+        let tried = fetch(&self.sink, env, &self.keys, judge, &file, state, mono).await;
+        if matches!(tried, Tried::Plain(_) | Tried::Retry(_) | Tried::Lost(_)) {
+            *answered = Some(k.0);
+        }
+        match tried {
             Tried::Plain(_) => a.answer = Some(Answer::Verified(file.copy)),
             Tried::Retry(_) => {}
             Tried::Unanswered => return Ok(Some(retry(state, mono))),

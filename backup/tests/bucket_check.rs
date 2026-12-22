@@ -618,3 +618,69 @@ fn an_ask_says_when_the_file_is_due_again() {
     assert_eq!(last.next, None, "answered");
     assert_eq!(check.no_copies().collect::<Vec<_>>(), [d.file_ref()]);
 }
+
+#[test]
+fn an_ask_names_the_file_the_bucket_answered_about() {
+    #[derive(Debug)]
+    enum Bucket {
+        Absent,
+        Whole,
+        Damaged,
+        OtherKey,
+        Down,
+        GetFails,
+    }
+    use Bucket::*;
+    for (bucket, answers) in [
+        (Absent, true),
+        (Whole, true),
+        (Damaged, true),
+        (OtherKey, false),
+        (Down, false),
+        (GetFails, false),
+    ] {
+        let mut r = Run::new(1, every(5 * MIN));
+        let d = r.h.seal(20);
+        let key = r.key(1);
+        let sealed_with = if matches!(bucket, OtherKey) {
+            [KEY[0] ^ 1; 32]
+        } else {
+            KEY
+        };
+        if !matches!(bucket, Absent) {
+            let sealed = TestEnvelope::new(sealed_with).seal(&key, &r.h.segments[1].1);
+            r.h.sink.mem.set(&key, &sealed.unwrap());
+        }
+        match bucket {
+            Damaged => r.h.sink.mem.fault(&key, Some(SinkFault::Corrupt)),
+            Down => r.h.kill_sink_from(Some(0)),
+            GetFails => {
+                let ops = lock(&r.h.sink.faults).ops;
+                r.h.kill_sink_from(Some(ops + 2));
+            }
+            _ => {}
+        }
+        let q = Quarantine {
+            file: d.clone(),
+            reason: Reason::DamagedOnHot,
+            copy_tried: CopyTried::None,
+        };
+        r.h.port().append(q.to_body()).unwrap();
+        let mut check = r.check.take().unwrap();
+        let step = block_on(check.ask(&mut r.h.port(), MIN));
+        assert_eq!(
+            step.answered,
+            answers.then(|| d.file_ref()),
+            "{bucket:?}: {step:?}"
+        );
+        let gets = lock(&r.sink.calls)
+            .iter()
+            .filter(|c| c.1 == Call::Get && c.2 == key)
+            .count();
+        assert_eq!(
+            gets,
+            usize::from(!matches!(bucket, Absent | Down)),
+            "{bucket:?}"
+        );
+    }
+}
