@@ -20,7 +20,7 @@ impl SlotSource {
     }
 }
 
-/// 2.2 What is read: a local segment or compacted file with a hash and no uncleared finding.
+/// 2.2 What is read: a local segment or compacted file with a hash and no uncleared finding that says it is damaged.
 fn readable(c: &Catalogue, f: FileRef) -> Option<Item> {
     let e = c.file(f)?;
     let d = &e.description;
@@ -44,7 +44,7 @@ impl Source for SlotSource {
             let mut out: Vec<Item> = c
                 .live()
                 .map(|e| e.description.file_ref())
-                .filter(|f| !c.quarantined().contains_key(f))
+                .filter(|f| !c.damaged_on_hot(*f))
                 .filter_map(|f| readable(c, f))
                 .collect();
             out.sort_by_key(|i| i.key);
@@ -58,7 +58,8 @@ impl Source for SlotSource {
                 kind: key.kind,
                 file_id: key.file_id,
             };
-            if c.quarantined().contains_key(&f) {
+            // Q-10500: a finding about the copy in the bucket leaves the local file to be read.
+            if c.damaged_on_hot(f) {
                 return Look::Quarantined;
             }
             match readable(c, f) {

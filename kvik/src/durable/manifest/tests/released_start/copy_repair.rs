@@ -289,6 +289,35 @@ fn s1_writes_the_quarantine_record_of_a_file_marked_only_in_this_run() {
     w.shutdown().unwrap();
 }
 
+/// Q-10500: the finding is about the copy, so the whole local file is left alone, and a damaged one goes to the other
+/// repairs at once.
+#[test]
+fn a_file_whose_copy_was_judged_lost_is_neither_quarantined_nor_fetched_for_the_copy() {
+    let (r, f, plain) = copy_store_with("copy-judged", false);
+    let source = Fake::new(plain);
+    let w = open_with(&r, &source);
+    let q = kvik_files::quarantine::Quarantine {
+        file: f.clone(),
+        reason: kvik_files::quarantine::Reason::LostInBucket,
+        copy_tried: kvik_files::quarantine::CopyTried::Deep,
+    };
+    let e = slot(&w).wait().unwrap().append(q.to_body(), 13).unwrap();
+    assert_eq!(step(&w), CopyStep::Idle);
+    assert_eq!(quarantine_epoch(&w, &f), Some(e), "nothing else is written");
+    w.latch
+        .mark_damaged((f.generation, f.file_id), "a read failed".into());
+    assert_eq!(step(&w), CopyStep::Idle);
+    let s = slot(&w);
+    let d = s.wait().unwrap();
+    let c = d.appender().catalogue();
+    assert!(
+        !w.copy_shared()
+            .refuses_loss(c, f.file_ref(), Duration::ZERO)
+    );
+    drop(d);
+    w.shutdown().unwrap();
+}
+
 #[test]
 fn a_repaired_corruption_alerts_until_seen_across_a_restart_and_its_kept_file_goes_after_the_grace_hour()
  {
