@@ -105,14 +105,15 @@ impl Loss {
         self.log_records.iter().map(|(_, a, b)| (*a, *b))
     }
 
-    /// [`Loss::log_records`] less those one of `restored`, this identity's closings in force, covers from above.
+    /// [`Loss::log_records`] less those one of `restored`, this identity's closings in force, covers: a record above a
+    /// closing it meets leaves it not in force.
     pub(super) fn log_records_open(
         &self,
         restored: Vec<Closing>,
     ) -> impl Iterator<Item = (RecordPosition, RecordPosition)> {
         self.log_records
             .iter()
-            .filter(move |(e, a, b)| !restored.iter().any(|c| c.epoch > *e && c.covers(*a, *b)))
+            .filter(move |(_, a, b)| !restored.iter().any(|c| c.covers(*a, *b)))
             .map(|(_, a, b)| (*a, *b))
     }
 
