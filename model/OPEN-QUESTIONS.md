@@ -15000,6 +15000,29 @@ tree is rebuilt; reads stay correct. Pinned in
 `a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
 **Settle by.** Settled.
 
+## Q-12631 — A read over a loss recorded below the seed removed the series directories
+Lead, durability. Q-11626 kept the damage scan of a seeded start from noting a loss the manifest records, but every
+other reader of the process still notes it when it first meets the region: a store reader's first round (`live`,
+`facts`, any query) and the summary tree's checkpoint, which reads through the same reader. The series directory fold
+took the noted range as a loss found since the start, broke, and the directories were removed at the next maintenance
+step or the shutdown. So after one recorded loss, a seeded start followed by any read or checkpoint left the next
+start to read the whole log. Answers were right throughout; the cost is a slower start. Older than Q-12526, which
+does not touch it: `a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept` met it in about one run in 600
+on a loaded machine, when a checkpoint came due before its shutdown.
+**Decided.** The fold passes over a found range whose positions one lost range of the manifest, as the start read it,
+holds whole: the rule by which the start already decides whether the directory is continued. By positions, not bytes,
+as lost positions are never reused. This is right only while the fold holds no fact of a recorded range, which the
+manifest alone does not promise: a region that reads whole again is given to the fold like any other batch. Q-12661
+makes it so. A find that reaches past the recorded
+positions, or one recorded only since the start, still stops the fold. The noted loss reaches every other taker as
+before (Q-11627 stands). No change to the format or to a recovery rule.
+**Pinned by.** `kvik/src/durable/seed/tests.rs`
+`a_read_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`,
+`a_tree_checkpoint_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`;
+`kvik/src/durable/derived/tests.rs`
+`a_loss_recorded_at_the_start_and_found_again_behind_the_fold_leaves_it_whole`.
+**Settle by.** Settled.
+
 ## Q-12641 — A machine suspended inside a maintenance step charges the suspend as work (lead)
 Lead, scheduling. The governor (Q-1531, `log/src/writer/share.rs` `Governor::worked`) charges a step the movement of
 the log's monotonic clock and puts the next one off by a multiple of it, three times at the default share. Where that
@@ -15010,3 +15033,38 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12661 — A recorded region that reads whole again and is then lost again left its facts in a series directory
+Lead, durability. A start records a region lost; the region later reads whole (a bad read that was transient, as in
+Q-10420); a start folds its batch, since the log's reader gives any batch that verifies, recorded or not; a directory
+is written; the region is lost again. A directory counts the lost positions below it and that count is unchanged, the
+scan leaves recorded regions out (Q-11626) and the fold passes over the find (Q-12631), so every later start was
+seeded with a latest `t`, a lateness reference and counts the log no longer gives.
+**Decided.** A fold given a batch that holds any position of a lost range the manifest held at the start writes no
+series directory and voids those on disk. So while the region reads whole and a start reads it, starts read the whole
+log: slow and right. Once it is lost again the next run folds the log without it and writes a directory. The fold has
+the ranges before its first batch, in a start from the whole log and in the pass above a seed. A range recorded for a
+compacted file runs from its first to its last position, so a kept log segment between them counts as reaching it: at
+worst a slower start until the segment is released. No format change; the alternative, a directory that names its
+lost ranges, is one.
+**Pinned by.** `kvik/src/durable/seed/tests/readable.rs`
+`a_whole_start_over_a_recorded_region_that_reads_whole_writes_no_directory`,
+`a_seeded_start_below_a_recorded_region_that_reads_whole_writes_no_directory`;
+`kvik/src/durable/derived/tests.rs` `a_batch_that_reaches_into_a_recorded_range_stops_the_fold`.
+**Settle by.** Settled.
+
+## Q-12662 — The same, lost again within the run that folded it
+Lead, durability. A region recorded, read whole and folded, then lost again and met in the same run kept its
+directory, as the find is one the manifest holds. **Decided.** Closed by Q-12661: the fold stopped when it took the
+batch. **Pinned by.** `kvik/src/durable/seed/tests/readable.rs`
+`a_recorded_region_that_read_whole_and_is_lost_in_the_same_run_leaves_no_directory`.
+**Settle by.** Settled.
+
+## Q-12671 — A start seeded above a recorded region that reads whole again leaves its facts out
+Lead, durability. A directory written while the region was lost holds none of its facts. When the region then reads
+whole, a start seeded from that directory reads nothing below it and answers without the region's facts (`live` says
+none for a series whose only fact is there), while a start from the whole log answers with them; §3 says that either
+way the start gives the same answers. The loss is still reported as recorded, so no loss is hidden, and Q-12661 does
+not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
+reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
+voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
