@@ -894,5 +894,8 @@ mod compact_tests;
 #[path = "restore_loss_tests.rs"]
 mod loss_tests;
 
+#[path = "restore_damage_tests.rs"]
+mod damage_tests;
+
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;

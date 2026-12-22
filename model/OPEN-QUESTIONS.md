@@ -15201,3 +15201,15 @@ is the region's first position alone when none follows. Pinned as
 restored end gives the generation's last position, so a reader could report the positions from the last batch it read
 to there.
 **Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13338 — A loss in the log from before a restore is never recorded (lead)
+Lead, durability. Open, given a default.
+**Scenario.** A start records the losses it finds in its own generation's log only: sealed segments of earlier
+generations take no part in its chain (Q-261). A segment damaged after a restore is therefore reported at every start
+with `recorded` false. The fold of the series directory stops at a loss no record holds (Q-952), so no start leaves a
+directory while the damage stands, and every new reader reads the whole kept log.
+**Provisional default (recommended).** Leave it: answers are right, the loss is reported, and the cost is a slower
+start of the readers. Recording segment losses found by self-repair may close it. A range that is recorded, as a restore
+does for a file it could not fetch, is passed over: pinned as
+`a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory`.
+**Settle by.** The recording of segment losses by self-repair (roadmap 8.5), or the gate of restore (8.4).
