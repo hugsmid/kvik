@@ -40,29 +40,41 @@ fn barred(e: &FileEntry, snap: &Catalogue) -> bool {
     of_key && found.is_some_and(|(_, r)| r == Reason::DamagedInDeep)
 }
 
-/// Whether every live file `r` names that has a local path is verified in deep, or barred from ever being so, as
-/// waiting for that one would end the backup of every later record.
-pub(super) fn ready(r: &Record, snap: &Catalogue) -> bool {
+/// Whether the file can never be copied: barred, or judged lost in the bucket with no local file to send again
+/// (Q-12778). A record that waited for it would end the backup of every later one, and its own upload would fail
+/// every step.
+fn uncopyable(
+    e: &FileEntry,
+    snap: &Catalogue,
+    on_disk: &impl Fn(&FileDescription) -> bool,
+) -> bool {
+    let d = &e.description;
+    barred(e, snap) || (snap.bucket_finding(d.file_ref()).is_some() && !on_disk(d))
+}
+
+/// Whether every live file `r` names that has a local path is verified in deep, or can never be.
+pub(super) fn ready(
+    r: &Record,
+    snap: &Catalogue,
+    on_disk: impl Fn(&FileDescription) -> bool,
+) -> bool {
     names(r).into_iter().filter(|f| uploaded(*f)).all(|f| {
         snap.file(f)
-            .is_none_or(|e| !e.is_live() || copied(e) || barred(e, snap))
+            .is_none_or(|e| !e.is_live() || copied(e) || uncopyable(e, snap, &on_disk))
     })
 }
 
 /// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
-/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6). A barred file is left out, and
-/// one judged lost in the bucket with no local file to send again (Q-12778): each would fail every step and end
-/// every other upload.
+/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6). A file that can never be copied is
+/// left out.
 pub(super) fn queue(
     snap: &Catalogue,
     on_disk: impl Fn(&FileDescription) -> bool,
 ) -> Vec<&FileEntry> {
     let mut q: Vec<&FileEntry> = snap
         .live()
-        .filter(|e| uploaded(e.description.file_ref()) && !copied(e) && !barred(e, snap))
-        .filter(|e| {
-            snap.bucket_finding(e.description.file_ref()).is_none() || on_disk(&e.description)
-        })
+        .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
+        .filter(|e| !uncopyable(e, snap, &on_disk))
         .collect();
     q.sort_by_key(|e| {
         let d = &e.description;
