@@ -31,7 +31,8 @@ pub(crate) struct LostSpan {
 
 /// The spans of `range` that no batch of `report` holds, `len` being the file's length. The trailer bounds bytes,
 /// never positions: it may be the damaged part (A2.3 item 1). Missing positions with no bytes between their
-/// neighbours are a recovery entry's gap, which the start that wrote it recorded.
+/// neighbours are a recovery entry's gap, which the start that wrote it recorded; past the last batch of a file with no
+/// seal blocks they are a cut, lost with no bytes (Q-12739).
 pub(crate) fn spans(report: &ScanReport<'_>, len: u64, range: Range) -> Vec<LostSpan> {
     let (first, last) = (range.0.1, range.1.1);
     let bytes_end = report.seal.as_ref().map_or(len, |s| s.start);
@@ -39,8 +40,9 @@ pub(crate) fn spans(report: &ScanReport<'_>, len: u64, range: Range) -> Vec<Lost
     let mut next = first;
     let mut from = HEADER_LEN as u64;
     let mut time_before = None;
-    let mut push = |a: u64, z: u64, start: u64, end: u64, before, after| {
-        if a <= z && start < end {
+    let mut push = |a: u64, z: u64, start: u64, end: u64, before, after: Option<i64>| {
+        let cut = report.seal.is_none() && after.is_none();
+        if a <= z && (start < end || cut) {
             out.push(LostSpan {
                 first: a,
                 last: z,

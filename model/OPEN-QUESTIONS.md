@@ -15042,9 +15042,12 @@ Lead, durability. With the trailer unreadable, a damaged last batch is the scan'
 the trailer cannot bound the positions. **Provisional default (recommended).** The lost positions are those of the
 recorded range between the batches the scan kept, and count as a region in the examination's table; the last region's
 bytes run to the seal blocks where the trailer reads, else to the end of the file. Bytes that leave no position out,
-and positions missing with no bytes between their neighbours (a recovery entry's gap), record nothing. A scan that
+and positions missing with no bytes between their neighbours (a recovery entry's gap), record nothing. The exception
+is a file cut where a kept batch ends, its seal blocks and later batches gone: no start leaves a sealed file so, and the
+positions after that batch are recorded with a byte length of zero at the end of the file. A scan that
 refuses the file (another store, a newer version) records no loss: the file is quarantined on its hash and waits.
-Pinned by `after_the_region_records_every_position_is_held_or_recorded` and
+Pinned by `after_the_region_records_every_position_is_held_or_recorded`,
+`a_segment_cut_where_a_batch_ends_loses_the_positions_after_it` and
 `a_damaged_last_batch_beside_an_unreadable_trailer_is_recorded_to_the_descriptions_last_position`. **Settle by.** The
 rebuild of a damaged segment in place.
 
