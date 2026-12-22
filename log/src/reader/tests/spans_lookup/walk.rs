@@ -1,0 +1,472 @@
+//! Lookups by the summary, by one reader that lives through a log's history and by new ones, against what was written
+//! and against the walk.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use proptest::prelude::*;
+
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    /// Calls of so many facts each, their event times so many minutes behind the clock.
+    Write(u8, u8, u16),
+    /// Writes to the next seal.
+    Seal,
+    /// Releases so many of the lowest sealed segments, with their record.
+    Release(u8),
+    /// Removes a sealed segment with no record.
+    Remove(u16),
+    /// Damages a byte of a sealed segment, in the part of it given.
+    Damage(u16, Part, u16),
+    Restore,
+}
+
+fn pick<T>(k: u16, of: &[T]) -> &T {
+    &of[usize::from(k) % of.len()]
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    Header,
+    Batches,
+    Index,
+    Trailer,
+}
+
+/// The series, by bit, and the facts whose event times and positions bound a lookup.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    series: u8,
+    times: Option<(u16, u16)>,
+    above: Option<u16>,
+    upto: Option<u16>,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let part = prop_oneof![
+        1 => Just(Part::Header),
+        3 => Just(Part::Batches),
+        2 => Just(Part::Index),
+        1 => Just(Part::Trailer),
+    ];
+    prop_oneof![
+        3 => (1u8..4, 1u8..100, prop_oneof![3 => Just(0u16), 1 => 0u16..2_000])
+            .prop_map(|(n, facts, late)| Op::Write(n, facts, late)),
+        4 => Just(Op::Seal),
+        2 => (1u8..4).prop_map(Op::Release),
+        2 => any::<u16>().prop_map(Op::Remove),
+        2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
+        1 => Just(Op::Restore),
+    ]
+}
+
+fn ask() -> impl Strategy<Value = Ask> {
+    let index = any::<u16>;
+    (
+        1u8..16,
+        prop::option::weighted(0.7, (index(), index())),
+        prop::option::weighted(0.2, index()),
+        prop::option::weighted(0.2, index()),
+    )
+        .prop_map(|(series, times, above, upto)| Ask {
+            series,
+            times,
+            above,
+            upto,
+        })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Written {
+    at: Position,
+    series_id: u32,
+    t: i64,
+    bits: u64,
+    file_id: u64,
+}
+
+/// The log, and everything written that no restore took away.
+struct History {
+    w: Timed,
+    generation: u32,
+    facts: Vec<Written>,
+    released: BTreeSet<u64>,
+    removed: BTreeSet<u64>,
+    damaged: BTreeSet<u64>,
+    /// The segments in use when a restore took them away.
+    dropped: BTreeSet<u64>,
+}
+
+impl History {
+    fn new() -> History {
+        let mut h = History {
+            w: Timed::new(),
+            generation: 0,
+            facts: Vec::new(),
+            released: BTreeSet::new(),
+            removed: BTreeSet::new(),
+            damaged: BTreeSet::new(),
+            dropped: BTreeSet::new(),
+        };
+        for _ in 0..3 {
+            h.seal();
+        }
+        h
+    }
+
+    fn write(&mut self, facts: u8, late: u16) {
+        let first = self.w.durable() + 1;
+        let k = self.w.next;
+        let wall = &self.w.clock.wall;
+        let t = wall.fetch_add(MINUTE, Ordering::SeqCst) + MINUTE - i64::from(late) * MINUTE;
+        let row = |i: u64| ((k + i) as u32 % 4, t + i as i64, k + i);
+        let items = (0..u64::from(facts)).map(|i| {
+            let (series_id, t, bits) = row(i);
+            fact_at(series_id, t, bits)
+        });
+        let items = items.collect();
+        self.w.submit(items);
+        self.w.next += u64::from(facts);
+        let mark = self.w.mark();
+        assert_eq!(mark.last_sequence, first + u64::from(facts) - 1);
+        let file_id = mark.file_id;
+        let generation = self.generation;
+        self.facts.extend((0..u64::from(facts)).map(|i| {
+            let (series_id, t, bits) = row(i);
+            Written {
+                at: Position {
+                    generation,
+                    sequence: first + i,
+                },
+                series_id,
+                t,
+                bits,
+                file_id,
+            }
+        }));
+    }
+
+    fn seal(&mut self) {
+        self.write(1, 0);
+        let open = self.w.mark().file_id;
+        while self.w.mark().file_id == open {
+            self.write(90, 0);
+        }
+        self.settle();
+    }
+
+    /// Waits until every segment below the mark's is sealed.
+    fn settle(&self) {
+        let below: BTreeSet<u64> = (self.facts.iter().map(|f| f.file_id))
+            .filter(|id| *id < self.w.mark().file_id)
+            .collect();
+        let sealed = |id: &u64| {
+            let gone = self.removed.contains(id) || self.released.contains(id);
+            gone || self.w.sealed().iter().any(|n| n.file_id == *id)
+        };
+        while !below.iter().all(sealed) {
+            std::thread::yield_now();
+        }
+    }
+
+    fn apply(mut self, op: Op) -> History {
+        self.settle();
+        let sealed = self.w.sealed();
+        match op {
+            Op::Write(calls, facts, late) => {
+                for _ in 0..calls {
+                    self.write(facts, late);
+                }
+            }
+            Op::Seal => self.seal(),
+            Op::Release(n) => {
+                let gone = &sealed[..sealed.len().min(n.into())];
+                if !gone.is_empty() {
+                    record_released(&self.w.fs, gone);
+                    remove(&self.w, gone);
+                    self.released.extend(gone.iter().map(|n| n.file_id));
+                }
+            }
+            Op::Remove(k) => {
+                if !sealed.is_empty() {
+                    let n = *pick(k, &sealed);
+                    remove(&self.w, &[n]);
+                    self.removed.insert(n.file_id);
+                }
+            }
+            Op::Damage(k, part, at) => {
+                let whole: Vec<_> = sealed
+                    .iter()
+                    .filter(|n| !self.damaged.contains(&n.file_id))
+                    .collect();
+                if !whole.is_empty() {
+                    let n = **pick(k, &whole);
+                    self.damage(n, part, at);
+                    self.damaged.insert(n.file_id);
+                }
+            }
+            Op::Restore => {
+                self.dropped.extend([self.w.mark().file_id]);
+                self.generation += 1;
+                let kept: BTreeSet<u64> = sealed.iter().map(|n| n.file_id).collect();
+                (self.w, _) = restore(self.w, self.generation);
+                self.facts.retain(|f| {
+                    let id = &f.file_id;
+                    kept.contains(id) || self.removed.contains(id) || self.released.contains(id)
+                });
+            }
+        }
+        self
+    }
+
+    fn damage(&self, n: SegmentName, part: Part, at: u16) {
+        let (path, index, _, len) = index_of(&self.w, n);
+        let bytes = self.w.fs.read(&path).unwrap();
+        let range = match part {
+            Part::Header => 0..crate::header::HEADER_LEN,
+            Part::Batches => crate::header::HEADER_LEN..index,
+            Part::Index => index..index + len as usize,
+            Part::Trailer => bytes.len() - END_MARKER_LEN - 40..bytes.len(),
+        };
+        let at = range.start + usize::from(at) % range.len();
+        self.w.fs.poke(&path, at, &[!bytes[at]]);
+    }
+
+    /// Whether nothing could tell that `file_id` is missing: no segment lies below it, or its neighbours' positions do
+    /// not say that there was one between them.
+    fn untold(&self, file_id: u64) -> bool {
+        let sealed = self.w.sealed();
+        let below = sealed.iter().rev().find(|n| n.file_id < file_id);
+        let above = sealed.iter().find(|n| n.file_id > file_id);
+        let of = |n: Option<&SegmentName>| n.map_or(self.generation, |n| n.generation);
+        let hurt = |n: &SegmentName| self.damaged.contains(&n.file_id);
+        below.is_none()
+            || of(below) != of(above)
+            || below.is_some_and(hurt)
+            || above.is_some_and(hurt)
+    }
+}
+
+/// A reader through a history, with the segments a fact was taken from.
+struct Lives {
+    r: LogReader,
+    took: BTreeSet<u64>,
+}
+
+impl Lives {
+    fn new(r: LogReader) -> Lives {
+        Lives {
+            r,
+            took: BTreeSet::new(),
+        }
+    }
+
+    fn walks(mut r: LogReader) -> Lives {
+        r.caches.spans_off();
+        Lives::new(r)
+    }
+}
+
+type Row = (Position, u32, i64);
+
+fn row(f: &FoundFact) -> Row {
+    (f.position, f.row.series_id, f.row.t)
+}
+
+/// One lookup, made again once when a segment was released, as a caller does; every range it calls complete holds
+/// what was written there. `None` if it could not be answered.
+fn look(
+    h: &History,
+    l: &mut Lives,
+    wanted: &[Wanted],
+    within: Within,
+    walked: Option<&Lookup>,
+) -> Result<Option<Lookup>, TestCaseError> {
+    let gone = |id: &u64| h.removed.contains(id);
+    let mut got = l.r.lookup_within(wanted, &NONE, within);
+    if matches!(got, Err(ReaderError::Released { .. })) {
+        prop_assert!(!h.released.is_empty());
+        got = l.r.lookup_within(wanted, &NONE, within);
+    }
+    let got = match got {
+        Ok(got) => got,
+        Err(ReaderError::Released { .. }) if l.took.iter().any(gone) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
+    };
+    let found: BTreeSet<Row> = got.facts.iter().map(row).collect();
+    prop_assert_eq!(found.len(), got.facts.len());
+    let in_order = got.facts.is_sorted_by_key(|f| f.position);
+    prop_assert!(in_order);
+    let written: BTreeMap<Row, &Written> = h
+        .facts
+        .iter()
+        .map(|f| ((f.at, f.series_id, f.t), f))
+        .collect();
+    for f in &got.facts {
+        let of = written.get(&row(f));
+        prop_assert!(
+            of.is_some_and(|w| Value::F64(w.bits) == f.row.value),
+            "{:?}",
+            f
+        );
+    }
+    let took = |id: &u64| l.took.contains(id);
+    for (i, w) in wanted.iter().enumerate().filter(|(i, _)| got.complete[*i]) {
+        for f in &h.facts {
+            let asked = f.series_id == w.series_id
+                && (w.from..=w.to).contains(&f.t)
+                && within.above.is_none_or(|a| f.at > a)
+                && within.upto.is_none_or(|u| f.at <= u);
+            if !asked || found.contains(&(f.at, f.series_id, f.t)) {
+                continue;
+            }
+            let id = f.file_id;
+            if h.released.contains(&id) {
+                prop_assert!(got.released.is_some(), "{:?} released, not said", f);
+                continue;
+            }
+            let passed = walked.is_some_and(|c| c.complete[i]);
+            let missed = h.removed.contains(&id) && !took(&id) && (h.untold(id) || passed);
+            prop_assert!(missed, "{f:?} is missing from the complete range {w:?}");
+        }
+    }
+    let files: BTreeMap<Position, u64> = h.facts.iter().map(|f| (f.at, f.file_id)).collect();
+    l.took.extend(got.facts.iter().map(|f| files[&f.position]));
+    l.took.retain(|id| !h.released.contains(id));
+    Ok(Some(got))
+}
+
+fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCaseError> {
+    let (mut from, mut to) = (i64::MIN, i64::MAX);
+    if let Some((a, b)) = ask.times
+        && !h.facts.is_empty()
+    {
+        let (a, b) = (pick(a, &h.facts).t, pick(b, &h.facts).t);
+        (from, to) = (a.min(b), a.max(b));
+    }
+    let wanted: Vec<Wanted> = (0..4)
+        .filter(|id| ask.series & (1 << id) != 0)
+        .map(|series_id| Wanted {
+            series_id,
+            from,
+            to,
+        })
+        .collect();
+    let at = |k: Option<u16>| {
+        k.filter(|_| !h.facts.is_empty())
+            .map(|k| pick(k, &h.facts).at)
+    };
+    let within = Within {
+        above: at(ask.above),
+        upto: at(ask.upto),
+        ..Within::default()
+    };
+    let mut walks = Lives::walks(h.w.reader());
+    let mut fresh = Lives::new(h.w.reader());
+    let walked = look(h, &mut walks, &wanted, within, None)?.unwrap();
+    let built = look(h, &mut fresh, &wanted, within, Some(&walked))?.unwrap();
+    // Damage at positions the bounds leave out is met by the walk alone.
+    let bounded = !h.damaged.is_empty() && (ask.above.is_some() || ask.upto.is_some());
+    for (built, walked) in built.complete.iter().zip(&walked.complete) {
+        prop_assert!(built == walked || (*built && bounded));
+    }
+    if built.complete == walked.complete {
+        prop_assert_eq!(&built.facts, &walked.facts);
+    }
+    prop_assert_eq!(built.released, walked.released);
+    prop_assert_eq!(&built.listed, &walked.listed);
+    for (k, l) in lives.iter_mut().enumerate() {
+        let Some(got) = look(h, l, &wanted, within, Some(&walked))? else {
+            continue;
+        };
+        for (i, w) in wanted.iter().enumerate() {
+            if walked.complete[i] && got.complete[i] {
+                let of = |l: &Lookup| -> BTreeSet<Row> {
+                    let all = l.facts.iter().map(row);
+                    all.filter(|f| f.1 == w.series_id).collect()
+                };
+                prop_assert_eq!(of(&got), of(&walked));
+            }
+            if walked.complete[i] && !got.complete[i] {
+                let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
+                let stood = l.took.iter().any(gone);
+                let hurt = !h.damaged.is_empty() && !h.removed.is_empty();
+                prop_assert!(
+                    stood || hurt,
+                    "reader {}: {:?} is incomplete only here",
+                    k,
+                    w
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+const ALL: Ask = Ask {
+    series: 15,
+    times: None,
+    above: None,
+    upto: None,
+};
+
+fn through(ops: Vec<(Op, Option<Ask>)>, caps: (usize, usize)) -> Result<(), TestCaseError> {
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    for l in &mut lives {
+        l.r.caches.limit(caps.0, PIECE);
+        l.r.caches.limit_spans(caps.1);
+    }
+    for (op, ask) in ops {
+        h = h.apply(op);
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask)?;
+        }
+    }
+    check(&mut h, &mut lives, ALL)
+}
+
+fn history(ops: Vec<(Op, Option<Ask>)>) {
+    through(ops, (4 << 20, 4 << 20)).unwrap();
+}
+
+#[test]
+fn a_segment_of_an_older_generation_released_after_a_restore_is_released() {
+    history(vec![(Op::Restore, Some(ALL)), (Op::Release(1), None)]);
+}
+
+#[test]
+fn a_release_of_every_sealed_segment_is_said() {
+    history(vec![(Op::Restore, None), (Op::Release(3), None)]);
+}
+
+/// Facts were taken from the last of the three segments alone.
+#[test]
+fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
+    for k in 700..740 {
+        let at = |k| Ask {
+            series: 1,
+            times: Some((k, k + 3)),
+            ..ALL
+        };
+        history(vec![
+            (Op::Restore, Some(at(2_000))),
+            (Op::Remove(1), None),
+            (Op::Release(1), Some(at(k))),
+        ]);
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_lookup_through_the_spans_equals_the_walk(
+        ops in prop::collection::vec((op(), prop::option::weighted(0.8, ask())), 1..16),
+        // Room for all, for few indexes, and for a summary that is given up on the way.
+        caps in (prop_oneof![Just(4 << 20), Just(500)], prop_oneof![3 => Just(4 << 20), 1 => 300usize..600]),
+    ) {
+        through(ops, caps)?;
+    }
+}
