@@ -8893,8 +8893,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1631 | 5.3 step 5, before it compares whole histories | Open: the model is wrong on the last position (no recovery entry on another boot after a lost entry, against §3 Recovery rule 3), and the history cuts a batch the mark was synced past; until ruled the history property stops restarting and comparing deliveries once an entry is lost |
 | Q-2010 | 5.3 step 2 | Decided by the lead: a point that answered unknown may later answer void above |
 | Q-12756 | 7.3 | Settled with the tree-backed source: the seam was enough for it |
-| Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
-| Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
+| Q-12757 | 10.1 | Whether merging the whole middle at each minute is cheap enough past 30 days on the target hardware |
+| Q-12758 | 10.1 | Met before the tree-backed source was built and with it; again on the target hardware |
 | Q-12759 | 7.3 | With the first caller that needs an operator over an interval series wider than 24 hours |
 | Q-12760 | 7.3 | Settled with the tree-backed source: no version covers the prior reading, and nothing is keyed by one |
 | Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
@@ -11923,7 +11923,12 @@ Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.
 The deliverer's half of `limits.window_memory` holds its recent facts and the window folds of funnels and gates.
 **Provisional default (recommended).** One budget for both: the recent facts yield first, down to half of it, then the
 fold holding the most bytes, of either set, is shed and reads its window from the facts at each evaluation (live-54 §3.5).
-**Settle by.** The tree-backed source (Q-8180), which would let a shed fold read cheaply (cost: Q-9851).
+**Since.** A shed fold of a funnel takes stored nodes where the tree answers. Its evaluation, once a second, measured
+0.7 to 0.9 ms at 24 hours, 3 ms at 30 days and 30 ms at 400 days (a container run,
+`docs/measurements/wide-operators.md`). A fold of 400 days holds 6.3 MB, so five of them fill the deliverer's half on the
+minimal class (32 MiB). A gate's shed fold still reads facts. The split stays.
+Pinned in `a_shed_wide_fold_reads_nodes_and_sends_the_same_triggers`.
+**Settle by.** Wide operators in use on the minimal class (cost: Q-9851).
 
 ## Q-9851 — The running cost of a shed window fold
 A shed fold reads its whole window at each evaluation: about 35 times the held cost on a store with a released log.
@@ -15075,8 +15080,11 @@ them changes: a touch inside them, a minute entered or left, a reset. The merge 
 result is the same. The median is then 2 to 4 µs at every width. An evaluation that finds the node dropped merges the
 units again, about 0.3 ms at 30 days and 4 ms at 400 days: once a minute, and after each late fact in the middle.
 Merges held per day or per hour of the middle would bound that too; not built, since no caller needs it yet.
+With the tree-backed source on a real store (a container run, `docs/measurements/wide-operators.md`) the median is 2 to
+4 µs at every width, and the evaluation that crosses a minute 0.3 to 0.4 ms at 24 hours, 0.5 to 0.6 ms at 30 days and
+2.7 to 3.2 ms at 400 days: once a minute, so still not built.
 Pinned in `a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset`.
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3), from its operators' measured cost.
+**Settle by.** Gate 10.1, from the crossing's cost on the target hardware.
 
 ## Q-12758 — The bar for building the tree-backed source on the window fold (lead)
 Lead, cost. Open.
@@ -15088,7 +15096,9 @@ Set before the figures were known. All three hold in a container run (`docs/meas
 for series that are not interval series, provided the source never lets a fold wider than 24 hours seed from readings
 without a bound (1.6 s and a heap peak of 694 MB at 400 days). The bar says nothing of the evaluation that crosses a
 minute, which does grow with the width (Q-12757).
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3).
+The source is built on it, and the ratio holds on a real store: 3.0 to 3.4 µs at 30 days against 2.9 to 3.3 µs at
+24 hours (`docs/measurements/wide-operators.md`).
+**Settle by.** The target hardware, at 10.1.
 
 ## Q-12759 — Interval series and stored nodes in a window fold (lead)
 Lead, memory. Open.
@@ -15112,7 +15122,9 @@ the hours and quarters its source answered no node for. The minutes and part qua
 counted. The nodes are asked for first; past the bound the evaluation is deferred: it reads nothing, has no value, is
 counted among the unchecked evaluations, and the next one tries again, so it recovers by itself once the nodes are back.
 A fold already held keeps its units and the nodes it was given. 24 hours is what a 24-hour operator reads at its seed
-today, 4.1 ms and a 1.6 MB peak. Live rolling windows and gate windows are not bounded by this.
+today, 4.1 ms and a 1.6 MB peak. A deferred evaluation is not free where the marks are in the newest days: the older
+days' nodes are read first, 25 ms at 400 days and 2 ms at 30 days, once a second for a fold not held
+(`docs/measurements/wide-operators.md`). Live rolling windows and gate windows are not bounded by this.
 Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
 `a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred` and
 `a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
@@ -15160,8 +15172,8 @@ Pinned in `a_deferred_resync_keeps_a_threshold_and_an_on_change_latch`,
 
 ## Q-12930 — Gate windows wider than 24 hours on the durable backend (lead)
 Lead, API. Open.
-**Scenario.** Q-8112 caps a gate's window at 24 hours, but `watch` never checked it: a gate over 30 days was accepted and
-seeded by reading 30 days of facts at each start. A gate is replayed as of its cursor, where stored nodes do not serve
+**Scenario.** Q-8112 caps a gate's window at 24 hours, but `watch` never checked it: a gate over 30 days was accepted, and
+its fold seeded from 30 days of facts. A gate is replayed as of its cursor, where stored nodes do not serve
 it (Q-12756).
 **Provisional default (adopted).** `watch` refuses a wider window `NotSupportedYet`, after the check that returns an equal
 gate in force. A wider gate a store already holds stays in force and is judged as before: its replay and its reseed are

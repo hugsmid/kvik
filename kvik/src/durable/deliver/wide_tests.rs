@@ -25,6 +25,7 @@ use crate::types::{Intent, Reading, SeriesId, Value};
 use crate::{Backend, Consumer, Store};
 
 mod generated;
+mod measure;
 
 const S: i64 = 1_000_000_000;
 const HOUR: i64 = 3_600 * S;

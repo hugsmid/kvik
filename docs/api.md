@@ -457,11 +457,13 @@ enum Live { Value(Fact), None, Unknown }
 - A windowed funnel (`operator` with a rolling width) is evaluated by a fold per series and width, seeded by its
   first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
   deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
-  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
-  evaluation until nothing reads its series and width or a reset drops the folds: the results are unchanged, each read counts in
-  `slow_path`, a funnel fold's read also in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises.
-  A shed fold costs a read of its whole window at each evaluation (measured about 35 times the held cost on a store
-  with a released log, growing as the window fills, Q-9851): watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window at each evaluation,
+  from the facts and, for a funnel, from the summary tree where it answers, until nothing reads its series and width or
+  a reset drops the folds: the results are unchanged, each read of facts counts in `slow_path`, a funnel fold's read also
+  in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises. A window read from facts costs
+  about 35 times the held cost (measured on a store with a released log, growing as the window fills, Q-9851); one read
+  from the tree about 3 ms an evaluation at 30 days and 30 ms at 400 (`docs/measurements/wide-operators.md`, Q-8116):
+  watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
   of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
 - A funnel's operator may be up to 24 hours wide on any series it is allowed on, and up to 400 days wide (Q-8112) where
   the summary tree serves it. On the durable backend a width above 24 hours is refused `NotSupportedYet`, with the
