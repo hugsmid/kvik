@@ -219,3 +219,54 @@ fn a_store_with_wider_modes_opens_unchanged_and_keeps_them() {
     assert_eq!(mode(&d.store().join("STORE")), 0o644);
     assert_eq!(mode(&d.store()), 0o755);
 }
+
+/// Every file of a shut store by its path in it, the lock and the slots left out.
+fn kinds_of_files(store: &Path) -> Vec<PathBuf> {
+    let files = modes(store).into_keys().filter(|p| p.is_file());
+    files
+        .filter(|p| std::fs::metadata(p).unwrap().len() > 0)
+        .map(|p| p.strip_prefix(store).unwrap().to_path_buf())
+        .collect()
+}
+
+#[test]
+fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
+    let d = Dir::new("sparse");
+    let id = filled(&d.store());
+    let kept = d.0.join("kept");
+    std::fs::rename(d.store(), &kept).unwrap();
+    let files = kinds_of_files(&kept);
+    for name in ["STORE", "MANIFEST", "log", "registry", "derived"] {
+        assert!(files.iter().any(|f| f.starts_with(name)), "no {name}");
+    }
+    for name in files {
+        let copy = d.store();
+        for f in modes(&kept).into_keys() {
+            let to = copy.join(f.strip_prefix(&kept).unwrap());
+            if f.is_dir() {
+                std::fs::create_dir_all(to).unwrap();
+            } else {
+                std::fs::copy(&f, to).unwrap();
+            }
+        }
+        let long = std::fs::OpenOptions::new()
+            .write(true)
+            .open(copy.join(&name))
+            .unwrap();
+        long.set_len(8 << 40).unwrap();
+        let read = Reader::open(ReaderConfig::new(&copy)).map(drop);
+        let opened = open(config(&copy)).map(|s| {
+            let got = history(&s.reader(), id);
+            shut(s);
+            got
+        });
+        let shown = format!("{}: {read:?}, {opened:?}", name.display());
+        // The mark's slots, and what the log gives a derived file again, do not need the length.
+        let refused = name.starts_with("STORE")
+            || name.starts_with("MANIFEST")
+            || name.extension().is_some_and(|x| x == "open" || x == "kvl");
+        assert_eq!(opened.is_err(), refused, "{shown}");
+        assert!(opened.is_err() || opened.unwrap().len() == 1, "{shown}");
+        std::fs::remove_dir_all(&copy).unwrap();
+    }
+}

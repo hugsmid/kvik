@@ -82,7 +82,7 @@ impl Rig {
                     &dir.join(kvik_log::store::MANIFEST),
                     kvik_log::fs::OpenMode::Read,
                 )
-                .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+                .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT))
                 .unwrap();
             let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
             kvik_log::manifest::listed_segments(&b, &m)
@@ -444,7 +444,7 @@ fn a_full_restores_generation_starts_above_every_segment_its_catalogue_lists() {
             &dir.join(kvik_log::store::MANIFEST),
             kvik_log::fs::OpenMode::Read,
         )
-        .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+        .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT))
         .unwrap();
     let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
     let top = kvik_log::manifest::listed_segments(&b, &m)
@@ -717,9 +717,11 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
         };
         let to = Path::new(DST).join("log").join(name);
         if p.extension().is_some_and(|e| e == "kvl") && !r.fs.paths().contains(&to) {
-            let b =
-                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).unwrap())
-                    .unwrap();
+            let b = kvik_log::fs::read_whole(
+                &*fs.open(&p, OpenMode::Read).unwrap(),
+                kvik_log::fs::NO_LIMIT,
+            )
+            .unwrap();
             let f = fs.open(&to, OpenMode::CreateNew).unwrap();
             f.write_at(&b, 0).unwrap();
             f.sync_all().unwrap();

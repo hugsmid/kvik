@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::fs::{Fs, OpenMode, is_sharing_error};
 use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;
@@ -275,7 +276,7 @@ impl TreeFiles {
             if kept.len() == 2 {
                 break;
             }
-            let r = read_file(&*fs, &dir.join(name))
+            let r = read_file(&*fs, &dir.join(name), MAX_BLOCK_FILE)
                 .ok()
                 .and_then(|b| Root::decode(&b).ok());
             match r {
@@ -632,6 +633,7 @@ impl TreeFiles {
                 let p = read_file(
                     &*self.fs,
                     &self.dir.join(part_name(self.id.generation, r.file_id)),
+                    r.byte_len,
                 )
                 .ok()
                 .and_then(|b| Part::decode(&b).ok());
@@ -641,18 +643,7 @@ impl TreeFiles {
     }
 }
 
-/// A whole file's bytes.
-pub fn read_file(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = usize::try_from(f.len()?).map_err(|_| io::Error::other("file too long"))?;
-    let mut buf = vec![0; len];
-    let mut at = 0;
-    while at < len {
-        let n = f.read_at(&mut buf[at..], at as u64)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        at += n;
-    }
-    Ok(buf)
+/// A whole file's bytes, at most `max`.
+pub fn read_file(fs: &dyn Fs, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    kvik_log::fs::read_whole(&*fs.open(path, OpenMode::Read)?, max)
 }

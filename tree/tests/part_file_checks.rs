@@ -269,3 +269,61 @@ fn an_overlay_reads_nothing_of_a_part_whose_record_cannot_hold_the_span() {
     let mut o = Overlay::new(&root, &files, 7, 1, T0, T0 + DAY).unwrap();
     assert!(o.next_visible().unwrap().is_some());
 }
+
+/// `p` with 18 MiB more between its last block of type `t` and the next, every offset and length saying so, and what
+/// a reader of that block does with it: the refusal, and the longest read it made.
+fn with_a_long(p: &Part, t: u8) -> (Refusal, usize) {
+    let (header, mut blocks) = split(&p.encode().unwrap());
+    let pad = [
+        (block_type::NODES, vec![0; 9 << 20]),
+        (block_type::NODES, vec![0; 9 << 20]),
+    ];
+    let more = 2 * (16 + (9 << 20)) as u64;
+    let at = |v: &[(u8, Vec<u8>)], t| v.iter().rposition(|b| b.0 == t).unwrap();
+    let (root, trailer) = (at(&blocks, block_type::DIRECTORY_ROOT), blocks.len() - 1);
+    let add = |b: &mut [u8], at: usize| put(b, at, get(b, at) + more);
+    if t != block_type::DIRECTORY_ROOT {
+        add(&mut blocks[trailer].1, 88);
+    }
+    if t == block_type::NODES {
+        add(&mut blocks[root].1, 8 + 24);
+        let d = at(&blocks, block_type::DIRECTORY);
+        let last = blocks[d].1.len() - 48;
+        add32(&mut blocks[d].1, last + 40, more as i64);
+    }
+    let after = at(&blocks, t) + 1;
+    blocks.splice(after..after, pad);
+    let b = assemble(&header, &blocks);
+    let r = PartRef {
+        byte_len: b.len() as u64,
+        ..with_crc(&part_ref(p, &p.encode().unwrap()), &b)
+    };
+    let (f, reads) = open_as(&b, &r);
+    let refused = match f {
+        Err(e) => refusal::<()>(Err(e)),
+        Ok(f) => {
+            let mut every = p.runs.iter().map(|run| {
+                let mut c = f.cursor(run.series, run.level, i64::MIN, i64::MAX)?;
+                while c.next_entry()?.is_some() {}
+                Ok(())
+            });
+            refusal(every.find(Result::is_err).expect("a read that is refused"))
+        }
+    };
+    let longest = take(&reads).iter().map(|r| r.1).max().unwrap();
+    (refused, longest)
+}
+
+#[test]
+fn a_directory_longer_than_a_block_is_refused_before_it_is_read() {
+    let p = day_part();
+    for t in [
+        block_type::DIRECTORY_ROOT,
+        block_type::DIRECTORY,
+        block_type::NODES,
+    ] {
+        let (refused, longest) = with_a_long(&p, t);
+        assert_eq!(refused, Refusal::BodyLength, "{t:#x}");
+        assert!(longest < 1 << 20, "{t:#x}: read {longest} bytes at once");
+    }
+}

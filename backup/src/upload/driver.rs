@@ -11,7 +11,7 @@ use kvik_files::name;
 use kvik_files::record::{Body, Record};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::{CopyVerified, DeepCopy};
-use kvik_log::fs::OpenMode;
+use kvik_log::fs::{OpenMode, read_exact};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
@@ -615,17 +615,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         if len > self.cfg.max_object {
             return Err(Stop::Fail(EnvelopeError::TooLarge { size: len }.into()));
         }
-        let mut b = vec![0u8; usize::try_from(len).map_err(|e| io_stop(io::Error::other(e)))?];
-        let mut at = 0usize;
-        while at < b.len() {
-            match f.read_at(&mut b[at..], at as u64).map_err(io_stop)? {
-                0 => {
-                    return Err(io_stop(io::Error::from(io::ErrorKind::UnexpectedEof)));
-                }
-                n => at += n,
-            }
-        }
-        Ok(b)
+        read_exact(&*f, 0, len).map_err(io_stop)
     }
 
     fn local_size(&mut self, d: &FileDescription) -> u64 {

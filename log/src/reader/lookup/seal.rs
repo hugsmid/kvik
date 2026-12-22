@@ -78,7 +78,8 @@ impl LogReader {
     }
 }
 
-/// The block header at `at`, if a block of that length ends by `limit`.
+/// The block header at `at`, if its body is within [`MAX_BODY_LEN`](crate::block::MAX_BODY_LEN) and the block ends by
+/// `limit`.
 fn read_header_at(
     f: &dyn crate::fs::FsFile,
     at: u64,
@@ -91,5 +92,7 @@ fn read_header_at(
         return None;
     }
     let header = crate::block::BlockHeader::decode(&h)?;
-    (at.checked_add(header.block_len())? <= limit).then_some(header)
+    let fits = header.body_len <= crate::block::MAX_BODY_LEN
+        && at.checked_add(header.block_len())? <= limit;
+    fits.then_some(header)
 }

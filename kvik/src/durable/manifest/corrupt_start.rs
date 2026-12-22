@@ -155,5 +155,8 @@ fn unrestated_input(bytes: &[u8], store_id: &[u8; 16], files: &[LocalFile]) -> b
 }
 
 fn read(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    read_whole(&*fs.open(path, OpenMode::Read)?)
+    read_whole(
+        &*fs.open(path, OpenMode::Read)?,
+        kvik_log::manifest::MAX_MANIFEST_FILE,
+    )
 }

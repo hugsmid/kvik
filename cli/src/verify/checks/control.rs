@@ -9,8 +9,12 @@ pub(super) fn verify_mark(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
-        Ok(b) => b,
+    let read = fs.open(&store.join(rel), OpenMode::Read).and_then(|f| {
+        let len = f.len()?;
+        Ok((len, read_span(&*f, 0, len.min(MARK_LEN as u64))?))
+    });
+    let (len, bytes) = match read {
+        Ok(r) => r,
         Err(e) => {
             row.fail(
                 ResultKind::Error,
@@ -20,14 +24,11 @@ pub(super) fn verify_mark(
             return;
         }
     };
-    if bytes.len() != MARK_LEN {
+    if len != MARK_LEN as u64 {
         row.fail(
             ResultKind::Warning,
             "A.10",
-            format!(
-                "log/MARK size is {} bytes (expected {MARK_LEN}); read slot by slot",
-                bytes.len()
-            ),
+            format!("log/MARK size is {len} bytes (expected {MARK_LEN}); read slot by slot"),
         );
     }
 
@@ -124,7 +125,7 @@ pub(super) fn verify_cursor(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_CURSOR_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.15", format!("cannot read {rel}: {e}"));
@@ -230,7 +231,7 @@ pub(super) fn verify_lease(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_BLOCK_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.15", format!("cannot read {rel}: {e}"));
@@ -270,7 +271,7 @@ pub(super) fn verify_registry(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_REGISTRY_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.16", format!("cannot read {rel}: {e}"));

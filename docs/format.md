@@ -728,6 +728,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 - **Creating.** On Unix a new file is 0600 and a new directory 0700, or both as the umask leaves them where the
   application asks for it (`api.md` Environment seams, Q-13041). Nothing changes the mode of a file or directory that
   exists, and no reader or writer judges one.
+- **Lengths.** A file longer than its format allows is refused before memory is taken for it: a header and one 16 MiB
+  block for `STORE`, the derived files (A.18) and the tree root; a header and two for a cursor file; 1 GiB and 32 MiB
+  for a log segment. A manifest and a registry file, whose formats set no length, are read up to 1 GiB; a compacted file
+  up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
+  block inside a file is checked against the 16 MiB a body may have before it is read, and memory that cannot be had
+  is an error of that read, never the end of the process (Q-13042).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health

@@ -15029,6 +15029,17 @@ the option (it holds no readings); the ones that write create private files. Pin
 `only_the_commands_that_write_run_with_private_files`.
 **Settle by.** Settled.
 
+## Q-13042 — The memory a file's length may take (lead)
+Lead, limits. Whole-file reads and some section reads took memory for the length a file gave before judging it.
+**Ruled (lead).** A length is checked against what the format allows before anything is allocated, and every
+allocation sized by a file is reserved so that a failure is an error (`format.md` A.13, `kvik_log::fs::read_file`,
+`read_whole`, `read_exact`). A canonical check of a compacted file holds the positions of a batch wider than 2^20
+sequences by the rows it reads, not by the range: any span stays legal. Pinned in `log/src/fs/whole.rs`,
+`a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort`,
+`a_directory_longer_than_a_block_is_refused_before_it_is_read` and
+`a_batch_wider_than_its_rows_is_checked_in_the_memory_its_rows_take`.
+**Settle by.** Open: the bounds on the log directory's root and on a reader's walk to the mark follow.
+
 ## Q-13156 — A directory inside a store that is a link (lead)
 Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
 keep `log/` on another disk behind a link.
@@ -15043,3 +15054,11 @@ is set.
 **Provisional default.** Private unless `Env::shared_files` is set, whatever the modes beside it; existing files are
 not touched; `docs/api.md` says to set the option on writer and reader. Alternative: follow the mode of `STORE`.
 **Settle by.** The API freeze.
+
+## Q-13158 — The limit of a file whose format sets no length (lead)
+Lead, limits. The manifest grows by a record at a time, a registry file by an entry, and a compacted file with its
+rows; no format rule bounds them, and a limit below what a writer can produce would refuse a good store.
+**Provisional default.** The manifest and a registry file are read up to 1 GiB, room for a million records of 1 KiB.
+A tree part is read at the length its root records. A compacted file, whose manifest record gives no length, a chunk
+index object and a label part are limited only by the memory that can be had.
+**Settle by.** The format freeze: a length in the publish record would bound a compacted file.

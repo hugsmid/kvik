@@ -23,7 +23,7 @@ use kvik_sink_api::BackupSink;
 
 use crate::BackupRefusal;
 use crate::backup::{Encryption, RestoreMode};
-use crate::env::{Env, Fs, OpenMode};
+use crate::env::{Env, Fs};
 use crate::error::{BackupError, OpenError};
 use crate::types::Position;
 
@@ -243,10 +243,12 @@ pub(crate) fn manifest_intact(
     store_id: &[u8; 16],
 ) -> Result<(), OpenError> {
     let path = dir.join(kvik_files::MANIFEST);
-    let bytes = read_all(fs, &path).map_err(|source| OpenError::Io {
-        path: path.clone(),
-        source,
-    })?;
+    let bytes = kvik_log::fs::read_file(fs, &path, kvik_log::manifest::MAX_MANIFEST_FILE).map_err(
+        |source| OpenError::Io {
+            path: path.clone(),
+            source,
+        },
+    )?;
     match kvik_log::manifest::read_manifest(&bytes, store_id) {
         Err(kvik_log::manifest::ManifestError::Corrupt(_)) => {
             Err(OpenError::Corrupt { file: path })
@@ -293,7 +295,7 @@ pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, Op
 
 fn mark_generation(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Result<Option<u32>, OpenError> {
     let path = dir.join(LOG_DIR).join(MARK);
-    let bytes = match read_all(fs, &path) {
+    let bytes = match kvik_log::mark::read_file(fs, &path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(OpenError::Io { path, source }),
@@ -302,19 +304,6 @@ fn mark_generation(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Result<Optio
         Ok(m) => Ok(m.map(|(_, m)| m.generation)),
         Err(e) => Err(OpenError::unsupported(path, &e)),
     }
-}
-
-fn read_all(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        match f.read_at(&mut b[at..], at as u64)? {
-            0 => b.truncate(at),
-            n => at += n,
-        }
-    }
-    Ok(b)
 }
 
 fn failed(reason: impl Into<String>) -> BackupError {

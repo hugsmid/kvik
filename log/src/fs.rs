@@ -17,9 +17,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 mod link_tests;
 mod mem;
 mod std_fs;
+mod whole;
 
 pub use mem::{FaultOp, MemFs, MemOp};
 pub use std_fs::{SharedFs, StdFs};
+pub use whole::{NO_LIMIT, read_exact, read_file, read_span, read_whole, too_long};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)

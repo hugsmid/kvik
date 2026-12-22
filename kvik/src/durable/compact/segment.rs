@@ -10,6 +10,7 @@ use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, RawBlock};
 use kvik_log::body::{Commit, DataPrefix};
 use kvik_log::content::BatchContent;
 use kvik_log::fs::{Fs, FsFile, OpenMode};
+use kvik_log::reader::MAX_SEGMENT_FILE;
 use kvik_log::scan::{HeaderState, ScanLimit, SealState, scan};
 
 use super::plan::Candidate;
@@ -66,8 +67,11 @@ pub(super) struct Segment {
 impl Segment {
     pub(super) fn open(fs: &dyn Fs, c: &Candidate) -> Result<Self, RunError> {
         let file = fs.open(&c.path, OpenMode::Read)?;
-        let len =
-            usize::try_from(file.len()?).map_err(|_| std::io::Error::other("segment too large"))?;
+        let len = file.len()?;
+        if len > MAX_SEGMENT_FILE {
+            return Err(kvik_log::fs::too_long(len, MAX_SEGMENT_FILE).into());
+        }
+        let len = usize::try_from(len).map_err(std::io::Error::other)?;
         Ok(Self {
             candidate: c.clone(),
             file,

@@ -72,7 +72,7 @@ pub(crate) fn sealed_in_log(
             &dir.join(kvik_log::store::MANIFEST),
             kvik_log::fs::OpenMode::Read,
         )
-        .and_then(|f| crate::durable::compact::run::read_whole(&*f));
+        .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE));
     let listed = match manifest {
         Ok(b) => kvik_log::manifest::read_manifest(&b, &store_id)
             .map(|m| kvik_log::manifest::listed_segments(&b, &m))

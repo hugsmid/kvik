@@ -39,6 +39,9 @@ pub const RECORD_RESIDENCE: u8 = 0x29;
 /// A TIER GONE record (A.14, Q-8194).
 pub const RECORD_TIER_GONE: u8 = 0x2A;
 /// Bytes of a record body before its field list.
+/// The longest manifest read; its format sets no length (Q-13158).
+pub const MAX_MANIFEST_FILE: u64 = 1 << 30;
+
 const RECORD_PREFIX: usize = 24;
 /// The bytes of a restore record's field 9 before its file description (`format.md` A.14 `0x25`).
 const RESTORED_FILE_FIXED: usize = 44;

@@ -7,7 +7,7 @@ use std::path::Path;
 #[cfg(unix)]
 use rustix::fs::OFlags;
 
-use super::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space, same_file};
+use super::{DirEntry, Fs, FsFile, OpenMode, Space, same_file};
 
 /// The operating system's file system through `std::fs`.
 ///
@@ -55,6 +55,8 @@ fn open_regular(path: &Path, mode: OpenMode, created: Created) -> io::Result<Fil
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         }
     }
+    #[cfg(not(unix))]
+    let _ = created;
     let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
     match o.open(path) {
         Ok(f) if f.metadata()?.is_file() => Ok(f),
@@ -253,10 +255,10 @@ impl FsFile for StdFile {
         Ok(self.0.metadata()?.len())
     }
     #[cfg(unix)]
-    fn identity(&self) -> io::Result<Option<FileIdentity>> {
+    fn identity(&self) -> io::Result<Option<super::FileIdentity>> {
         use std::os::unix::fs::MetadataExt;
         let m = self.0.metadata()?;
-        Ok(Some(FileIdentity {
+        Ok(Some(super::FileIdentity {
             device: m.dev(),
             inode: m.ino(),
         }))

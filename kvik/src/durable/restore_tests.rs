@@ -265,8 +265,11 @@ fn leftovers_beside_the_lock_are_cleared() {
     r.fs.create_dir_all(Path::new(DIR)).unwrap();
     drop(lock_dir(&r.fs, Path::new(DIR)).unwrap());
     let f =
-        r.fs.open(&Path::new(DIR).join(MANIFEST_NEW), OpenMode::CreateNew)
-            .unwrap();
+        r.fs.open(
+            &Path::new(DIR).join(MANIFEST_NEW),
+            kvik_log::fs::OpenMode::CreateNew,
+        )
+        .unwrap();
     f.write_at(b"half", 0).unwrap();
     drop(f);
     assert_eq!(

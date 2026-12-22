@@ -14,7 +14,7 @@ pub(super) fn verify_log_segment(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_SEGMENT_FILE) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.1", format!("cannot read {rel}: {e}"));
@@ -762,6 +762,6 @@ fn copy_of_sealed_segment(
         return None;
     }
     let orig = format!("log/{:08x}-{:016x}.kvl", h.generation, h.file_id);
-    let other = read_file_bytes(fs, &store.join(&orig)).ok()?;
+    let other = read_file(fs, &store.join(&orig), MAX_SEGMENT_FILE).ok()?;
     (other == bytes).then_some(orig)
 }

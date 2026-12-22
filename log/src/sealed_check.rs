@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::directory::catalogue::read_exact_at;
-use crate::fs::{Fs, OpenMode};
+use crate::fs::{Fs, OpenMode, read_file};
 use crate::header::{FileHeader, HEADER_LEN};
+use crate::manifest::MAX_MANIFEST_FILE;
 use crate::name::SegmentName;
 use crate::store::StoreError;
 
@@ -116,7 +117,8 @@ fn identical(fs: &dyn Fs, a: &Path, b: &Path) -> bool {
         (Some(x), Some(y)) if x == y => {}
         _ => return false,
     }
-    match (crate::store::read_all(fs, a), crate::store::read_all(fs, b)) {
+    let read = |p: &Path| crate::fs::read_file(fs, p, crate::reader::MAX_SEGMENT_FILE);
+    match (read(a), read(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }
@@ -126,7 +128,7 @@ fn identical(fs: &dyn Fs, a: &Path, b: &Path) -> bool {
 /// sets no duplicate aside (it reads by position, through the original).
 pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     let store_id = crate::store::read_descriptor(fs, dir)?.store_id;
-    let listed = match crate::store::read_all(fs, &dir.join(crate::store::MANIFEST)) {
+    let listed = match read_file(fs, &dir.join(crate::store::MANIFEST), MAX_MANIFEST_FILE) {
         Ok(b) => crate::manifest::read_manifest(&b, &store_id)
             .map(|m| crate::manifest::listed_segments(&b, &m))
             .unwrap_or_default(),

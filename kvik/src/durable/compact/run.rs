@@ -86,20 +86,6 @@ impl Src<'_> {
     }
 }
 
-pub(crate) fn read_whole(f: &dyn kvik_log::fs::FsFile) -> std::io::Result<Vec<u8>> {
-    let len = usize::try_from(f.len()?).map_err(|_| std::io::Error::other("file too large"))?;
-    let mut buf = vec![0u8; len];
-    let mut done = 0;
-    while done < len {
-        let n = f.read_at(&mut buf[done..], done as u64)?;
-        if n == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        done += n;
-    }
-    Ok(buf)
-}
-
 /// Runs compaction over `segments` (from [`super::plan`]) to its end within the minimal class's memory and returns
 /// the verified, unpublished outputs.
 pub(crate) fn run(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Vec<Output>, RunError> {

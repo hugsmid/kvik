@@ -10,12 +10,14 @@ use std::collections::BTreeMap;
 
 use super::{Directories, Position, Work, kept_series, lost_of};
 use crate::batch::SegmentIdentity;
+use crate::block::MAX_BLOCK_FILE;
 use crate::directory::catalogue::{Catalogue, DESCRIBE_STEP, Describe, read_trailer};
 use crate::directory::logdir::{Group, Root, SegmentRecord};
 use crate::directory::{self, DerivedError, Family};
-use crate::manifest::read_manifest;
+use crate::fs::read_file;
+use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
 use crate::name::SegmentName;
-use crate::store::{LOG_DIR, MANIFEST, read_all};
+use crate::store::{LOG_DIR, MANIFEST};
 
 /// Group files read per step.
 pub const GROUPS_PER_STEP: usize = 8;
@@ -131,7 +133,7 @@ impl Directories {
                 s.groups.push((number, id, path));
             }
         }
-        let bytes = read_all(fs, &self.dir.join(MANIFEST)).ok();
+        let bytes = read_file(fs, &self.dir.join(MANIFEST), MAX_MANIFEST_FILE).ok();
         let manifest = bytes
             .as_ref()
             .and_then(|b| read_manifest(b, &self.store_id).ok());
@@ -186,7 +188,7 @@ impl Directories {
         let fs = self.fs.clone();
         let n = GROUPS_PER_STEP.min(s.groups.len());
         for (number, id, path) in s.groups.drain(..n) {
-            let Ok(b) = read_all(&*fs, &path) else {
+            let Ok(b) = read_file(&*fs, &path, MAX_BLOCK_FILE) else {
                 continue;
             };
             match Group::decode(&b, &self.store_id) {

@@ -18,13 +18,13 @@ pub mod status;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::block::{BLOCK_HEADER_LEN, BlockHeader, encode_block};
+use crate::block::{BLOCK_HEADER_LEN, BlockHeader, MAX_BLOCK_FILE, encode_block};
 use crate::crc::crc32c;
 use crate::error::{Element, EncodeError, FormatError};
+use crate::fs::read_file;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::mark::ResetStamp;
-use crate::store::read_all;
 use crate::writer::Position;
 
 /// The directory derived files live in (`format.md` A.12).
@@ -334,7 +334,7 @@ fn latest_of<T>(
     checked: bool,
 ) -> Result<Option<(Frame, T)>, CheckedRead> {
     for (id, path) in found {
-        let bytes = match read_all(fs, &path) {
+        let bytes = match read_file(fs, &path, MAX_BLOCK_FILE) {
             Ok(b) => b,
             Err(_) if checked => return Err(CheckedRead::Unsettled),
             Err(_) => continue,
@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
         assert_eq!(generations(&fs, dir, family), before);
         assert_eq!(
-            read_all(&fs, &before[0].1).unwrap(),
+            read_file(&fs, &before[0].1, MAX_BLOCK_FILE).unwrap(),
             newer(2),
             "not replaced"
         );

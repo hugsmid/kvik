@@ -4,9 +4,13 @@
 //! reads, the retries of a reader process) and writing it belong to the commit path and the reader (roadmap 4.4,
 //! 4.6).
 
+use std::io;
+use std::path::Path;
+
 use crate::bytes::{put, u32_at, u64_at};
 use crate::crc::crc32c;
 use crate::error::{Element, FormatError};
+use crate::fs::{Fs, OpenMode, read_span};
 
 /// Length of the mark file.
 pub const MARK_LEN: usize = 4_224;
@@ -190,6 +194,12 @@ pub fn slot_to_write(file: &[u8], store_id: &[u8; 16]) -> Result<usize, FormatEr
         Some((i, _)) => 1 - i,
         None => 0,
     })
+}
+
+/// The mark file at `path`: its first [`MARK_LEN`] bytes, or fewer where it is shorter.
+pub fn read_file(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
+    let f = fs.open(path, OpenMode::Read)?;
+    read_span(&*f, 0, f.len()?.min(MARK_LEN as u64))
 }
 
 /// A mark file holding the given slots; an absent slot is zero.

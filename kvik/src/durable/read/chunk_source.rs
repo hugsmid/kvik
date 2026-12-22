@@ -81,16 +81,7 @@ impl ReadAt for At {
     }
 
     fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let mut b = vec![0u8; len];
-        let mut done = 0;
-        while done < len {
-            let n = self.0.read_at(&mut b[done..], offset + done as u64)?;
-            if n == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            done += n;
-        }
-        Ok(b)
+        kvik_log::fs::read_exact(&*self.0, offset, len as u64)
     }
 }
 
