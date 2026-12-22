@@ -72,13 +72,22 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
-    fn new(cap: usize) -> Self {
+    /// No part open, and a block cache of `cap`.
+    pub(crate) fn new(cap: usize) -> Self {
         Parts {
             open: BTreeMap::new(),
             damaged: BTreeSet::new(),
             found_damaged: 0,
             blocks: BlockCache::new(cap),
         }
+    }
+
+    /// Lets go of the parts `root` does not list.
+    fn keep_listed(&mut self, root: &Root) {
+        let listed: BTreeSet<u64> = root.parts.iter().map(|r| r.file_id).collect();
+        self.open.retain(|f, _| listed.contains(f));
+        self.damaged.retain(|f| listed.contains(f));
+        self.blocks.retain(|f| listed.contains(&f));
     }
 
     fn damage(&mut self, file_id: u64) {
@@ -93,7 +102,7 @@ impl Parts {
 /// The tree at one cut.
 #[derive(Debug)]
 pub(crate) struct TreeAt {
-    root: Root,
+    root: Arc<Root>,
     fs: Arc<dyn Fs>,
     dir: PathBuf,
     parts: Arc<Mutex<Parts>>,
@@ -300,16 +309,29 @@ impl TreeAt {
         Miss::Damaged
     }
 
-    /// The tree of `root` in `dir` with an empty stretch and a block cache of `cap`.
-    #[cfg(test)]
-    pub(crate) fn of_root(root: Root, fs: Arc<dyn Fs>, dir: &Path, cap: usize) -> Self {
+    /// The tree of `root` in `dir` with an empty stretch, for a caller that knows itself what is dirty above K
+    /// (Q-12932); of the `parts` it keeps, those `root` does not list are let go.
+    pub(crate) fn of(
+        root: Arc<Root>,
+        fs: Arc<dyn Fs>,
+        dir: &Path,
+        parts: Arc<Mutex<Parts>>,
+    ) -> Self {
+        lock(&parts).keep_listed(&root);
         TreeAt {
             root,
             fs,
             dir: dir.to_path_buf(),
-            parts: Arc::new(Mutex::new(Parts::new(cap))),
+            parts,
             stretch: Arc::default(),
         }
+    }
+
+    /// [`TreeAt::of`] with no part open and a block cache of `cap`.
+    #[cfg(test)]
+    pub(crate) fn of_root(root: Root, fs: Arc<dyn Fs>, dir: &Path, cap: usize) -> Self {
+        let parts = Arc::new(Mutex::new(Parts::new(cap)));
+        TreeAt::of(Arc::new(root), fs, dir, parts)
     }
 
     /// Whether a fact in the stretch touches a quarter-hour of `series` in `[from, to)`.
@@ -464,12 +486,7 @@ pub(crate) fn at_cut(
         return None;
     }
     if c.root.as_ref().is_none_or(|r| r.seq != root.seq) {
-        let listed: BTreeSet<u64> = root.parts.iter().map(|r| r.file_id).collect();
-        let mut parts = lock(&c.parts);
-        parts.open.retain(|f, _| listed.contains(f));
-        parts.damaged.retain(|f| listed.contains(f));
-        parts.blocks.retain(|f| listed.contains(&f));
-        drop(parts);
+        lock(&c.parts).keep_listed(&root);
         c.root = Some(root.clone());
     }
     let k = root.checkpoint;
@@ -490,7 +507,7 @@ pub(crate) fn at_cut(
     c.stretch = Some((k, p, stretch.clone()));
     c.served += 1;
     Some(Arc::new(TreeAt {
-        root,
+        root: Arc::new(root),
         fs: env.fs.clone(),
         dir: dir.to_path_buf(),
         parts: c.parts.clone(),

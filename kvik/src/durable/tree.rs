@@ -37,7 +37,7 @@ mod storm_store_tests;
 mod storm_tests;
 pub(crate) mod stretch;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) use dirty::Dirty;
 pub(crate) use job::Job;

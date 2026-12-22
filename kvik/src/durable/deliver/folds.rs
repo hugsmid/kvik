@@ -9,11 +9,12 @@ use kvik_log::entries::RouteOperator;
 use super::Deliverer;
 use super::gate_history::fact_item;
 use crate::durable::index::Stored;
+use crate::durable::wfold_tree::TreeSource;
 use crate::durable::windows::params;
 use crate::fold::{self, Reading};
 use crate::gates::SeriesParams;
 use crate::health::DeliveryStats;
-use crate::wfold::{Fold, Source, Sourced};
+use crate::wfold::{Evaluated, Fold, Source, Sourced};
 
 #[derive(Debug)]
 struct Held {
@@ -34,7 +35,7 @@ pub(super) struct Folds {
 
 /// A windowed funnel's evaluation: the aggregate (none when empty) and the node's coverage.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct WindowValue {
+pub(crate) struct WindowValue {
     pub value: Option<f64>,
     pub coverage: i64,
 }
@@ -161,10 +162,30 @@ impl Deliverer {
             .touched(f.row.series_id, f.row.t, |sp| self.reading(f, sp));
     }
 
-    /// The funnel window `[now − width, now)` of `series` (spec §6 Windows): created and seeded by the first
-    /// evaluation that needs it. An incomplete source answer sets `incomplete` (in `Src`).
-    pub(super) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
-        let key = (series, op.width);
+    /// The funnel window `[now − width, now)` of `series` (spec §6 Windows). An incomplete source answer sets
+    /// `incomplete` (in `Src`), and so does a deferred evaluation (Q-12926).
+    pub(crate) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
+        let (ev, states) = self.window_node(series, op.width, now);
+        if ev.deferred {
+            self.incomplete.set(true);
+        }
+        let node = fold::model_node(ev.node, &states);
+        let spec = self.view.registry.get(series).map(|s| &s.spec);
+        let agg = crate::durable::gates::model_aggregate(op.aggregate, op.state, spec);
+        let value = node.aggregate(&agg).and_then(|a| a.to_f64());
+        let coverage = i64::try_from(node.coverage).unwrap_or(i64::MAX);
+        WindowValue { value, coverage }
+    }
+
+    /// Evaluates the held fold of `(series, width)` at `now`, made and seeded by the first evaluation that needs it;
+    /// with the names of its states.
+    pub(crate) fn window_node(
+        &self,
+        series: u32,
+        width: i64,
+        now: i64,
+    ) -> (Evaluated, Vec<String>) {
+        let key = (series, width);
         let shed = self.folds.borrow().shed.contains(&key);
         let found = self.folds.borrow_mut().held.remove(&key);
         let mut held = match found {
@@ -172,34 +193,79 @@ impl Deliverer {
             None => {
                 let sp = self.series_params(series);
                 Held {
-                    fold: Fold::new(series, sp.params, op.width).bounded(),
+                    fold: Fold::new(series, sp.params, width).bounded(),
                     sp,
                 }
             }
         };
+        let facts = Src {
+            d: self,
+            sp: &held.sp,
+        };
         let ev = held.fold.node(
             now,
-            &mut Src {
-                d: self,
-                sp: &held.sp,
-            },
+            &mut TreeSource::new(
+                facts,
+                self.tree.as_ref(),
+                (series, &held.sp.params),
+                (now.saturating_sub(width), now),
+                self.head,
+            ),
         );
-        self.folds.borrow_mut().reopens += u64::from(ev.reopened);
-        let node = fold::model_node(ev.node, &held.sp.states);
-        let spec = self.view.registry.get(series).map(|s| &s.spec);
-        let agg = crate::durable::gates::model_aggregate(op.aggregate, op.state, spec);
-        let value = node.aggregate(&agg).and_then(|a| a.to_f64());
-        let coverage = i64::try_from(node.coverage).unwrap_or(i64::MAX);
+        let states = held.sp.states.clone();
+        let mut folds = self.folds.borrow_mut();
+        folds.reopens += u64::from(ev.reopened);
         if !shed {
-            self.folds.borrow_mut().held.insert(key, held);
+            folds.held.insert(key, held);
         }
-        WindowValue { value, coverage }
+        (ev, states)
+    }
+
+    /// The same window folded from one read of its facts; `None` when they could not all be read.
+    #[cfg(test)]
+    pub(crate) fn window_from_facts(
+        &self,
+        series: u32,
+        width: i64,
+        now: i64,
+    ) -> Option<kvik_tree::Node> {
+        let sp = self.series_params(series);
+        let p = &sp.params;
+        let start = now.saturating_sub(width);
+        let from = p.interval.map_or(start, |_| fold::reach(p, start));
+        let s = Src { d: self, sp: &sp }.readings(series, from, i64::MAX);
+        s.complete
+            .then(|| fold::window(p, s.before.as_ref(), &s.within, start, now, now))
+    }
+
+    /// [`Deliverer::window_value`] and whether it marked the evaluation incomplete.
+    #[cfg(test)]
+    pub(crate) fn marked_window_value(
+        &self,
+        series: u32,
+        op: &RouteOperator,
+        now: i64,
+    ) -> (WindowValue, bool) {
+        self.incomplete.set(false);
+        let v = self.window_value(series, op, now);
+        (v, self.incomplete.replace(false))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tree_seat(&self) -> Option<&crate::durable::wfold_tree::TreeSeat> {
+        self.tree.as_ref()
+    }
+
+    /// Drops the folds held, as a void does.
+    #[cfg(test)]
+    pub(crate) fn drop_folds(&mut self) {
+        self.folds.get_mut().clear();
     }
 }
 
 impl Deliverer {
     /// The gate runs' window folds, units and bytes.
-    pub(super) fn gate_fold_counts(&self) -> (usize, usize, usize) {
+    pub(crate) fn gate_fold_counts(&self) -> (usize, usize, usize) {
         self.consumers
             .values()
             .filter_map(|rt| rt.gates.as_ref())
@@ -236,7 +302,7 @@ impl Deliverer {
     }
 
     /// Sheds the largest fold held, of the funnels or of any gate run; false when none holds a byte.
-    pub(super) fn shed_largest(&mut self) -> bool {
+    pub(crate) fn shed_largest(&mut self) -> bool {
         let funnel = self.folds.borrow().largest();
         let gate = self
             .consumers

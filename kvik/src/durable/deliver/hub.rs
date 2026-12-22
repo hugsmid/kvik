@@ -12,6 +12,7 @@ use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 use super::signal::Signal;
 use super::{Ctx, Deliverer, Stamp};
 use crate::durable::clock::Clocks;
+use crate::durable::wfold_tree::TreeSeat;
 use crate::env::Env;
 use kvik_log::writer::Position as LogPos;
 
@@ -167,6 +168,11 @@ impl Hub {
     #[cfg(test)]
     pub(crate) fn hold(&self) -> MutexGuard<'_, Deliverer> {
         lock(&self.deliverer)
+    }
+
+    /// Gives the window folds the stored nodes of `seat`.
+    pub(crate) fn tree(&self, seat: TreeSeat) {
+        lock(&self.deliverer).tree = Some(seat);
     }
 
     /// Records a cursor file fault.

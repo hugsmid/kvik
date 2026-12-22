@@ -2,6 +2,7 @@
 
 use super::loss::Regions;
 use super::seed::Seed;
+use super::wfold_tree::TreeSeat;
 
 mod passed;
 pub(crate) mod released;
@@ -352,6 +353,14 @@ impl Writer {
         let tree_off = tree::gauge::tree_off();
         #[cfg(not(feature = "tree-gauges"))]
         let tree_off = false;
+        let tree_id = {
+            let ds = writer.directory_start();
+            kvik_tree::write::Identity {
+                generation: ds.generation,
+                reset: ds.stamp.unwrap_or_default(),
+                store_id: descriptor.store_id,
+            }
+        };
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
             let job = Arc::new(tree::Job::new(tree::job::Parts {
@@ -359,11 +368,7 @@ impl Writer {
                 env: env.clone(),
                 latch: latch.clone(),
                 recorded: recorded.to_vec(),
-                id: kvik_tree::write::Identity {
-                    generation: ds.generation,
-                    reset: ds.stamp.unwrap_or_default(),
-                    store_id: descriptor.store_id,
-                },
+                id: tree_id,
                 reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
                     prior: ds.prior_stamp.unwrap_or_default(),
                     after,
@@ -534,6 +539,10 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
+            // With a rebuild owed the root's nodes may be wrong until every series is marked, below.
+            if tree_job.is_some() && !rebuild_owed {
+                h.tree(TreeSeat::new(dirty.clone(), &dir, &env, tree_id));
+            }
             h.start(log.watch()).map_err(|source| OpenError::Io {
                 path: dir.clone(),
                 source,
@@ -621,6 +630,9 @@ impl Writer {
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
+            if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
+                h.tree(TreeSeat::new(w.dirty.clone(), &w.dir, &w.env, tree_id));
+            }
         }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {

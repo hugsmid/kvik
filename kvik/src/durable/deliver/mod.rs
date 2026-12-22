@@ -62,6 +62,7 @@ use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
 use super::loss::{Finder, Latch as LossLatch, Regions};
 use super::routing::{View, funnel_out};
+use super::wfold_tree::TreeSeat;
 use crate::backend::Error;
 use crate::consume::{Delivery, Funnel, FunnelId, ResyncCause, TriggerCause};
 use crate::env::Env;
@@ -291,6 +292,8 @@ pub(crate) struct Deliverer {
     recent: recent::Recent,
     /// Window folds of condition funnels with an operator.
     folds: RefCell<folds::Folds>,
+    /// Stored nodes for those folds; `None` in a store without a tree.
+    tree: Option<TreeSeat>,
     /// The deliverer's half of `limits.window_memory`, over `recent` and every window fold (live-54 §3.5).
     window_budget: usize,
     /// Folds shed to stay within `window_budget`.
@@ -542,6 +545,7 @@ impl Deliverer {
                 window_budget,
             ),
             folds: RefCell::default(),
+            tree: None,
             window_budget,
             window_shed: 0,
             damaged: Regions::default(),
@@ -868,8 +872,9 @@ impl Deliverer {
             .collect()
     }
 
-    /// Closes the log reader (its lease is deleted).
+    /// Closes the log reader (its lease is deleted) and lets go of the tree's files.
     pub(crate) fn close(&mut self) {
+        self.tree = None;
         if let Some(r) = self.reader.get_mut().take() {
             let _ = r.close();
         }

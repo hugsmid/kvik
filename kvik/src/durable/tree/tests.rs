@@ -20,23 +20,28 @@ use crate::health::{Health, Reason};
 use crate::series::{Kind, ParameterChange, RetentionClass, SeriesSpec, ValueType};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
-pub(super) struct Store {
-    pub(super) fs: MemFs,
-    pub(super) clock: ManualClock,
-    pub(super) dir: PathBuf,
-    pub(super) w: Arc<Writer>,
-    pub(super) id: SeriesId,
+pub(in crate::durable) struct Store {
+    pub(in crate::durable) fs: MemFs,
+    pub(in crate::durable) clock: ManualClock,
+    pub(in crate::durable) dir: PathBuf,
+    pub(in crate::durable) w: Arc<Writer>,
+    pub(in crate::durable) id: SeriesId,
     /// The current readings: `t` to value, `None` for bad quality.
     pub(super) current: BTreeMap<i64, Option<f64>>,
     /// Whether every open gives the tree job to the test to step (Q-2880).
-    pub(super) hand: bool,
+    pub(in crate::durable) hand: bool,
 }
 
 pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     open_with(fs, clock, dir, true)
 }
 
-pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool) -> Arc<Writer> {
+pub(in crate::durable) fn open_with(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    tree: bool,
+) -> Arc<Writer> {
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(fs.clone());
     env.background_timers = false;
@@ -72,7 +77,7 @@ thread_local! {
 }
 
 /// A step time for a test that steps a job itself, `by` after the last, far after any the maintenance thread uses.
-pub(super) fn later(by: Duration) -> Duration {
+pub(in crate::durable) fn later(by: Duration) -> Duration {
     LATER.with(|n| {
         n.set(n.get() + by);
         n.get()
@@ -127,7 +132,7 @@ fn wait_started_of(w: &Writer) {
     }
 }
 
-pub(super) fn wait(e: Emitted) {
+pub(in crate::durable) fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
         loop {
@@ -146,7 +151,7 @@ impl Store {
     }
 
     /// A store whose tree job only the test steps before its stop, in this open and every reopen (Q-2880).
-    pub(super) fn new_hand(name: &str) -> Self {
+    pub(in crate::durable) fn new_hand(name: &str) -> Self {
         Store::new_in(name, true, true)
     }
 
@@ -234,12 +239,12 @@ impl Store {
     }
 
     /// Opens the store's reader and reads up to the mark, as a process serving reads has.
-    pub(super) fn read_now(&self) {
+    pub(in crate::durable) fn read_now(&self) {
         self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     }
 
     /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
-    pub(super) fn synced(&self) -> kvik_log::writer::Position {
+    pub(in crate::durable) fn synced(&self) -> kvik_log::writer::Position {
         self.w.log().as_ref().unwrap().sync_mark().unwrap()
     }
 
