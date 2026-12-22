@@ -226,6 +226,12 @@ impl StoreConfig {
         if i64::try_from(self.repair.resend_wait.as_nanos()).is_err() {
             return bad("repair.resend_wait", "below 292 years");
         }
+        if self.repair.suspect_after == 0 {
+            return bad("repair.suspect_after", "at least 1");
+        }
+        if i64::try_from(self.repair.suspect_within.as_nanos()).is_err() {
+            return bad("repair.suspect_within", "below 292 years");
+        }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
             return bad("maintenance.cpu_share", "above 0 and at most 1");
@@ -359,6 +365,11 @@ pub struct RepairConfig {
     /// `repair.resend_wait`: how long a recorded loss is offered for re-sending after its latest lost-range record
     /// (default 24 h; 0 ends the stage at once, Q-242).
     pub resend_wait: Duration,
+    /// `repair.suspect_after`: this many corruptions within `suspect_within` make the storage suspect (default 2; at
+    /// least 1, and 0 counts as 1 in a reader).
+    pub suspect_after: u32,
+    /// The window of `suspect_after`, back from now (default 30 days).
+    pub suspect_within: Duration,
 }
 
 impl Default for RepairConfig {
@@ -366,6 +377,8 @@ impl Default for RepairConfig {
         Self {
             acknowledge: RepairAcknowledge::Automatic,
             resend_wait: Duration::from_secs(24 * 60 * 60),
+            suspect_after: 2,
+            suspect_within: Duration::from_secs(30 * 24 * 60 * 60),
         }
     }
 }
@@ -380,6 +393,18 @@ impl RepairConfig {
     /// Sets `resend_wait`.
     pub fn resend_wait(mut self, resend_wait: Duration) -> Self {
         self.resend_wait = resend_wait;
+        self
+    }
+
+    /// Sets `suspect_after`.
+    pub fn suspect_after(mut self, suspect_after: u32) -> Self {
+        self.suspect_after = suspect_after;
+        self
+    }
+
+    /// Sets `suspect_within`.
+    pub fn suspect_within(mut self, suspect_within: Duration) -> Self {
+        self.suspect_within = suspect_within;
         self
     }
 }
@@ -863,6 +888,37 @@ mod tests {
         assert!(c.validate().is_err());
         c.limits.delivery_memory = 64 << 10;
         assert!(c.validate().is_ok());
+    }
+
+    fn refused_key(repair: RepairConfig) -> Option<&'static str> {
+        match StoreConfig::new("d", "Etc/UTC").repair(repair).validate() {
+            Err(OpenError::Config { key, .. }) => Some(key),
+            r => {
+                r.unwrap();
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_suspect_after_of_0_is_refused_and_1_is_accepted() {
+        let c = RepairConfig::default();
+        assert_eq!(
+            refused_key(c.suspect_after(0)),
+            Some("repair.suspect_after")
+        );
+        assert_eq!(refused_key(c.suspect_after(1)), None);
+    }
+
+    #[test]
+    fn a_suspect_within_past_292_years_is_refused_and_the_longest_below_it_accepted() {
+        let c = RepairConfig::default();
+        let longest = Duration::from_nanos(i64::MAX as u64);
+        assert_eq!(
+            refused_key(c.suspect_within(longest + Duration::from_nanos(1))),
+            Some("repair.suspect_within")
+        );
+        assert_eq!(refused_key(c.suspect_within(longest)), None);
     }
 
     #[test]
