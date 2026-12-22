@@ -100,7 +100,8 @@ pub struct Lookup {
     /// The facts found would have passed the byte budget ([`LogReader::lookup_within`]): `facts` is partial.
     pub overflowed: bool,
     /// The file ids of the segments up to the mark this reader knows of, ascending ([`LogReader::lookup_within`] only).
-    pub listed: Vec<u64>,
+    #[cfg(test)]
+    pub(super) listed: Vec<u64>,
     /// The epoch of the record that released segments whose positions the lookup's bounds admit, though their facts are
     /// not here ([`LogReader::lookup_within`] only): a cut below it is to expire (Q-12937).
     pub released: Option<u64>,
@@ -428,6 +429,7 @@ impl LogReader {
 }
 
 mod append;
+mod as_of;
 mod caches;
 mod estimate;
 mod gaps;

@@ -49,7 +49,7 @@ fn log_rows(r: &DurableReader, v: &View, pass: &Pass<'_>) -> Vec<Stored> {
     let mut tail = LogTail {
         reader: r,
         view: v,
-        listed: Vec::new(),
+        vanished: 0,
     };
     match tail.read(pass, u64::MAX / 4, 0).unwrap() {
         Read::Rows(rows) => rows,

@@ -4396,10 +4396,11 @@ never took a fact from B passes over it, as Q-951's limit says. Within one read,
 its first pass listed and ends with `NotAvailable` when one is gone at a later pass, so no read yields part of a
 segment silently. For `at` the first listing holds for the whole call: every span it searches back over and the
 probe for earlier facts are checked against it (a second attempt under a new cut lists afresh).
-**Amended.** Q-12696: a lookup that provably cannot need the segment is answered.
+**Amended.** Q-12696: a lookup that provably cannot need the segment is answered. Q-12936: within one read a count of
+the segments that vanished stands in for the list of the first pass.
 **Pinned by.** `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`,
 `a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it`,
-`a_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
+`a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
 `a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found`;
 `kvik/src/durable/read/source/tests.rs` `a_stream_ends_not_available_when_a_segment_its_passes_listed_is_gone`,
 `at_ends_not_available_when_a_segment_its_first_span_listed_is_gone_before_the_probe`,
@@ -15160,12 +15161,14 @@ against the bytes too (Q-12940). Pinned as `a_summary_that_cannot_be_halved_furt
 Lead, reads. A read made in several passes failed when a segment one pass had listed was gone from a later pass's list.
 Lookups by the summary list nothing, and a pass that needs a vanished segment fails when it opens it, but for one case:
 the lowest segment there, from which no fact was taken, is passed over as if it had been released (Q-1066). Two passes
-could then differ, and a read whose definitions lay in it could answer that there is nothing.
+could then differ, and a read whose facts or definitions lay in it could answer that there is nothing.
 **Provisional default.** `Lookup::vanished` counts the segments the reader found gone with no record of it, or may have
-passed over, since it was opened. Two lookups that answer one read must give the same count, else the read fails as it
-does today. `Lookup::listed` is still filled until its caller compares the counts instead. Pinned as
-`a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over`.
-**Settle by.** The change that has `kvik`'s reads compare the count.
+passed over, since it was opened. The first pass of a read notes the count, and a later one with a higher count ends
+the read with `NotAvailable`, as before. It costs the same whatever the number of segments. Another read of the same
+reader may raise the count meanwhile, so a read may end for a segment it did not need; it is safe to make again.
+Pinned as `a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over` and
+`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
+**Settle by.** The change that has `at` find a series' last facts by the summary.
 
 ## Q-12937 — A chosen segment that was released (lead)
 Lead, reads. A lookup that chooses a segment the manifest names released could always fail with `Released`, as one
@@ -15178,16 +15181,30 @@ cuts below that epoch is the caller's. Found absent while the summary is built o
 after planning, it is `Released` as today. Pinned as `a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`,
 `a_segment_released_once_planned_or_above_one_read_is_released`,
 `an_absent_id_at_an_extension_named_released_is_released` and `a_release_of_every_sealed_segment_is_said`.
-**Settle by.** The change that has `kvik`'s reads expire a cut by it.
+`kvik`'s reads end with `CutExpired` when the cut is older than that record, at every lookup, so that a view is never
+answered without the released facts. A cut that knows of the record holds the compacted files that serve them: for it
+a `Released` is one lookup more, and only one. A `Tail` opened from a time, whose start is looked up under a cut of its
+own, takes a second cut if the first ends. Pinned as
+`a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and, in both crates, the
+first of those above.
+**Settle by.** The next change to how a release is made while cuts are held.
 
 ## Q-12938 — `position_at` and the summary (lead)
 Lead, reads. `position_at` lists the segments and walks back from the newest. Over the summary it would list nothing,
 but a reader's first read as of a time would first build it, about 2 s at 100,000 segments, and would meet the
 misnamed segments below its answer, which it passes over today.
-**Provisional default.** It lists and walks as before, and neither builds nor extends the summary. Because a lookup now
-forgets a released segment only when it would choose it, `position_at` forgets those the manifest names released itself;
-an answer that may lie among them is incomplete. Pinned as
-`position_at_passes_over_a_released_prefix_no_lookup_met`.
+**Provisional default.** It never builds the summary. Where a lookup left one it brings it up to the mark and walks the
+segments past it, then its own, newest first and by name; without one it lists as before. Either way it reads each
+segment newer than its answer. By the summary it also knows of a segment that vanished above its answer, and is then
+incomplete, where a listing passes over the gap and gives an earlier position; a segment that vanished below the answer
+does not hold it back (Q-12696). `CommitFind::released` says that no position was found though released segments may
+hold one, and the caller expires an older cut by it (Q-12937). On both paths the segments a restore brought back count
+before the restored store's first write too, when the mark names none; before, nothing was found then. Pinned as
+`position_at_through_the_spans_equals_the_listing`, `position_at_with_no_summary_lists_and_builds_none`,
+`position_at_past_a_segment_gone_is_never_an_earlier_one`,
+`position_at_says_what_was_released_below_its_answer_until_it_is_served`,
+`position_at_passes_over_a_released_prefix_no_lookup_met` and
+`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`.
 **Settle by.** The item that makes `position_at` independent of the number of segments.
 
 ## Q-12939 — An index the summary does not trust, elsewhere (lead)
@@ -15224,6 +15241,8 @@ segments below that, so it does not notice that one of them is gone. The read th
 files hold, where before it failed. `at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span`
 runs with compaction on, so whether it still fails depends on whether a compaction ran before the segment was removed.
 **Provisional default.** The read answers: it is a call that provably cannot need the segment (Q-12696), and nothing is
-missed. A segment above what the compacted files cover still ends it.
-**Settle by.** The change that has `kvik`'s reads compare `Lookup::vanished` (Q-12936), which is to say what that test
-asserts with and without compaction.
+missed. A segment above what the compacted files cover still ends it, pinned as
+`at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The test named above is unchanged
+and passes only when no compaction ran first: Q-1066 names it, so moving it to a store that never compacts waits for
+this ruling.
+**Settle by.** Before this change is merged.

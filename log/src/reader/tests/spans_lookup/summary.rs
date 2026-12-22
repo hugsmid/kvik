@@ -513,8 +513,93 @@ fn position_at_passes_over_a_released_prefix_no_lookup_met() {
     let found = r.position_at(i64::MAX, &NONE).unwrap();
     assert!(found.complete);
     assert_eq!(found.position, Some(found.durable));
-    let mut r = w.reader();
+}
+
+/// Until the restored store's first write, its mark names no segment and every one lies above it.
+#[test]
+fn position_at_after_a_restore_is_in_the_restored_segments_before_a_write() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let (mut w, _) = restore(w, 1);
+    assert_eq!(w.mark().file_id, 0);
+    let last = w.reader().read_trailer(w.sealed()[2]).unwrap().1;
+    let mut standing = w.reader();
+    look(&mut standing, &[all_of(1)]);
+    for mut r in [standing, w.reader()] {
+        let got = r.position_at(i64::MAX, &NONE).unwrap();
+        let at = got.position.map(|p| (p.generation, p.sequence));
+        assert_eq!((at, got.complete), (Some((0, last.last_sequence)), true));
+    }
+}
+
+#[test]
+fn position_at_with_no_summary_lists_and_builds_none() {
+    let mut w = Timed::new();
+    w.seal(6);
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    seen.take();
+    for _ in 0..2 {
+        assert!(r.position_at(i64::MAX, &NONE).unwrap().complete);
+        assert_eq!(seen.take().2, 1);
+        assert!(r.caches.spans().is_none());
+    }
     look(&mut r, &[all_of(1)]);
+    w.seal(8);
+    seen.take();
+    let want = w.reader().position_at(i64::MIN, &NONE).unwrap();
+    assert_eq!(r.position_at(i64::MIN, &NONE).unwrap(), want);
+    assert_eq!(seen.take().2, 0, "the summary stands: by name");
+    assert_eq!(r.caches.spans().unwrap().slots(), 8, "and is extended");
+}
+
+/// The time asked for lies in the segment that is gone, or before the lowest one that is not.
+#[test]
+fn position_at_past_a_segment_gone_is_never_an_earlier_one() {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let mut committed = |n| w.reader().read_trailer(n).unwrap().1.last_commit_time;
+    let at = [all[3], all[0], all[5]].map(&mut committed);
+    let mut readers = [9, 1].map(|series| {
+        let mut r = w.reader();
+        look(&mut r, &[all_of(series)]);
+        r
+    });
+    assert_eq!(
+        readers.each_ref().map(|r| r.caches.stood.is_empty()),
+        [true, false]
+    );
     remove(&w, &all[3..4]);
-    assert!(!r.position_at(i64::MAX, &NONE).unwrap().complete);
+    for k in 0..4 {
+        let r = &mut readers[k % 2];
+        assert!(!r.position_at(at[0], &NONE).unwrap().complete);
+        assert!(!r.position_at(at[1], &NONE).unwrap().complete);
+        let above = r.position_at(at[2], &NONE).unwrap();
+        assert!(above.complete && above.position.is_some());
+    }
+}
+
+#[test]
+fn position_at_says_what_was_released_below_its_answer_until_it_is_served() {
+    let mut w = Timed::new();
+    w.seal(5);
+    let all = w.sealed();
+    let mut standing = w.reader();
+    look(&mut standing, &[all_of(1)]);
+    let mut last = |n| w.reader().read_trailer(n).unwrap().1;
+    let (in_it, above) = (last(all[1]), last(all[2]).last_commit_time);
+    record_released(&w.fs, &all[..2]);
+    remove(&w, &all[..2]);
+    for mut r in [standing, w.reader()] {
+        assert_eq!(r.position_at(above, &NONE).unwrap().released, None);
+        for _ in 0..2 {
+            let got = r.position_at(in_it.last_commit_time, &NONE).unwrap();
+            assert!(got.complete && got.position.is_none());
+            assert_eq!(got.released, r.manifest.released.as_ref().map(|p| p.record));
+            assert!(got.released.is_some());
+        }
+        r.serve_through(&[(0, in_it.last_sequence)].into());
+        let got = r.position_at(in_it.last_commit_time, &NONE).unwrap();
+        assert!(got.complete && got.position.is_none() && got.released.is_none());
+    }
 }

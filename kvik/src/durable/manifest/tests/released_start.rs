@@ -10,15 +10,20 @@ pub(super) fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId)
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     for k in 0..n {
-        emit(&w, id, 10 * k as i64, &format!("SEG-{k}"));
-        r.clock.advance(SEAL + Duration::from_secs(1));
-        emit(&w, id, 10 * k as i64 + 1, &format!("NEXT-{k}"));
-        until("a segment sealed", || {
-            r.clock.advance(Duration::from_millis(100));
-            w.log().as_ref().unwrap().stats().sealed_segments > k as u64
-        });
+        seal_one(&r, &w, id, k);
     }
     (r, w, id)
+}
+
+/// Writes and seals the `k`-th segment of [`sealed_store`].
+pub(super) fn seal_one(r: &Rig, w: &Arc<Writer>, id: SeriesId, k: usize) {
+    emit(w, id, 10 * k as i64, &format!("SEG-{k}"));
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(w, id, 10 * k as i64 + 1, &format!("NEXT-{k}"));
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > k as u64
+    });
 }
 
 /// The sealed segments in the log directory, lowest first.

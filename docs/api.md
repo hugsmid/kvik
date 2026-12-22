@@ -569,9 +569,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   an hour), ends with `CutExpired` and the caller starts again. A call whose pass is discarded because the reset
   stamp changed while it read reads once more under the new cut; a second change is `CutExpired` too (Q-850).
 - `CutExpired` returns nothing and is always safe to retry. A call returns it when its cut ended (age, a lost lease, a
-  reset during the call, or a release that unlinked log it reads, also after a lookup planned its reads: RC-18,
-  Q-7881); retry after a pause. A store with no start and no reset in progress does not return it for a call
-  shorter than `cut_max_age` (Q-4601).
+  reset during the call, or a release that unlinked log it reads, before its first lookup or after one planned its
+  reads: RC-18, Q-7881, Q-12937); retry after a pause. A store with no start and no reset in progress does not return
+  it for a call shorter than `cut_max_age` (Q-4601).
 - Calls on one reader from several threads run at once. Calls that arrive together share one read of the mark; a call
   that arrives while one runs waits for the next, so it still sees the mark as of its start; no call holds a lock
   while it computes its result, so none waits for another's work (Q-902). A call's cut is that of the view the shared
@@ -603,13 +603,18 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   another read that needs the room, and the stream reads that part again: at 32 MiB a held part above about 7 MiB
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
+- A reader's first read of the log reads the index of every sealed segment once, in time that grows with their number,
+  and keeps a summary of them, at most 4 MiB of the lookups' cache; each later read extends it by the segments sealed
+  since and opens, of the sealed ones, only those that may hold what it asks for (Q-12697). A store whose summary does
+  not fit, from about 130,000 series, has every index looked at by each read (Q-12829). A read as of a time looks at
+  each segment newer than its answer (Q-12938).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
   removal fails each of those calls that could need it, by the series, times and positions asked for, with
   `NotAvailable` until it is opened again (Q-12696), unless the live compacted files cover every position through that
   segment: its next call then passes over it, as over a released prefix, and reads
   every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
-  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment its first pass listed is gone
-  (Q-951, Q-1066).
+  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment goes that way between two of
+  its passes and a later pass could need it (Q-951, Q-1066, Q-12936).
 - Between calls a reader keeps the bytes of the log segment it follows up to the mark, so that a call reads only
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at

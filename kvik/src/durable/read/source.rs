@@ -65,20 +65,20 @@ impl Plan {
 
 fn segment_gone() -> QueryError {
     QueryError::NotAvailable {
-        reason: "a log segment the read listed is gone".into(),
+        reason: "a log segment went from under the read".into(),
     }
 }
 
 /// The facts of one pass at `v`'s cut, merged from every source, with the grant that counts them; `None` when they
 /// would pass the grant. A pass is read again rather than kept: a lookup verifies every batch it reads, so damage
-/// after an earlier read is found (Q-1063). `listed` holds the segments the read's first pass listed: one gone at a
-/// later pass ends the read (Q-1066).
+/// after an earlier read is found (Q-1063). `vanished` is the count of the read's first pass: one more segment gone at a
+/// later pass ends the read (Q-1066, Q-12936).
 fn pass(
     r: &DurableReader,
     v: &View,
     p: &Pass<'_>,
     expect: u64,
-    listed: &mut Option<Vec<u64>>,
+    vanished: &mut Option<u64>,
 ) -> Result<Option<(Vec<Stored>, Grant)>, QueryError> {
     let (rows, now) = match pass_once(r, v, p, expect) {
         Err(QueryError::NotAvailable { .. }) => {
@@ -88,31 +88,28 @@ fn pass(
         other => other?,
     };
     if let Some(now) = now {
-        still_listed(listed, now)?;
+        none_vanished(vanished, now)?;
     }
     Ok(rows)
 }
 
-/// Fails when a segment of `listed` is not in `now`; notes `now` as the first listing (Q-1066).
-fn still_listed(listed: &mut Option<Vec<u64>>, now: Vec<u64>) -> Result<(), QueryError> {
-    match listed {
-        Some(first) if first.iter().any(|id| now.binary_search(id).is_err()) => Err(segment_gone()),
-        Some(_) => Ok(()),
-        None => {
-            *listed = Some(now);
-            Ok(())
-        }
+/// Fails when a segment vanished since the read's first lookup, by [`kvik_log::reader::Lookup::vanished`]; notes the
+/// first count.
+fn none_vanished(first: &mut Option<u64>, now: u64) -> Result<(), QueryError> {
+    if now > *first.get_or_insert(now) {
+        return Err(segment_gone());
     }
+    Ok(())
 }
 
-/// The rows of a pass, and the segments its log reads listed; `None` when it read nothing from the log.
-type Once = (Option<(Vec<Stored>, Grant)>, Option<Vec<u64>>);
+/// The rows of a pass, and the count of segments vanished at its log reads; `None` when it read nothing from the log.
+type Once = (Option<(Vec<Stored>, Grant)>, Option<u64>);
 
 fn pass_once(r: &DurableReader, v: &View, p: &Pass<'_>, expect: u64) -> Result<Once, QueryError> {
     let grant = r.memory().admit();
     let budget = grant.rows();
     let mut parts: Vec<Vec<Stored>> = Vec::new();
-    let mut listed: Option<Vec<u64>> = None;
+    let mut vanished = None;
     // Positions at or below C(g) from chunks, the rest from the log (chunk design 5.1 C2c, V-2).
     let chunks = v.chunks();
     if !chunks.files().is_empty() {
@@ -126,19 +123,16 @@ fn pass_once(r: &DurableReader, v: &View, p: &Pass<'_>, expect: u64) -> Result<O
         let mut tail = LogTail {
             reader: r,
             view: v,
-            listed: Vec::new(),
+            vanished: 0,
         };
         let read = tail.read(&Pass { above, upto, ..*p }, room, expect)?;
-        let all = listed.get_or_insert_with(Vec::new);
-        all.append(&mut tail.listed);
-        all.sort_unstable();
-        all.dedup();
+        none_vanished(&mut vanished, tail.vanished)?;
         match read {
             Read::Rows(rows) => parts.push(rows),
-            Read::TooMany => return Ok((None, listed)),
+            Read::TooMany => return Ok((None, vanished)),
         }
     }
-    Ok((Some((merge::merge(parts), grant)), listed))
+    Ok((Some((merge::merge(parts), grant)), vanished))
 }
 
 /// A part of a read: an inclusive event-time range over the plan's series from `lo` to `hi`, exclusive, and the
@@ -283,7 +277,7 @@ pub(crate) fn within_max_scan(
 struct Parts {
     stack: Vec<Part>,
     later_first: bool,
-    listed: Option<Vec<u64>>,
+    vanished: Option<u64>,
     /// The current view's fact of a key read in parts, so far.
     fold: Option<Stored>,
     /// Facts read by every pass so far, parts read again included, against `max_scan`.
@@ -298,11 +292,11 @@ enum Unit {
 }
 
 impl Parts {
-    fn new(part: Option<Part>, later_first: bool, listed: Option<Vec<u64>>) -> Self {
+    fn new(part: Option<Part>, later_first: bool, vanished: Option<u64>) -> Self {
         Parts {
             stack: part.into_iter().collect(),
             later_first,
-            listed,
+            vanished,
             fold: None,
             read: 0,
         }
@@ -341,7 +335,7 @@ impl Parts {
                 continue;
             }
             let expect = expect.saturating_add(expect / 8);
-            let Some((mut rows, grant)) = pass(r, v, &pass_of, expect, &mut self.listed)? else {
+            let Some((mut rows, grant)) = pass(r, v, &pass_of, expect, &mut self.vanished)? else {
                 let (first, second) = p.halves(self.later_first).ok_or_else(too_large)?;
                 self.stack.extend([second, first]);
                 continue;
@@ -629,13 +623,13 @@ const FIRST_FACTS: u64 = 64;
 const PROBE: u64 = 4 << 10;
 
 /// Whether the plan's series hold no fact at or before `to`, from one lookup that keeps a few facts at most; `false`
-/// when it cannot tell. Its listing is checked against the call's (Q-1066).
+/// when it cannot tell. Its count is checked against the call's (Q-1066).
 fn nothing_at_or_before(
     r: &DurableReader,
     v: &View,
     plan: &Plan,
     to: i64,
-    listed: &mut Option<Vec<u64>>,
+    vanished: &mut Option<u64>,
 ) -> Result<bool, QueryError> {
     let grant = r.memory().admit();
     let wanted: Vec<kvik_log::reader::Wanted> = plan
@@ -655,7 +649,7 @@ fn nothing_at_or_before(
     };
     match r.lookup_within(v, &wanted, within) {
         Ok((found, now)) => {
-            still_listed(listed, now)?;
+            none_vanished(vanished, now)?;
             Ok(found.is_some_and(|f| f.is_empty()))
         }
         Err(QueryError::NotAvailable { .. }) => Ok(false),
@@ -665,7 +659,8 @@ fn nothing_at_or_before(
 
 /// The fact `pick` chooses among the view's facts at or before `t`, searching back from `t` in spans that double,
 /// each read in passes that fit, later first; the first span holding one decides. After the first empty span one
-/// probe ends the search when the series hold no earlier fact (Q-1065). One listing holds for the whole call (Q-1066).
+/// probe ends the search when the series hold no earlier fact (Q-1065). One count of segments vanished holds for the
+/// whole call (Q-1066).
 pub(crate) fn search_back(
     r: &DurableReader,
     v: &View,
@@ -679,10 +674,10 @@ pub(crate) fn search_back(
     let mut to = t;
     let mut span = FIRST_SPAN;
     let mut probed = false;
-    let mut listed = None;
+    let mut vanished = None;
     loop {
         let from = to.saturating_sub(span - 1);
-        let mut parts = Parts::new(Some(Part::whole(plan, from, to)), true, listed.take());
+        let mut parts = Parts::new(Some(Part::whole(plan, from, to)), true, vanished);
         while let Some(unit) = parts.next(r, v, plan)? {
             let found = match &unit {
                 Unit::Rows(rows, _, _) => rows
@@ -696,13 +691,13 @@ pub(crate) fn search_back(
                 return Ok(found);
             }
         }
-        listed = parts.listed;
+        vanished = parts.vanished;
         if from == i64::MIN {
             return Ok(None);
         }
         if !probed {
             probed = true;
-            if nothing_at_or_before(r, v, plan, from - 1, &mut listed)? {
+            if nothing_at_or_before(r, v, plan, from - 1, &mut vanished)? {
                 return Ok(None);
             }
         }
@@ -746,10 +741,10 @@ pub(crate) fn search_back_each(
         }
         _ => FIRST_SPAN,
     };
-    let (mut to, mut span, mut probed, mut listed) = (t, span, false, None);
+    let (mut to, mut span, mut probed, mut vanished) = (t, span, false, None);
     while !left.series.is_empty() {
         let from = to.saturating_sub(span - 1);
-        let mut parts = Parts::new(Some(Part::whole(&left, from, to)), true, listed.take());
+        let mut parts = Parts::new(Some(Part::whole(&left, from, to)), true, vanished);
         while let Some(unit) = parts.next(r, v, &left)? {
             let picked: Vec<Fact> = match &unit {
                 Unit::Rows(rows, _, _) => rows.iter().map(fact_out).filter(|f| pick(f)).collect(),
@@ -765,7 +760,7 @@ pub(crate) fn search_back_each(
                 }
             }
         }
-        listed = parts.listed;
+        vanished = parts.vanished;
         left.series.retain(|(id, _)| found[at(*id)].is_none());
         if from == i64::MIN {
             break;
@@ -779,7 +774,7 @@ pub(crate) fn search_back_each(
                     history: left.history,
                     bound: left.bound,
                 };
-                if !nothing_at_or_before(r, v, &one, from - 1, &mut listed)? {
+                if !nothing_at_or_before(r, v, &one, from - 1, &mut vanished)? {
                     still.push(s);
                 }
             }

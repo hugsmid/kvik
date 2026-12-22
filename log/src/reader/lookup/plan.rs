@@ -59,6 +59,7 @@ impl LogReader {
                     segments_read: 0,
                     segments_listed: 0,
                     overflowed: false,
+                    #[cfg(test)]
                     listed: Vec::new(),
                     released: None,
                     vanished: 0,
@@ -135,7 +136,7 @@ impl LogReader {
                 self.extend_slots(&mark, &mut seen)
             };
             let gaps = match step {
-                Ok(Step::Stands) => self.judge_slots(p, &seen)?,
+                Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, &seen)?,
                 Ok(Step::Again) => Gaps::Again,
                 Ok(Step::GivenUp) => Gaps::GivenUp,
                 Err(ReaderError::SegmentMissing { file_id }) => {
@@ -159,13 +160,8 @@ impl LogReader {
                 Gaps::GivenUp => return Ok(false),
             }
         }
-        let adrift = self.caches.slots.as_mut();
-        let adrift = adrift.map_or(Vec::new(), |s| std::mem::take(&mut s.adrift));
-        if !adrift.is_empty() && self.unreleased(adrift.clone(), mark.generation) {
+        if self.adrift(mark.generation) {
             p.out.complete.fill(false);
-            if let Some(slots) = &mut self.caches.slots {
-                slots.adrift = adrift;
-            }
         }
         let Some(within) = self.plan_chosen(p, &seen)? else {
             return Ok(false);
@@ -175,17 +171,18 @@ impl LogReader {
         let Some(spans) = self.caches.spans() else {
             return Ok(false);
         };
-        let slots = || {
-            let all = spans.present().filter_map(|k| spans.name(k));
-            all.filter(|n| !past_mark(n, &mark))
-        };
-        let first = slots().next().or(tail.first().copied());
-        p.out.listed = slots()
-            .chain(tail.iter().copied())
-            .map(|n| n.file_id)
-            .collect();
         let empty = spans.slots() == 0;
-        self.note_released(first, p);
+        #[cfg(test)]
+        {
+            let slots = spans.present().filter_map(|k| spans.name(k));
+            let slots = slots.filter(|n| !past_mark(n, &mark));
+            p.out.listed = slots
+                .chain(tail.iter().copied())
+                .map(|n| n.file_id)
+                .collect();
+        }
+        let first = self.lowest(&mark, &tail);
+        p.out.released = self.released_below(first, p.within.above);
         self.caches.listed = Some(tail.iter().map(|n| n.file_id).collect());
         self.caches.by_slots = !empty;
         if empty {
@@ -193,6 +190,29 @@ impl LogReader {
             self.caches.slots = None;
         }
         Ok(true)
+    }
+
+    /// The lowest segment up to the mark that the summary or `tail`, the ones past it, holds.
+    pub(super) fn lowest(&self, mark: &MarkSlot, tail: &[SegmentName]) -> Option<SegmentName> {
+        let spans = self.caches.spans();
+        let slot = spans.and_then(|s| {
+            let mut slots = s.present().filter_map(|k| s.name(k));
+            slots.find(|n| !past_mark(n, mark))
+        });
+        slot.or(tail.first().copied())
+    }
+
+    /// Whether a segment a fact was taken from is gone though the summary never held it, and no record says why.
+    pub(super) fn adrift(&mut self, generation: u32) -> bool {
+        let Some(slots) = self.caches.slots.as_mut().filter(|s| !s.adrift.is_empty()) else {
+            return false;
+        };
+        let adrift = std::mem::take(&mut slots.adrift);
+        let still = self.unreleased(adrift.clone(), generation);
+        if still && let Some(slots) = &mut self.caches.slots {
+            slots.adrift = adrift;
+        }
+        still
     }
 
     /// Reads each segment the summary chooses, if it is still there. Whether the budget has room left; `None` if the
@@ -248,7 +268,7 @@ impl LogReader {
             }
         }
         if left {
-            match self.judge_slots(p, seen)? {
+            match self.judge_slots(&mark, p.lost, 0, seen)? {
                 Gaps::Explained => {}
                 Gaps::Stand | Gaps::Again => p.out.complete.fill(false),
                 Gaps::GivenUp => return Ok(None),
@@ -319,27 +339,27 @@ impl LogReader {
         }
         self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
-        p.out.listed = names.iter().map(|n| n.file_id).collect();
+        let ids = |of: &[SegmentName]| of.iter().map(|n| n.file_id).collect::<Vec<_>>();
         self.caches.by_slots = false;
         if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.generation) {
-            self.caches.listed = Some(p.out.listed.clone());
+            self.caches.listed = Some(ids(&names));
+            #[cfg(test)]
+            {
+                p.out.listed = ids(&names);
+            }
             p.out.complete.fill(false);
             return Ok(());
         }
         let all = self.plan_tail(names, true, p)?;
-        p.out.listed = all.iter().map(|n| n.file_id).collect();
+        #[cfg(test)]
+        {
+            p.out.listed = ids(&all);
+        }
         self.judge_range(&all, p)?;
         let first = all.first().copied();
-        // The record of what was released below the lowest segment, for `note_released`.
-        let whole = match first {
-            Some(n) => n.generation == 0 && self.base_by_name(n)? == Some(1),
-            None => false,
-        };
-        if !whole {
-            let _ = self.take_manifest();
-        }
-        self.note_released(first, p);
-        self.caches.listed = Some(p.out.listed.clone());
+        self.learn_released(first)?;
+        p.out.released = self.released_below(first, p.within.above);
+        self.caches.listed = Some(ids(&all));
         Ok(())
     }
 
@@ -433,6 +453,6 @@ impl LogReader {
 }
 
 /// Whether a slot lies above the mark, as one does under a mark older than the last call's.
-fn past_mark(n: &SegmentName, mark: &MarkSlot) -> bool {
+pub(super) fn past_mark(n: &SegmentName, mark: &MarkSlot) -> bool {
     n.generation == mark.generation && n.file_id > mark.file_id
 }

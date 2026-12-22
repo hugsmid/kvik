@@ -84,6 +84,7 @@ struct Written {
     t: i64,
     bits: u64,
     file_id: u64,
+    committed: i64,
 }
 
 /// The log, and everything written that no restore took away.
@@ -119,7 +120,8 @@ impl History {
         let first = self.w.durable() + 1;
         let k = self.w.next;
         let wall = &self.w.clock.wall;
-        let t = wall.fetch_add(MINUTE, Ordering::SeqCst) + MINUTE - i64::from(late) * MINUTE;
+        let committed = wall.fetch_add(MINUTE, Ordering::SeqCst) + MINUTE;
+        let t = committed - i64::from(late) * MINUTE;
         let row = |i: u64| ((k + i) as u32 % 4, t + i as i64, k + i);
         let items = (0..u64::from(facts)).map(|i| {
             let (series_id, t, bits) = row(i);
@@ -143,6 +145,7 @@ impl History {
                 t,
                 bits,
                 file_id,
+                committed,
             }
         }));
     }
@@ -406,6 +409,36 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
     Ok(())
 }
 
+/// One [`LogReader::position_at`], made again once when a segment was released, as a caller does.
+fn find(l: &mut Lives, at: i64) -> Result<CommitFind, ReaderError> {
+    match l.r.position_at(at, &NONE) {
+        Err(ReaderError::Released { .. }) => l.r.position_at(at, &NONE),
+        got => got,
+    }
+}
+
+/// The last position committed by a time, by readers that may hold a summary, against a new one's listing.
+fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), TestCaseError> {
+    let want = h.w.reader().position_at(at, &NONE).unwrap();
+    for l in lives {
+        let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
+        let stood = l.took.iter().any(gone);
+        let got = match find(l, at) {
+            Ok(got) => got,
+            Err(ReaderError::Released { .. }) if stood => continue,
+            Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
+        };
+        if got.complete && want.complete {
+            prop_assert_eq!(got.position, want.position, "at {}", at);
+            prop_assert_eq!(got.released, want.released, "at {}", at);
+        }
+        // A gap above the answer, which a listing passes over.
+        let told = !h.removed.is_empty() || stood;
+        prop_assert!(got.complete || !want.complete || told, "at {}", at);
+    }
+    Ok(())
+}
+
 const ALL: Ask = Ask {
     series: 15,
     times: None,
@@ -468,5 +501,32 @@ proptest! {
         caps in (prop_oneof![Just(4 << 20), Just(500)], prop_oneof![3 => Just(4 << 20), 1 => 300usize..600]),
     ) {
         through(ops, caps)?;
+    }
+
+    #[test]
+    fn position_at_through_the_spans_equals_the_listing(
+        ops in prop::collection::vec(
+            (op(), prop::option::weighted(0.4, ask()), prop::collection::vec((any::<u16>(), -2i64..3), 0..4)),
+            1..16,
+        ),
+        spans_cap in prop_oneof![3 => Just(4 << 20), 1 => 300usize..600],
+    ) {
+        let mut h = History::new();
+        let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+        lives[0].r.caches.limit_spans(spans_cap);
+        for (op, ask, times) in ops {
+            h = h.apply(op);
+            for (k, beside) in times {
+                // The commit time of its call, or near it.
+                let at = pick(k, &h.facts).committed + beside;
+                check_as_of(&mut h, &mut lives, at)?;
+            }
+            if let Some(ask) = ask {
+                check(&mut h, &mut lives, ask)?;
+            }
+        }
+        for at in [i64::MIN, i64::MAX] {
+            check_as_of(&mut h, &mut lives, at)?;
+        }
     }
 }

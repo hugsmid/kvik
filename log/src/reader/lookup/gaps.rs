@@ -121,9 +121,15 @@ impl LogReader {
     }
 
     /// Judges the gaps between neighbouring slots, and the one from the last slot to the first segment of the tail, as
-    /// [`LogReader::range_hole`] does. One that recorded losses cover is dropped for good.
-    pub(super) fn judge_slots(&mut self, p: &Plan<'_>, seen: &Seen) -> Result<Gaps, ReaderError> {
-        let mark = p.mark;
+    /// [`LogReader::range_hole`] does, but for those below segment `from`. One that recorded losses cover is dropped for
+    /// good.
+    pub(super) fn judge_slots(
+        &mut self,
+        mark: &MarkSlot,
+        lost: &dyn Fn(u64, u64, u64) -> bool,
+        from: u64,
+        seen: &Seen,
+    ) -> Result<Gaps, ReaderError> {
         let next = match seen.tail.first() {
             Some(&n) => self.base_by_name(n)?.map(|base| (n, base)),
             None => None,
@@ -141,7 +147,8 @@ impl LogReader {
             let Some(hole) = held.or_else(edge) else {
                 return Ok(Gaps::Explained);
             };
-            if hole.generation == mark.generation && hole.file_id > mark.file_id {
+            let past = hole.generation == mark.generation && hole.file_id > mark.file_id;
+            if past || hole.prev < from {
                 k += 1;
                 continue;
             }
@@ -150,7 +157,7 @@ impl LogReader {
                 file_id: hole.file_id,
                 sealed: held.is_some(),
             };
-            match self.judge_between(hole.prev, n, (hole.first, hole.last), p.lost) {
+            match self.judge_between(hole.prev, n, (hole.first, hole.last), lost) {
                 Ok(Some(Judged::Covered)) if held.is_some() => {
                     if let Some(slots) = &mut self.caches.slots {
                         slots.spans.explain(&hole);
@@ -179,7 +186,7 @@ impl LogReader {
                     continue;
                 };
                 if !self.slot_there(slot, seen) {
-                    match self.slot_left(slot, &mark) {
+                    match self.slot_left(slot, mark) {
                         Left::Released(e) => return Err(e),
                         Left::GivenUp => return Ok(Gaps::GivenUp),
                         Left::Forgotten => left = true,
@@ -219,22 +226,37 @@ impl LogReader {
         }
     }
 
-    /// Says in [`Lookup::released`] that the lookup's bounds admit positions below the lowest segment, `first`, that
-    /// the manifest, as held, names released and the caller does not serve.
-    pub(super) fn note_released(&mut self, first: Option<SegmentName>, p: &mut Plan<'_>) {
-        let Some(released) = &self.manifest.released else {
-            return;
+    /// Has the manifest's record of what was released below segment `first`, the lowest, for
+    /// [`LogReader::released_below`].
+    pub(in crate::reader) fn learn_released(
+        &mut self,
+        first: Option<SegmentName>,
+    ) -> Result<(), ReaderError> {
+        let whole = match first {
+            Some(n) => n.generation == 0 && self.base_by_name(n)? == Some(1),
+            None => false,
         };
-        let Some(&low) = released.segments.first() else {
-            return;
-        };
+        if !whole {
+            let _ = self.take_manifest();
+        }
+        Ok(())
+    }
+
+    /// The epoch of the record that the manifest, as held, gives for released positions above `above` and below the
+    /// lowest segment, `first`, unless the caller serves them.
+    pub(in crate::reader) fn released_below(
+        &mut self,
+        first: Option<SegmentName>,
+        above: Option<Position>,
+    ) -> Option<u64> {
+        let released = self.manifest.released.as_ref()?;
+        let &low = released.segments.first()?;
         let record = Some(released.record);
         let Some(n) = first else {
-            p.out.released = record;
-            return;
+            return record;
         };
         if low >= (n.generation, n.file_id) {
-            return;
+            return None;
         }
         let base = match self.caches.slots.as_ref().and_then(|s| s.low) {
             Some((id, base)) if id == n.file_id => base,
@@ -250,10 +272,8 @@ impl LogReader {
         let alone = low.0 == n.generation;
         let answered = below.is_some_and(|b| {
             let served = self.served.get(&b.generation).copied().unwrap_or(0);
-            p.within.above.is_some_and(|a| a >= b) || (alone && b.sequence <= served)
+            above.is_some_and(|a| a >= b) || (alone && b.sequence <= served)
         });
-        if !answered {
-            p.out.released = record;
-        }
+        record.filter(|_| !answered)
     }
 }
