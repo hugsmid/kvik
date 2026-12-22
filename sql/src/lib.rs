@@ -103,6 +103,21 @@ fn external(e: DataFusionError) -> Result<Box<dyn Error + Send + Sync>, DataFusi
     }
 }
 
+/// Why the statement was stopped, from an error the plan still holds: a join shares the error of the side it gathers
+/// (Q-13044).
+fn stopped(e: &DataFusionError) -> Option<SqlError> {
+    match e {
+        DataFusionError::External(x) => match x.downcast_ref()? {
+            SqlError::DeadlinePassed => Some(SqlError::DeadlinePassed),
+            SqlError::Cancelled => Some(SqlError::Cancelled),
+            _ => None,
+        },
+        DataFusionError::Context(_, e) => stopped(e),
+        DataFusionError::Shared(a) => stopped(a),
+        _ => None,
+    }
+}
+
 impl From<DataFusionError> for SqlError {
     fn from(e: DataFusionError) -> Self {
         match external(e) {
@@ -113,7 +128,7 @@ impl From<DataFusionError> for SqlError {
                     Err(x) => SqlError::Engine(DataFusionError::External(x)),
                 },
             },
-            Err(e) => SqlError::Engine(e),
+            Err(e) => stopped(&e).unwrap_or(SqlError::Engine(e)),
         }
     }
 }
@@ -401,6 +416,24 @@ impl Sql {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_is_found_in_an_error_another_holds_and_any_other_error_stays_the_engines() {
+        let of = |e: SqlError| {
+            let shared = Arc::new(DataFusionError::External(Box::new(e)));
+            let e = DataFusionError::Shared(shared.clone()).context("a join");
+            (SqlError::from(e), shared).0
+        };
+        assert!(matches!(of(SqlError::Cancelled), SqlError::Cancelled));
+        assert!(matches!(
+            of(SqlError::DeadlinePassed),
+            SqlError::DeadlinePassed
+        ));
+        let other = of(SqlError::NotAQuery {
+            statement: String::new(),
+        });
+        assert!(matches!(other, SqlError::Engine(_)), "{other:?}");
+    }
 
     #[test]
     fn a_statements_context_makes_no_temporary_file() {
