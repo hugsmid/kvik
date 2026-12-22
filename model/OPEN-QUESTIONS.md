@@ -15695,6 +15695,14 @@ ended (Q-12045).
 **Settled.** It stays, documented as "Runs due timers now". Pinned by `tick_runs_a_due_timer_now` in
 `kvik/tests/api.rs`, on both backends.
 
+## Q-12966 — The order of ignorable manifest fields read out of id order
+Lead, format. Fuzzing found that a manifest record whose ignorable fields are not in ascending id order decoded to a
+value unequal to its own encoding read back: `encode` writes them by id (Q-9751) and `Record::decode` kept the order of
+the file, as the sentence of `format.md` A.14 Canonical writing still said. No v1 writer writes such a record, and no
+bytes change.
+**Settled.** Ascending id order, repeats in the order read: the decoder keeps them so, and A.14 says so. An ignorable
+field is one an older reader must be able to pass over, so its place in the record is no reason to refuse a store. Pinned by `ignorable_fields_out_of_id_order_round_trip_in_id_order`.
+
 ## Q-12976 — The `written` commit flag before its level is built (lead)
 Lead, format. Open. `format.md` A.7 keeps bit 0 of the commit flags for the `written` level, which is not built. A
 reader that accepted the bit would read a flagged batch as a synced one, and a start on the same boot would judge it

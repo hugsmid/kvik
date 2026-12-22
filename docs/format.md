@@ -955,7 +955,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
 - **Canonical writing.** A record's own fields in ascending id order, a repeated field's values in the order stated
-  for it; then field 100; then any ignorable fields it was read with, in their order. A record of a reserved or
+  for it; then field 100; then any ignorable fields it was read with, in ascending id order. A record of a reserved or
   unknown skippable type keeps its fields in their order, field 100 placed before the first field with a higher id.
 - **File description** (the value of a field that names a file, at most 65,535 bytes): 0 kind `u8` (1 log segment,
   2 compacted segment); 1 class `u8` (0 none, for a log segment; 1 current; 2 revision); 2 flags `u8` (bit 0: the
