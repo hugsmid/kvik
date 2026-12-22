@@ -4286,7 +4286,9 @@ impl Model {
                 .position(|d| d.position == a && d.resync().is_some())
                 .map_or(0, |k| k + 1)
         });
-        let n = max.min(held.unwrap_or(c.queue.len()));
+        // At most as many as the queue holds are taken and not confirmed (§4 Consumer state).
+        let room = c.decl.capacity.saturating_sub(c.unconfirmed.len());
+        let n = max.min(held.unwrap_or(c.queue.len())).min(room);
         let out: Vec<Envelope> = c.queue.drain(..n).collect();
         let session = c.session;
         for d in &out {

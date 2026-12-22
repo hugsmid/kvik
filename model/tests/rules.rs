@@ -727,6 +727,54 @@ fn s4_overflow_catch_up_resumes_after_last_enqueued() {
     assert_eq!(ps, vec![2, 3, 4, 5, 6], "no repeats, in order");
 }
 
+/// §4 Consumer state: deliveries taken and not confirmed never outnumber what the queue holds, however many are
+/// asked for; a confirmation frees room for as many as it covers.
+#[test]
+fn a_consumer_receives_at_most_its_queue_of_unconfirmed_deliveries() {
+    let c = ConsumerId(1);
+    let consumer = ConsumerDecl {
+        id: c,
+        selection: Selection::All,
+        capacity: 4,
+    };
+    let mut m = Model::new(Config::default(), vec![consumer], T0 + HOUR);
+    let s = m
+        .define_with(
+            "vehicle/7/speed",
+            Kind::Gauge,
+            ValueType::Number,
+            "km/h",
+            SECOND,
+            SeriesOptions::expected(SECOND),
+        )
+        .unwrap();
+    let mut got = Vec::new();
+    for i in 0..8 {
+        m.ingest(vec![Reading::num(s, T0 + i * SECOND, i as f64)])
+            .unwrap();
+        m.catch_up(c, usize::MAX).unwrap();
+        got.extend(m.poll(c, 3).unwrap());
+    }
+    assert_eq!(got.len(), 4);
+    let mut take = |confirmed: usize| {
+        m.confirm(c, got[confirmed].position).unwrap();
+        let mut n = 0;
+        loop {
+            m.catch_up(c, usize::MAX).unwrap();
+            let more = m.poll(c, usize::MAX).unwrap();
+            if more.is_empty() {
+                break n;
+            }
+            n += more.len();
+            got.extend(more);
+        }
+    };
+    assert_eq!(take(0), 1);
+    assert_eq!(take(4), 3);
+    let ps = seqs(got.iter().map(|d| d.position));
+    assert!(ps.windows(2).all(|w| w[1] == w[0] + 1), "{ps:?}");
+}
+
 /// §5.2: coverage applies to every kind, text included.
 #[test]
 fn s5_2_text_nodes_carry_coverage() {
