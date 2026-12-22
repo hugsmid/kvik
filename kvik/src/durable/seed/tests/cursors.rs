@@ -81,3 +81,27 @@ fn a_cursor_below_the_seed_has_its_true_age_or_none() {
         w.shut();
     }
 }
+
+/// The seed is the position of the last batch the directory covers, so no batch the index holds is at the cursor.
+#[test]
+fn a_cursor_at_the_seed_has_the_age_of_the_batch_there() {
+    let e = || Step::Emit(vec![(1, 0, 1, 0, false)], false);
+    let mut w = World::new();
+    w.step(&Step::Route(0, 0));
+    w.step(&e());
+    let committed = w.clock.wall();
+    w.step(&Step::Drain(0, usize::MAX));
+    let cursor = w.store().consumer_stats(CONSUMERS[0]).unwrap().cursor;
+    w.shut();
+    write_directory(&w.env, &w.dir, newest_batch(&w.env, &w.dir));
+    w.reopen();
+    assert!(w.store().stats().ingest.start_seeded);
+    w.step(&Step::Advance(10));
+    w.step(&e());
+    w.store().tick().unwrap();
+    let st = w.store().consumer_stats(CONSUMERS[0]).unwrap();
+    let since = u64::try_from(w.clock.wall().0 - committed.0).unwrap();
+    assert_eq!(st.cursor, cursor);
+    assert_eq!(st.cursor_age, Some(std::time::Duration::from_nanos(since)));
+    w.shut();
+}

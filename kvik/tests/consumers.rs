@@ -777,6 +777,44 @@ fn a_condition_transition_that_finds_the_queue_full_is_counted() {
     }
 }
 
+/// Taken again, its resync gives the state it last confirmed, which is news of no transition.
+#[test]
+fn transitions_skipped_back_to_the_confirmed_state_are_counted_when_the_consumer_is_taken_again() {
+    let w = World::quiet("skipped-confirmed");
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 1;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let h = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+    let mut c = new_consumer(&s, "alarms", Select::None);
+    block_on(c.route(Funnel::facts(Select::Ids(vec![h])))).unwrap();
+    block_on(c.route(condition(g))).unwrap();
+    block_on(s.emit(&[num(g, 0, 20.0)])).unwrap();
+    assert_eq!(triggers(&drain(&mut c)), 1);
+    let count = || s.stats().delivery.transitions_not_delivered;
+    // The first fills the queue.
+    for (id, t, v) in [(h, 1, 1.0), (g, 2, 5.0), (g, 3, 20.0)] {
+        w.clock.advance(Duration::from_secs(1));
+        block_on(s.emit(&[num(id, t, v)])).unwrap();
+    }
+    // The deliverer takes the batches on its own thread; the last transition may still be sent.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while count() < 1 {
+        assert!(std::time::Instant::now() < deadline, "none counted");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(c);
+    let mut c = block_on(s.consumer("alarms", Start::Now, Select::None)).unwrap();
+    let ds = drain(&mut c);
+    assert_eq!(triggers(&ds), 0);
+    assert!(ds.iter().all(|d| match &d.kind {
+        DeliveryKind::Resync(ResyncPart { funnels, .. }) => funnels.iter().all(|f| !f.transition),
+        _ => true,
+    }));
+    assert_eq!(count(), 2);
+    block_on(s.shutdown()).unwrap();
+}
+
 /// A transition held back whose funnel is removed before the consumer re-attaches is never sent.
 #[test]
 fn a_transition_skipped_for_a_funnel_then_removed_is_counted() {

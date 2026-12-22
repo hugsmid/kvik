@@ -319,6 +319,24 @@ fn the_queue_is_counted_when_the_bucket_was_never_reached() {
 }
 
 #[test]
+fn the_queue_is_counted_when_a_step_fails_for_good() {
+    let mut h = three();
+    let mut d = h.driver();
+    let mut now = Duration::ZERO;
+    run_idle(&mut d, &mut now);
+    let f = h.seal(100);
+    let key = Keys::new(ID).file(&f, 0);
+    h.sink.mem.set(&key, b"someone else's");
+    let s = run(&mut d, &mut now, 100);
+    assert!(matches!(s, Step::Failed(_)), "{s:?}");
+    assert_eq!(d.progress().queued_files, 1);
+    h.seal(200);
+    let s = block_on(d.step(now));
+    assert!(matches!(s, Step::Failed(_)), "{s:?}");
+    assert_eq!(d.progress().queued_files, 2);
+}
+
+#[test]
 fn retries_back_off_to_the_maximum_and_progress_resets_them() {
     let h = three();
     h.kill_sink_from(Some(0));

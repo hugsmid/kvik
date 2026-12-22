@@ -63,3 +63,6 @@ impl Deliverer {
         found
     }
 }
+
+#[cfg(test)]
+mod tests;
