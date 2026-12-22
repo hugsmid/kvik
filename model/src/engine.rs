@@ -3936,37 +3936,33 @@ impl Model {
 
     /// Starts a consumer's resume after downtime (§6 Restart and resume): the
     /// entries after its cursor up to the last committed position are
-    /// replayed through catch-up, then `resync` follows. If any of them is
-    /// not in a local log segment, the cursor is too far behind: `resync`
-    /// replaces the replay (§4 Resync, §8 Behind consumers). At each reset
-    /// point above the cursor the replay pauses for a `resync` carrying
-    /// `forget_above` (§4 Resync).
+    /// replayed through catch-up, then `resync` follows. At each reset point
+    /// above the cursor the replay pauses for a `resync` carrying
+    /// `forget_above` (§4 Resync). Catch-up finds a cursor behind the local
+    /// log, so its `resync` is at the head of that moment (Q-12808).
     fn begin_resume(&mut self, i: usize, cursor: Position) {
         if self.vol.as_ref().expect("up").recovery_failed {
             return;
         }
         let stop = self.head().unwrap_or(cursor).max(cursor);
-        let local = self.local_log_positions();
         let reset = self.reset_points().iter().any(|r| r.id > cursor);
         let v = self.vol.as_mut().expect("up");
-        let behind: Vec<Position> = v.entries.range(cursor.next()..).map(|(p, _)| *p).collect();
+        let behind = v.entries.range(cursor.next()..).next().is_some();
         let c = &mut v.consumers[i];
         c.awaiting = None;
         c.pending = None;
-        if behind.is_empty() && !reset {
+        if !behind && !reset {
             c.mode = Mode::Live;
             self.issue_resync(i, stop, None, None, ResyncCause::Resume);
-        } else if behind.iter().all(|p| local.contains(p)) {
+        } else {
             c.mode = Mode::CatchUp {
                 next: cursor.next(),
             };
             c.resume = Some(stop);
-        } else {
-            self.behind_log(i, cursor);
         }
     }
 
-    /// Ends the replay of a consumer whose position `cursor` is below the local log: one `resync` at the last position
+    /// Ends the replay of a consumer whose entry after `cursor` is not in the local log: one `resync` at the last position
     /// with the state now, live from there on (§4 Resync, Replay; Q-11001). It carries the lowest `forget_above` of the
     /// reset points passed over, and is then held to its confirmation; with none it asks for no forgetting (Q-8090,
     /// Q-10448).
@@ -4129,15 +4125,10 @@ impl Model {
             return Ok(());
         };
         let c = &self.vol()?.consumers[i];
-        if let (Mode::CatchUp { next }, None) = (&c.mode, c.awaiting) {
-            let v = self.vol()?;
-            let due = v.entries.range(*next..).next().map(|(p, _)| *p);
-            let cursor = v.entries.range(..*next).next_back().map(|(p, _)| *p);
-            if due.is_some_and(|p| !self.local_log_positions().contains(&p)) {
-                self.behind_log(i, cursor.unwrap_or(Position::ORIGIN));
-                return Ok(());
-            }
+        if !matches!(c.mode, Mode::CatchUp { .. }) || c.awaiting.is_some() {
+            return Ok(());
         }
+        let local = self.local_log_positions();
         let points = self.reset_points();
         // Positions restored in full into a lost range are not sent: the
         // reset point's `resync` covers them (§8 Self-repair stage 1).
@@ -4170,8 +4161,13 @@ impl Model {
                 }
             };
             let mut paused = false;
+            let mut released = false;
             let mut flush = None;
             for (p, e) in v.entries.range(next..) {
+                if !local.contains(p) {
+                    released = true;
+                    break;
+                }
                 if c.resume.is_some_and(|stop| *p > stop) {
                     break;
                 }
@@ -4200,6 +4196,12 @@ impl Model {
                     });
                 }
                 next = p.next();
+            }
+            if released {
+                c.pending = pending;
+                let cursor = Position::new(next.generation, next.sequence.saturating_sub(1));
+                self.behind_log(i, cursor);
+                return Ok(());
             }
             if paused {
                 c.mode = Mode::CatchUp { next };
