@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use common::durable::{gauge, num};
 use kvik::{
-    BackupError, Consumer, DefineError, Delivery, DeliveryKind, EmitError, Fault, Funnel, Health,
-    Position, QueryError, Reader, ReaderConfig, RestoreMode, ResyncCause, Select, SeriesId, Start,
-    Store, View, WriteError,
+    BackupError, BackupRefusal, Consumer, DefineError, Delivery, DeliveryKind, EmitError,
+    Encryption, Fault, Funnel, Health, Position, QueryError, Reader, ReaderConfig, Reason,
+    RestoreMode, ResyncCause, Select, SeriesId, SinkError, Start, Store, View, WriteError,
 };
+use kvik_backup::keys::{Keys, ObjectName};
 use kvik_files::desc::kind;
-use kvik_sink::fake::FakeBucket;
+use kvik_sink::S3Sink;
+use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault as Injected};
 
 use support::{
     Fed, KEY, RELEASES, Reads, Rig, assert_same, at_rest, attach, block_on, contents, copies,
@@ -56,42 +58,40 @@ fn the_environment_clock_seals_nothing() {
     block_on(s.shutdown()).unwrap();
 }
 
-/// Rounds of ingest with a timed seal after each: a gauge, a versioned series with corrections, a gauge defined
-/// midway, late data and a revision. Returns the store's and the model's position after the second round.
-fn ingest_history(fed: &mut Fed<'_>, a: &Store) -> (Position, Position) {
-    let power = fed.define(a, gauge("site/a/power"));
-    let tariff = fed.define(a, price("site/b/tariff"));
-    let mut level = None;
-    let mut cut = None;
-    for round in 0..6_i64 {
-        if round == 2 {
-            level = Some(fed.define(a, gauge("site/c/level")));
+/// A round of ingest and the timed seal after it: a gauge, a versioned series with corrections, a gauge defined
+/// midway, late data and a repeat.
+fn ingest_round(fed: &mut Fed<'_>, a: &Store, round: i64) {
+    match round {
+        0 => {
+            fed.define(a, gauge("site/a/power"));
+            fed.define(a, price("site/b/tariff"));
         }
-        for i in 0..20 {
-            let t = round * 20 + i;
-            let mut call = vec![num(power, t, (t * 3 % 17) as f64)];
-            if i % 5 == 0 {
-                call.push(num(tariff, t, t as f64).changed_at(1));
-            }
-            if let Some(level) = level {
-                call.push(num(level, t, -(t as f64)));
-            }
-            fed.emit(a, &call);
+        2 => {
+            fed.define(a, gauge("site/c/level"));
         }
-        if round > 0 {
-            // A later version, then an earlier one, of an instant already recorded; late data; a repeat.
-            let t = (round - 1) * 20;
-            fed.emit(a, &[num(tariff, t, 0.5).changed_at(3)]);
-            fed.emit(a, &[num(tariff, t, 0.25).changed_at(2)]);
-            fed.emit(a, &[num(power, -600 - round, 99.0)]);
-            fed.emit(a, &[num(power, t, (t * 3 % 17) as f64)]);
-        }
-        fed.rig.wait_sealed("a", a, fed.acked());
-        if round == 1 {
-            cut = fed.last;
-        }
+        _ => {}
     }
-    cut.unwrap()
+    let (power, tariff, level) = (fed.ids[0], fed.ids[1], fed.ids.get(2).copied());
+    for i in 0..20 {
+        let t = round * 20 + i;
+        let mut call = vec![num(power, t, (t * 3 % 17) as f64)];
+        if i % 5 == 0 {
+            call.push(num(tariff, t, t as f64).changed_at(1));
+        }
+        if let Some(level) = level {
+            call.push(num(level, t, -(t as f64)));
+        }
+        fed.emit(a, &call);
+    }
+    if round > 0 {
+        // A later version, then an earlier one, of an instant already recorded.
+        let t = (round - 1) * 20;
+        fed.emit(a, &[num(tariff, t, 0.5).changed_at(3)]);
+        fed.emit(a, &[num(tariff, t, 0.25).changed_at(2)]);
+        fed.emit(a, &[num(power, -600 - round, 99.0)]);
+        fed.emit(a, &[num(power, t, (t * 3 % 17) as f64)]);
+    }
+    fed.rig.wait_sealed("a", a, fed.acked());
 }
 
 /// Waits for a compacted file in the bucket, then for a release, and returns the segments gone.
@@ -163,7 +163,12 @@ fn a_store_made_backup_restores_end_to_end() {
         last: None,
     };
 
-    let cut = ingest_history(&mut fed, &a);
+    ingest_round(&mut fed, &a, 0);
+    ingest_round(&mut fed, &a, 1);
+    let cut = fed.last.unwrap();
+    for round in 2..6 {
+        ingest_round(&mut fed, &a, round);
+    }
     let ids = fed.ids.clone();
     let [power, ..] = ids[..] else { unreachable!() };
     let mut c = block_on(a.consumer("watch", Start::Now, Select::None)).unwrap();
@@ -308,6 +313,135 @@ fn a_store_made_backup_restores_end_to_end() {
     }
 }
 
+/// Shuts `a` down while the bucket holds a request of a round's upload, then lets the request land and starts the store
+/// again on its directory.
+fn killed_in_upload(
+    fed: &mut Fed<'_>,
+    a: Store,
+    round: i64,
+    bucket: &FakeBucket,
+    sink: &Arc<S3Sink>,
+) -> Store {
+    bucket.hold();
+    ingest_round(fed, &a, round);
+    wait(
+        "a held request",
+        || state(&a),
+        || (bucket.waiting() > 0).then_some(()),
+    );
+    block_on(a.shutdown()).unwrap();
+    assert!(bucket.waiting() > 0);
+    drop(a);
+    bucket.release();
+    let a = fed.rig.open("a");
+    attach(&a, sink).unwrap();
+    a
+}
+
+#[test]
+fn a_store_made_backup_restores_end_to_end_through_faults() {
+    let r = Rig::new("faults");
+    let bucket = FakeBucket::new();
+    // Held for the whole test: the last sink to go joins its workers, one of which a held request blocks.
+    let sink = Arc::new(bucket.sink());
+    let model = r.model();
+    let mut a = r.open("a");
+    attach(&a, &sink).unwrap();
+    let mut fed = Fed {
+        rig: &r,
+        model: &model,
+        ids: Vec::new(),
+        last: None,
+    };
+    bucket.set_list_lag(3);
+
+    // Faults the sink's own six attempts pass over.
+    for (op, fault) in [
+        (FakeOp::Put, Injected::TimeoutAfter),
+        (FakeOp::Put, Injected::CutUpload),
+        (FakeOp::Head, Injected::Status(503)),
+        (FakeOp::Put, Injected::TimeoutBefore),
+    ] {
+        bucket.inject(op, fault);
+    }
+    ingest_round(&mut fed, &a, 0);
+    at_rest(&a, fed.acked());
+    assert_eq!(bucket.pending_faults(), 0);
+    assert_eq!(a.stats().backup.retries, 0);
+
+    // More than its six: the store's upload thread waits and tries again.
+    for _ in 0..8 {
+        bucket.inject(FakeOp::Put, Injected::Status(503));
+    }
+    ingest_round(&mut fed, &a, 1);
+    let cut = fed.last.unwrap();
+    at_rest(&a, fed.acked());
+    assert_eq!(bucket.pending_faults(), 0);
+    assert!(a.stats().backup.retries > 0);
+
+    a = killed_in_upload(&mut fed, a, 2, &bucket, &sink);
+    for (op, fault) in [
+        (FakeOp::List, Injected::TimeoutBefore),
+        (FakeOp::Get, Injected::TruncatedBody),
+        (FakeOp::Put, Injected::TimeoutAfter),
+    ] {
+        bucket.inject(op, fault);
+    }
+    a = killed_in_upload(&mut fed, a, 3, &bucket, &sink);
+    ingest_round(&mut fed, &a, 4);
+    at_rest(&a, fed.acked());
+    assert_eq!(bucket.pending_faults(), 0);
+    let ids = fed.ids.clone();
+    let power = ids[0];
+    let sealed = r.sealed("a");
+    let gone = release(&r, &a, &bucket, &sealed);
+    assert_eq!(gone.is_empty(), !RELEASES);
+
+    // The tail's objects stay out of the next listings.
+    bucket.set_list_lag(20);
+    bucket.inject(FakeOp::Put, Injected::TimeoutAfter);
+    for i in 0..10 {
+        fed.emit(&a, &[num(power, 4_000 + i, i as f64)]);
+    }
+    let (p_tail, m_tail) = fed.last.unwrap();
+    at_rest(&a, p_tail);
+    assert!(healthy(&a), "{}", state(&a));
+    let of_a = Reads::of(&a.reader(), &ids, p_tail, cut.0);
+    let of_model = Reads::of(&model.reader(), &ids, m_tail, cut.1);
+    assert_same(
+        &of_a.clone().without_positions(),
+        &of_model.without_positions(),
+        "A and the model",
+    );
+
+    // A drill whose listing lags fails, to be called again, and never ends lower (spec §8 Generations; Q-12790).
+    let end = a.stats().backup.backed_up_through.unwrap();
+    let before = contents(&bucket);
+    let mut refused = 0;
+    let got = loop {
+        match r.restore("b", &sink, KEY, RestoreMode::Drill) {
+            Ok(end) => break end,
+            Err(BackupError::Sink(SinkError::Transient { .. })) => refused += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(refused < 20, "the listing caught up long ago");
+    };
+    assert_eq!(got, end);
+    assert!(refused > 0);
+    let b = r.open("b");
+    assert_drill(&b, power, end);
+    assert_same(
+        &Reads::of(&b.reader(), &ids, p_tail, cut.0),
+        &of_a,
+        "the drill and A",
+    );
+    assert!(contents(&bucket) == before, "the drill changed the bucket");
+    assert!(healthy(&a), "{}", state(&a));
+    for s in [b, a, model] {
+        block_on(s.shutdown()).unwrap();
+    }
+}
+
 fn assert_drill(s: &Store, id: SeriesId, end: Position) {
     let st = s.stats().restore;
     assert!(st.drill && !st.restoring, "{st:?}");
@@ -324,6 +458,92 @@ fn assert_drill(s: &Store, id: SeriesId, end: Position) {
     );
     let e = attach(s, &Arc::new(FakeBucket::new().sink()));
     assert!(matches!(e, Err(BackupError::Drill)), "{e:?}");
+}
+
+/// Attaches with `key` to a bucket that must be refused for `why`, and checks that health says so and nothing is
+/// attached.
+fn assert_refused(s: &Store, sink: &Arc<S3Sink>, key: [u8; 32], why: BackupRefusal) {
+    let e = block_on(s.attach_backup(sink.clone(), Encryption::Key(key)));
+    assert!(
+        matches!(e, Err(BackupError::Refused(r)) if r == why),
+        "{why:?}: {e:?}"
+    );
+    assert_eq!(refusals(s), [why]);
+    assert!(!s.stats().backup.attached);
+}
+
+fn refusals(s: &Store) -> Vec<BackupRefusal> {
+    let Health::Degraded { reasons } = s.health() else {
+        return Vec::new();
+    };
+    reasons
+        .iter()
+        .filter_map(|r| match r {
+            Reason::BackupRefused(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_refused_bucket_and_a_wrong_key_are_reported() {
+    let r = Rig::new("refused");
+    let bucket = FakeBucket::new();
+    let sink = Arc::new(bucket.sink());
+    let a = r.open("a");
+    let id = block_on(a.define_series(gauge("site/a/power"))).unwrap();
+    let p = block_on(a.emit(&[num(id, 0, 1.0)]))
+        .unwrap()
+        .last()
+        .unwrap();
+    let only_probes = || {
+        let keys = Keys::new(r.store_id("a"));
+        bucket.keys().iter().all(|k| {
+            matches!(
+                keys.parse(k),
+                Some(ObjectName::Probe | ObjectName::ChecksumProbe(_))
+            )
+        })
+    };
+
+    bucket.set_checksums(Checksums::NotReported);
+    // Q-12791: the sink fails the probe before it can refuse the bucket, so health names no refusal.
+    let e = attach(&a, &sink);
+    assert!(
+        matches!(&e, Err(BackupError::Sink(SinkError::Failed { reason })) if reason.contains("SHA-256")),
+        "{e:?}"
+    );
+    assert!(refusals(&a).is_empty() && !a.stats().backup.attached);
+    bucket.set_checksums(Checksums::Checked);
+    bucket.set_ignores_conditions(true);
+    assert_refused(&a, &sink, KEY, BackupRefusal::NoConditionalWrites);
+    bucket.set_ignores_conditions(false);
+    assert!(only_probes(), "{:?}", bucket.keys());
+    attach(&a, &sink).unwrap();
+    assert!(refusals(&a).is_empty(), "{}", state(&a));
+    at_rest(&a, p);
+    block_on(a.shutdown()).unwrap();
+    drop(a);
+    let before = contents(&bucket);
+
+    // The bucket now holds A sealed with `KEY`.
+    let other_key = [8; 32];
+    let a = r.open("a");
+    assert_refused(&a, &sink, other_key, BackupRefusal::WrongKey);
+    let b = r.open("b");
+    assert_refused(&b, &sink, KEY, BackupRefusal::OtherStore);
+    for mode in [RestoreMode::Drill, RestoreMode::Full] {
+        let e = r.restore("c", &sink, other_key, mode);
+        assert!(matches!(e, Err(BackupError::WrongKey)), "{e:?}");
+    }
+    assert!(contents(&bucket) == before, "a refusal changed the bucket");
+
+    attach(&a, &sink).unwrap();
+    attach(&b, &Arc::new(FakeBucket::new().sink())).unwrap();
+    for s in [a, b] {
+        assert!(refusals(&s).is_empty(), "{}", state(&s));
+        block_on(s.shutdown()).unwrap();
+    }
 }
 
 /// Q-12788: a restore's first mark names no segment, and a read as of a time looks in none above it. Any answer but
@@ -386,5 +606,38 @@ fn a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released
     assert!(matches!(e, Err(QueryError::NotAvailable { .. })), "{e:?}");
     let other = Reader::open(ReaderConfig::new(a.dir()).env(r.env())).unwrap();
     assert_eq!(read(&other, id, view).unwrap().len(), 4);
+    block_on(a.shutdown()).unwrap();
+}
+
+/// Q-12790: one call tries a lagging listing once, so the caller calls again, and a full restore claims a generation
+/// at each call.
+#[test]
+fn a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call() {
+    let r = Rig::new("lagging-full");
+    let bucket = FakeBucket::new();
+    let sink = Arc::new(bucket.sink());
+    let a = r.open("a");
+    attach(&a, &sink).unwrap();
+    bucket.set_list_lag(20);
+    let id = block_on(a.define_series(gauge("site/a/power"))).unwrap();
+    let p = block_on(a.emit(&[num(id, 0, 1.0)]))
+        .unwrap()
+        .last()
+        .unwrap();
+    at_rest(&a, p);
+    let mut refused = 0;
+    while let Err(e) = r.restore("c", &sink, KEY, RestoreMode::Full) {
+        assert!(
+            matches!(e, BackupError::Sink(SinkError::Transient { .. })),
+            "{e:?}"
+        );
+        refused += 1;
+        assert!(refused < 20, "the listing caught up long ago");
+    }
+    assert!(refused > 0);
+    let c = r.open("c");
+    assert_eq!(c.stats().restore.generation, refused + 1);
+    assert_eq!(read(&c.reader(), id, View::History).unwrap().len(), 1);
+    block_on(c.shutdown()).unwrap();
     block_on(a.shutdown()).unwrap();
 }

@@ -15052,3 +15052,27 @@ is returned. Found by `kvik/tests/restore_drill.rs`; pinned as
 `a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released`.
 **Provisional default (recommended).** A fault to fix: `position_at` uses the check the other lookups use.
 **Settle by.** Gate 8.4.
+
+## Q-12790 — One restore call tries a lagging listing once (lead)
+Lead, restore. A record the last-uploaded marker names and the listing does not show is "tried at most ten times by one
+restore" (`docs/spec.md` §8 Generations). `Store::restore` runs its driver's `prepare` once
+(`kvik/src/durable/restore.rs`), so the first such listing ends the call with `BackupError::Sink(Transient)`, and
+`MarkerNotListed` cannot be reached from the public API. A call again makes a new driver: a drill called until the
+listing catches up ends at the backed-up position and never lower, while a full restore claims a generation at every
+call, which Q-266 closed for retries on one driver only (measured). Nothing is lost; claims are never withdrawn, so
+generations are used up. Pinned as `a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call` and, for the
+drill, in `a_store_made_backup_restores_end_to_end_through_faults`.
+**Provisional default (recommended).** `Store::restore` retries `prepare` on the same driver while it reports an
+incomplete listing, paced by `retry_first` and `retry_max`, as Q-961 proposed; until then the caller calls again.
+**Settle by.** Gate 8.4.
+
+## Q-12791 — A bucket that reports no checksum is a sink fault through the S3 sink, not a refusal (lead)
+Lead, API. A bucket whose `stat` reports no SHA-256 is refused as `NoChecksums` (`format.md` A.17 Probe), and health
+holds `Reason::BackupRefused` until an attach passes. `BackupSink::stat` has no way to say "no checksum": the S3 sink
+answers `SinkError::Failed`, so `attach_backup` returns `BackupError::Sink(Failed)`, whose text names the missing
+SHA-256, and health says nothing of the bucket. Nothing is attached and only probe objects are written (measured). A
+bucket that trusts the hash it is sent is accepted over this sink, as decided under Q-283, so no S3 bucket is refused
+as `NoChecksums`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`.
+**Provisional default (recommended).** The sink interface gains an error for an object with no reported checksum, which
+the probe maps to `NoChecksums`; until then the error's text is what an operator has.
+**Settle by.** The next change to the sink interface.
