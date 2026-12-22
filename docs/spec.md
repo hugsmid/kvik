@@ -68,7 +68,7 @@ After a lost range (§3) only the entries of the kept log apply; a lost definiti
 retirement, scale raise, label change, routing change or zone entry is never appended again by the engine and is issued again through the
 normal calls; a definition issued again is a new series. A kept fact whose series has no definition in the kept log
 is an **orphaned fact**: kept in the log and through compaction, outside views, trees, indexes, routing and
-delivery, counted per id (`orphaned_facts`) and exported for re-ingest. New ids are assigned above every id floor,
+delivery, counted per id (not built: no statistic yet) and exported for re-ingest. New ids are assigned above every id floor,
 every id defined in the kept log and every series id in a kept fact. An **id floor** is the highest id known, at
 the start that writes the record or entry carrying it, to the mark (highest series id assigned), the registry
 file, the local checkpoint, the kept log and any definition still readable in the torn tail. On a disk that loses
@@ -605,7 +605,7 @@ window. Live staleness applies only to live state and stale-for conditions.
 **Displaced readings.** After a tzdata change, a recorded reading of a calendar-length series whose `t` is no longer
 an interval start is **displaced**. It is kept (current, as-of and history views show it), and is ignored by live
 state, staleness and every window, as a bad-quality fact is (§2.5). A window result whose span contains the `t` of a
-displaced current reading is flagged `displaced`; a per-series statistic, `interval_displaced`, counts the readings
+displaced current reading is flagged `displaced`; a per-series statistic (not built) counts the readings
 found displaced, monotone and persisted on a best-effort basis like the health counters (§11). The flag stays while the rules displace the
 reading, also after the source has repaired its interval; a window inside the affected interval that does not contain
 the old `t` shows the missing amount only as missing coverage. A reading whose `t` is still a start keeps its place
@@ -623,7 +623,8 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   coverage still stops). The step is credited to whichever node or window contains n.
 - n ≥ p: n − p. With `wrap_at` and n < p: `wrap_at − p + n`.
 - Without `wrap_at`, n < p: a **reset** if n < `reset_ceiling` × p, contributing n; otherwise a **regression**:
-  contributes 0, counted (`counter_regressions`), and the next step is measured from n (§12 D2).
+  contributes 0, counted (`counter_regressions`, by the model backend only so far), and the next step is measured
+  from n (§12 D2).
 
 ### 5.6 Updates and determinism
 - Stored nodes equal the canonical nodes at the checkpoint position K; a read at a later position takes facts for
@@ -924,7 +925,8 @@ rules, identities and resume.
   named), `held_at_unlink`, `released_under_file_loss` (segments unlinked while a retired file recorded lost met
   them, abandoned or back after a crash; such a segment back after a power cut is checked and released again,
   Q-7102), `read_back_cache_kept` (read-backs whose cache drop the file system could not do; the
-  holder is held for the process run, Q-4531) and `step_errors` (steps that failed with an I/O error and are retried)
+  holder is held for the process run, Q-4531) and `step_errors` (steps that failed with an I/O error and are retried;
+  `release_errors` in `api.md`)
   (Q-4460..Q-4464). The maintenance statistics also carry `repairs_failed` and `repair_error` (repairs of
   quarantined files that failed in this process, and why the last one did, Q-7639) and `repairs_unavailable` (live
   quarantined files no repair can be formed for, recounted at each plan, Q-7711); each such file holds the release of

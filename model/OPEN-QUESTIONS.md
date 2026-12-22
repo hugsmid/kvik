@@ -15171,3 +15171,18 @@ Lead, API. Nothing is evicted, so neither has an effect. Both have defaults, so 
 differs from them.
 **Provisional default (recommended).** Accepted whatever the value, and documented as not used in this version.
 **Settle by.** The roadmap item that builds eviction, which sets their limits.
+
+## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
+Lead, API. A zero that means "not measured" reads as "none".
+**Ruled (22 December).** What no step builds yet is taken out; what the model backend alone sets says so.
+**Settle by.** Settled, with Q-13234.
+
+## Q-13234 — Which of them go, and which are marked (lead)
+Lead, API. Every struct and enum concerned is non-exhaustive, so each can come back without breaking a caller.
+**Provisional default (recommended).** Out: `SeriesStats` `orphaned_facts`, `interval_displaced`, `scale_raises`,
+`rounded` and `out_of_range`; `RestoreStats` `restoring`, `files_left` and `bytes_left`;
+`LogStats.loss_identities_rebuilt`; `Reason::RestoreFailed`; `Fault::ManifestCorrupt`; `OpenError::StoreIdMismatch` and
+`OpenError::UnsupportedPlatform`. Marked as the model backend's: `SeriesStats.counter_regressions`,
+`Reason::ClockSkew` and `ClockStats`. `MaintenanceStats.release_errors` shows the release's `step_errors`, counted and
+never shown.
+**Settle by.** The interface freeze.

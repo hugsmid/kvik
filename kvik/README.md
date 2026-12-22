@@ -92,7 +92,7 @@ same errors):
   returns `DefineError::NotSupportedYet`. The reference model has
   no exact decimal values, and storing decimals as `f64` would not give the exact sums the specification promises.
   `Value::Decimal` on an `f64` series is refused `WrongType`; `Outcome::Recorded.rounded`, `Outcome::Recorded.out_of_range` and the
-  `rounded` fact flag are never set, and the `out_of_range` count stays 0.
+  `rounded` fact flag are never set.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
 - **Backup from the store** (`Store::attach_backup`) and **partial restore** (`RestoreMode::Partial`):
@@ -117,11 +117,10 @@ Model backend:
   exactly one series matches.
 - `export_orphaned` (`QueryError::NotAvailable`): the model has no orphaned facts.
 - Never produced: the `Unknown` live and condition states, `approximate_edges`, `displaced`, a trigger's value and
-  coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `loss_identities_rebuilt`, `WriteError::NotFinal`,
+  coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
   `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
-  time waited, `orphaned_facts`, `scale_raises`, `interval_displaced`, and `evaluations_unknown` and
-  `transitions_not_delivered`, which are not reported at all.
+  time waited, and the counts of `Stats.delivery`, `transitions_not_delivered` among them.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
   the reference model's embedded tzdata rather than through `Env::tz`.
 - `DiskStats.free` and the disk marks (`limits.disk_low`, `limits.disk_critical`) are measured against the reference
@@ -175,10 +174,8 @@ Durable backend:
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
   counted.
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `loss_identities_rebuilt`, `WriteError::NotFinal`, `Outcome::Recorded.unchecked` and
-  `duplicates_unchecked` (all detail is local), the `Unknown` condition state, `scale_raises`,
-  `interval_displaced`, `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
-  view and returned by `export_orphaned`, but not counted yet).
+  it), `WriteError::NotFinal`, the `Unknown` condition state, `Reason::ClockSkew` and `counter_regressions`. Orphaned
+  facts are left out of every view and returned by `export_orphaned`, but not counted.
 
 Different from `docs/api.md`:
 

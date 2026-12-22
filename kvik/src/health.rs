@@ -128,8 +128,7 @@ pub enum Reason {
         /// Why.
         cause: ManifestHold,
     },
-    /// A series' source clock appears skewed (spec §9 row 5; an addition of
-    /// the model backend).
+    /// A series' source clock appears skewed (spec §9 row 5). Raised by the model backend only.
     ClockSkew(SeriesId),
     /// Uploads have failed for longer than the stall limit.
     BackupStalled {
@@ -147,13 +146,6 @@ pub enum Reason {
     Superseded {
         /// The highest generation claimed.
         generation: u32,
-    },
-    /// A restore cannot continue past a file.
-    RestoreFailed {
-        /// The file.
-        file_id: u64,
-        /// Why.
-        reason: String,
     },
     /// A restore set positions aside; information, not degraded (Q-90).
     SetAside(SetAsideReport),
@@ -339,9 +331,6 @@ impl fmt::Display for Reason {
                     "superseded by the restore that claimed generation {generation}"
                 )
             }
-            Reason::RestoreFailed { file_id, reason } => {
-                write!(f, "restore of file {file_id} failed: {reason}")
-            }
             Reason::StorageSuspect {
                 corruptions,
                 within,
@@ -446,18 +435,12 @@ pub struct BackupStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RestoreStats {
-    /// A restore is installing files.
-    pub restoring: bool,
     /// The store is a drill's.
     pub drill: bool,
     /// The generation of the latest restore record.
     pub generation: u32,
     /// The end it restored.
     pub restored_end: Option<Position>,
-    /// Files left.
-    pub files_left: u64,
-    /// Bytes left.
-    pub bytes_left: u64,
 }
 
 /// Whether a loss is certain.
@@ -693,10 +676,6 @@ pub struct LogStats {
     pub sync_time: Option<Duration>,
     /// Manifest records rebuilt from local files.
     pub manifest_rebuilds: u64,
-    /// Losses a manifest rebuild listed under their first missing position,
-    /// because no valid record named their identity (spec §7 Manifest,
-    /// invariant 27).
-    pub loss_identities_rebuilt: u64,
 }
 
 /// Disk statistics.
@@ -737,7 +716,7 @@ pub struct PathStats {
 // Never NaN, as for `Reason`.
 impl Eq for PathStats {}
 
-/// Clock statistics.
+/// Clock statistics. Measured by the model backend only: the durable backend leaves them at their default (Q-13032).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClockStats {
@@ -820,6 +799,8 @@ pub struct MaintenanceStats {
     /// Device read-backs whose cache drop the file system could not do: the holder is held for the process run, and a
     /// platform that cannot drop cached pages releases nothing (spec §7 Release, Q-4331, Q-4531).
     pub read_back_cache_kept: u64,
+    /// Release steps that failed with an I/O error; each is tried again.
+    pub release_errors: u64,
 }
 
 /// Waits of one kind, over the process.
@@ -905,23 +886,13 @@ pub struct SeriesStats {
     pub late: u64,
     /// Facts flagged future.
     pub future: u64,
-    /// Orphaned facts (spec §2.1).
-    pub orphaned_facts: u64,
-    /// Decimal values rounded.
-    pub rounded: u64,
-    /// Scale raises.
-    pub scale_raises: u64,
     /// Readings submitted as `Value::Absent`, recorded with quality bad
     /// whatever quality was supplied (spec §2.5).
     pub absent_supplied: u64,
-    /// Decimal values out of range, recorded with quality bad (spec §2.5).
-    pub out_of_range: u64,
     /// The greatest `t` over its recorded facts (an addition).
     pub latest_t: Option<Timestamp>,
-    /// Counter regressions (spec §5.5; an addition).
+    /// Counter regressions (spec §5.5; an addition). Counted by the model backend only; 0 on the durable backend.
     pub counter_regressions: u64,
-    /// Calendar-length interval readings found displaced (spec §5.4).
-    pub interval_displaced: u64,
 }
 
 /// Per-consumer statistics (a key of roadmap 5.x; an addition of the model

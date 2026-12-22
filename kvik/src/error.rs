@@ -95,12 +95,6 @@ pub enum Fault {
         /// The file.
         path: PathBuf,
     },
-    /// A manifest record is corrupt and no copy can be checked for.
-    #[error("manifest record of epoch {epoch} is corrupt")]
-    ManifestCorrupt {
-        /// Its epoch.
-        epoch: u64,
-    },
     /// No space left.
     #[error("no space for {path:?}")]
     NoSpace {
@@ -164,12 +158,6 @@ pub enum OpenError {
         /// The field that disagrees and both values.
         detail: String,
     },
-    /// A file's store id does not match.
-    #[error("store id of {file:?} does not match")]
-    StoreIdMismatch {
-        /// The file.
-        file: PathBuf,
-    },
     /// A file has a newer major format version or an unknown critical
     /// element.
     #[error("{file:?} has format {found}, supported {supported}: {detail}")]
@@ -212,12 +200,6 @@ pub enum OpenError {
     Corrupt {
         /// The file.
         file: PathBuf,
-    },
-    /// The platform lacks what the engine needs.
-    #[error("unsupported platform: {reason}")]
-    UnsupportedPlatform {
-        /// Why.
-        reason: String,
     },
     /// A reader could not read the mark.
     #[error("mark unreadable")]

@@ -233,7 +233,6 @@ impl Writer {
                 sync_interval: ls.as_ref().map_or(Duration::ZERO, |s| s.sync_interval),
                 sync_time: ls.as_ref().and_then(|s| s.sync_time),
                 manifest_rebuilds: self.rebuilds().count,
-                loss_identities_rebuilt: 0,
             },
             disk: DiskStats { free, paths },
             clock: ClockStats::default(),
@@ -279,6 +278,7 @@ impl Writer {
             m.held_at_unlink = r.release.held_at_unlink;
             m.released_under_file_loss = r.release.released_under_file_loss;
             m.read_back_cache_kept = r.release.read_back_cache_kept;
+            m.release_errors = r.release.step_errors;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });

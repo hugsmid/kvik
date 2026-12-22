@@ -222,13 +222,6 @@ fn table() -> Vec<(Reason, Option<u16>)> {
         (Reason::Superseded { generation: 1 }, None),
         (Reason::Other { reason: e() }, Some(0xffff)),
         (Reason::ClockSkew(SeriesId(1)), Some(0xffff)),
-        (
-            Reason::RestoreFailed {
-                file_id: 1,
-                reason: e(),
-            },
-            Some(0xffff),
-        ),
     ]
 }
 

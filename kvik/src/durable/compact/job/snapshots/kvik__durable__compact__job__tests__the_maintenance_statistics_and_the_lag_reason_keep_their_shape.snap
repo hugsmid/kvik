@@ -32,4 +32,5 @@ MaintenanceStats {
     held_at_unlink: 0,
     released_under_file_loss: 0,
     read_back_cache_kept: 0,
+    release_errors: 0,
 }

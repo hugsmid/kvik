@@ -236,7 +236,7 @@ fn a_restored_store_opens_in_its_generation_and_serves_the_restored_log() {
         assert_eq!(history(&dst, id), want);
     }
     let st = dst.stats().restore;
-    assert!(st.generation >= 1 && !st.restoring && !st.drill, "{st:?}");
+    assert!(st.generation >= 1 && !st.drill, "{st:?}");
     assert_eq!(st.restored_end, Some(end));
     let id = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
     emit(&dst, id, 100, 1.0);

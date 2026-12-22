@@ -49,8 +49,8 @@ let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; ma
 store.shutdown().await?;                               // final sync, checkpoint if small, release the lock
 ```
 `Store::open` runs recovery and returns only when the log is consistent. It fails if another writer holds the
-directory, also in the same process (`OpenError::Locked`), if the store id of a file does not match, or if a file has
-a newer major format version or an unknown critical element. It also resumes a directory part-way through a restore
+directory, also in the same process (`OpenError::Locked`), if a sealed segment or
+the manifest is another store's (`Misnamed`, `Corrupt`), or if a file has a newer major format version or an unknown critical element. It also resumes a directory part-way through a restore
 (roadmap 8.3). A checksum-valid batch in an unsealed segment whose content does not decode does not refuse the start: it
 is handled as any other damage there (spec §3 Recovery rules 1 to 3), so below the durable mark its positions are a
 recorded loss (`data_lost`).
@@ -173,7 +173,7 @@ pub struct ZoneName(String);       // an IANA name; checked against the tzdata r
   quality is kept for the duplicate rule; to record that a state is unknown, declare a state name for it. NaN and
   ±∞ are recorded as quality bad with no value, flagged and counted (spec §2.5), on a decimal series as on any
   other. A finite value that, rounded to the series' current scale, does not fit ±(2^63 − 1) units (a `Decimal`
-  with units `i64::MIN` included) is recorded as quality bad with no value, counted (`out_of_range`) and reported
+  with units `i64::MIN` included) is recorded as quality bad with no value and reported
   in its outcome (`Outcome::Recorded.out_of_range`, spec §2.5). In the duplicate rule decimal values compare by exact
   numeric value, and a fact flagged `rounded` also matches a value that rounds to it at its stored scale (spec
   §2.4), so a correction inside a rounding is sent with `Intent::Revise`.
@@ -190,10 +190,10 @@ pub enum EmitError {               // per call
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
     ReadOnly(Fault), Closed,       // nothing was queued
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
-pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
-    SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
+pub enum OpenError { Locked, NotAStore, UnsupportedFormat { file, found, supported, offset, detail },
+    SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file },
     MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
-pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
+pub enum Fault { Io { op, path, kind }, SyncFailed { path }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -923,7 +923,6 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // until the store opens again nothing is compacted, with compaction on or off (Q-13035)
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
     Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
-    RestoreFailed { file_id: u64, reason: String },
     SetAside(SetAsideReport),      // information, not degraded (Q-90)
     LossesUnknown { error: String },
     LocalDataUnreadable { readings: u64, deliveries: u64, evaluations: u64, regions: u64 },
@@ -1040,7 +1039,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */ }
 // LogStats { acknowledged: Position, durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
 //            open_file_id, sealed_segments, bytes, sync_interval: Duration, sync_time: Option<Duration>,
-//            manifest_rebuilds, loss_identities_rebuilt, orphaned_label_entries /* spec §2.1 Labels */ }   ClockStats { jumps, last: Option<ClockJump> }
+//            manifest_rebuilds, orphaned_label_entries /* not built, spec §2.1 Labels */ }
+// ClockStats { jumps, last: Option<ClockJump> /* the model backend's only, Q-13032 */ }
 // DeliveryStats { refresh_errors /* reads of the log that failed, tried again */, corruptions /* invalid regions the
 //               delivery reader passed over */, slow_path /* reads of the log for facts outside the deliverer's recent
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
@@ -1058,7 +1058,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
 //               repairs_failed, repair_error: Option<String> /* quarantined files whose repair failed in this process,
 //               and why the last did, Q-7639 */, repairs_unavailable /* live quarantined files no repair can be formed
-//               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
+//               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release;
+//               its `step_errors` is `release_errors` */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
 //               (zero on the model backend)
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
@@ -1073,7 +1074,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
-//               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+//               uploaded_bytes, retries }   RestoreStats { drill, generation, restored_end: Option<Position> }
 // queued_files and queued_bytes count every file with no copy: those the manifest lists and the sealed log segments it
 // does not list yet, a damaged one included, also while the sink fails (Q-13029, Q-13230). BackupStalled gives the same
 // count. queued_records is as of the last upload step
@@ -1134,12 +1135,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
   second acknowledgement writes nothing. With no copy source configured a rebuild at a writer's open is final, and no
   `manifest.rebuild_wait` key exists yet (Q-8272).
-  While deep cannot be reached to tell whether a copy exists, it is the fault `ManifestCorrupt` for
+  Not built: asking deep for a copy before a rebuild, and `manifest.rebuild_wait`. As designed, while deep cannot be reached to tell whether a copy exists, the store is read-only for
   `manifest.rebuild_wait`, counted from each start once deep has been asked and failed. When the wait ends, or deep
   answers first, the store leaves `ReadOnly` by itself, the one fault that ends without a restart (it comes from no
   failed write). After the wait the manifest is rebuilt provisionally (`ManifestRebuilt { provisional: true }`), all
   uploads, evictions and removals are held until deep answers, and `acknowledge_manifest_rebuild` is refused with
-  `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy stays `ManifestCorrupt`.
+  `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy keeps it read-only.
   `settle` runs the summary tree's pending work at full speed, without the pacing that keeps it from the commit path,
   until the tree's checkpoint is at the durable cut read when the call began and its backfill covers every quarter-hour,
   then returns; paced maintenance resumes
@@ -1154,7 +1155,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   this process (Q-3582, Q-4084, Q-4201).
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
-  names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
+  names their identity are counted in the rebuild record.
   `acknowledged` is the last position acknowledged at either level and `durable` the last synced one ("durable up
   to"); they differ only while flagged batches wait for their sync (spec §3 Commit). A recovery entry written while
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).

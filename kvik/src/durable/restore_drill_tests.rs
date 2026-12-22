@@ -107,7 +107,7 @@ fn a_drill_opens_and_serves_the_restored_log_up_to_its_restored_end() {
         assert_eq!(d.series(*id).unwrap().id, *id);
     }
     let st = d.stats().restore;
-    assert!(st.drill && !st.restoring && st.generation >= 1, "{st:?}");
+    assert!(st.drill && st.generation >= 1, "{st:?}");
     assert_eq!(st.restored_end, Some(end));
     assert!(matches!(d.health(), Health::Ok), "{:?}", d.health());
     assert!(d.losses().is_empty() && d.attention().is_empty());

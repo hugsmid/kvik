@@ -335,7 +335,7 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::CompactionBehind { .. } => reason::COMPACTION_BEHIND,
         Reason::CompactedFileDamaged { .. } => reason::COMPACTED_FILE_DAMAGED,
         Reason::Superseded { .. } => return None,
-        Reason::Other { .. } | Reason::ClockSkew(_) | Reason::RestoreFailed { .. } => reason::OTHER,
+        Reason::Other { .. } | Reason::ClockSkew(_) => reason::OTHER,
     })
 }
 

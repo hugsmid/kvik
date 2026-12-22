@@ -1782,7 +1782,6 @@ impl Slot {
                 sync_interval: std::time::Duration::ZERO,
                 sync_time: None,
                 manifest_rebuilds: 0,
-                loss_identities_rebuilt: 0,
             },
             disk: DiskStats {
                 free: self.model.free_bytes(),

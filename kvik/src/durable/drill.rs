@@ -89,7 +89,6 @@ impl Drill {
                 drill: true,
                 generation: self.generation,
                 restored_end: Some(self.end),
-                ..Default::default()
             },
             ..Default::default()
         }
