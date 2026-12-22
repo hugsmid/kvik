@@ -4,7 +4,7 @@ use kvik_model::engine::{Alert, Corruption, ManifestOp, ManifestRecord, Model, R
 use kvik_model::recovery::{LossCause, LossKind};
 use kvik_model::types::Position;
 
-use super::store;
+use super::{finding, sealed_facts, store};
 
 /// Appends a lost-range record, as a start that found the range would.
 fn lost(m: &mut Model, identity: u64, from: u64, to: u64) {
@@ -127,4 +127,27 @@ fn an_absorbed_identity_given_to_acknowledge_losses_acknowledges_nothing() {
     assert_eq!(one(&m), (p(8), vec![p(10)], false));
     m.acknowledge_losses(&[p(8)]).unwrap();
     assert_eq!(one(&m), (p(8), vec![p(10)], true));
+}
+
+#[test]
+fn a_loss_grown_after_its_segment_s_finding_keeps_its_own_corruption() {
+    let (mut m, s) = store(RepairConfig::default());
+    let (f, at) = sealed_facts(&mut m, s);
+    m.upload();
+    let [first, middle, last] = [0, 1, 2].map(|i| at[i].sequence);
+    lost(&mut m, first, first, middle);
+    m.corrupt_hot(f);
+    m.scrub();
+    let own = (Corruption::Range(at[0]), Some(at[0]));
+    let found = finding(&m, f);
+    let ids = |m: &Model| -> Vec<_> { m.corruptions().iter().map(|c| (c.id, c.loss)).collect() };
+    assert_eq!(ids(&m), [(found, None), own]);
+    for to in [middle, last] {
+        lost(&mut m, first, first, to);
+        m.restart();
+        assert_eq!(ids(&m), [(found, Some(at[0])), own]);
+        assert!(m.attention().contains(&Alert::StorageSuspect(2)));
+    }
+    m.acknowledge_losses(&[at[0]]).unwrap();
+    assert!(m.corruptions().iter().all(|c| c.seen));
 }
