@@ -379,6 +379,9 @@ pub(crate) struct Deliverer {
     /// A cursor file write or sync failed: no cursor file is written again and nothing further is delivered until a
     /// restart (`spec.md` §3 Write or sync failure: a failed sync is never retried).
     failed: bool,
+    /// The timers of every consumer ran since the hub last looked: a poll that returns before them must not count
+    /// as a run.
+    ticked: bool,
     stats: DeliveryStats,
     loading: bool,
     /// The index held every batch up to the mark the clean shutdown synced when the reader was closed.
@@ -592,6 +595,7 @@ impl Deliverer {
             wakers: BTreeMap::new(),
             notify: BTreeSet::new(),
             failed: false,
+            ticked: false,
             stats: DeliveryStats::default(),
             loading: true,
             closed_complete: false,

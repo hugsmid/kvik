@@ -32,9 +32,9 @@ pub(crate) struct Hub {
     /// its batch to the `kvik-deliver` thread (Q-706). Raised at open when the start found a consumer only as a
     /// precaution: a consumer not taken in this run is neither fed nor evaluated.
     consumers: AtomicBool,
-    /// When the timers last ran, on the process's clock: the `kvik-deliver` thread runs them only when no call has
-    /// for a second, so calls that run them (emits, polls, `tick`) keep the order the model backend gives; and not
-    /// at all when the environment turns background timers off (`Env::background_timers`).
+    /// When the timers last ran ([`Deliverer::tick`]), on the process's clock: the `kvik-deliver` thread runs them
+    /// only when no call has for a second, so calls that run them (emits, polls, `tick`) keep the order the model
+    /// backend gives; and not at all when the environment turns background timers off (`Env::background_timers`).
     last_tick: Mutex<Instant>,
     /// Emits acknowledged since the deliverer last took them, with the clocks at each ([`Hub::acked`]).
     acked: Mutex<Vec<(LogPos, Stamp)>>,
@@ -132,11 +132,6 @@ impl Hub {
         self.consumers.load(Ordering::SeqCst)
     }
 
-    /// Notes that the timers ran.
-    pub(crate) fn ticked(&self) {
-        *lock(&self.last_tick) = Instant::now();
-    }
-
     /// Runs `f` on the deliverer without waking anyone: for a caller that holds a lock a waker might take. What
     /// changed is woken by the next run, the `kvik-deliver` thread's at the latest, which the writer's progress
     /// wakes once a consumer is known (with none, no one waits on the deliverer).
@@ -160,7 +155,11 @@ impl Hub {
             wall,
             mono,
         };
-        f(&mut d, &ctx)
+        let r = f(&mut d, &ctx);
+        if std::mem::take(&mut d.ticked) {
+            *lock(&self.last_tick) = Instant::now();
+        }
+        r
     }
 
     /// Holds the deliverer, for a test that makes a call wait for it.
@@ -225,9 +224,6 @@ impl Hub {
                         crate::durable::pause::Point::DeliverThread,
                     );
                     let due = timers && lock(&hub.last_tick).elapsed() >= Duration::from_secs(1);
-                    if due {
-                        hub.ticked();
-                    }
                     // With no consumer known the batches have no reader yet: a take pumps before it computes the
                     // consumer's start, so reading them back on each progress is work nobody needs (Q-1490). A seal
                     // still reads at once: the series directory written for it covers what the read-back folded.

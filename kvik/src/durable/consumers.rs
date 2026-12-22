@@ -40,7 +40,6 @@ impl Writer {
     pub(crate) fn tick(&self) {
         self.drive_repair();
         if let Some(h) = &self.hub {
-            h.ticked();
             let r = h.run(|d, c| {
                 d.pump(c);
                 d.tick(c);
@@ -57,7 +56,6 @@ impl Writer {
     /// nothing to evaluate (Q-706).
     pub(crate) fn run_timers(&self) {
         if let Some(h) = self.hub.as_ref().filter(|h| h.has_consumers()) {
-            h.ticked();
             h.run(|d, c| {
                 d.pump(c);
                 d.tick(c)
@@ -269,7 +267,6 @@ impl Writer {
         waker: Option<&Waker>,
     ) -> Result<Option<Delivery>, Error> {
         let hub = self.hub()?;
-        hub.ticked();
         let r = hub.run(|dl, c| {
             dl.pump(c);
             let r = dl.poll(name, c);
