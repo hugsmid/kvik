@@ -12,7 +12,7 @@ use kvik::{
 };
 
 use crate::common::durable::{gauge, num};
-use crate::common::{BACKENDS, at, block_on, config_on, start, store_on};
+use crate::common::{BACKENDS, at, block_on, config_on, forget_env, start, store_on};
 use crate::deliveries::{refused, told};
 use crate::{LONGEST, MAX, MIN, both, ns, plain};
 
@@ -143,6 +143,7 @@ fn a_funnel_window_over_a_day_is_refused_by_the_durable_backend_only() {
         block_on(s.emit(&[num(id, 0, 2.0)])).unwrap();
         s.tick().unwrap();
     }
+    forget_env("edge-funnel-wide");
 }
 
 fn watched(c: &Consumer, name: &str, g: Gate) -> Result<(), String> {
@@ -261,6 +262,7 @@ fn a_gate_cadence_below_a_second_is_refused_by_the_durable_backend_only() {
             }
         }
     }
+    forget_env("edge-cadence");
 }
 
 /// The kinds and places of the deliveries ready, confirmed as they come.
@@ -280,7 +282,9 @@ fn gates_and_conditions_run_over_readings_at_both_ends_of_time() {
         .enumerate()
     {
         let got = BACKENDS.map(|b| {
-            let (s, clock) = store_on(b, &format!("edge-ends-{i}"));
+            let name = format!("edge-ends-{i}");
+            let (s, clock) = store_on(b, &name);
+            forget_env(&name);
             let spec = plain("p/g/a").staleness(Duration::from_secs(60));
             let id = block_on(s.define_series(spec)).unwrap();
             let mut c = take(&s, "c");
@@ -369,6 +373,7 @@ fn a_wait_of_the_longest_duration_returns_a_pending_event() {
         assert!(soon("consumer", || block_on(c.next())).is_some());
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-waits");
 }
 
 #[test]
@@ -404,6 +409,7 @@ fn a_session_paced_at_the_longest_interval_gives_its_first_batch_and_no_other() 
         assert!(matches!(got, Err(QueryError::Invalid { .. })), "{o:?}");
     }
     block_on(s.shutdown()).unwrap();
+    forget_env("edge-pace");
 }
 
 #[test]
@@ -431,6 +437,7 @@ fn a_tail_takes_any_limit_but_no_rows() {
     assert!(soon("tail", || l.next(Duration::MAX)).unwrap().is_some());
     while l.next(Duration::from_millis(300)).unwrap().is_some() {}
     block_on(s.shutdown()).unwrap();
+    forget_env("edge-tail");
 }
 
 /// The model backend takes only `Start::Now`. A point past the log is lowered to its last position (Q-1401).
@@ -471,6 +478,7 @@ fn a_consumer_starts_at_any_time_or_position_and_is_sent_what_comes_next() {
         assert_eq!(drained(&mut c).len(), 1, "{from:?}");
     }
     block_on(s.shutdown()).unwrap();
+    forget_env("edge-start");
 }
 
 #[test]
@@ -519,6 +527,7 @@ fn edge_values_survive_a_restart() {
         assert_eq!(c.gates().unwrap(), gates, "{b:?}");
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-restart");
 }
 
 /// Each answers "nothing" or refuses with no panic; what a later store may hold is not this call's to judge.
@@ -560,6 +569,7 @@ fn a_call_naming_what_no_store_holds_finds_nothing() {
         block_on(s.emit(&[num(id, 1, 1.0)])).unwrap();
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-unknown");
 }
 
 /// Before and after a restart, which starts condition sequences at 1 again.
@@ -599,6 +609,7 @@ fn confirming_an_id_at_the_edges_of_its_type_is_answered_alike() {
         out
     });
     assert_eq!(got[0], got[1], "model, then durable");
+    forget_env("edge-confirm");
 }
 
 #[test]
@@ -615,6 +626,7 @@ fn a_reading_at_the_first_instant_has_a_live_value_after_a_restart() {
         assert!(matches!(live, Live::Value(_)), "{b:?} {live:?}");
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-stale");
 }
 
 /// `spec.md` §4 Future facts.

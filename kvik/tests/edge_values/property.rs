@@ -415,8 +415,7 @@ pub fn check(steps: &[Step]) {
     });
 }
 
-/// What a run of 1,000 cases and more must have seen taken, and refused; a quarter as many cases see each several
-/// times.
+/// What a run of 256 cases and more must have seen taken, and refused.
 const TAKEN: [&str; 9] = [
     "expected_interval",
     "staleness",
@@ -444,11 +443,13 @@ const REFUSED: [&str; 11] = [
 
 #[test]
 fn edge_calls_neither_panic_nor_differ() {
+    // The model backend keeps each case's store in memory for the life of the process.
+    let cases = (ProptestConfig::default().cases / 4).clamp(16, 1_024);
     let config = ProptestConfig {
+        cases,
         failure_persistence: None,
         ..ProptestConfig::default()
     };
-    let cases = config.cases;
     let ran = TestRunner::new(config).run(&steps(), |steps| {
         check(&steps);
         Ok(())
@@ -456,7 +457,7 @@ fn edge_calls_neither_panic_nor_differ() {
     ran.unwrap_or_else(|e| panic!("{e}"));
     let seen = SEEN.lock().unwrap().clone();
     println!("taken and refused: {seen:?}");
-    if cases >= 1_000 {
+    if cases >= 256 {
         let count = |field: &str, i: usize| seen.get(field).map_or(0, |n| n[i]);
         assert!(TAKEN.iter().all(|f| count(f, 0) > 0), "{seen:?}");
         assert!(REFUSED.iter().all(|f| count(f, 1) > 0), "{seen:?}");

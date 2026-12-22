@@ -8,7 +8,7 @@ mod property;
 use std::time::Duration;
 
 use common::durable::{gauge, num};
-use common::{BACKENDS, at, block_on, config_on, reader_on, start, store_on};
+use common::{BACKENDS, at, block_on, config_on, forget_env, reader_on, start, store_on};
 use kvik::env::ManualClock;
 use kvik::{
     Backend, CompactionConfig, ConsumerError, EmitError, Health, MarkSync, OpenError, Reader,
@@ -202,7 +202,9 @@ fn each_configuration_key_out_of_range_is_refused_by_its_key() {
     for (key, sets) in &out_of_range() {
         for (i, set) in sets.iter().enumerate() {
             for b in BACKENDS {
-                let got = open(b, &format!("edge-key-{key}-{i}"), set);
+                let name = format!("edge-key-{key}-{i}");
+                let got = open(b, &name, set);
+                forget_env(&name);
                 if !matches!(&got, Err(OpenError::Config { key: k, .. }) if k == key) {
                     let got = got.map(|_| "open").map_err(|e| e.to_string());
                     wrong.push(format!("{key} {i} on {b:?}: {got:?}"));
@@ -358,6 +360,21 @@ fn in_range() -> Vec<(&'static str, Vec<Set>)> {
                 &[Duration::ZERO, Duration::MAX],
             ),
         ),
+        // Unused, so any value opens.
+        (
+            "eviction_age",
+            of(
+                |c, v| c.tiers.eviction_age = v,
+                &[Duration::ZERO, Duration::MAX],
+            ),
+        ),
+        (
+            "fill_threshold",
+            of(
+                |c, v| c.tiers.fill_threshold = v,
+                &[-1.0, 0.0, 1.0, f64::MAX, f64::NAN, f64::INFINITY],
+            ),
+        ),
     ]
 }
 
@@ -372,7 +389,7 @@ fn each_configuration_key_at_its_largest_value_opens_and_takes_a_reading() {
                     let (s, clock) = open(b, &name, set).unwrap_or_else(|e| panic!("{what}: {e}"));
                     used(&what, &s, &clock);
                 }
-                common::forget_env(&name);
+                forget_env(&name);
             }
         }
     }
@@ -402,6 +419,7 @@ fn a_critical_disk_mark_no_disk_reaches_makes_an_emit_wait_and_says_so() {
         assert!(!matches!(s.health(), Health::Ok), "{b:?}");
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-critical");
 }
 
 #[test]
@@ -409,7 +427,9 @@ fn a_store_of_no_consumers_refuses_the_first_and_of_65_536_takes_it() {
     for b in BACKENDS {
         for most in [0, 65_536] {
             let set: Set = Box::new(move |c| c.limits.max_consumers = most);
-            let (s, _clock) = open(b, &format!("edge-consumers-{most}"), &set).unwrap();
+            let name = format!("edge-consumers-{most}");
+            let (s, _clock) = open(b, &name, &set).unwrap();
+            forget_env(&name);
             let got = block_on(s.consumer("c", Start::Now, Select::None));
             match most {
                 0 => assert!(
@@ -439,6 +459,7 @@ fn a_seal_interval_of_292_years_never_seals_by_time() {
     assert_eq!(s.stats().log.sealed_segments, 0);
     assert!(!matches!(s.health(), Health::ReadOnly { .. }));
     block_on(s.shutdown()).unwrap();
+    forget_env("edge-seal");
 }
 
 #[test]
@@ -542,6 +563,7 @@ fn each_reader_key_out_of_range_is_refused_by_its_key() {
         assert!(wrong.is_empty(), "{wrong:#?}");
         block_on(s.shutdown()).unwrap();
     }
+    forget_env("edge-reader");
 }
 
 #[test]
@@ -561,4 +583,5 @@ fn a_read_told_to_wait_for_ever_for_a_slot_has_it_once_it_is_free() {
         second.join().unwrap().unwrap();
     });
     block_on(s.shutdown()).unwrap();
+    forget_env("edge-wait");
 }

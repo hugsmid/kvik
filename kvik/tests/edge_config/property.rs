@@ -48,11 +48,13 @@ fn draws() -> impl Strategy<Value = Vec<Draw>> {
 
 #[test]
 fn an_edge_configuration_opens_or_names_its_key() {
+    // The model backend keeps each case's store in memory for the life of the process.
+    let cases = ProptestConfig::default().cases.min(2_048);
     let config = ProptestConfig {
+        cases,
         failure_persistence: None,
         ..ProptestConfig::default()
     };
-    let cases = config.cases;
     let ran = TestRunner::new(config).run(&draws(), |draws| {
         let case = CASE.fetch_add(1, Ordering::Relaxed);
         let mut keys = Vec::new();

@@ -17,11 +17,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use common::durable::{gauge, num};
-use common::{BACKENDS, at, block_on, start, store_on};
+use common::{BACKENDS, at, block_on, forget_env, start, store_on};
 use kvik::{
     Aggregate, CalendarPeriod, CalendarWindow, CounterRules, DefineError, Fact, IntervalLength,
     Kind, LocalDate, ParameterChange, QueryError, Reading, Resolution, RetentionClass, SeriesId,
-    SeriesInfo, SeriesSpec, Store, Timestamp, Value, ValueType, View, Window,
+    SeriesInfo, SeriesSpec, Span, Store, Timestamp, Value, ValueType, View, Window,
 };
 
 const MIN: Timestamp = Timestamp(i64::MIN);
@@ -38,10 +38,12 @@ fn ns(n: u64) -> Duration {
 /// What `call` gives on a fresh store of each backend: the same, with no panic, and a clean stop after it.
 fn both<R: PartialEq + Debug>(name: &str, call: impl Fn(&Store) -> R) -> R {
     let [model, durable] = BACKENDS.map(|b| {
-        let (s, _clock) = store_on(b, &format!("edge-{name}-{b:?}"));
+        let store = format!("edge-{name}-{b:?}");
+        let (s, _clock) = store_on(b, &store);
         let got = catch_unwind(AssertUnwindSafe(|| call(&s)))
             .unwrap_or_else(|_| panic!("{name} panicked on {b:?}"));
         block_on(s.shutdown()).unwrap();
+        forget_env(&store);
         got
     });
     assert_eq!(model, durable, "{name}: model, then durable");
@@ -371,6 +373,12 @@ fn a_calendar_window_outside_the_time_range_is_refused() {
                 "{w:?}: {got:?}"
             );
         }
+        // The reason says which instant is outside.
+        let got = s
+            .reader()
+            .window(id, Window::calendar(month(5000, 1)), Aggregate::Avg);
+        let reason = got.unwrap_err().to_string();
+        assert!(reason.contains("5000-01-01"), "{reason}");
         for w in [
             month(1677, 10),
             month(2262, 3),
@@ -385,6 +393,23 @@ fn a_calendar_window_outside_the_time_range_is_refused() {
             );
         }
     });
+}
+
+/// Q-13444; `Window::between` takes offsets already checked.
+#[test]
+#[should_panic(expected = "width within range")]
+fn a_rolling_window_past_292_years_panics() {
+    let _ = Window::rolling(ns(LONGEST + 1));
+}
+
+#[test]
+fn a_rolling_window_of_292_years_is_built() {
+    let start = Span(-i64::MAX);
+    let end = Span::ZERO;
+    assert_eq!(
+        Window::rolling(ns(LONGEST)),
+        Window::Relative { start, end }
+    );
 }
 
 #[test]
