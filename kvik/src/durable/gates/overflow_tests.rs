@@ -34,17 +34,20 @@ fn drain(w: &Writer) -> Vec<String> {
     out
 }
 
-/// A store whose consumer `c` takes every fact and watches a gate whose hold ends 120 s from now, with nothing
-/// queued; and a series the gate does not read.
-fn holding(name: &str) -> (Arc<Writer>, ManualClock, SeriesId) {
-    let (w, _, clock) = open_with(name, QUEUE);
+/// A store whose consumer `c` takes every fact and watches `gates` gates whose holds end 120 s from now, with nothing
+/// queued; and a series the gates do not read.
+fn holding(name: &str, queue: usize, gates: usize) -> (Arc<Writer>, ManualClock, SeriesId) {
+    let (w, _, clock) = open_with(name, queue);
     let (s, other) = (
         gauge(&w, "hall/air/humidity"),
         gauge(&w, "hall/air/pressure"),
     );
     w.take_consumer("c", Start::Now, &Select::None).unwrap();
     w.route("c", &Funnel::facts(Select::All)).unwrap();
-    w.watch("c", "humidity", &humidity(s)).unwrap();
+    for k in 0..gates {
+        w.watch("c", &format!("humidity-{k}"), &humidity(s))
+            .unwrap();
+    }
     emit(&w, &clock, s, 75.0);
     drain(&w);
     (w, clock, other)
@@ -69,7 +72,7 @@ fn emit_next(w: &Arc<Writer>, clock: &ManualClock, other: SeriesId, v: f64) {
 
 #[test]
 fn a_gate_timer_judged_as_the_queue_fills_repeats_no_fact_and_keeps_its_place() {
-    let (w, clock, other) = holding("gates-queue-fills");
+    let (w, clock, other) = holding("gates-queue-fills", QUEUE, 1);
     hold_timers(&w, &clock);
     for v in 1..QUEUE {
         emit_next(&w, &clock, other, v as f64);
@@ -88,7 +91,7 @@ fn a_gate_timer_judged_as_the_queue_fills_repeats_no_fact_and_keeps_its_place() 
 
 #[test]
 fn a_gate_timer_judged_after_the_queue_filled_follows_what_is_queued_and_repeats_no_fact() {
-    let (w, clock, other) = holding("gates-queue-full");
+    let (w, clock, other) = holding("gates-queue-full", QUEUE, 1);
     hold_timers(&w, &clock);
     for v in 1..=QUEUE {
         emit_next(&w, &clock, other, v as f64);
@@ -98,4 +101,13 @@ fn a_gate_timer_judged_after_the_queue_filled_follows_what_is_queued_and_repeats
     w.tick();
     emit_next(&w, &clock, other, 5.0);
     assert_eq!(drain(&w), ["1", "2", "3", "4", "level 1", "5 again"]);
+}
+
+#[test]
+fn transitions_past_twice_the_queue_wait_for_the_catch_up_and_repeat_no_fact() {
+    let (w, clock, other) = holding("gates-queue-twice", 1, 2);
+    hold_timers(&w, &clock);
+    clock.advance(Duration::from_secs(200));
+    emit_next(&w, &clock, other, 1.0);
+    assert_eq!(drain(&w), ["level 1", "1", "level 1"]);
 }

@@ -15200,3 +15200,14 @@ count, so it can exceed the queue by the parts of one resync. Pinned on both bac
 `kvik/tests/consumer_bound.rs`; the model engine by itself counts a resync as one
 and no transition, so the model backend holds the bound too.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13309 — A gate transition whose place is before the last delivery of a full queue (lead)
+Lead, order. A batch's fact takes the last slot of a consumer's queue and a gate timer that ended before the batch
+is judged with it: the transition's position is below the fact's. Neither rule of spec §4 Overflow fits: starting the
+catch-up after the transition's position would deliver the queued fact twice, and starting it after the fact would
+deliver the transition after a later fact.
+**Provisional default (recommended).** The transition is queued at its place although the queue is full, and the
+consumer stays live. A queue holds at most twice `limits.consumer_queue` this way; past that the transition waits for
+a catch-up that starts after everything queued, so no fact comes twice and only the transition's place is given up.
+Pinned in `kvik/src/durable/gates/overflow_tests.rs`.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
