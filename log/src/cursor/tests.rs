@@ -387,6 +387,92 @@ fn an_unknown_critical_block_type_is_a_version_refusal() {
     ));
 }
 
+/// A cursor file of two blocks, the second with `body` after its fixed part and the consumer's name.
+fn with_second_block(fields: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = encode_header([1; 16], 0, 0).to_vec();
+    bytes.extend(encode_block(&state(1)).unwrap());
+    let mut body = Vec::new();
+    put_pos(&mut body, p(2));
+    body.extend_from_slice(&[0; 4]);
+    field(&mut body, 1, b"alarms");
+    for (id, v) in fields {
+        field(&mut body, *id, v);
+    }
+    frame(CURSOR_BLOCK, 0, &body, &mut bytes).unwrap();
+    bytes
+}
+
+/// An earlier block's position would be taken in its place, and written over it.
+#[test]
+fn a_latch_state_this_version_does_not_define_is_a_version_refusal() {
+    let at = (HEADER_LEN + encode_block(&state(1)).unwrap().len()) as u64;
+    let latch = |state: u8, value: f64| {
+        let mut v = vec![0; LATCH_LEN];
+        v[28] = state;
+        v[32..].copy_from_slice(&value.to_bits().to_le_bytes());
+        (2, v)
+    };
+    let refused = |state| {
+        Some(FormatError::Unsupported {
+            offset: at,
+            element: Element::FieldValue {
+                entry_type: 0,
+                field: 2,
+                value: state,
+            },
+        })
+    };
+    let read = |fields: &[(u16, Vec<u8>)]| match decode(&with_second_block(fields), &[1; 16]) {
+        Err(CursorError::Unsupported(e)) => Err(e),
+        r => Ok(r.unwrap().state.position),
+    };
+    for code in 0..=255 {
+        let got = read(&[latch(code, 1.0)]);
+        if code > 3 {
+            assert_eq!(got.err(), refused(code));
+        } else {
+            assert_eq!(got, Ok(p(2)), "{code}");
+        }
+    }
+    // It wins over a defined state whose value is damaged, which alone ends the file at the block before.
+    assert_eq!(read(&[latch(3, f64::NAN)]), Ok(p(1)));
+    assert_eq!(read(&[latch(3, f64::NAN), latch(4, 0.0)]).err(), refused(4));
+}
+
+#[test]
+fn a_gate_point_tag_this_version_does_not_define_is_a_version_refusal() {
+    for tag in 0..=255 {
+        let mut point = vec![0; GATE_POINT_LEN];
+        point[0] = tag;
+        let got = decode(&with_second_block(&[(4, point)]), &[1; 16]);
+        match tag {
+            0 | 1 => assert_eq!(got.unwrap().state.position, p(2)),
+            // A frontier without its instant is damage.
+            2 => assert_eq!(got.unwrap().state.position, p(1)),
+            _ => assert!(matches!(
+                got,
+                Err(CursorError::Unsupported(FormatError::Unsupported {
+                    element: Element::FieldValue { entry_type: 0, field: 4, value },
+                    ..
+                })) if value == tag
+            )),
+        }
+    }
+}
+
+/// A.15: a checkpoint is rebuilt from history, so its codes stay damage.
+#[test]
+fn a_checkpoint_with_an_undefined_tag_is_read_as_torn() {
+    let mut body = checkpoint::encode_body(&levels_mid_hold()).unwrap();
+    body[75] = 9;
+    let mut bytes = encode_header([1; 16], 0, 0).to_vec();
+    bytes.extend(encode_block(&state(1)).unwrap());
+    let end = bytes.len() as u64;
+    frame(CHECKPOINT_BLOCK, 0, &body, &mut bytes).unwrap();
+    let f = decode(&bytes, &[1; 16]).unwrap();
+    assert_eq!((f.state, f.checkpoint, f.end), (state(1), None, end));
+}
+
 #[test]
 fn a_damaged_checkpoint_or_gate_point_is_not_read() {
     let body = checkpoint::encode_body(&levels_mid_hold()).unwrap();

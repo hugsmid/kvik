@@ -8,6 +8,8 @@ use crate::error::{Element, EncodeError};
 use crate::rle;
 use crate::utf8::HeapText;
 
+mod codes;
+
 /// Size of a v1 column directory entry.
 pub const DIR_ENTRY_LEN: u8 = 12;
 /// The longest text value, in bytes.
@@ -538,6 +540,15 @@ impl Rows for Check {
 }
 
 fn walk<R: Rows>(body: &[u8], sink: &mut R) -> Result<DataPrefix, BodyError> {
+    let (p, cols) = directory(body)?;
+    rows(p.count, &cols, sink).map_err(|e| codes::refusal_first(e, &cols, p.count))?;
+    Ok(p)
+}
+
+/// The payload of each known column, by id.
+type Cols<'a> = [Option<Col<'a>>; 10];
+
+fn directory(body: &[u8]) -> Result<(DataPrefix, Cols<'_>), BodyError> {
     use ContentError as E;
     let p = DataPrefix::decode(block_type::FACTS, body).map_err(|_| {
         if body.len() < DATA_PREFIX_LEN {
@@ -546,8 +557,6 @@ fn walk<R: Rows>(body: &[u8], sink: &mut R) -> Result<DataPrefix, BodyError> {
             E::RowCount(u32_at(body, 16))
         }
     })?;
-    let rows = p.count;
-    let n = rows as usize;
     let column_count = usize::from(body[20]);
     let des = body[21];
     if des < DIR_ENTRY_LEN {
@@ -557,7 +566,7 @@ fn walk<R: Rows>(body: &[u8], sink: &mut R) -> Result<DataPrefix, BodyError> {
     if dir_end > body.len() {
         return Err(E::Directory.into());
     }
-    let mut cols: [Option<Col<'_>>; 10] = Default::default();
+    let mut cols: Cols<'_> = Default::default();
     let mut ranges: Vec<(usize, usize, u8)> = Vec::with_capacity(column_count);
     let mut last_id: Option<u8> = None;
     for i in 0..column_count {
@@ -590,6 +599,12 @@ fn walk<R: Rows>(body: &[u8], sink: &mut R) -> Result<DataPrefix, BodyError> {
             return Err(E::Overlap { column: w[1].2 }.into());
         }
     }
+    Ok((p, cols))
+}
+
+fn rows<R: Rows>(count: u32, cols: &Cols<'_>, sink: &mut R) -> Result<(), BodyError> {
+    use ContentError as E;
+    let n = count as usize;
     for id in [
         column::SERIES_ID,
         column::T,
@@ -781,5 +796,5 @@ fn walk<R: Rows>(body: &[u8], sink: &mut R) -> Result<DataPrefix, BodyError> {
             return Err(E::Presence { column: id }.into());
         }
     }
-    Ok(p)
+    Ok(())
 }

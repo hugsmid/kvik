@@ -253,6 +253,14 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
         )]),
     ));
 
+    // Kind 6: a one-byte code A.6 does not define, in a definition that is valid otherwise.
+    let mut later = definition(2, "a/b", "");
+    later.1[2].1 = vec![6];
+    files.push((
+        "unknown-critical-value.open",
+        with_blocks(vec![(block_type::ENTRIES, entries_body(2, r, &[later]))]),
+    ));
+
     // The second batch's commit block with a flag this version does not read (A.7): undefined bit 5, and `written`.
     for (name, flags) in [
         ("unknown-critical-commit-flag.open", 1 << 5),
@@ -506,6 +514,14 @@ fn golden_files_decode_to_what_they_show() {
             Element::Field {
                 entry_type: 3,
                 field: 0x0100,
+            },
+        ),
+        (
+            "unknown-critical-value.open",
+            Element::FieldValue {
+                entry_type: 1,
+                field: 3,
+                value: 6,
             },
         ),
         (

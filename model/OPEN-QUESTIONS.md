@@ -330,6 +330,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12976 | `format.md` A.7; Q-253, Q-4141 | The `written` commit flag refused until its level is built (provisional, lead) |
 | Q-12977 | `format.md` A.14; Q-7300 | Which reserved bytes of a manifest record are refused when set (provisional, lead) |
 | Q-12978 | `format.md` A.1, A.2 | Undefined block and header flags stay unread (provisional, lead) |
+| Q-12979 | `format.md` A.5, A.6, A.15; `format-chunk.md` C.11 | Undefined one-byte codes refused, a defined encoding on another column invalid (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8130,7 +8131,7 @@ Lead, format. Settled.
 bit set and read the batch as unflagged.
 **Ruling.** As the text: a valid commit block with a set flag is a version refusal at its offset, in the bounded and
 the reference scan, at a start and in a reader; at a resynchronisation candidate only once the batch is complete
-(`log/tests/commit_flags.rs`).
+(`log/tests/undefined_values.rs`).
 
 ## Q-4141 — A definition carrying field 28 passes in a registry file but is refused in a segment
 Lead, format. Open.
@@ -8730,6 +8731,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12976 | 5.5b | Lead; the commit flag `written` is refused until the level is built |
 | Q-12977 | next manifest record change | Lead; which reserved bytes of A.14 are refused |
 | Q-12978 | next `format_major` | Lead; block and header flags stay unread |
+| Q-12979 | next value type, encoding or code | Lead; an undefined code is refused, a defined encoding out of place is damage |
 | Q-254 | 5.5b | Faster-level batches evicted after a failed write-back; recorded at the review of 5.5a; owner decision pending |
 | Q-255 | 5.5b | Cutting calls of two levels into batches; recorded at the review of 5.5a; owner confirmation pending |
 | Q-256 | 5.5b | `set_durability` at run time; recorded at the review of 5.5a; owner confirmation pending |
@@ -9317,8 +9319,8 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-341 | The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore | §8 Bucket; `format.md` A.17 Probe (settled by roadmap 8.1d as the question suggested: one probe for both callers, in A.17's form). Scenario: the attach probe put its wrong-hash object at `<sid>/probe`, so a bucket refused once for `NoChecksums` met `Exists` at the next attach, and a restored store's attach met the restore's probe object and failed with `Sink(Exists)`. Now `attach` lists for other stores and checks the key, then runs `restore/probe.rs`: an object already at `<sid>/probe` must refuse a second `put` and be reported unchanged, a fresh one must refuse a second, and the wrong-hash `put` goes to a fresh `<sid>/probe/<nonce>`; last, the claims above the catalogue's generation are read as before a record `put` and a higher one refuses with `Refused::Superseded` (Q-265), after which every step fails `Superseded`. `BackupDriver::probe` takes the nonce source the restore's probe takes. A bucket that reports another hash for the probe object is now refused as the restore refuses it, `NoConditionalWrites` (reported changed), where the attach said `NoChecksums`. `backup/tests/upload_restored.rs` `i8_the_probe_passes_in_each_order_of_attach_and_restore`, `q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refused`; `backup/tests/upload_bucket.rs` `q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach`, `q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation` |
 | Q-342 | `backed_up_through` in a restored generation | §8 Continuous backup, Generations; `api.md` `BackupStats` (settled by roadmap 8.1d as the question suggested). Scenario: a full restore installs segments whose fold gives each a deep copy, so the upload queue skips them and no fresh copy-verified record is written for them; the figure stayed `None`. Now the record cursor takes a restore record that is not carried (no field 100) as the copy-verified record, at its epoch, of each file it lists that the snapshot shows verified in deep: a restore fetched each, compared the reported hash with the copy and checked the plaintext hash, which is more than a copy check proves; a carried one does not count. The figure reaches the restored end once the restore record is uploaded. `backup/src/upload/driver.rs` `take`; `backup/tests/upload_restored.rs` `i9_after_a_full_restore_an_attach_uploads_to_idle_backed_up_through_the_restored_end` |
 | Q-10355 | An attach to a bucket without `STORE` while the manifest records a backup in it | §8 Bucket, Hashes; `format.md` A.17 Probe (decided by the lead at the review of the attach probe). Scenario: the probe accepted a missing `STORE`, so a second attach to a new or emptied bucket passed while the manifest's fold still took its files' copies as verified there, and a release could later pass on copies the bucket no longer holds. A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent and the snapshot holding a deep copy or a restore record, the probe refuses with `Refused::BackupMissing` before any write. A new store, with neither, still attaches to an empty bucket. `backup/tests/upload_bucket.rs` `a_bucket_without_the_store_descriptor_is_refused_where_the_manifest_records_copies_in_it` |
-| Q-253 | The commit-block flag in formerly reserved bytes | `format.md` A.7, A.3 (settled by the lead with Q-4140): this version refuses every commit flag, bit 0 included, so a build before roadmap 5.5b never reads a flagged batch as unflagged and no block type `0x0E` is needed (`log/tests/commit_flags.rs`) |
-| Q-4140 | An undefined commit flag bit | `format.md` A.7 (settled by the lead, to the provisional default): a commit block with a set flag is a version refusal in every scan, at a start and in a reader (`log/tests/commit_flags.rs`; golden `unknown-critical-commit-flag.open`, `unknown-critical-written-batch.open`) |
+| Q-253 | The commit-block flag in formerly reserved bytes | `format.md` A.7, A.3 (settled by the lead with Q-4140): this version refuses every commit flag, bit 0 included, so a build before roadmap 5.5b never reads a flagged batch as unflagged and no block type `0x0E` is needed (`log/tests/undefined_values.rs`) |
+| Q-4140 | An undefined commit flag bit | `format.md` A.7 (settled by the lead, to the provisional default): a commit block with a set flag is a version refusal in every scan, at a start and in a reader (`log/tests/undefined_values.rs`; golden `unknown-critical-commit-flag.open`, `unknown-critical-written-batch.open`) |
 | Q-7300 | The refusal class of a value a later version writes | `format.md` A.14 and Values this version does not define (settled by the lead): every one-byte code outside its range is a version refusal in both parsers, and no rebuild leaves such a record out (`files/tests/manifest_critical.rs`; golden `unknown-lost-scope.manifest`) |
 
 ## Where the model differs from the specification
@@ -15040,3 +15042,16 @@ which is a cache, excepted). A later version that gave one a critical meaning wo
 **Provisional default (recommended).** They stay unread: refusing them now would gain nothing that a new block type or
 a new `format_major`, both refused already, does not give. A later critical meaning takes one of those.
 **Settle by.** The next `format_major`, or the first use of such a bit.
+
+## Q-12979 — One-byte codes of the log, the chunks and the cursor files (lead)
+Lead, format. Open. A.5, A.6, A.15 and `format-chunk.md` C.11 called a value type, a kind, a condition or a latch state
+of a later version invalid content. An older build then truncated the tail that held it, listed the batch as lost, or
+went back to the cursor block before it and wrote over the newer one, where an unknown field in its place is refused.
+A code out of range in a block whose checksums hold can also be a writer's fault, which a refusal now reports as a
+newer format.
+**Provisional default (recommended).** Every one-byte code, scale or 0 or 1 value of a field or column, and the tag that
+starts a value, is a version refusal when the document does not define it, and wins over an invalid neighbour. A
+defined encoding on a column that does not take it, and what follows a defined tag, stay invalid: a later version
+widens a column by a new encoding id and a tagged value by a new tag. A gate checkpoint stays wholly invalid, as it is
+rebuilt from history.
+**Settle by.** The next value type, encoding or code added to one of these sets.

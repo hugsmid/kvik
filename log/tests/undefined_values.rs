@@ -1,5 +1,5 @@
-//! Commit block flags this version does not read (`format.md` A.7, Q-4140, Q-12976): a version refusal in every scan,
-//! at a start and in a reader, with the store left as it was.
+//! Commit block flags this version does not read (`format.md` A.7, Q-4140, Q-12976) and codes A.6 does not define: a
+//! version refusal in every scan, at a start and in a reader, with the store left as it was.
 
 mod support;
 
@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
+use kvik_log::block::block_type;
 use kvik_log::content::Item;
+use kvik_log::entries::EntriesBlock;
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 use kvik_log::fs::MemFs;
 use kvik_log::name::SegmentName;
@@ -99,6 +101,55 @@ fn a_flagged_commit_at_a_resync_candidate_is_refused_only_when_its_batch_is_comp
     assert!(!matches!(r.tail, Some(Tail::Torn { .. })));
 }
 
+/// The bounded and the reference scan give one verdict at one offset, from a valid position and at a resync candidate.
+#[test]
+fn an_undefined_code_of_a_facts_or_entries_block_is_one_refusal_in_both_scans() {
+    let mut columns = support::checks::plain_columns(2);
+    columns[2].2 = vec![1, 6];
+    let mut facts = facts_raw(2, &columns);
+    facts[..8].copy_from_slice(&2u64.to_le_bytes());
+    let mut later = definition(1, "a/b", "");
+    later.1[2].1 = vec![6];
+    let entries = entries_body(2, T0, &[later]);
+    let (value_type, kind) = (
+        Element::FactCode {
+            column: 5,
+            value: 6,
+        },
+        Element::FieldValue {
+            entry_type: 1,
+            field: 3,
+            value: 6,
+        },
+    );
+    for (t, body, last, element) in [
+        (block_type::FACTS, facts, 3, value_type),
+        (block_type::ENTRIES, entries, 2, kind),
+    ] {
+        let (mut s, offsets) = segment(ID, 2_048, 1, &three_batches()[..1]);
+        let at = s.write_offset();
+        put(
+            s.bytes_mut(),
+            at,
+            &raw_batch(&ID, at, &[(t, 0, body)], 2, last, T0),
+        );
+        let mut bytes = s.into_bytes();
+        for damaged in [false, true] {
+            if damaged {
+                bytes[offsets[0] as usize + 20] ^= 1;
+            }
+            assert_eq!(
+                batches(&bytes, ScanLimit::End),
+                Err(FormatError::Unsupported {
+                    offset: at,
+                    element
+                }),
+                "damaged {damaged}"
+            );
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Fixed;
 
@@ -145,15 +196,21 @@ fn store(clean: bool) -> (MemFs, PathBuf) {
     let mut q = IngestQueue::new(cfg().ingest_queue, u64::MAX);
     let mut now = Duration::ZERO;
     for k in 0..3 {
-        let fact = Item::Fact(FactRow {
-            series_id: 1,
-            t: T0 + k,
-            quality: Quality::Good,
-            flags: FactFlags::default(),
-            value: Value::F64(k as u64),
-            changed_at: None,
-        });
-        q.push(Call::new(vec![fact], cfg().call_limit()).unwrap())
+        let item = if k == 1 {
+            let (t, fields) = definition(1, "a/b", "");
+            let body = entries_body(1, T0, &[(t, fields)]);
+            Item::from(EntriesBlock::decode(&body).unwrap().entries.remove(0))
+        } else {
+            Item::Fact(FactRow {
+                series_id: 1,
+                t: T0 + k,
+                quality: Quality::Good,
+                flags: FactFlags::default(),
+                value: Value::F64(k as u64),
+                changed_at: None,
+            })
+        };
+        q.push(Call::new(vec![item], cfg().call_limit()).unwrap())
             .unwrap();
         for _ in 0..100 {
             if q.is_empty() {
@@ -202,6 +259,42 @@ fn flag_batch(fs: &MemFs, seg: &Path, k: usize, flags: u32) -> u64 {
     at
 }
 
+/// Gives the definition of the segment at `seg` a kind this version does not define, every checksum made to hold;
+/// returns the block's offset.
+fn later_kind(fs: &MemFs, seg: &Path) -> u64 {
+    let bytes = fs.read(seg).unwrap();
+    let id = SegmentIdentity {
+        store_id: STORE,
+        file_id: 1,
+        generation: 0,
+    };
+    let r = scan(&bytes, &id, ScanLimit::End).unwrap();
+    let b = &r.batches[1];
+    let blocks: Vec<_> = b
+        .blocks
+        .iter()
+        .map(|d| {
+            let mut body = d.block.body.to_vec();
+            let kind = [3, 0, 1, 0, 1];
+            let at = body.windows(5).position(|w| w == kind).unwrap();
+            body[at + 4] = 6;
+            (d.block.header.block_type, 0, body)
+        })
+        .collect();
+    let c = &b.commit;
+    let batch = raw_batch(
+        &id,
+        b.offset,
+        &blocks,
+        c.first_sequence,
+        c.last_sequence,
+        c.commit_time,
+    );
+    assert_eq!(batch.len() as u64, b.end() - b.offset);
+    fs.poke(seg, b.offset as usize, &batch);
+    b.offset
+}
+
 /// Every file's bytes, except the lock's and the leases'.
 fn files(fs: &MemFs) -> BTreeMap<PathBuf, Vec<u8>> {
     let paths = fs.paths().into_iter();
@@ -235,6 +328,38 @@ fn a_start_refuses_a_flagged_batch_and_leaves_every_file_unchanged() {
             other => panic!("{case}: {other:?}"),
         }
         assert!(files(&fs) == before, "{case}: a file changed");
+    }
+}
+
+#[test]
+fn a_start_refuses_a_definition_of_an_unknown_kind_and_leaves_every_file_unchanged() {
+    for (clean, boot) in [
+        (false, BOOT),
+        (false, [9; 16]),
+        (true, BOOT),
+        (true, [9; 16]),
+    ] {
+        let (fs, seg) = store(clean);
+        let at = later_kind(&fs, &seg);
+        let before = files(&fs);
+        match open(&fs, boot).err() {
+            Some(OpenError::Store(StoreError::Unsupported { file, error })) => {
+                assert!(seg.ends_with(&file), "{}", file.display());
+                assert_eq!(
+                    error,
+                    FormatError::Unsupported {
+                        offset: at,
+                        element: Element::FieldValue {
+                            entry_type: 1,
+                            field: 3,
+                            value: 6
+                        }
+                    }
+                );
+            }
+            other => panic!("clean {clean}, boot {}: {other:?}", boot[0]),
+        }
+        assert!(files(&fs) == before, "clean {clean}, boot {}", boot[0]);
     }
 }
 

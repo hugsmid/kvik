@@ -726,6 +726,8 @@ pub(super) fn map_format_error(e: FormatError, default: &'static str) -> (&'stat
             Element::LayoutFlags(_) => ("A.14", format!("{e}")),
             Element::Column(_)
             | Element::FactFlags(_)
+            | Element::FactEncoding { .. }
+            | Element::FactCode { .. }
             | Element::EntryType(_)
             | Element::Field { .. }
             | Element::FieldValue { .. }

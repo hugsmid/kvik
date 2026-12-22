@@ -117,11 +117,13 @@ elsewhere, so a reader passes over it and the writer replaces it.
 | A.2 | `flags` bits 1 to 7, bytes 2..4 | not read; in a tree file, rebuilt | a later critical meaning takes a new block type (Q-12978) |
 | A.5, `format-chunk.md` | column id | refused below `0x80`, else skipped | the rule above |
 | A.5, `format-chunk.md` | fact flag bits 8 to 15 | refused | they may change what a row means |
-| A.5, `format-chunk.md` | `quality`, `value_type`, an encoding of a known column | invalid | the set is closed: an addition takes a new column id |
+| A.5, `format-chunk.md` | `quality` above 3, `value_type` outside 1 to 5, `scale` above 18, an encoding id the document does not define | refused | read as damage, the facts would be truncated or listed as lost (Q-12979) |
+| A.5, `format-chunk.md` | a defined encoding on a column that does not take it | invalid | a later version gives a column another encoding by a new encoding id (Q-12979) |
 | A.5, A.6, A.8a | reserved bytes | not read | room for an addition that may be ignored |
 | A.6 | entry type, field id | refused below `0x80` and `0x8000`, else skipped | the rule above |
-| A.6 | operation of a label item (field 70) | refused | a later operation changes the label state |
-| A.6 | every other one-byte code | invalid | the set is closed: an addition takes a new field id or entry type |
+| A.6 | every one-byte code, scale and 0 or 1 value: definition and parameter change fields 3, 4, 5, 9, 14, 15, 16, 23, 25, 26 and 27, recovery 45, scale raise 5, routing 51, 53, 56, 60, 63, 69, 71, 72 and 79 | refused | read as damage, the entry and all after it in its batch would be lost (Q-12979) |
+| A.6 | the tag that starts a value: a state counted (58, 80), a gate's member (74), a label item's operation (70) | refused, whatever follows it | as above |
+| A.6 | what follows a defined tag (a member's scale, a boolean byte) | invalid | an addition takes a new tag |
 | A.7 | every bit of the commit `flags`, bit 0 `written` included | refused | it changes how recovery treats the batch; `written` is not built (Q-12976) |
 | A.8 | index `flags` bits 2 to 15 | not read | hints; the blocks hold the facts (Q-11536) |
 | A.9 | reserved bytes 60..64 | not read | |
@@ -136,7 +138,8 @@ elsewhere, so a reader passes over it and the writer replaces it.
 | A.14 | bytes a check says are zero: a layout's 3 and 84..88, a positions left out's 4..8, a corruption seen's reserved bytes | refused | as above; they were always tested, so a later version that sets one cannot be read (Q-12977) |
 | A.14 | the other reserved bytes: the record prefix's, a file description's and its `flags` bits 1 to 7, `0x24` field 6 bytes 4..8, `0x25` field 9 bytes 1..4; the file kind of `0x28` field 5 | not read | never tested, so no build refuses them (Q-12977) |
 | A.15 | cursor block field id | refused below `0x8000`, else skipped | the rule above |
-| A.15 | latch state, gate point tag, any code or reserved word of a gate checkpoint | invalid: the last valid block before it stands, or the gates are rebuilt from history | an older position repeats deliveries and loses none; an addition takes a new field id or block type |
+| A.15 | latch state, tag of a cursor block's gate point | refused | read as damage, the block before it would stand and be written over it (Q-12979) |
+| A.15 | any code or reserved word of a gate checkpoint | invalid: read as torn, and the gates are rebuilt from history | an addition takes a new block type |
 | A.15 | reserved bytes of a cursor block's prefix and of a latch, and of a lease | not read | |
 | A.16 | reserved bytes of the summary | not read | |
 | A.17 | version of an uploaded marker; version and algorithm of an envelope | refused | the layout after them may differ |
@@ -146,13 +149,15 @@ elsewhere, so a reader passes over it and the writer replaces it.
 | A.18 | reserved bytes, undefined `flags` bits, residence, cause and file kind; health, reason codes and counter ids of the status file | not read, or shown as "other" | hints and diagnostics |
 | `format-compacted.md` B.1, B.2 | field id of the description, class, level | refused; a field at or above `0x8000` is skipped | the rule above |
 | `format-compacted.md` B.1, B.2 | undefined `flags` bits of an index entry or a chunk directory; column id of the commit times below `0x80` | refused | they may change what the chunk holds |
-| `format-compacted.md` B.1, B.2 | kind of an input, value type, an encoding of a known column | invalid | closed sets, as in A.5 |
+| `format-compacted.md` B.1, B.2 | kind of an input, value type above 5 or scale above 18 of an index entry, an encoding id of a commit-times column that `format-chunk.md` does not define | refused | as in A.5 (Q-12979) |
+| `format-compacted.md` B.1, B.2 | value type 5 of an index entry, a defined encoding on a commit-times column that does not take it | invalid | as in A.5 |
 | `format-compacted.md` B.1, B.2 | other reserved bytes | not read | |
 | `format-tree.md` | block type, class, node form, entry and floor flag bits, a longer record, another `format_major` | refused for that file, which is rebuilt | a cache |
 | `format-tree.md` | reserved bytes, `flags` and padding | rebuilt | a cache with one canonical form |
 
-A closed set is never extended in place: an earlier build would report a new value as damage. A label part (A.19) is
-judged as A.16 is.
+A refused code is judged before the rest of its entry, block body or index entry, once the list of fields, columns or
+records frames: a later version that adds one may change what else may stand beside it. What is invalid above is never
+extended in place: an earlier build would report the new value as damage. A label part (A.19) is judged as A.16 is.
 
 ### A.1 File header (64 bytes, every file except the mark)
 | Offset | Size | Field | Notes |
@@ -389,10 +394,11 @@ and ignorable rule.
   kept.
 - **Checks** (a failure makes the block invalid, A.2): a mandatory column missing; a column id twice; a payload
   outside the body or overlapping another; a length that does not match `row_count`; an encoding not allowed for the
-  column; a value out of the range above, a decimal row (`value_type = 2`) holding `i64::MIN` included (invalid
+  column; a `value` out of the range above, a decimal row (`value_type = 2`) holding `i64::MIN` included (invalid
   content, `spec.md` §2.1); the presence rules of columns 7, 8 and 9 broken. A `value_type` that
   contradicts the series definition is not a block check: the fact is treated as an orphaned fact (`spec.md` §2.1) by
-  whoever has the registry.
+  whoever has the registry. An encoding id above 1, a `quality` above 3, a `value_type` outside 1 to 5 and a `scale`
+  above 18 are a version refusal, which wins over an invalid row (Values this version does not define).
 - **Encoding 0, plain:** `row_count` fixed-width values.
 - **Encoding 1, run-length:** repeated pairs of a run length and one fixed-width value. A run length is at least 1,
   written as minimal unsigned LEB128 of at most 3 bytes; adjacent runs differ in value; the run lengths sum to
@@ -464,9 +470,10 @@ Series definition fields, all critical:
 
 **Checks** (a failure makes the block invalid, A.2; the presence and recovery checks are invalid content): `length`
 or a field overrunning its container; a critical field out of order or repeated when not marked repeated; a value
-outside its range above; a field missing where the tables say it is present (the "Present" column, field 27 with
-field 8, field 20 in a parameter change, the recovery entry's fields, a routing change's fields per change and kind),
-or present where it does not apply; a named-state series with no state name; a recovery entry that is not the only
+outside its range above, unless it is a one-byte code or tag: an undefined one is a version refusal, which wins over
+any invalid field of its entry (Values this version does not define); a field missing where the tables say it is
+present (the "Present" column, field 27 with field 8, field 20 in a parameter change, the recovery entry's fields, a
+routing change's fields per change and kind), or present where it does not apply; a named-state series with no state name; a recovery entry that is not the only
 entry of its batch; in a label change, no item or more than 64, a key or value outside the grammar of `spec.md` §2.1
 Labels (a reserved key is refused by the calls, not by a reader), `key_len` past the field, a key twice in one
 entry, or a value with op 2 or 3. Kind and value type are not compared beyond the tables. Fields without a stated range take any
@@ -1051,8 +1058,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   a transition id, 2 a frontier), `due` presence `u8`, 2 zero bytes, `at` 12 bytes, `due` `i64` (zero when absent),
   gate id `u32`, series id `u32`; tag 0 has every other byte zero, tag 2 has `due` present as the frontier's
   instant and zero gate and series), present in every block written once the consumer's first watch has been
-  applied (`spec.md` §6 Gates, Resume; Q-1391). An unknown critical field (`< 0x8000`) is a version refusal; fields
-  for timer sequences are added by roadmap 5.3. Vectors: the gate point of transition `(at (0, 12), due 7,000, gate
+  applied (`spec.md` §6 Gates, Resume; Q-1391). An unknown critical field (`< 0x8000`), a latch state above 3 and a gate cursor
+  tag above 2 are a version refusal; fields for timer sequences are added by roadmap 5.3. Vectors: the gate point of transition `(at (0, 12), due 7,000, gate
   4, series 9)` is `01010000 000000000c00000000000000 581b000000000000 04000000 09000000`; of the frontier `(at
   (0, 20), now 5,000)`, `02010000 000000001400000000000000 8813000000000000 0000000000000000`.
 - **Gate checkpoint**, block type `0x31` in a cursor file: a consumer's gates engine at a frontier, from which its

@@ -33,6 +33,7 @@ format change: `KVIK_BLESS_GOLDEN=1 cargo test -p kvik-log --test golden`.
 | `unknown-critical-column.open` | A facts block with an unknown critical column `0x10`: a version refusal |
 | `unknown-critical-entry.open` | An entry of unknown critical type `0x10`: a version refusal |
 | `unknown-critical-field.open` | An alias with an unknown critical field `0x0100`: a version refusal |
+| `unknown-critical-value.open` | A definition of kind 6, which A.6 does not define: a version refusal |
 | `unknown-critical-commit-flag.open` | `in-use.open` with undefined bit 5 set in the second batch's commit flags (A.7): a version refusal |
 | `unknown-critical-written-batch.open` | The same with bit 0, `written`, which this version does not read: a version refusal |
 | `torn-slot.mark` | A mark whose slot 1 (counter 8) is torn; slot 0 (counter 7) names the end of the second batch of `in-use.open` |

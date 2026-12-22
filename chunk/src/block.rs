@@ -12,6 +12,8 @@ use crate::ints::{
 };
 use crate::{MAX_ROWS, MAX_TEXT_LEN, column, encoding, flag, value_type};
 
+mod codes;
+
 /// The rows of one block as equal-length columns, laid out as a facts block (`format.md` A.5) without `series_id`;
 /// `heap` holds the texts in row order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -312,7 +314,7 @@ impl Block {
     }
 }
 
-/// The directory of a body that has decoded: (id, encoding, payload) per column.
+/// The directory of a body: (id, encoding, payload) per column; `None` when it does not fit.
 pub(crate) fn directory(body: &[u8]) -> Option<Vec<(u8, u8, &[u8])>> {
     let mut r = Reader::new(body);
     r.u16().ok()?;
@@ -364,6 +366,10 @@ fn canonical_in_xor_class(body: &[u8], again: &[u8], block: &Block) -> bool {
 }
 
 fn decode(body: &[u8]) -> Result<Block, DecodeError> {
+    rows(body).map_err(|e| codes::refusal_first(e, body))
+}
+
+fn rows(body: &[u8]) -> Result<Block, DecodeError> {
     use DecodeError as E;
     let mut r = Reader::new(body);
     let rows = r.u16().map_err(|_| E::Directory)?;

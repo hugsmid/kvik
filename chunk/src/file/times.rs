@@ -126,6 +126,15 @@ pub(crate) fn decode_times(body: &[u8]) -> Result<(u32, Vec<Batch>, bool), Bad> 
     if body.len() - r.position() != total {
         return Err(bad());
     }
+    if let Some(&(column, encoding, _)) = dir
+        .iter()
+        .find(|&&(id, enc, _)| id <= LAG && enc > encoding::SCALED_DELTA)
+    {
+        return Err(Bad::Unsupported(FileElement::TimesEncoding {
+            column,
+            encoding,
+        }));
+    }
     let skipped = dir.iter().any(|c| c.0 >= 0x80);
     let mut cols: [Option<Vec<i64>>; 5] = Default::default();
     for (id, enc, len) in dir {
@@ -232,6 +241,27 @@ mod tests {
             decode_times(&critical),
             Err(Bad::Unsupported(FileElement::TimesColumn(5)))
         );
+    }
+
+    #[test]
+    fn an_undefined_encoding_is_refused_and_a_disallowed_one_invalid() {
+        let good = encode_times(3, &rows(), None);
+        // The directory's first entry is column 1; its encoding is the byte after the id.
+        for enc in 0..=255u8 {
+            let mut b = good.clone();
+            b[8] = enc;
+            let refused = Err(Bad::Unsupported(FileElement::TimesEncoding {
+                column: 1,
+                encoding: enc,
+            }));
+            match enc {
+                encoding::DELTA => assert!(decode_times(&b).is_ok()),
+                0..=encoding::SCALED_DELTA => {
+                    assert_eq!(decode_times(&b), Err(Bad::body("commit-times block")))
+                }
+                _ => assert_eq!(decode_times(&b), refused),
+            }
+        }
     }
 
     #[test]
