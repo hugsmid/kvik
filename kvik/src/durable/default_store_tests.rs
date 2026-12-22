@@ -451,7 +451,7 @@ fn a_reader_holding_a_cut_keeps_its_segments_and_merged_inputs_until_its_lease_e
     let ids = series(&s);
     let mut merged = None;
     for h in 0..24 * 8 {
-        if h < 24 || h >= 24 * 7 {
+        if !(24..24 * 7).contains(&h) {
             w.seal(&[&s], &[level(ids[0], h, h as f64)]);
             step_job(&s);
             w.clock.advance(HOUR - SEAL);
