@@ -871,7 +871,8 @@ pub struct DeliveryStats {
     pub transitions_not_delivered: u64,
     /// Starts whose gates were rebuilt from history rather than replayed (spec §6 Gates, Resume; Q-1392).
     pub gates_reseeded: u64,
-    /// Resumes beyond `conditions.replay_max`: nothing was replayed, the resync alone sent (spec §6 Gates, Resume).
+    /// Resumes beyond `conditions.replay_max`, or from a checkpoint in a released segment: nothing was replayed, the
+    /// resync alone sent (spec §6 Gates, Resume; Q-13407).
     pub transitions_not_replayed: u64,
     /// Checkpoint instances that named a gate or series not in force at the checkpoint, and gates in force there
     /// with no instance in it: dropped or reseeded at a resume (cond2 design §4.4).

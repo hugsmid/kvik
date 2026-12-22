@@ -517,12 +517,32 @@ impl Index {
         self.commit_at(at).unwrap_or_default()
     }
 
-    /// The commit time of the batch holding `p`, if it is kept.
+    /// The commit time of the batch holding `p`, right only at or above the lowest batch held: below it, and in a gap,
+    /// the answer is the next batch's.
     pub(crate) fn commit_time_of(&self, p: LogPos) -> Option<i64> {
         self.commits
             .range(std::ops::Bound::Included(&p), std::ops::Bound::Unbounded)
             .next()
             .map(|(_, t)| *t)
+    }
+
+    /// Takes the last position and commit time of batches below those held, leaving no gap up to them.
+    pub(crate) fn take_commits(&mut self, batches: impl IntoIterator<Item = (LogPos, i64)>) {
+        for (last, t) in batches {
+            self.commits.insert(last, t);
+        }
+    }
+
+    /// The last position of each batch held that ends from `from` to `to`, both included.
+    pub(crate) fn batch_ends(&self, from: LogPos, to: LogPos) -> impl Iterator<Item = LogPos> {
+        self.commits
+            .range(Bound::Included(&from), Bound::Included(&to))
+            .map(|(p, _)| *p)
+    }
+
+    /// The receive time of the batch of the registry entry at `p`, which is its commit time.
+    pub(crate) fn entry_time(&self, p: LogPos) -> Option<i64> {
+        self.entries.get(&p).map(|(t, _)| *t)
     }
 
     /// [`Index::position_at`] among the batches taken, `None` when none qualifies.

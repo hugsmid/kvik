@@ -10,6 +10,7 @@ use kvik_model::gate::{ConditionId, Gate, Transition as MTransition};
 
 use super::gate_history::{core_pos, log_pos};
 use super::gates::{GatePoint, GateRun, after, covers};
+use super::recent::Unread;
 use super::{Ctx, Deliverer, Rec, SECOND, next};
 use crate::durable::gates::core_gate;
 use crate::gates::{Body, Core, Frontier, Item, Snapshot, id_in, id_out};
@@ -67,10 +68,11 @@ fn frontier_of(c: &Checkpoint) -> Frontier {
 
 /// Why a take reseeds rather than replays.
 enum NoReplay {
-    /// Beyond `conditions.replay_max` (`transitions_not_replayed`).
+    /// Beyond `conditions.replay_max`, or from a checkpoint in a released segment (Q-13407):
+    /// `transitions_not_replayed`.
     Bound,
-    /// No usable checkpoint: none, another generation, past the head, a reset point after it, damage, or a read
-    /// that failed.
+    /// No usable checkpoint: none, another generation, past the head, damage, a commit time not known, or a read that
+    /// failed.
     Unusable,
 }
 
@@ -111,8 +113,8 @@ impl Deliverer {
         Some(run)
     }
 
-    /// The checkpoint a resume starts from: the file's, or with no gate cursor in the file, the empty core at the
-    /// cursor (every gate entry of the consumer is after it).
+    /// The checkpoint a resume starts from: the file's, or with no gate cursor in the file, the empty core just before
+    /// the first watch after the cursor, as the run that took that watch started (Q-13409).
     fn resume_point(&self, name: &str, saved: Option<GateCursor>) -> Result<Snapshot, NoReplay> {
         let rt = &self.consumers[name];
         if !rt.has_cursor || rt.dormant {
@@ -121,9 +123,15 @@ impl Deliverer {
         match (&rt.checkpoint, saved) {
             (Some(c), _) => Ok(Snapshot::from_checkpoint(c)),
             (None, None) => {
-                let now = self.index.commit_time_of(rt.cursor).unwrap_or(i64::MIN);
+                let watch = self.entries.range(next(rt.cursor)..).find(|(_, e)| {
+                    matches!(e, Entry::Routing(r)
+                        if r.consumer == name && r.op == RouteOp::Watch && r.gate.is_some())
+                });
+                let (p, now) = watch
+                    .and_then(|(p, _)| Some((*p, self.index.entry_time(*p)?)))
+                    .ok_or(NoReplay::Unusable)?;
                 Ok(Snapshot::empty(Frontier {
-                    at: core_pos(rt.cursor),
+                    at: core_pos(super::before(p)),
                     now,
                 }))
             }
@@ -159,9 +167,10 @@ impl Deliverer {
         if facts > self.gate_config.facts || until.saturating_sub(k.now) > self.gate_config.span {
             return Err(NoReplay::Bound);
         }
-        if self.restore_items(from, ctx).is_err() {
-            return Err(NoReplay::Unusable);
-        }
+        self.restore_items(from, ctx).map_err(|e| match e {
+            Unread::Below => NoReplay::Bound,
+            Unread::Failed => NoReplay::Unusable,
+        })?;
         let mut view = self.view_before(from);
         let defs: BTreeMap<ConditionId, Gate> = view
             .consumers
@@ -209,7 +218,7 @@ impl Deliverer {
                 .map(|(key, (_, set_by))| (key, set_by)),
         );
         let mut out = Vec::new();
-        let items: Vec<(LogPos, Item)> = self
+        let mut items: Vec<(LogPos, Item)> = self
             .items
             .range(from..)
             .take_while(|(p, _)| **p <= head)
@@ -251,6 +260,20 @@ impl Deliverer {
                 (*p, item)
             })
             .collect();
+        // A batch ending in a label change holds no item there, and still moves the frontier (Q-1582, Q-13408).
+        let ends: Vec<LogPos> = self
+            .index
+            .batch_ends(from, head)
+            .filter(|p| !self.items.contains_key(p))
+            .collect();
+        items.extend(ends.into_iter().map(|p| {
+            let item = Item {
+                position: core_pos(p),
+                body: Body::Other,
+            };
+            (p, item)
+        }));
+        items.sort_by_key(|(p, _)| *p);
         // A reset point after the checkpoint reseeds every instance where it lies (design §4.4 step 5, Q-2170): at its
         // recovery entry, or for a lost range at its last position, before the next entry and at the commit time
         // before it, as the model's history places it.
@@ -286,7 +309,7 @@ impl Deliverer {
         for (p, item) in items {
             let commit = match item.body {
                 Body::Reset if !self.items.contains_key(&p) => last_commit,
-                _ => self.index.commit_time_of(p).unwrap_or(k.now),
+                _ => self.index.commit_time_of(p).ok_or(NoReplay::Unusable)?,
             };
             last_commit = last_commit.max(commit);
             let ts = core

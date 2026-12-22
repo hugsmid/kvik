@@ -310,6 +310,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
+| Q-13406 | §6 Gates, Resume; §3 Order of a start | How long the commit times a gate replay reads are held (provisional, lead) |
+| Q-13407 | §6 Gates, Resume; §7 Release | A gate checkpoint in a released segment (provisional, lead) |
+| Q-13408 | §6 Gates, Identity; §2.1 Labels; Q-1582 | A batch of label changes alone moves a gate replay's frontier (provisional, lead) |
+| Q-13409 | §6 Gates, Resume; `format.md` A.15 | Where a gate replay starts with no checkpoint in the cursor file (provisional, lead) |
+| Q-13410 | §6 Gates, Transitions; §7 Release | A gate's window or look-back over facts only the compacted files hold (open, lead) |
+| Q-13411 | `api.md` `conditions.replay_max`; Q-2085 | Label changes counted as facts by the replay bound (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15185,3 +15191,78 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13406 — How long the commit times a gate replay reads are held (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A start seeded from the series directory holds no commit time at or below its seed. A gate replay from a
+checkpoint below it needs the time of every batch after the checkpoint: a timer is judged between the batches it fell
+due between, and its id names the last position before it (`spec.md` §6 Gates, Identity).
+**Provisional default (recommended).** The replay's read of the log, which gave the facts alone, gives the batches'
+commit times too, and they stay in the deliverer's index for the run, one position and time a batch. A start from the
+whole log holds them all already. The start itself reads nothing more. The read a consumer far behind makes beside the
+held records gives the index nothing, which would leave a gap in it.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_no_batch_above_the_seed`,
+`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_a_batch_above_the_seed`.
+**Settle by.** The next change to what a seeded start holds in memory.
+
+## Q-13407 — A gate checkpoint in a released segment (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer stops with transitions unconfirmed, and the segment holding its checkpoint is compacted and
+released before it comes back. The commit times and the order of the batches after the checkpoint are no longer in the
+log, so the ids its transitions were first delivered with cannot be computed again. `spec.md` promised those ids with
+no limit, and the resume was counted `gates_reseeded` alone.
+**Provisional default (recommended).** It is beyond replay, as a resume beyond `conditions.replay_max` is: nothing is
+replayed, the gates are seeded at the take, the resync alone carries each state with `set_by` none, and the resume is
+counted `transitions_not_replayed`. A transition is never judged at a guessed commit time. A read that fails is not
+counted there: it says nothing about what the log holds.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_checkpoint_in_a_released_segment_replays_nothing_and_is_counted`.
+**Settle by.** Before `compaction.enabled` is on by default, which release waits for.
+
+## Q-13408 — A batch of label changes alone moves a gate replay's frontier (lead)
+Lead, delivery; extends Q-1582. Open, given a default.
+**Scenario.** A label change is committed, then a hold completes. Live, the transition's `at` is the label's position.
+A label change is no record a consumer is sent, so the replay did not see it and gave the position before it.
+**Provisional default (recommended).** The replay judges the last position of every batch, whether or not a record is
+there, as an entry that changes no state (`Other`).
+**Limit.** An entry only a later release knows can take several positions. Live, the frontier is at the first of them;
+a replay whose batch ends with such an entry has it at the last. No release writes one yet.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_timer_after_a_label_change_is_replayed_under_its_first_id_over_a_seeded_start`,
+`a_timer_after_a_label_change_is_replayed_under_its_first_id_over_the_whole_kept_log`.
+**Settle by.** The first entry type that takes more than one position.
+
+## Q-13409 — Where a gate replay starts with no checkpoint in the cursor file (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer watches its first gate and the process is killed before its cursor file is written again. The
+replay began with no gate at the consumer's cursor, at the commit time of the cursor's batch, which a seeded start does
+not hold.
+**Provisional default (recommended).** It begins with no gate just before the first watch after the cursor, at that
+watch's commit time, as the run that took the watch did. The routing entry carries the time on every start, so nothing
+is read for it. The bound (`conditions.replay_max`) is measured from there, not from the cursor. With no such watch the
+gates are seeded at the take.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded_start`.
+**Settle by.** The next change to the gate block of the cursor file (`format.md` A.15).
+
+## Q-13410 — A gate's window or look-back over facts only the compacted files hold (lead)
+Lead, delivery. Open.
+**Scenario.** A gate's window, or the look-back that seeds it, reaches below the kept log. The gates' history reads
+the kept log alone, where delivery's other reads take in the compacted files, so after a release the window is
+short of facts and a replayed or seeded state may differ from the one judged before it. Found by reading the code; not
+measured.
+**Provisional default.** Left as it is: the ids of a gate on a series' value do not depend on it. It should be a
+change of its own, giving the gates' history the compacted files as key lookups have them.
+**Pinned by.** Nothing yet; the change that settles it adds the test.
+**Settle by.** Before `compaction.enabled` is on by default, which release waits for.
+
+## Q-13411 — Label changes counted as facts by the replay bound (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** `conditions.replay_max.facts` bounds the facts after the checkpoint. They are counted as the positions
+after it less those of the entries the deliverer holds, and it holds no label change (Q-9984), so each label change
+counts as a fact.
+**Provisional default (recommended).** Left as it is. The bound limits the work of a replay, a label change costs one
+read as a fact does, and an exact count would need a read of the log before the bound is judged.
+**Pinned by.** Nothing: no promise rests on it.
+**Settle by.** A store on which label changes make up a large part of the positions.

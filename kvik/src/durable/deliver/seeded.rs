@@ -70,6 +70,9 @@ impl Deliverer {
     /// Takes the batch at the seed, which the writer's pass reads first, for its commit time alone.
     pub(crate) fn seed_commit(&mut self, at_seed: &ReadEvent) {
         let _ = self.finder.apply(std::slice::from_ref(at_seed), self.head);
+        if let ReadEvent::Batch(b) = at_seed {
+            self.last_commit_time = self.last_commit_time.max(b.commit_time);
+        }
     }
 
     /// Takes a part of the log above the seed, as the writer's pass read it.

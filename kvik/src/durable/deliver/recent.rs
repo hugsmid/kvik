@@ -419,14 +419,14 @@ impl Deliverer {
     }
 
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
-    /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and the generation of
-    /// the first position kept from `to` on; an error when the log could not be read to `to` or no longer holds `at`.
+    /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and their batches; an
+    /// error when the log could not be read to `to` or no longer holds `at`.
     pub(super) fn facts_between(
         &self,
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Result<(Vec<ReadFact>, Option<u32>), Unread> {
+    ) -> Result<Span<ReadFact>, Unread> {
         self.slow.set(self.slow.get() + 1);
         let mut reader =
             crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
@@ -456,7 +456,11 @@ impl Deliverer {
             },
         );
         let _ = reader.close();
-        let (out, after) = read?;
+        let Span {
+            facts: out,
+            commits,
+            after,
+        } = read?;
         let mut keys: Vec<Key> = out
             .iter()
             .filter(|s| s.row.changed_at.is_some())
@@ -483,7 +487,11 @@ impl Deliverer {
                     (s, outranked, unchecked)
                 })
                 .collect();
-        Ok((facts, after))
+        Ok(Span {
+            facts,
+            commits,
+            after,
+        })
     }
 }
 
@@ -496,6 +504,16 @@ fn starts_above(first: LogPos, at: LogPos) -> bool {
 /// A fact read back, whether it was outranked when committed, and whether that is unchecked.
 pub(super) type ReadFact = (Stored, bool, bool);
 
+/// What a read of a span of positions gave.
+#[derive(Debug)]
+pub(super) struct Span<F> {
+    pub(super) facts: Vec<F>,
+    /// The last position and commit time of each batch with a position in the span, in order.
+    pub(super) commits: Vec<(LogPos, i64)>,
+    /// The generation of the first position kept from the span's end on.
+    pub(super) after: Option<u32>,
+}
+
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unread {
@@ -505,19 +523,21 @@ pub(super) enum Unread {
     Below,
 }
 
-/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
-/// generation of the first position kept from `to` on; an error if a part of the log could not be read before `to` was
-/// reached, or the first batch of `at`'s generation starts above a compacted `at`; a gap that no compacted file covers
-/// is damage, read past as before.
+/// The facts with positions from `at` up to `to` (not included) and their batches, each invalid region met given to
+/// `region`; an error if a part of the log could not be read before `to` was reached, or the first batch of `at`'s
+/// generation starts above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
 fn read_positions(
     reader: &mut kvik_log::reader::LogReader,
     at: LogPos,
     to: LogPos,
     compacted: &dyn Fn(LogPos) -> bool,
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<(Vec<Stored>, Option<u32>), Unread> {
-    let mut out: Vec<Stored> = Vec::new();
-    let mut after: Option<u32> = None;
+) -> Result<Span<Stored>, Unread> {
+    let mut out = Span {
+        facts: Vec::new(),
+        commits: Vec::new(),
+        after: None,
+    };
     let mut generation: Option<u32> = None;
     loop {
         let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
@@ -530,14 +550,15 @@ fn read_positions(
                         return Err(Unread::Below);
                     }
                     if b.last >= to {
-                        after.get_or_insert(b.first.generation);
+                        out.after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok((out, after));
+                        return Ok(out);
                     }
                     if b.last < at {
                         continue;
                     }
+                    out.commits.push((b.last, b.commit_time));
                     let mut sequence = b.first.sequence;
                     for item in b.content.items {
                         let p = LogPos {
@@ -549,7 +570,7 @@ fn read_positions(
                             && p >= at
                             && p < to
                         {
-                            out.push(Stored {
+                            out.facts.push(Stored {
                                 position: p,
                                 received_at: b.content.received_at,
                                 row,
@@ -558,14 +579,15 @@ fn read_positions(
                     }
                 }
                 ReadEvent::Void { above, .. } => {
-                    out.retain(|s| s.position <= above);
+                    out.facts.retain(|s| s.position <= above);
+                    out.commits.retain(|(p, _)| *p <= above);
                 }
                 ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
             }
         }
         if !more {
-            return Ok((out, after));
+            return Ok(out);
         }
     }
 }
