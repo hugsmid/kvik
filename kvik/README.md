@@ -100,6 +100,8 @@ same errors):
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
+- **Tiers other than hot**: a `cold` path in `StoreConfig::tiers` is refused at open (`OpenError::Config`), and
+  `eviction_age` and `fill_threshold` are not used (Q-13028, Q-13235).
 - `SystemTz` reports the embedded tzdata as the release `"embedded"`; `StdFs::free_space` returns `Unsupported` on
   Windows; `SystemBootId` is `None` outside Linux (the durable backend then syncs the mark at every commit).
 

@@ -1819,6 +1819,36 @@ fn reads_of_unknown_and_retired_series_on(b: Backend) {
     }
 }
 
+/// Q-13028.
+#[test]
+fn a_cold_path_is_refused_as_not_supported_yet() {
+    for b in BACKENDS {
+        let mut tiers = kvik::TierConfig::default();
+        tiers.cold = Some("cold".into());
+        let dir = std::env::temp_dir().join(format!("kvik-cold-path-{b:?}-{}", std::process::id()));
+        let refused = kvik::StoreConfig::new(&dir, "Etc/UTC")
+            .create_if_missing(true)
+            .backend(b)
+            .tiers(tiers.clone());
+        match block_on(Store::open(refused)) {
+            Err(OpenError::Config { key, reason }) => {
+                assert_eq!((key, &*reason), ("tiers.cold", "not supported yet"));
+            }
+            other => panic!("{b:?}: {other:?}"),
+        }
+        assert!(!dir.exists(), "{b:?}: nothing is created");
+        let cfg = config_on(b, "cold-path", &ManualClock::new(start()));
+        // Accepted and not used (Q-13235).
+        tiers.cold = None;
+        tiers.eviction_age = Duration::ZERO;
+        tiers.fill_threshold = 2.0;
+        for tiers in [tiers, kvik::TierConfig::default()] {
+            let s = block_on(Store::open(cfg.clone().tiers(tiers))).unwrap();
+            block_on(s.shutdown()).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_reset_ceiling_off_the_parts_per_million_grid_is_refused() {
     for b in BACKENDS {

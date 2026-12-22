@@ -42,7 +42,7 @@ let store = Store::open(
         .create_if_missing(true)       // creates only in a missing or empty directory (format.md A.12)
         .log(LogConfig::default())     // segment size, seal interval, sync interval bounds, batch size, mark sync
         .limits(Limits::default())     // queue sizes, series ceiling, disk marks
-        .tiers(TierConfig::default())  // cold path, age and fill thresholds
+        .tiers(TierConfig::default())  // not used in this version; a cold path is refused (Configuration)
         .env(Env::system()),           // clock, file system, boot identity, tzdata, entropy
 ).await?;
 let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; may be another process; blocking
@@ -132,6 +132,10 @@ run under the deliverer's lock, so emits with a consumer registered and entry ca
 every `emit` and entry call takes: the first read of a segment after a start scans it whole (64 MiB at the default
 `segment_size`, about a second at 60 MB/s), later reads only the batches whose event times may hold the key and those
 appended since (`docs/measurements/store-emit-throughput.md`).
+
+No tier but hot is built: `StoreConfig::tiers` with a `cold` path is refused with
+`OpenError::Config { key: "tiers.cold", reason: "not supported yet" }` (Q-13028); `eviction_age` and `fill_threshold`
+are accepted, whatever their values, and not used in this version (Q-13235).
 
 Keys of later sections (consumer queue, tiers, tree, leases, backup, `mirror_path`) are listed by their items. One is
 fixed already: `manifest.rebuild_wait` (roadmap 6.3), `RebuildWait::After(Duration)` (default 15 minutes) or

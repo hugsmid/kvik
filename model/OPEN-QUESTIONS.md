@@ -15158,3 +15158,16 @@ Lead, format. The losses come from the log, which the maintenance thread must no
 **Provisional default (recommended).** As of the last change the process saw (a loss found, recorded, acknowledged or
 closed), and read again every 60 s while a loss is open or a read failed. With none known the hook reads nothing.
 **Settle by.** A measurement of the look's cost on a store with an open loss.
+
+## Q-13028 — `StoreConfig::tiers` with a cold path (lead)
+Lead, API. The path was accepted and read by nothing: the user got no error and no cold tier. Refusing it after 1.0
+would break callers.
+**Ruled (22 December).** Both backends refuse it at open: `OpenError::Config { key: "tiers.cold", .. }`, "not
+supported yet".
+**Settle by.** Settled: pinned in `kvik/tests/api.rs`. The refusal goes when the cold tier is built.
+
+## Q-13235 — `eviction_age` and `fill_threshold` set to other values (lead)
+Lead, API. Nothing is evicted, so neither has an effect. Both have defaults, so a refusal could only name a value that
+differs from them.
+**Provisional default (recommended).** Accepted whatever the value, and documented as not used in this version.
+**Settle by.** The roadmap item that builds eviction, which sets their limits.
