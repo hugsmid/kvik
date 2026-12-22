@@ -177,6 +177,9 @@ fn run(
                 m.ended = true;
             }
             Op::Call { unreadable, accept } => {
+                let check = w.lost_check(call(f).file, false);
+                let refused = check == Err(LostRefusal::Backup);
+                prop_assert_eq!(refused, m.refused(), "{:?} {:?}", check, m);
                 r.fs.fail_reads(name.filter(|_| unreadable));
                 let got = w.record_file_lost(RecordLost {
                     accept_unreadable: accept,

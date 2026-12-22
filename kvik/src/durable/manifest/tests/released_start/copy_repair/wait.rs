@@ -80,6 +80,29 @@ fn record_file_lost_on_an_unmarked_file_reads_it_and_then_refuses() {
     w.shutdown().unwrap();
 }
 
+/// Q-11303: the check reads nothing, so it answers as the call would if the file proved damaged.
+#[test]
+fn the_check_refuses_an_unmarked_file_whose_copy_may_come_and_marks_nothing() {
+    let (r, f, _, _, w) = unmarked("wait-check-unmarked");
+    r.clock.advance(5 * COPY_WAIT);
+    assert_eq!(w.lost_check(call(&f).file, false), Err(LostRefusal::Backup));
+    assert!(w.latch.damage((f.generation, f.file_id)).is_none());
+    assert_eq!(quarantine_epoch(&w, &f), None);
+    w.shutdown().unwrap();
+}
+
+/// A file repaired while health was asked is told no wait.
+#[test]
+fn the_state_of_a_repair_names_no_wait_for_an_unmarked_file() {
+    let (_r, f, _, _, w) = unmarked("wait-status-unmarked");
+    let status = || w.copy_shared().status(f.file_ref(), w.mono());
+    assert_eq!(status(), None);
+    mark(&w, &f);
+    let text = status().unwrap();
+    assert!(text.contains("refused for 3600s more"), "{text}");
+    w.shutdown().unwrap();
+}
+
 #[test]
 fn accept_unreadable_on_an_unmarked_file_refuses_and_brings_the_copy() {
     let (r, f, plain, _, w) = unmarked("wait-unreadable");

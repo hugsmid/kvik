@@ -109,10 +109,9 @@ fn a_second_start_beside_the_kept_file_of_a_repaired_finding_appends_nothing() {
     w.shutdown().unwrap();
 }
 
-/// Q-11114: a swap's kept file wakes a job that waits for nothing else, so its removal never waits for a listing.
-#[test]
-fn a_swap_wakes_a_job_that_waits_without_a_timer() {
-    let (r, f, plain) = copy_store("copy-wakes-job");
+/// [`copy_store`] whose next writer has a chunk job.
+fn with_a_job(name: &str) -> (Rig, FileDescription, Vec<u8>) {
+    let (r, f, plain) = copy_store(name);
     crate::durable::manifest::listing::LISTS.set(true);
     let r = Rig {
         config: crate::durable::manifest::tests::config_on(&r.fs, &r.clock, &r.dir, true),
@@ -120,6 +119,13 @@ fn a_swap_wakes_a_job_that_waits_without_a_timer() {
         clock: r.clock.clone(),
         dir: r.dir.clone(),
     };
+    (r, f, plain)
+}
+
+/// Q-11114: a swap's kept file wakes a job that waits for nothing else, so its removal never waits for a listing.
+#[test]
+fn a_swap_wakes_a_job_that_waits_without_a_timer() {
+    let (r, f, plain) = with_a_job("copy-wakes-job");
     let source = Fake::new(plain);
     let w = open_with(&r, &source);
     let job = w.job_task.clone().expect("a chunk job");
@@ -127,5 +133,28 @@ fn a_swap_wakes_a_job_that_waits_without_a_timer() {
     crate::durable::lock(&job).sleep_for_test();
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
     assert!(!crate::durable::lock(&job).sleeps_without_timer());
+    w.shutdown().unwrap();
+}
+
+/// Q-13025: the file is the job's from that try on, and nothing else may ever wake it.
+#[test]
+fn the_first_unanswered_try_wakes_a_job_that_waits_without_a_timer() {
+    let (r, _, plain) = with_a_job("copy-unanswered-wakes-job");
+    let source = Fake::new(plain);
+    let w = open_with(&r, &source);
+    let job = w.job_task.clone().expect("a chunk job");
+    for (a, wakes) in [
+        (Answer::Retry, false),
+        (Answer::Unreachable, true),
+        (Answer::Unreachable, false),
+        (Answer::Retry, false),
+        (Answer::Mute, true),
+    ] {
+        source.set(a);
+        crate::durable::lock(&job).sleep_for_test();
+        assert!(matches!(step(&w), CopyStep::Waiting { .. }));
+        let sleeps = crate::durable::lock(&job).sleeps_without_timer();
+        assert_eq!(sleeps, !wakes, "{a:?}");
+    }
     w.shutdown().unwrap();
 }
