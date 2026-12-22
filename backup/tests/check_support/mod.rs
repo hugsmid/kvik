@@ -157,10 +157,14 @@ impl Run {
     }
 
     pub fn step(&mut self) -> CheckStep {
+        self.step_at(T0 + self.now.as_nanos() as i64)
+    }
+
+    /// One step with the wall clock at `wall`.
+    pub fn step_at(&mut self, wall: i64) -> CheckStep {
         *lock(&self.sink.now) = self.now;
         let evicted = &self.evicted;
         let local = |f: FileRef| !evicted.contains(&f);
-        let wall = T0 + self.now.as_nanos() as i64;
         let check = self.check.as_mut().unwrap();
         block_on(check.step(&mut self.h.port(), self.now, wall, &local))
     }

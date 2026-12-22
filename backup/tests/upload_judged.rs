@@ -1,15 +1,19 @@
 //! The upload queue around a copy judged lost or damaged in the bucket (Q-12777, Q-12778): what goes up again, what
 //! never can, and that neither stops the rest.
 
+mod check_support;
 mod upload_support;
 
 use std::time::Duration;
 
+use check_support::{DAY, MIN, Run, every};
 use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Step, UploadError};
+use kvik_files::appender::Appender;
 use kvik_files::catalogue::Tier;
 use kvik_files::desc::FileDescription;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+use kvik_files::rebuild::{Finality, LocalFile, LocalState, Place, rebuild_manifest};
 use kvik_files::record::Body;
 use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_log::fs::Fs;
@@ -188,4 +192,68 @@ fn a_copy_record_not_yet_uploaded_does_not_stall_on_an_object_judged_lost_since(
         .filter(|r| matches!(r.body, Body::Other { .. }))
         .count();
     assert_eq!(copies, 3, "two copy records and the finding");
+}
+
+/// Rebuilds the closed manifest from the segments still on the local disk.
+fn rebuilt_without_evicted(r: &Run) -> Appender {
+    let kept = r.h.segments.iter().map(|(d, _)| d);
+    let files: Vec<LocalFile> = kept
+        .filter(|d| !r.evicted.contains(&d.file_ref()))
+        .map(|d| LocalFile {
+            description: d.clone(),
+            place: Place::Hot,
+            verified: true,
+            layout: None,
+        })
+        .collect();
+    let state = LocalState {
+        files: &files,
+        losses: &[],
+        lease_epoch: 0,
+        mark_file_id: 0,
+    };
+    let (fs, dir) = (&r.h.fs, &r.h.dir);
+    let built = rebuild_manifest(fs, dir, ID, state, &AllVerify, Finality::Final, T0);
+    built.unwrap().0
+}
+
+/// After a rebuild every carried record goes up again, so also the one that names the lost file.
+#[test]
+fn a_rebuilt_manifest_goes_up_past_a_file_judged_lost_with_no_local_file() {
+    for (released, lost) in [(true, false), (true, true), (false, true)] {
+        let what = format!("released {released}, lost {lost}");
+        let mut r = Run::new(3, every(5 * MIN));
+        r.evict(1);
+        if released {
+            let of = Residence {
+                segments: vec![r.file(1)],
+                residence: RELEASED_DEEP,
+            };
+            lock(&r.h.app()).append(of.to_body(), T0).unwrap();
+        }
+        r.upload();
+        if lost {
+            r.h.sink.mem.remove(&r.key(1));
+        }
+        r.pass();
+        r.upload();
+        assert_eq!(r.findings().len(), usize::from(lost), "{what}");
+        assert_eq!(r.losses().len(), usize::from(!released), "{what}");
+        r.check = None;
+        r.h.close();
+        let app = rebuilt_without_evicted(&r);
+        r.h.set_app(app);
+        let mut d = r.h.driver();
+        let mut now = Duration::from_secs(1);
+        for _ in 0..3 {
+            run_idle(&mut d, &mut now);
+            now += 30 * DAY;
+        }
+        let p = d.progress();
+        assert_eq!((p.queued_records, p.failing_since), (1, None), "{what}");
+        let epochs = in_bucket(&r.h.sink.mem);
+        let top = epochs.iter().map(|u| u.record.epoch).max().unwrap();
+        // The last record waits for a successor.
+        assert_eq!(top + 1, lock(&r.h.app()).catalogue().last_epoch(), "{what}");
+    }
 }
