@@ -195,6 +195,10 @@ fn oldest_after_release(name: &str, quarantine: bool) -> (bool, bool) {
         std::thread::sleep(Duration::from_millis(2));
     }
     let (file, released) = outcome();
+    if (file, released) != (false, true) {
+        let report = lock(w.job.as_ref().unwrap()).clone();
+        eprintln!("{name}: at {:?}, {report:?}", r.clock.wall());
+    }
     w.shutdown().unwrap();
     (file, released)
 }
