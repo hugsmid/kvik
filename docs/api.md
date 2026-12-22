@@ -963,7 +963,8 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
 // repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
 // writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891); ResendRequest (series
-// always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
+// from the index of a listed segment that verifies, the span being the whole segment's; None where it does not, where the
+// loss reaches outside the segment, and after a restart until the segment is read again, Q-12743), repairs and repair_done are built. A loss whose
 // lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
 // Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
 // 8.5c; record_file_lost and
@@ -1107,7 +1108,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   through `emit` and take new positions. `attention()` lists what needs a person (spec §8 Self-repair, Attention):
   each corruption until it is seen, repaired or not, repeated corruption, a fault and a failed or stalled backup. A
   corruption's alert never changes `Health`; repeated corruption is also `Reason::StorageSuspect`, degraded, while
-  `repair.suspect_after` is crossed (Q-247). `acknowledge_losses` does not close a loss in stage 1 (Q-248). `acknowledge_losses` also marks as seen the corruption each loss came from. A corrupt manifest record with
+  `repair.suspect_after` is crossed (Q-247). `acknowledge_losses` does not close a loss in stage 1 (Q-248). `acknowledge_losses` also marks as seen the corruption each loss came from; for a loss recorded from
+  a listed segment that is the segment's finding, which alerts for both (Q-12744). A corrupt manifest record with
   no copy is rebuilt from the local files and reported as `ManifestRebuilt` until `acknowledge_manifest_rebuild`,
   which is refused while read-only and in a drill as `acknowledge_losses` is, and whose torn acknowledgement record is
   given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
@@ -1143,7 +1145,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
   `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced or released; one
-  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls, and is
+  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls with no call that ends it (Q-10379), and is
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
   whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,

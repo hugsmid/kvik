@@ -15069,3 +15069,62 @@ it are reported lost and leave queries of that run until the loss is recorded an
 the recording of lost ranges, which names only the described positions. **Provisional default (recommended).** The scan
 stays as it is here; the range should be closed at the segment's described end, or at the next segment's base, in a
 change of its own with a test that damages the last batch. **Settle by.** The next change to the start's scan.
+
+The same scan's count of regions (`LocalDataUnreadable`) is not lowered when a region is recorded or found whole later
+in that run, nor is the delivery reader's: health names it until the next start. Kept as it is. Pinned for the first by
+`damage_found_while_read_only_is_recorded_by_the_next_start_that_can_write`.
+
+## Q-12743 — A reader's find wider than the recorded loss, and the series of a request before the segment is read again
+Lead, API. Two cases of what a run knows of a damaged listed segment. (1) A reader that meets no batch after a region
+closes its find at the mark, past what the examination records of that segment; `losses()` then listed the loss not
+recorded for the rest of the run. (2) The series of a re-send request come from the index read at the examination and
+are held in memory. **Provisional default (recommended).** (1) A find leaves the reports once recorded ranges hold the
+bytes of every region found from its segment on; the manifest's extent is then the one reported. (2) The request says
+`None` (every series) after a restart until the segment has been read again, and for the moment between the record and
+the note; a source then sends more than it needs, and the duplicate rule drops it. Pinned by
+`a_damaged_uncompacted_segment_is_recorded_offered_and_closed_at_the_wait` and
+`a_request_names_every_series_when_the_index_does_not_read`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12744 — One alert for a damaged segment and the loss recorded from it
+Lead, API. `spec.md` §8 Attention names a damaged file by its quarantine record, and a lost range by its own record only
+for an unsealed segment. The lost range of a listed segment alerted beside the segment's finding. **Provisional default
+(recommended).** The finding stands for each loss all of whose records follow a finding of their segment, and seeing it
+sees them. A loss recorded after its finding was seen alerts by its range, so none is born seen. Pinned by
+`a_damaged_uncompacted_segment_is_recorded_offered_and_closed_at_the_wait` and
+`a_loss_recorded_after_its_segments_finding_was_seen_alerts_by_itself`. **Settle by.** The review of the step that
+records a segment's loss.
+
+## Q-12745 — A corrupt manifest record while a listed segment is damaged
+Lead, durability. A listed segment holds a damaged batch and its loss is recorded; then any record of `MANIFEST` is
+corrupt. The rebuild's local scan leaves the segment out, since its checksum fails, so the start takes it for a listed
+segment that is not local and refuses to open (Q-8510): nothing is lost, but the store does not open until the bytes
+or the manifest are restored. The rebuild behind the refusal carries a valid `0x23`; where the `0x23` is itself the
+corrupt record, it would state no loss for the positions, so the refusal is what keeps them from being dropped
+silently. **Provisional default (recommended).** Refuse, as today. Later: the scan tells a present, damaged segment
+from an absent one, and the rebuild records the positions no valid batch holds with cause unknown before the refusal
+is lifted. Pinned by `a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12170 — The step's skip of a loss closed after it read the losses
+Lead, tests. The skip had no test through the step, and a loss that absorbs others, whose closing records a crash cut
+short, got a second record for the identity already closed. **Settled.** The step leaves out an identity whose standing
+closing covers the loss, and both cases are driven through the step. Pinned by
+`the_step_writes_nothing_for_a_loss_acknowledged_after_it_read_the_losses` and
+`the_step_finishes_a_part_written_absorbing_loss_without_a_second_record`.
+
+## Q-12171 — `repair_done`'s note after an operator's closing record
+Lead, durability. **Settled.** Every closing record ends the note of the loss and of the identities it absorbed, in the
+store and the model; an acknowledgement that is refused keeps it. Pinned by
+`an_operators_close_ends_repair_dones_note`, `a_refused_acknowledgement_keeps_the_note` and
+`a_close_ends_the_note_of_absorbed_identities`.
+
+## Q-12173 — The state of a loss between the open and the first step
+Lead, API. A restored store with no backup attached showed a loss waiting for its re-send stage to end until the first
+step had read whether a copy may answer. **Settled.** The open reads it before the store answers. Pinned by
+`a_restored_unattached_store_shows_awaiting_operator_from_the_open`.
+
+## Q-11805 — A withdrawn loss and the finders that still hold it
+Lead, API. **Settled.** Each finder of the process takes the withdrawals of the examination: the latest values, the fact
+index, the loss watch and the delivery reader. Pinned for the first three by
+`a_withdrawn_segment_loss_leaves_losses_and_health_clean` and for the last by
+`a_region_met_again_after_its_withdrawal_reaches_the_latch_from_the_deliverer`.
