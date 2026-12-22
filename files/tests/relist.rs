@@ -567,24 +567,114 @@ fn a_damaged_image_with_the_retirement_missing_still_replays_the_relist() {
     assert!(rebuilt(&[LOST]).loss((0, 1)).is_none());
 }
 
+/// Run 100 published and recorded lost while live, with or without a quarantine record, then rebuilt with its publish
+/// record damaged.
+fn lost_then_rebuilt(quarantine: bool) -> (Vec<Record>, History) {
+    let out = run(100, 1, (1, 10));
+    let mut b = vec![
+        Body::Sealed(vec![segment(1, 1, 10)]),
+        publish(vec![out.clone()], 1, Vec::new()),
+    ];
+    if quarantine {
+        b.push(quarantined(&out));
+    }
+    b.extend([file_lost(&out, 1), Body::Empty]);
+    let h = history(b, &[segment(1, 1, 10), out]);
+    let (_, img) = image_with_corrupt(&h, &[1]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    (p.records, h)
+}
+
 /// A rebuild publishes a lost output again with its inputs retired and then retires it: no listing (Q-7036).
 #[test]
 fn a_publish_restated_by_a_rebuild_before_the_retirement_lists_nothing_again() {
-    let out = run(100, 1, (1, 10));
-    let h = history(
-        vec![
-            Body::Sealed(vec![segment(1, 1, 10)]),
-            publish(vec![out.clone()], 1, Vec::new()),
-            file_lost(&out, 1),
-            Body::Empty,
-        ],
-        &[segment(1, 1, 10), out],
-    );
-    let (_, img) = image_with_corrupt(&h, &[1]);
-    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
-    let c = Catalogue::replay(&p.records).unwrap();
+    let c = Catalogue::replay(&lost_then_rebuilt(false).0).unwrap();
     let f = comp_ref(100);
     assert!(c.is_lost_file(f) && !c.file(f).unwrap().is_live());
+}
+
+#[test]
+fn a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live() {
+    let f = comp_ref(100);
+    for quarantine in [false, true] {
+        let (mut records, h) = lost_then_rebuilt(quarantine);
+        let last = records.last().unwrap().epoch;
+        records.push(Record::new(last + 1, 0, T0, Body::Empty));
+        let lost_at = |r: &Record| matches!(r.body, Body::LostRange(_));
+        let mut retirements = 0;
+        for i in 1..records.len() - 1 {
+            // Without the loss record nothing names the file lost.
+            if lost_at(&records[i]) {
+                continue;
+            }
+            if let Body::Publish(p) = &records[i].body {
+                retirements += usize::from(p.published.is_empty());
+            }
+            let h = History {
+                records: records.clone(),
+                files: h.files.clone(),
+                ..History::default()
+            };
+            let (_, img) = image_with_corrupt(&h, &[i]);
+            let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+            let c = Catalogue::replay(&p.records).unwrap();
+            let what = format!("quarantine {quarantine}, record {i}");
+            assert!(c.is_lost_file(f), "{what}");
+            assert!(!c.file(f).unwrap().is_live(), "{what}");
+            assert!(restored(&c).is_empty(), "{what}");
+        }
+        assert_eq!(retirements, 1);
+    }
+}
+
+#[test]
+fn a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored() {
+    let mut b = bodies();
+    b.truncate(LISTED as usize);
+    b[QUARANTINED as usize - 1] = Body::Empty;
+    let c = Catalogue::replay(&records(b)).unwrap();
+    assert!(!c.is_lost_file(comp_ref(102)));
+    assert!(restored(&c).is_empty());
+}
+
+/// The restated publish lists nothing; the listing after the second loss does, and its clearing record stays with it.
+#[test]
+fn a_listing_after_a_restated_publish_keeps_its_own_epoch_when_its_finding_is_cleared() {
+    let out = run(100, 1, (1, 10));
+    let retire = || publish(Vec::new(), 0, vec![out.clone()]);
+    let c = Catalogue::replay(&records(vec![
+        Body::Sealed(vec![segment(1, 1, 10)]),
+        quarantined(&out),
+        file_lost(&out, 1),
+        publish(vec![out.clone()], 1, Vec::new()),
+        file_lost(&out, 1),
+        retire(),
+        relist(out.clone()),
+        from_copy(comp_ref(100), 2),
+    ]))
+    .unwrap();
+    assert!(!c.is_lost_file(comp_ref(100)));
+    assert_eq!(restored(&c), vec![(1, 1, 10, 10)]);
+}
+
+/// The swap's clearing record is written after the listing, so it shows the listing where the records before it are
+/// damaged and the loss is not closed yet.
+#[test]
+fn a_rebuild_keeps_a_file_back_whose_loss_is_open_when_its_publish_and_retirement_are_damaged() {
+    let mut b = bodies();
+    b.truncate(CLOSED as usize - 1);
+    b.push(Body::Empty);
+    let h = history(b, &[segment(1, 1, 10), segment(2, 11, 20), merged()]);
+    for corrupt in [vec![MERGE], vec![RETIRED], vec![MERGE, RETIRED]] {
+        let at: Vec<usize> = corrupt.iter().map(|e| *e as usize - 1).collect();
+        let (_, img) = image_with_corrupt(&h, &at);
+        let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+        let c = Catalogue::replay(&p.records).unwrap();
+        let f = comp_ref(102);
+        assert!(!c.is_lost_file(f), "{corrupt:?}");
+        assert!(c.file(f).unwrap().is_live(), "{corrupt:?}");
+        assert_eq!(restored(&c), vec![(1, 1, 20, 20)], "{corrupt:?}");
+    }
 }
 
 #[test]
