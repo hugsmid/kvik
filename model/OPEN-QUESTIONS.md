@@ -9313,6 +9313,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-341 | The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore | §8 Bucket; `format.md` A.17 Probe (settled by roadmap 8.1d as the question suggested: one probe for both callers, in A.17's form). Scenario: the attach probe put its wrong-hash object at `<sid>/probe`, so a bucket refused once for `NoChecksums` met `Exists` at the next attach, and a restored store's attach met the restore's probe object and failed with `Sink(Exists)`. Now `attach` lists for other stores and checks the key, then runs `restore/probe.rs`: an object already at `<sid>/probe` must refuse a second `put` and be reported unchanged, a fresh one must refuse a second, and the wrong-hash `put` goes to a fresh `<sid>/probe/<nonce>`; last, the claims above the catalogue's generation are read as before a record `put` and a higher one refuses with `Refused::Superseded` (Q-265), after which every step fails `Superseded`. `BackupDriver::probe` takes the nonce source the restore's probe takes. A bucket that reports another hash for the probe object is now refused as the restore refuses it, `NoConditionalWrites` (reported changed), where the attach said `NoChecksums`. `backup/tests/upload_restored.rs` `i8_the_probe_passes_in_each_order_of_attach_and_restore`, `q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refused`; `backup/tests/upload_bucket.rs` `q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach`, `q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation` |
 | Q-342 | `backed_up_through` in a restored generation | §8 Continuous backup, Generations; `api.md` `BackupStats` (settled by roadmap 8.1d as the question suggested). Scenario: a full restore installs segments whose fold gives each a deep copy, so the upload queue skips them and no fresh copy-verified record is written for them; the figure stayed `None`. Now the record cursor takes a restore record that is not carried (no field 100) as the copy-verified record, at its epoch, of each file it lists that the snapshot shows verified in deep: a restore fetched each, compared the reported hash with the copy and checked the plaintext hash, which is more than a copy check proves; a carried one does not count. The figure reaches the restored end once the restore record is uploaded. `backup/src/upload/driver.rs` `take`; `backup/tests/upload_restored.rs` `i9_after_a_full_restore_an_attach_uploads_to_idle_backed_up_through_the_restored_end` |
 | Q-10355 | An attach to a bucket without `STORE` while the manifest records a backup in it | §8 Bucket, Hashes; `format.md` A.17 Probe (decided by the lead at the review of the attach probe). Scenario: the probe accepted a missing `STORE`, so a second attach to a new or emptied bucket passed while the manifest's fold still took its files' copies as verified there, and a release could later pass on copies the bucket no longer holds. A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent and the snapshot holding a deep copy or a restore record, the probe refuses with `Refused::BackupMissing` before any write. A new store, with neither, still attaches to an empty bucket. `backup/tests/upload_bucket.rs` `a_bucket_without_the_store_descriptor_is_refused_where_the_manifest_records_copies_in_it` |
+| Q-12886 | The sync budget sets the rate of a backlog sent one reading a call | §3 Group commit; `api.md` Writing; `docs/measurements/catch-up.md` |
 | Q-12887 | One lock for every consumer of the deliverer | §4 Overflow; `docs/measurements/catch-up.md` |
 
 ## Where the model differs from the specification
@@ -15021,6 +15022,25 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12886 — The sync budget sets the rate of a backlog sent one reading a call (lead)
+
+Lead, durability and wear. After an outage 8 callers send 22,800 readings again, one a call, each waiting for its
+acknowledgement. Every batch then holds 8 readings and the budget allows one batch sync an interval: on a device that
+syncs in 0.9 ms (interval 7.4 ms) this takes 21.1 s, 92 % of it waiting for the budget, and the same with no consumer
+(`docs/measurements/catch-up.md`).
+**Options**, with the most batch syncs a second that device can then be given for as long as callers keep it busy, and
+the least it writes a day at one 4 KiB page a sync (inferred, not measured):
+(a) Leave the budget: 135 a second, 44 GiB a day.
+(b) A multiplier of 4 for 8: 270 a second, 89 GiB a day, whatever the load; the backlog takes half as long.
+(c) No wait while callers are queued behind the budget: only the device's own speed is left as a bound, about 1,100 a
+second and 360 GiB a day, and callers that wait for each acknowledgement are always queued, so a steady load of them
+never comes back under the budget.
+The backlog itself needs about the same 2,850 batch syncs under (a) and (b), and up to four times as many without a
+budget, when fewer calls share a batch: what differs is the bound over time.
+**Provisional default.** (a), with `api.md` Writing telling a caller with a backlog to put many readings in a call or
+keep several calls in flight: 100 readings a call sent the same backlog 40 times as fast, with a hundredth of the syncs.
+**Settle by.** A source that must send a backlog one reading a call from a few callers, and cannot batch.
 
 ## Q-12887 — One lock for every consumer of the deliverer (lead)
 

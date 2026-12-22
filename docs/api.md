@@ -354,6 +354,8 @@ store.emit_with(&readings, Intent::Revise).await?;
 - **One call is one batch unit:** its readings are committed in one batch or not at all, in order. A call is at
   most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks encoded alone, the unit of the batch
   limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
+  A caller sending a backlog puts many readings in a call or keeps several calls in flight: a few callers sending one
+  reading a call, each waiting for its acknowledgement, are paced by the sync budget (spec §3 Group commit, Q-12886).
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
