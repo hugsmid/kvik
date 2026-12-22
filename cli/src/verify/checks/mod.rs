@@ -59,7 +59,8 @@ use chunk::*;
 use control::*;
 use derived::*;
 pub(crate) use loss::{
-    compacted_through, lost_end, merged_log_ranges, resolve_loss_faults, torn_tail_covered,
+    compacted_through, lost_end, merged_log_ranges, resolve_loss_faults, restored_end,
+    torn_tail_covered,
 };
 use segment::*;
 use tree::*;

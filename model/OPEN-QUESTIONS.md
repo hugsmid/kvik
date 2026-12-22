@@ -15221,6 +15221,8 @@ or is the region's first position alone when none follows. Pinned as
 `an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. The region says
 itself that its generation is before the mark's, so a part of a read that ends in that generation judges it alike:
 `a_part_of_a_read_that_ends_in_the_older_generation_reports_an_open_ended_region_as_one_of_an_older_generation`.
+A trailer read before it was damaged gives no end, so that every reader reports one range:
+`a_reader_that_read_the_trailer_before_the_damage_gives_the_range_a_new_reader_does`.
 **Ruling for (b).** A loss is never silent. A sealed segment of an earlier generation has no torn tail: what lies
 between the last batch read and the segment's known end is one region, from there to the file's end, reported once, in
 its own generation, and no hole is given over the same positions. The known end is the lowest of the position before
@@ -15232,9 +15234,9 @@ changes. Pinned in `log/tests/generation/lost_tail.rs`, over any damage to the e
 `every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`. A start, a reader process, a consumer
 behind it and health take it from there, pinned in `kvik/src/durable/restore_tail_tests.rs`. A process that had read
 the segment before the damage meets it at a query or a consumer's read, as any damage (Q-928, Q-929). `kvik verify`
-states the lost positions on the row of the damaged segment and does not fail the next segment's row for the same gap;
-where that next segment is missing or its header does not read, the manifest's entry gives its first position. Pinned
-in `cli/tests/verify_restored_tail.rs`.
+states the lost positions on the row of the damaged segment and does not fail the next segment's row for the same gap,
+nor for what the restore set aside past them; where that next segment is missing or its header does not read, the
+manifest's entry gives its first position. Pinned in `cli/tests/verify_restored_tail.rs`.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13338 — A loss in the log from before a restore is never recorded (lead)

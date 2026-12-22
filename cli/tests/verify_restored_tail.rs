@@ -41,10 +41,12 @@ impl Segment {
     }
 }
 
-/// A closed store restored from three sealed segments and written since, and the last two of the three.
+/// A closed store restored from three sealed segments or more and written since, the last two of them, and the one
+/// before those.
 struct Restored {
     f: Fixture,
     fs: MemFs,
+    before: Segment,
     old: [Segment; 2],
 }
 
@@ -97,12 +99,14 @@ fn try_restored() -> Option<Restored> {
         .partition(|s| s.name.generation == 0);
     let last = old.pop().unwrap();
     let inner = old.pop().unwrap();
-    if [&inner, &last, &new[0]].iter().any(|s| s.batches.len() < 3) {
+    let before = old.pop().unwrap();
+    let short = |s: &&Segment| s.batches.len() < 3;
+    if [&before, &inner, &last, &new[0]].iter().any(short) {
         return None;
     }
     assert_eq!(inner.last() + 1, last.batches[0].1);
     let old = [inner, last];
-    Some(Restored { f, fs, old })
+    Some(Restored { f, fs, before, old })
 }
 
 fn segments(fs: &MemFs) -> Vec<SegmentName> {
@@ -322,6 +326,23 @@ fn verify_does_not_fail_the_next_segment_for_a_gap_past_the_restored_end() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0, inner.row());
     assert!(rows[0].3.ends_with(&stated(inner, first, end)), "{rows:?}");
+}
+
+#[test]
+fn verify_still_fails_the_segment_after_a_missing_one_that_follows_a_lost_end() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let before = &r.before;
+    let fs = r.fs.snapshot();
+    overwrite(&fs, before.name, before.batches[1].0);
+    fs.remove_file(&path(inner.name)).unwrap();
+    let rows = verify(&fs, "");
+    let of = |s: &Segment| rows.iter().find(|r| r.0 == s.row()).unwrap();
+    let lost = stated(before, before.batches[1].1, before.last());
+    assert!(of(before).3.ends_with(&lost), "{rows:?}");
+    let (_, result, clause, detail) = of(last);
+    assert_eq!((result.as_str(), clause.as_str()), ("error", "A.4"));
+    assert!(detail.contains("gap"), "{detail}");
 }
 
 #[test]

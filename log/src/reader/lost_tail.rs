@@ -1,12 +1,13 @@
 //! What a sealed segment of an earlier generation lost at its end: it has no torn tail, so what lies between its last
 //! batch and its known end is lost (`spec.md` §3 Recovery rule 2, Q-13337 (b)).
 
+use super::continuity::base_in;
 use super::files::read_at_full;
 use super::{LogReader, MAX_SEGMENT_FILE, ReadEvent, ReaderError, View, io_err};
 use crate::batch::SegmentIdentity;
 use crate::block::{block_type, read_block};
 use crate::fs::FsFile;
-use crate::header::{FileHeader, HEADER_LEN};
+use crate::header::HEADER_LEN;
 use crate::name::SegmentName;
 use crate::scan::{Found, HeaderState, InvalidRegion, LossCause, ScanLimit, Scanner, Tail};
 use crate::writer::Position;
@@ -126,9 +127,7 @@ impl LogReader {
             .held
             .into_iter()
             .chain(self.cfg.set_aside.through_of(g))
-            .min()
-            // Its own trailer, read before the damage.
-            .or_else(|| self.verified.last((g, n.file_id)));
+            .min();
         Ok(end)
     }
 
@@ -237,8 +236,5 @@ impl LogReader {
 fn header_base(f: &dyn FsFile) -> std::io::Result<Option<u64>> {
     let mut b = [0u8; HEADER_LEN];
     let got = read_at_full(f, &mut b, 0)?;
-    Ok(b.get(..got)
-        .and_then(FileHeader::decode)
-        .map(|h| h.base_sequence)
-        .filter(|&s| s >= 1))
+    Ok(base_in(&b[..got]))
 }

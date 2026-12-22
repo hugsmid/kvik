@@ -63,10 +63,10 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
         let unheld = compacted.map_or(after_inclusive, |c| {
             after_inclusive.max(c.saturating_add(1))
         });
-        if lost_ends
-            .iter()
-            .any(|&(g, (from, to))| g == generation && from <= unheld && next_first - 1 <= to)
-        {
+        let restored_end = super::checks::restored_end(summary, generation);
+        if lost_ends.iter().any(|&(g, (from, to))| {
+            g == generation && from <= unheld && (next_first - 1 <= to || restored_end == Some(to))
+        }) {
             return true;
         }
         summary.log_segments.iter().any(|s| {

@@ -44,7 +44,7 @@ impl Verified {
             .insert(key, base);
     }
 
-    pub(super) fn last(&self, key: (u32, u64)) -> Option<u64> {
+    fn last(&self, key: (u32, u64)) -> Option<u64> {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -90,6 +90,12 @@ pub(super) enum Judged {
         /// The last position missed.
         last: u64,
     },
+}
+
+/// The `base_sequence` in `head`, a segment's first bytes; `None` for a header that is invalid or not yet in use.
+pub(super) fn base_in(head: &[u8]) -> Option<u64> {
+    let header = head.get(..HEADER_LEN).and_then(FileHeader::decode)?;
+    Some(header.base_sequence).filter(|&s| s >= 1)
 }
 
 /// The first position a pass needs next in `generation`: after the last taken or the seed's floor, or 1 before anything
@@ -181,11 +187,7 @@ impl LogReader {
         }
         #[cfg(test)]
         self.verified.header_reads.fetch_add(1, Ordering::Relaxed);
-        let base = head
-            .get(..HEADER_LEN)
-            .and_then(FileHeader::decode)
-            .map(|h| h.base_sequence)
-            .filter(|&s| s >= 1);
+        let base = base_in(head);
         if let Some(s) = base {
             self.verified.set_base(key, s);
         }

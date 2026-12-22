@@ -114,11 +114,17 @@ pub(crate) fn lost_end(seg: &LogSegmentInfo, summary: &StoreSummary) -> Option<(
         .chain(recorded)
         .filter(|&(first, file_id)| first.0 == g && file_id > seg.file_id && first.1 > held)
         .map(|(first, _)| first.1 - 1);
-    let last = next.chain(restore.set_aside().through_of(g)).min()?;
+    let last = next.chain(restored_end(summary, g)).min()?;
     let first = held
         .max(compacted_through(summary, g).unwrap_or(0))
         .checked_add(1)?;
     (first <= last).then_some((first, last))
+}
+
+/// The last position in force of `generation`, if a restore bounds it: what lies past it is set aside.
+pub(crate) fn restored_end(summary: &StoreSummary, generation: u32) -> Option<u64> {
+    let restore = summary.manifest.as_ref()?.catalogue.restores().last()?;
+    restore.set_aside().through_of(generation)
 }
 
 /// C(g): the highest sequence of `generation` that compaction covers (format.md A.14 0x29); `u64::MAX` for all of it.
