@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
@@ -11,7 +12,10 @@ use kvik_backup::plan::{PlanError, PlanInput, PlanMode, RestorePlan};
 use kvik_backup::restore::{Prepared, RestoreDriver, RestoreError, Restorer};
 use kvik_backup::upload::Refused;
 use kvik_files::record::{Body, Rebuild, Record};
-use kvik_log::fs::MemFs;
+use kvik_log::fs::{Fs, MemFs, OpenMode};
+use kvik_log::mark::{MarkSlot, encode_mark_file};
+use kvik_log::name::SegmentName;
+use kvik_log::store::{LOG_DIR, MARK};
 use kvik_sink::fake::FakeBucket;
 use kvik_sink_api::SinkError;
 use support::*;
@@ -340,4 +344,112 @@ fn a_retry_past_its_claim_after_a_higher_claim_is_superseded_and_claims_nothing_
         [keys.claim(1), keys.claim(2)]
     );
     assert!(fs.paths().is_empty());
+}
+
+/// The mark `init_generation` writes for `p`.
+fn first_mark(p: &Prepared) -> MarkSlot {
+    let start = p.record.generation_start();
+    MarkSlot {
+        generation: start.generation,
+        store_id: p.store_id,
+        boot_id: [0; 16],
+        counter: 1,
+        file_id: 0,
+        offset: 0,
+        last_sequence: start.stamp.sequence - 1,
+        max_series_id: 0,
+        stamp: start.stamp,
+    }
+}
+
+fn write_log(fs: &MemFs, name: &str, bytes: &[u8]) {
+    let path = Path::new(DIR).join(LOG_DIR).join(name);
+    let f = fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(bytes, 0).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// A finished restore, and the bucket it read.
+fn finished(mode: PlanMode) -> (MemFs, Arc<FaultSink>, Prepared) {
+    let sink = Arc::new(FaultSink::new(mem_with(&bucket(&mut source(ID, 2, false)))));
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink.clone(), &fs, mode, KEY)).unwrap();
+    (fs, sink, p)
+}
+
+#[test]
+fn a_restore_over_a_restored_store_whose_writer_has_run_is_refused_with_no_request() {
+    let segment = |sealed| {
+        move |p: &Prepared| {
+            let name = SegmentName {
+                generation: p.record.generation,
+                file_id: 9,
+                sealed,
+            };
+            (name.to_string(), Vec::new())
+        }
+    };
+    let mark = |f: fn(&mut MarkSlot)| {
+        move |p: &Prepared| {
+            let mut m = first_mark(p);
+            f(&mut m);
+            (MARK.to_owned(), encode_mark_file([Some(m), None]).to_vec())
+        }
+    };
+    type Left = Box<dyn Fn(&Prepared) -> (String, Vec<u8>)>;
+    let rows: [(&str, Left); 5] = [
+        ("an open segment", Box::new(segment(false))),
+        ("a sealed segment", Box::new(segment(true))),
+        ("an advanced mark", Box::new(mark(|m| m.last_sequence += 1))),
+        (
+            "a mark with a boot id",
+            Box::new(mark(|m| m.boot_id[0] = 1)),
+        ),
+        ("a later generation", Box::new(mark(|m| m.generation += 1))),
+    ];
+    for (what, left) in rows {
+        let (fs, sink, p) = finished(PlanMode::Full);
+        let (name, bytes) = left(&p);
+        write_log(&fs, &name, &bytes);
+        // Before the store id, the mode and the key are judged.
+        for (mode, key) in [
+            (PlanMode::Full, KEY),
+            (PlanMode::Full, [0; 32]),
+            (PlanMode::Drill, KEY),
+        ] {
+            let (requests, paths) = (sink.log().len(), fs.paths());
+            let r = block_on(restorer(sink.clone(), &fs, mode, key).prepare(2));
+            assert!(
+                matches!(r, Err(RestoreError::InService { generation }) if generation == p.record.generation),
+                "{what}: {r:?}"
+            );
+            assert_eq!(sink.log().len(), requests, "{what}");
+            assert_eq!(fs.paths(), paths, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_finished_restore_not_yet_opened_is_resumed_again() {
+    for marked in [false, true] {
+        let (fs, sink, p) = finished(PlanMode::Full);
+        if marked {
+            write_log(&fs, MARK, &encode_mark_file([Some(first_mark(&p)), None]));
+        }
+        let (again, o) = restore(&mut restorer(sink, &fs, PlanMode::Full, KEY)).unwrap();
+        assert!(again.resumed && again.record == p.record, "{marked}");
+        assert!(o.installed.is_empty(), "{marked}: {o:?}");
+    }
+}
+
+#[test]
+fn a_torn_mark_alone_does_not_say_the_writer_has_run() {
+    let (fs, sink, p) = finished(PlanMode::Full);
+    let mut m = first_mark(&p);
+    m.last_sequence += 1;
+    let mut image = encode_mark_file([Some(m), None]);
+    image[20] ^= 0xff;
+    write_log(&fs, MARK, &image);
+    let again = block_on(restorer(sink, &fs, PlanMode::Full, KEY).prepare(2)).unwrap();
+    assert!(again.resumed);
 }

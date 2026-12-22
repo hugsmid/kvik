@@ -200,6 +200,11 @@ pub fn init_generation(
     )
 }
 
+/// Whether `m` is the first mark [`init_generation`] writes for `start`: no writer has run in the generation (Q-260).
+pub fn is_first_mark(start: &GenerationStart, m: &MarkSlot) -> bool {
+    Gen::of(Some(start)).is_ok_and(|g| g.is_first_mark(m))
+}
+
 /// [`init_generation`] for the store `store_id` in `dir`, whose lock the caller holds without a [`StoreDir`].
 pub fn init_generation_in(
     fs: &Arc<dyn Fs>,
