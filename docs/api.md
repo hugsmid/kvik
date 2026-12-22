@@ -915,6 +915,8 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // One per generation; a segment still being described raises nothing (Q-13229)
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
+    ManifestHeld { cause: ManifestHold /* Corrupt, Contradicts { detail: String }, CleanUp { error: String } */ },
+        // until the store opens again nothing is compacted, with compaction on or off (Q-13035)
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
     Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
     RestoreFailed { file_id: u64, reason: String },

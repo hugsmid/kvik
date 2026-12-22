@@ -32,6 +32,7 @@ use crate::health::Health;
 use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
+use crate::{ManifestHold, Reason};
 
 const SEAL: Duration = Duration::from_secs(3_600);
 
@@ -413,7 +414,12 @@ fn a_manifest_of_another_store_holds_the_job_with_no_appender_and_removes_only_t
     other[0] ^= 0xff;
     let o = open(&r.fs, &r.dir, other).unwrap();
     assert!(o.appender.is_none());
-    assert!(matches!(o.hold, Some(Hold::Contradicts(_))));
+    assert!(matches!(
+        o.hold.as_ref().and_then(Hold::reason),
+        Some(Reason::ManifestHeld {
+            cause: ManifestHold::Contradicts { detail }
+        }) if !detail.is_empty()
+    ));
     assert!(r.fs.read(&data.join("x.tmp")).is_none());
     assert!(r.fs.read(&unnamed).is_some());
     assert_eq!(manifest_bytes(&r.fs, &r.dir), before);
@@ -479,6 +485,16 @@ fn open_ops_with(r: &Rig, fs: &MemFs, job: bool) -> (Vec<MemOp>, usize, usize) {
     (ops, a, b)
 }
 
+fn names_a_failed_clean_up(w: &Writer) -> bool {
+    match w.health() {
+        Health::Degraded { reasons } => reasons.iter().any(|r| {
+            let clean_up = |c: &ManifestHold| matches!(c, ManifestHold::CleanUp { .. });
+            matches!(r, Reason::ManifestHeld { cause } if clean_up(cause)) && r.needs_attention()
+        }),
+        _ => false,
+    }
+}
+
 #[test]
 fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_is_clean() {
     let (r, epoch, catalogue) = faulted_base();
@@ -519,6 +535,12 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
             assert!(matches!(m.hold, Some(Hold::CleanUp(_))), "{op:?}");
             assert!(m.slot.is_some());
             assert!(w.fault().is_none());
+            assert!(names_a_failed_clean_up(&w), "{op:?}");
+            let off = r.fs.snapshot();
+            off.fail_nth(op.op, &filter, skip, std::io::ErrorKind::Other);
+            let w = Writer::open(&config_on(&off, &r.clock, &r.dir, false)).unwrap();
+            assert!(names_a_failed_clean_up(&w), "compaction off, {op:?}");
+            w.shutdown().unwrap();
         } else {
             assert!(w.manifest.is_none(), "{op:?}");
             assert!(matches!(w.health(), Health::ReadOnly { .. }), "{op:?}");

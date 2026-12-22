@@ -10,8 +10,10 @@ use crate::time::{Span, Timestamp};
 use crate::types::{Position, SeriesId};
 
 mod attention;
+mod hold;
 mod scrub;
 pub use attention::{Alert, CorruptionId, CorruptionReport};
+pub use hold::ManifestHold;
 pub use scrub::ScrubStats;
 
 /// Health (spec §11).
@@ -119,6 +121,12 @@ pub enum Reason {
         /// evictions and removals are held until deep answers, and the
         /// rebuild cannot be acknowledged until it is final.
         provisional: bool,
+    },
+    /// The manifest is held until the store opens again, so nothing is compacted, whether compaction is on
+    /// or not (Q-13035).
+    ManifestHeld {
+        /// Why.
+        cause: ManifestHold,
     },
     /// A series' source clock appears skewed (spec §9 row 5; an addition of
     /// the model backend).
@@ -314,6 +322,7 @@ impl fmt::Display for Reason {
                 let how = if *provisional { " provisionally" } else { "" };
                 write!(f, "manifest record of epoch {epoch} rebuilt{how}")
             }
+            Reason::ManifestHeld { cause } => write!(f, "manifest held: {cause}"),
             Reason::ClockSkew(s) => write!(f, "the source clock of {s} appears skewed"),
             Reason::BackupStalled {
                 queued_files,

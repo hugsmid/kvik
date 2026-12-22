@@ -15118,3 +15118,15 @@ Lead, statistics. A damaged segment cannot be uploaded as it is.
 **Provisional default (recommended).** Yes, both: `queued_files` and `queued_bytes` speak of the same files, those with
 no copy. The release rule does not read them.
 **Settle by.** With Q-13026.
+
+## Q-13035 — A manifest held with compaction off (lead)
+Lead, API. A start that found the manifest unusable, or could not clean up `data/`, kept the cause to itself; with
+compaction off nothing said that the store runs with no manifest writer.
+**Ruled (22 December).** One reason, `Reason::ManifestHeld`, with the cause.
+**Settle by.** Settled: pinned in the manifest's unit tests.
+
+## Q-13231 — Is `ManifestHeld` raised with compaction on, and for an undecided manifest? (lead)
+Lead, API. With compaction on, `CompactionBehind` says "held" an hour later. An undecided manifest waits for a
+rebuild, which `ManifestRebuilt` already reports.
+**Provisional default (recommended).** With compaction on as well; nothing for an undecided one.
+**Settle by.** The next public API review.

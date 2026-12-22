@@ -182,6 +182,8 @@ impl Writer {
         if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
             reasons.push(Reason::ManifestRebuilt { epoch, provisional });
         }
+        let hold = self.manifest.as_ref().and_then(|m| m.hold.as_ref());
+        reasons.extend(hold.and_then(super::manifest::Hold::reason));
         let log_reasons = self.log().as_ref().map(Log::reasons).unwrap_or_default();
         let unlisted = self.unlisted();
         reasons.extend(log_reasons.iter().cloned().map(health_reason));

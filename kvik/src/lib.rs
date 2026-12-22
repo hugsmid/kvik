@@ -181,8 +181,8 @@ pub use health::{
     Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, Closed, CompactionCause,
     ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health,
     IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState, MaintenanceStats,
-    MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest, RestoreStats, ScrubStats,
-    SeriesStats, SetAsideReport, Stats, Waits,
+    ManifestHold, MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest,
+    RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
