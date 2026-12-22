@@ -156,6 +156,7 @@ pub fn sample_root() -> Root {
         header: FileHeader::new(root::KIND, 3, 12, T0 + DAY, STORE),
         seq: 12,
         checkpoint: pos(3, 20_000),
+        lost: 0,
         reset: ResetStamp {
             sequence: 1,
             nonce: 0x0123_4567_89AB_CDEF,
@@ -276,9 +277,11 @@ pub fn generated_root() -> impl Strategy<Value = Root> {
         prop::collection::btree_set(0i64..400, 0..10),
         prop::collection::btree_map(any::<u64>(), (any::<u64>(), any::<bool>()), 0..6),
         prop::collection::btree_set(1_000u64..2_000, 0..4),
+        any::<u32>(),
     )
-        .prop_map(|(parts, cuts, floors, retired)| {
+        .prop_map(|(parts, cuts, floors, retired, lost)| {
             let mut r = sample_root();
+            r.lost = lost;
             r.parts = parts
                 .iter()
                 .enumerate()

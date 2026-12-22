@@ -195,6 +195,7 @@ mod tests {
             header: kvik_log::header::FileHeader::new(crate::root::KIND, 1, 3, 0, [7; 16]),
             seq: 3,
             checkpoint: Default::default(),
+            lost: 0,
             reset: Default::default(),
             next_file_id: 9,
             floor: 0,

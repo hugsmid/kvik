@@ -664,6 +664,7 @@ impl Job {
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
+            lost: &self.recorded,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {

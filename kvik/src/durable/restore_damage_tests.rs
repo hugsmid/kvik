@@ -7,6 +7,8 @@ use kvik_log::writer::Position as LogPos;
 
 use super::*;
 use crate::health::LossKind;
+use crate::read::{Aggregate, Window};
+use crate::time::{TimeRange, Timestamp};
 
 /// One batch of the log in `DST`.
 #[derive(Clone, Copy, Debug)]
@@ -366,4 +368,68 @@ fn a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory() {
             assert!(series_directories(&r) > 0, "{place:?}, start {start}");
         }
     }
+}
+
+/// Q-13286, Q-13338: the tree of a restored store counts the losses recorded in the generation before it, and not one
+/// that is only reported; writer and reader agree across starts.
+#[test]
+fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_before() {
+    let r = Rig::new();
+    let (ids, end) = restored(&r, 4);
+    let old = long(&r, end);
+    let hit = in_segment(&old[0], Place::Middle);
+    damage(&r, hit);
+    record_lost(&r, hit[0].first, hit[1].last, end.generation + 1);
+    const T0: i64 = 1_767_225_600_000_000_000;
+    let root = || kvik_tree::read::newest_root(&r.fs, Path::new(DST), |_| true).expect("a root");
+    let recorded = || {
+        let id = read_descriptor(&r.fs, Path::new(DST)).unwrap().store_id;
+        let bytes = r.fs.read(&Path::new(DST).join(kvik_log::store::MANIFEST));
+        let m = read_manifest(&bytes.unwrap(), &id).unwrap();
+        m.lost_ranges().cloned().collect::<Vec<_>>()
+    };
+    let day = || {
+        let reader =
+            crate::store::Reader::open(crate::config::ReaderConfig::new(DST).env(r.env())).unwrap();
+        let used = crate::durable::windows::nodes::NODES_USED.get();
+        let range = TimeRange::new(Timestamp(T0), Timestamp(T0 + 86_400_000_000_000));
+        let count: Vec<u64> = ids
+            .iter()
+            .map(|&id| {
+                reader
+                    .window(id, Window::Absolute(range), Aggregate::Count)
+                    .unwrap()
+                    .count
+            })
+            .collect();
+        let of_tree = crate::durable::windows::nodes::NODES_USED.get() > used;
+        (count.iter().sum::<u64>(), of_tree)
+    };
+    let checked = |s: &Store, what: &str| {
+        crate::settle_retry::settle_retrying(|| s.settle());
+        let k = root();
+        assert_eq!(k.checkpoint.generation, end.generation + 1, "{what}");
+        assert_eq!(k.lost, kvik_tree::root::lost_at(&recorded(), k.checkpoint));
+        assert_eq!(k.lost, 1, "{what}");
+        let facts = positions(s, ids).len() as u64;
+        assert_eq!(day(), (facts, true), "{what}");
+        k.floor
+    };
+    // A window ends at the clock's now, and the source's facts are of its first half hour.
+    r.clock.advance(Duration::from_secs(2 * 86_400));
+    let s = r.open(DST).unwrap();
+    let floor = checked(&s, "the first start");
+    shut(s);
+    let s = r.open(DST).unwrap();
+    assert_eq!(checked(&s, "the next start"), floor, "the tree is kept");
+    shut(s);
+
+    damage(&r, in_segment(&old[1], Place::Middle));
+    let s = r.open(DST).unwrap();
+    assert_eq!(lost(&s).len(), 2);
+    assert!(checked(&s, "a loss reported and not recorded") > floor);
+    shut(s);
+    let s = r.open(DST).unwrap();
+    checked(&s, "the start after it");
+    shut(s);
 }

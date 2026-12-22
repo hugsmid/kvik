@@ -40,6 +40,7 @@ fn root_with(parts: Vec<PartRef>, covered: Vec<Covered>) -> Root {
         header: FileHeader::new(root::KIND, 3, 50, T0, files::STORE),
         seq: 50,
         checkpoint: pos(3, 1_000),
+        lost: 0,
         reset: ResetStamp {
             sequence: 1,
             nonce: 1,

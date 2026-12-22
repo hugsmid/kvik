@@ -401,7 +401,14 @@ impl DurableReader {
         if self.no_tree.load(Ordering::Relaxed) {
             return None;
         }
-        super::tree::read::at_cut(&self.tree, &self.dir, &self.env, self.store_id, v.cut())
+        super::tree::read::at_cut(
+            &self.tree,
+            &self.dir,
+            &self.env,
+            self.store_id,
+            v.cut(),
+            v.lost_ranges(),
+        )
     }
 
     /// Starts its tree state again with a block cache of `cap` bytes of weight.
