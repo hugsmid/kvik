@@ -7,7 +7,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 
 | ID | Section | Question |
 |---|---|---|
-| Q-16 | §5.4, §2.3, §4 | Which commits refresh live staleness, when a fact falls due, and across a restart |
 | Q-33 | §2.1, §3 Recovery, invariants 5 and 8 | The Derived check: derived files after a lost range |
 | Q-44 (b) and (c) | §2.1 timing, §2.2, §2.3 Views, §2.4, §8 Restore step 2, §11 | Withdrawn values on scheduled and forecast series, far-future values on any series |
 | Q-52 (b) | §7 Manifest, §3 Recovery rule 3, Order of a start steps 3 and 4 | Whether writing the last manifest record, or the last log batch, again in place makes the next sync write it |
@@ -24,7 +23,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-116 (a), (c), (k), (n) | §3 Recovery, Order of a start; `format.md` A.14; `design.md` Budgets | Recovery at a start: the points still open |
 | Q-118 (c), (f), (k) | §7 Readers, Leases, Manifest; §8 Generations | The reader process and leases: the points still open |
 | Q-123 (a), (c)–(g) | §2.2, §3 Commit, §11; `api.md` Writing, Series, Health | The interface on the durable log: points left open |
-| Q-140 | §5.4, §2.3, §7 Readers; `api.md` Reader processes | Live staleness of an observed series in a reader process |
 | Q-141 | §2.2 `received_at`, `format.md` A.7 `commit_time` | A fact's `received_at` after the wall clock steps back |
 | Q-142 | §5.5, §2.1 counter rules; `format.md` A.6 field 11 | A reset ceiling off the parts-per-million grid |
 | Q-161 | §8 Generations; `api.md` Backup and restore | Telling a restore's own claim marker from another restore's |
@@ -331,6 +329,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12977 | `format.md` A.14; Q-7300 | Which reserved bytes of a manifest record are refused when set (provisional, lead) |
 | Q-12978 | `format.md` A.1, A.2 | Undefined block and header flags stay unread (provisional, lead) |
 | Q-12979 | `format.md` A.5, A.6, A.15; `format-chunk.md` C.11 | Undefined one-byte codes refused, a defined encoding on another column invalid (provisional, lead) |
+| Q-12980 | §5.4; Q-16 | A future fact that falls due after a restart is aged from its receipt (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -396,11 +395,19 @@ refresh instant, since the writer's monotonic clock is not in the log.
 `windows.rs` and `clock.rs`): an observed series is stale when more than S has passed on the monotonic clock since its
 last commit, in the writer's process, of a fact that is recorded, not outranked, not bad quality and not `future`
 (the instant is taken when the log acknowledges the call, after the covering sync, whether or not the caller waits); with no such commit since the store was
-opened, in event time, `now − t` of the live-state fact; a scheduled series in event time, a forecast series never.
-So (a) and (b) still refresh it, as in the model, and (d) falls back to event time. A reader process has no refresh
-instant at all (objection 5, Q-140). Not settled: the owner's ruling on the proposal and its objections is pending
-(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`). Roadmap 5.4 is ticked with
-live staleness as built; this question stays open until the owner rules.
+opened, `now` less the `received_at` of the live-state fact, not below zero; a scheduled series in event time, a
+forecast series never. So (a) and (b) still refresh it, as in the model. A reader process has no refresh instant at
+all (objection 5, Q-140) and measures as after a restart.
+**Ruled (lead, 11 December 2026, under the owner's delegation).** The proposal is rejected. The rule is the one built
+at roadmap 5.4 and in the model: an observed series is stale when more than S has passed on the monotonic clock since
+the last commit of a fact that is recorded, not outranked, not bad quality (the recorded quality) and not `future`, so
+(a) and (b) refresh it and (c) does not; (d) after a restart the time passed is the wall clock now less `received_at`,
+not below zero, as in the model. The live-state fact's `received_at` will do, as it is never fresher than the true
+age. Reason: staleness says whether the feed is alive, which any arrival shows, and the proposal needs a clock the log
+does not hold. In `spec.md` §5.4. Pinned in `kvik/tests/staleness.rs`
+(`after_a_restart_a_late_stamped_feed_is_fresh_for_s_from_its_receipt`) and by the differential of the backends
+(`kvik/tests/windows.rs`). The (d) of a fact ahead of its time is Q-12980.
+**Settle by.** Settled.
 
 ## Q-33 — The Derived check: derived files after a lost range
 **Scenario.** The kept-log principle, orphaned facts and id floors are settled (§2.1; see Settled). A lost range
@@ -840,15 +847,18 @@ whether the residual is accepted. To be settled at gate 5.6.
 `live()`. The writer's own reader answers fresh (2 s since the commit, §5.4 monotonic rule); the reader process
 cannot, since the commit instant on the writer's monotonic clock is in no file (Q-16 objection 5). The same holds for
 the writer's own process after a restart, before its next refreshing commit (Q-16 (d)).
-**Implemented (roadmap 5.4).** A reader process, and a writer before its first refreshing commit since it was opened,
-measure live staleness in event time, `now − t` of the live-state fact against S: stale at 2 s in the scenario
-(4 s since `t`). This is the model backend's fallback after a restart. A reader process keeps its own window clock
+**Implemented.** A reader process, and a writer before its first refreshing commit since it was opened, measure live
+staleness as `now` less the `received_at` of the live-state fact against S: fresh at 2 s in the scenario, stale past
+3 s. This is the model backend's fallback after a restart. A reader process keeps its own window clock
 `now` from its open (max(wall clock, previous value), advanced by the monotonic clock), so it can also differ from
 the writer's after the wall clock stepped back before the reader opened. Every other result (windows, buckets,
 calendar results) is a function of the facts and `now`, and agrees (`kvik/tests/windows.rs`).
-**Needed.** Whether `live().stale` in a reader process may differ from the writer's, or the refresh instant must be
-made a function of the log (with Q-16), or the reader must say it cannot tell (an `Unknown` staleness, an `api.md`
-change).
+**Ruled (lead, with Q-16).** The rule of Q-16 (d) holds in a reader process. It may differ from the writer's process in
+one way: a late fact or a revision committed after the live-state fact refreshes the writer's and not the reader's,
+which is then never fresher than the true age (`api.md` Reader processes). A live session wakes when that limit
+passes. Pinned in `kvik/tests/staleness.rs` (`a_reader_process_measures_staleness_from_received_at`) and
+`a_live_latest_in_a_reader_process_turns_stale_s_after_receipt_with_no_new_fact`.
+**Settle by.** Settled.
 
 ## Q-141 — A fact's `received_at` after the wall clock steps back
 **Scenario.** A batch commits at wall-clock 12:00:00; the clock is corrected back by 1 s; the next batch is formed at
@@ -8666,7 +8676,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 
 | Question | Settle by roadmap item | Note |
 |---|---|---|
-| Q-16 | 5.4 | Live state and staleness are built there; built by roadmap 5.4 as the model backend has them (see the question), not settled: needs the owner's ruling on the proposal and its objections |
 | Q-33 | 6.2 | Moved from 4.5, which has no derived file to check, to 5.1, which did the registry file's check and requirement 5, then to 6.2 at the review of 5.1 (indexes at 6.2, trees at 7.1): the rest of the Derived check (requirements 1–4) and invariants 5 and 8 across a lost range. Recovery entries, reset points, rows 7b and 7c and invariants 25–27 are modelled since roadmap 5.1a |
 | Q-44 (b) and (c) | 5.1 | Series registry and timing; not settled by roadmap 5.1, which needs the owner's ruling on the proposal and its objections (see the question) |
 | Q-52 (b) | 4.9 | Settled on Linux (ext4 and XFS) by the rewrite job of the `fault-trials` workflow (`docs/measurements/4.9-fault-trials.md`); open only for the owner's decision on the macOS and Windows wording |
@@ -8687,7 +8696,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-118 (c) | 8.3 | Restore: a reader that sees a new generation; deferred by gate 4.9 |
 | Q-118 (f), (k) | 6.3b | Compaction and retirement: which epoch a refresh takes, and what removal honours; deferred by gate 4.9; with 6.3b, which retires files (6.3a gives `Catalogue::at_epoch` and the settled and provisional holds) |
 | Q-123 (a), (c)–(g) | 5.6 | Gate; recorded by roadmap 5.1; (b) settled at its review |
-| Q-140 | 5.6 | Gate, with the ruling on Q-16; recorded by roadmap 5.4 |
 | Q-141 | 5.6 | Gate; recorded by roadmap 5.4 |
 | Q-142 | 5.6 | Gate; recorded by roadmap 5.4 |
 | Q-161 | 8.3 | Restore's own claim marker; recorded by roadmap 8.2; the marker's layout, with the nonce, is in `format.md` A.17 (roadmap 8.1a) |
@@ -8732,6 +8740,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12977 | next manifest record change | Lead; which reserved bytes of A.14 are refused |
 | Q-12978 | next `format_major` | Lead; block and header flags stay unread |
 | Q-12979 | next value type, encoding or code | Lead; an undefined code is refused, a defined encoding out of place is damage |
+| Q-12980 | next change to live staleness | Lead; a matured future fact after a restart, aged from `received_at` |
 | Q-254 | 5.5b | Faster-level batches evicted after a failed write-back; recorded at the review of 5.5a; owner decision pending |
 | Q-255 | 5.5b | Cutting calls of two levels into batches; recorded at the review of 5.5a; owner confirmation pending |
 | Q-256 | 5.5b | `set_durability` at run time; recorded at the review of 5.5a; owner confirmation pending |
@@ -9322,6 +9331,8 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-253 | The commit-block flag in formerly reserved bytes | `format.md` A.7, A.3 (settled by the lead with Q-4140): this version refuses every commit flag, bit 0 included, so a build before roadmap 5.5b never reads a flagged batch as unflagged and no block type `0x0E` is needed (`log/tests/undefined_values.rs`) |
 | Q-4140 | An undefined commit flag bit | `format.md` A.7 (settled by the lead, to the provisional default): a commit block with a set flag is a version refusal in every scan, at a start and in a reader (`log/tests/undefined_values.rs`; golden `unknown-critical-commit-flag.open`, `unknown-critical-written-batch.open`) |
 | Q-7300 | The refusal class of a value a later version writes | `format.md` A.14 and Values this version does not define (settled by the lead): every one-byte code outside its range is a version refusal in both parsers, and no rebuild leaves such a record out (`files/tests/manifest_critical.rs`; golden `unknown-lost-scope.manifest`) |
+| Q-16 | Which commits refresh live staleness, when a fact falls due, and across a restart | §5.4 (ruled by the lead, 11 December 2026, under the owner's delegation): the last commit of a recorded, not outranked, not bad-quality fact that is not `future`, on the monotonic clock; after a restart, `now` less the live-state fact's `received_at`, not below zero (`kvik/tests/staleness.rs`) |
+| Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the live-state fact's `received_at` (`kvik/tests/staleness.rs`) |
 
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
@@ -15055,3 +15066,13 @@ defined encoding on a column that does not take it, and what follows a defined t
 widens a column by a new encoding id and a tagged value by a new tag. A gate checkpoint stays wholly invalid, as it is
 rebuilt from history.
 **Settle by.** The next value type, encoding or code added to one of these sets.
+
+## Q-12980 — A future fact that falls due after a restart is stale at once (lead)
+Lead, staleness. Open. S = 3 minutes. A reading stamped 10 minutes ahead is committed, the store restarts, and no
+other reading comes. When the reading falls due it becomes the live state, 10 minutes after its receipt, so the series
+turns stale at the same instant, though its value has only just taken effect; a reader process says the same with no
+restart. Before the ruling on Q-16 (d) its age was counted from `t`, and it was fresh for S.
+**Provisional default (recommended).** Follow the ruling: staleness says whether the feed is alive, and nothing has
+arrived for 10 minutes. The commit of a future fact refreshes nothing in the writer's process either
+(`a_future_fact_that_falls_due_after_a_restart_is_aged_from_its_receipt`).
+**Settle by.** The next change to live staleness.

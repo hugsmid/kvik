@@ -82,6 +82,7 @@ impl At<'_> {
             (Live::Value(v), Some(limit)) if !v.stale => Some(
                 match (p.timing, self.r.clocks().since_refresh(id.0)) {
                     (KmTiming::Observed, Some(d)) => self.now.saturating_add(limit - d.min(limit)),
+                    (KmTiming::Observed, None) => v.fact.received_at.0.saturating_add(limit),
                     _ => v.fact.t.0.saturating_add(limit),
                 }
                 .saturating_add(1),

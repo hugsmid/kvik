@@ -443,3 +443,53 @@ fn next_sleeps_out_the_batch_interval_after_a_due_time_inside_it_passes() {
     assert!(turns < 100, "{turns}");
     block_on(s.shutdown()).unwrap();
 }
+
+/// Q-140: with no commit instant, an observed series turns stale S after its live fact's receipt and a scheduled one S
+/// after the fact's `t`, and the session wakes then, not at an instant of its own that has passed or is far off.
+#[test]
+fn a_live_latest_in_a_reader_process_turns_stale_s_after_receipt_with_no_new_fact() {
+    // Seconds from the receipt to `t`, and S; each turns stale 30 s after the receipt.
+    for (what, scheduled, t, limit) in [
+        ("late", false, -600, 30),
+        ("due", false, 20, 30),
+        ("scheduled", true, -20, 50),
+    ] {
+        let w = World::new(&format!("stale-{what}"));
+        let s = w.open();
+        let mut spec = gauge("a/b/power").staleness(Duration::from_secs(limit));
+        if scheduled {
+            spec = spec.timing(crate::series::Timing::Scheduled);
+        }
+        let id = block_on(s.define_series(spec)).unwrap();
+        let at = Timestamp(w.clock.wall().0 + t * 1_000_000_000);
+        block_on(s.emit(&[Reading::new(id, at, Value::F64(1.0))])).unwrap();
+        let r = w.reader();
+        let (mut session, l, _, mut held) = watched(&r, LiveOptions::default());
+        w.clock.advance(Duration::from_secs(29));
+        while let Some(b) = session.next(Duration::ZERO).unwrap() {
+            apply(&mut held, &b);
+        }
+        let stale = |h: &super::tests::Held| matches!(&h.latest.as_ref().unwrap()[0].1, Live::Value(v) if v.stale);
+        assert!(!stale(&held[&l]), "{what}");
+        let start = w.clock.wall().0;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    w.clock.advance(Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let got = session.next(Duration::from_secs(5)).unwrap();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let waited = (w.clock.wall().0 - start) / 1_000_000;
+            apply(
+                &mut held,
+                &got.expect("a batch when the series turns stale"),
+            );
+            assert!((1_000..10_000).contains(&waited), "{what}: {waited} ms");
+        });
+        assert!(stale(&held[&l]), "{what}");
+        block_on(s.shutdown()).unwrap();
+    }
+}
