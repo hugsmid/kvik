@@ -200,6 +200,7 @@ pub(crate) struct ScannedBatchInfo {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SeriesFactStats {
     pub count: u64,
+    pub min_t: i64,
     pub max_t: i64,
 }
 

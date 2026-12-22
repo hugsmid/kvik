@@ -130,10 +130,12 @@ pub(super) fn verify_log_segment(
                                 .entry(r.series_id)
                                 .and_modify(|st| {
                                     st.count += 1;
+                                    st.min_t = st.min_t.min(r.t);
                                     st.max_t = st.max_t.max(r.t);
                                 })
                                 .or_insert(SeriesFactStats {
                                     count: 1,
+                                    min_t: r.t,
                                     max_t: r.t,
                                 });
                         }
@@ -416,16 +418,17 @@ pub(super) fn verify_seal(
                         "segment index series records not strictly ascending",
                     );
                 }
-                let mut actual_series: BTreeMap<u32, (u32, i64)> = BTreeMap::new();
+                let mut actual_series: BTreeMap<u32, (u32, i64, i64)> = BTreeMap::new();
                 for b in batches {
                     for (&sid, st) in &b.fact_series {
                         actual_series
                             .entry(sid)
                             .and_modify(|e| {
                                 e.0 += st.count as u32;
-                                e.1 = e.1.max(st.max_t);
+                                e.1 = e.1.min(st.min_t);
+                                e.2 = e.2.max(st.max_t);
                             })
-                            .or_insert((st.count as u32, st.max_t));
+                            .or_insert((st.count as u32, st.min_t, st.max_t));
                     }
                 }
                 if idx.records.len() != actual_series.len() {
@@ -440,7 +443,7 @@ pub(super) fn verify_seal(
                     );
                 } else {
                     for ir in &idx.records {
-                        let Some(&(cnt, max_t)) = actual_series.get(&ir.series_id) else {
+                        let Some(&(cnt, min_t, max_t)) = actual_series.get(&ir.series_id) else {
                             row.fail(
                                 ResultKind::Error,
                                 "A.8",
@@ -448,9 +451,13 @@ pub(super) fn verify_seal(
                             );
                             break;
                         };
-                        // A.8: `max_t` is a reach, at or above the greatest `t`, so only a lower bound holds;
-                        // the index is a skipping hint, so `min_t` is held to its order alone.
-                        if ir.fact_count != cnt || ir.min_t > ir.max_t || ir.max_t < max_t {
+                        // A.8: both bounds are one-sided. `max_t` is a reach, at or above the greatest `t`; the
+                        // index is a skipping hint, so a `min_t` below the least `t` hides nothing.
+                        if ir.fact_count != cnt
+                            || ir.min_t > ir.max_t
+                            || ir.min_t > min_t
+                            || ir.max_t < max_t
+                        {
                             row.fail(
                                 ResultKind::Error,
                                 "A.8",

@@ -1,4 +1,5 @@
-//! `kvik verify` on label changes in segments and on segment record bit 2 (format.md A.6, A.8, A.18).
+//! `kvik verify` on label changes in segments, on the segment index's flags and bounds, and on segment record bit 2
+//! (format.md A.6, A.8, A.18).
 
 mod verify_support;
 
@@ -32,14 +33,19 @@ fn unlisted(items: Vec<Item>) -> Vec<u8> {
     build_sealed_segment(0, 7, &[(6, T0 + 25 * S, T0 + 25 * S, items)])
 }
 
-/// Rewrites the A.8 flags of a sealed segment, keeping every checksum valid.
-fn with_index_flags(mut kvl: Vec<u8>, flags: u16) -> Vec<u8> {
+fn with_index_flags(kvl: Vec<u8>, flags: u16) -> Vec<u8> {
+    with_index(kvl, |body| body[6..8].copy_from_slice(&flags.to_le_bytes()))
+}
+
+/// Edits the A.8 index body of a sealed segment, keeping every checksum valid.
+fn with_index(mut kvl: Vec<u8>, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
     let trailer_off = decode_end_marker(&kvl[kvl.len() - 16..]).unwrap() as usize;
     let tr = trailer_off + 16;
     let index_off = u64::from_le_bytes(kvl[tr + 48..tr + 56].try_into().unwrap()) as usize;
     let mut bh = BlockHeader::decode(&kvl[index_off..index_off + 16].try_into().unwrap()).unwrap();
-    kvl[index_off + 16 + 6..index_off + 16 + 8].copy_from_slice(&flags.to_le_bytes());
-    bh.body_crc32c = crc32c(&kvl[index_off + 16..index_off + 16 + bh.body_len as usize]);
+    let body = index_off + 16..index_off + 16 + bh.body_len as usize;
+    edit(&mut kvl[body.clone()]);
+    bh.body_crc32c = crc32c(&kvl[body]);
     kvl[index_off..index_off + 16].copy_from_slice(&bh.encode());
     let fcrc = crc32c(&kvl[..trailer_off]);
     kvl[tr + 56..tr + 60].copy_from_slice(&fcrc.to_le_bytes());
@@ -230,4 +236,52 @@ fn an_entries_block_the_log_decoder_refuses_is_an_a6_error_not_a_has_labels_one(
     assert_eq!(row.1, "error", "{out}");
     assert_eq!(row.2, "A.6", "{out}");
     assert!(!row.3.contains("has_labels"), "{out}");
+}
+
+/// A segment with facts of series 1 at two times in two batches, and `min_t` of its index record moved by `by` from the
+/// least of them.
+fn with_index_min_t_moved(by: i64) -> Vec<u8> {
+    let (first, second) = (T0 + 25 * S, T0 + 26 * S);
+    let fact = |t| {
+        Item::Fact(FactRow {
+            series_id: 1,
+            t,
+            quality: Quality::Good,
+            flags: FactFlags::default(),
+            value: LogValue::F64(112.0f64.to_bits()),
+            changed_at: None,
+        })
+    };
+    let kvl = build_sealed_segment(
+        0,
+        7,
+        &[
+            (6, first, first, vec![fact(first)]),
+            (7, second, second, vec![fact(second)]),
+        ],
+    );
+    with_index(kvl, |body| {
+        assert_eq!(body[8..12], 1u32.to_le_bytes());
+        assert_eq!(body[16..24], first.to_le_bytes());
+        assert_eq!(body[24..32], second.to_le_bytes());
+        body[16..24].copy_from_slice(&(first + by).to_le_bytes());
+    })
+}
+
+#[test]
+fn a8_an_index_min_t_above_the_segments_least_t_is_an_a8_error() {
+    let g = GoldenStore::new();
+    g.write(UNLISTED, &with_index_min_t_moved(S));
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, UNLISTED, "error", "A.8");
+    assert!(find_row(&out, UNLISTED).3.contains("series 1"), "{out}");
+}
+
+#[test]
+fn a8_an_index_min_t_below_the_segments_least_t_is_clean() {
+    let g = GoldenStore::new();
+    g.write(UNLISTED, &with_index_min_t_moved(-S));
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_eq!(find_row(&out, UNLISTED).1, "ok", "{out}");
+    assert!(res.is_ok(), "{out}");
 }
