@@ -170,9 +170,10 @@ impl LogReader {
                 (0..wanted.len())
                     .filter(|&i| {
                         let w = &wanted[i];
-                        c.value.as_ref().map(|s| &s.records).is_none_or(|recs| {
-                            recs.binary_search_by_key(&w.series_id, |r| r.series_id)
-                                .is_ok_and(|k| recs[k].min_t <= w.to && w.from <= recs[k].max_t)
+                        c.value.as_ref().is_none_or(|s| {
+                            of(&s.records, w.series_id)
+                                .iter()
+                                .any(|r| r.min_t <= w.to && w.from <= r.max_t)
                         })
                     })
                     .collect()

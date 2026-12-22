@@ -43,9 +43,8 @@ impl LogReader {
                 _ => return None,
             };
             for w in wanted {
-                if let Ok(k) = records.binary_search_by_key(&w.series_id, |r| r.series_id) {
-                    n += share(&records[k], w.from, w.to);
-                }
+                let of = of(records, w.series_id).iter();
+                n += of.map(|r| share(r, w.from, w.to)).sum::<f64>();
             }
         }
         Some(n.ceil() as u64)

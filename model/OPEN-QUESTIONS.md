@@ -344,6 +344,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 | Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-12939 | §7 Readers; `format.md` A.8; Q-12826 | An index the summary does not trust, elsewhere (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15092,12 +15093,13 @@ place. Any other copy is left out, and the gap its name leaves is judged as for 
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
 series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
-start, matches an inverted record for a range around both; the summary of sealed segments (`log/src/reader/spans.rs`)
-clips the range to the record first and would pass over it.
-**Provisional default.** A segment with such a record, or with records given out of order, is chosen for every range,
-as one whose index does not read. Two records of one series are joined. Pinned as
-`an_inverted_record_makes_its_segment_always_chosen` and `records_out_of_order_make_their_segment_always_chosen`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+start, finds a segment with such a record for a range that meets it, where the summary's, which clips the range to the
+record first, would pass over it.
+**Ruled (lead).** A segment with such a record, or with records given out of order, is chosen for every range, as one
+whose index does not read. Two records of one series are joined. Pinned as
+`an_inverted_record_makes_its_segment_always_chosen`, `records_out_of_order_make_their_segment_always_chosen` and,
+end to end, `an_untrusted_index_leaves_its_segment_read_for_every_range`.
+**Settle by.** Settled.
 
 ## Q-12827 — The commit time of a segment whose index does not read (lead)
 Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
@@ -15123,3 +15125,12 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12939 — An index the summary does not trust, elsewhere (lead)
+Lead, reads. Q-12826 has the summary choose a segment whose index has an inverted record or records out of order for
+every range. The walk's own filter, over the cached index, could then still leave the segment out, and a read through
+the series batches (A.8a) would take its list of batches from the same writer.
+**Provisional default.** Such an index is not trusted by any lookup: it counts as one that does not read, so the segment
+is read whole. Where a trusted index gives a series twice, every record of it is tested. The trailer beside it is still
+believed for the segment's last sequence. Pinned as `an_untrusted_index_leaves_its_segment_read_for_every_range`.
+**Settle by.** The next change to the segment index or its checks.

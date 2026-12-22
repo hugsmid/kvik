@@ -3,20 +3,30 @@
 
 use super::*;
 use crate::reader::named::Refused;
+use crate::reader::spans::trusted;
 use crate::sealed_check::Named;
 
-/// A sealed segment's index as the lookup uses it: `None` when the segment has none that reads.
+/// A sealed segment's index as the lookup uses it: `None` when the segment has none that reads and may be trusted to rule
+/// it out (Q-12939).
 pub(super) type SealIndex = Option<Sealed>;
 
 /// A sealed segment's index records, with where its series batches block lies (A.8a), read again when a lookup uses
 /// it rather than kept, so that the cache keeps every segment's records within its bound.
 #[derive(Debug)]
 pub(super) struct Sealed {
+    /// Ascending by series id; one may repeat.
     pub(super) records: Vec<IndexRecord>,
     /// The block's offset and length, header included.
     pub(super) lists: Option<(u64, u64)>,
     /// The bytes of the segment's batches: from the header's end to the index.
     pub(super) batch_bytes: u64,
+}
+
+/// The records of `series_id` in `records`, ascending by series id.
+pub(super) fn of(records: &[IndexRecord], series_id: u32) -> &[IndexRecord] {
+    let from = records.partition_point(|r| r.series_id < series_id);
+    let n = records[from..].partition_point(|r| r.series_id == series_id);
+    &records[from..from + n]
 }
 
 type OpenTrailer = (Box<dyn crate::fs::FsFile>, Trailer, u64);
@@ -42,21 +52,31 @@ impl LogReader {
         else {
             return Err(Refused::Unreadable);
         };
-        let mut head = [0u8; HEADER_LEN];
-        let got = read_at_full(&*f, &mut head, 0).map_err(|_| Refused::Unreadable)?;
-        match self.named(n, &head[..got]).map_err(Refused::Error)? {
-            Named::Own => _ = self.keep_base(n, &head[..got]),
-            Named::Copy => return Err(Refused::Copy),
-            Named::Unreadable | Named::Refused(_) => return Err(Refused::Unreadable),
-        }
+        let head = self.own_head(n, &*f)?;
+        self.keep_base(n, &head);
         let (trailer, trailer_offset) = trailer_of(&*f).ok_or(Refused::Unreadable)?;
         self.verified
             .set_last((n.generation, n.file_id), trailer.last_sequence);
         Ok((f, trailer, trailer_offset))
     }
+
+    /// The header of the sealed segment `n`, once it agrees with its name.
+    fn own_head(
+        &self,
+        n: SegmentName,
+        f: &dyn crate::fs::FsFile,
+    ) -> Result<[u8; HEADER_LEN], Refused> {
+        let mut head = [0u8; HEADER_LEN];
+        let got = read_at_full(f, &mut head, 0).map_err(|_| Refused::Unreadable)?;
+        match self.named(n, &head[..got]).map_err(Refused::Error)? {
+            Named::Own => Ok(head),
+            Named::Copy => Err(Refused::Copy),
+            Named::Unreadable | Named::Refused(_) => Err(Refused::Unreadable),
+        }
+    }
 }
 
-/// The index at `at`, below the trailer at `trailer_offset`; `None` if it does not read.
+/// The index at `at`, below the trailer at `trailer_offset`; `None` if it does not read or is not trusted.
 fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<Sealed> {
     if at < HEADER_LEN as u64 || at >= trailer_offset {
         return None;
@@ -70,8 +90,10 @@ fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<S
     if block.header.block_type != block_type::SEGMENT_INDEX {
         return None;
     }
-    let mut records = SegmentIndex::decode(block.body).ok()?.records;
-    records.sort_by_key(|r| r.series_id);
+    let records = SegmentIndex::decode(block.body)
+        .ok()
+        .map(|i| i.records)
+        .filter(|r| trusted(r))?;
     let next = at + head.block_len();
     let lists = read_header_at(f, next, trailer_offset)
         .filter(|h| h.block_type == block_type::SERIES_BATCHES)
