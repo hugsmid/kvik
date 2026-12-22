@@ -87,7 +87,6 @@ struct Pending {
     tmp: Option<FileIdentity>,
 }
 
-#[derive(Default)]
 struct State {
     source: Option<Arc<dyn DeepSource>>,
     copy_wait: Duration,
@@ -106,10 +105,26 @@ impl std::fmt::Debug for State {
 }
 
 /// The repair's state for this process run, shared by the writer and the chunk job.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Shared(Mutex<State>);
 
 impl Shared {
+    /// A state with no source: it fetches nothing until one is set.
+    pub(crate) fn new(copy_wait: Duration) -> Self {
+        Self(Mutex::new(State {
+            source: None,
+            copy_wait,
+            files: BTreeMap::new(),
+            pending: None,
+        }))
+    }
+
+    /// [`Shared::new`] with [`COPY_WAIT`], for a job built without a store.
+    #[cfg(test)]
+    pub(crate) fn unset() -> Arc<Self> {
+        Arc::new(Self::new(COPY_WAIT))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         lock(&self.0)
     }
@@ -222,14 +237,9 @@ impl Writer {
     /// be settled before the first caller outside tests: a tree node or series directory built while a file was lost
     /// lacks its rows after its copy is back.
     pub(crate) fn set_copy_source(&self, source: Arc<dyn DeepSource>, copy_wait: Duration) {
-        {
-            let mut s = self.copy.lock();
-            s.source = Some(source);
-            s.copy_wait = copy_wait;
-        }
-        if let Some(j) = &self.job_task {
-            lock(j).copy = Some(self.copy.clone());
-        }
+        let mut s = self.copy.lock();
+        s.source = Some(source);
+        s.copy_wait = copy_wait;
     }
 
     pub(crate) fn copy_shared(&self) -> &Arc<Shared> {

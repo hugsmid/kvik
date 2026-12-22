@@ -383,6 +383,10 @@ impl Writer {
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
         let gauge = Arc::new(super::backup::Gauge::new(config.backup.stall_after));
+        let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
+        let copy = Arc::new(super::repair_copy::Shared::new(
+            super::repair_copy::COPY_WAIT,
+        ));
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
@@ -424,6 +428,7 @@ impl Writer {
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
                 gauge: gauge.clone(),
+                copy: copy.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -571,11 +576,11 @@ impl Writer {
         };
         let w = Arc::new(Writer {
             restore,
-            copy: Arc::default(),
+            copy,
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
+            driver,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,

@@ -500,8 +500,11 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
         d.append(cv.to_body(), 1).unwrap();
     }
     w.set_copy_source(Arc::new(Never), crate::durable::repair_copy::COPY_WAIT);
-    job.copy = w.job_task.as_ref().and_then(|j| lock(j).copy.clone());
-    assert!(job.copy.is_some());
+    job.copy = w.copy_shared().clone();
+    assert!(Arc::ptr_eq(
+        &job.copy,
+        &lock(w.job_task.as_ref().unwrap()).copy
+    ));
     job.latch
         .mark_damaged(holder, "a block failed its checksum".into());
     drive(&r, &mut job, 90);
@@ -511,7 +514,7 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
         "not replaced while a candidate"
     );
     assert_eq!(lock(&job.report()).repaired, 0);
-    job.copy.as_ref().unwrap().hand_back_for_test(f);
+    job.copy.hand_back_for_test(f);
     drive(&r, &mut job, 90);
     assert_eq!(lock(&job.report()).repaired, 1, "handed back");
     w.shutdown().unwrap();

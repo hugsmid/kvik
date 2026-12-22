@@ -87,7 +87,7 @@ impl Compactor {
             return None;
         }
         // Spec §8 Corrupt block, I-11: the copy first; `NoCopy` or a refusal hands the file back.
-        if self.copy.as_ref().is_some_and(|s| s.candidate(c, f)) {
+        if self.copy.candidate(c, f) {
             return None;
         }
         let generations = e
