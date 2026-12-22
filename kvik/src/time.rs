@@ -40,6 +40,12 @@ impl Add<Span> for Timestamp {
     }
 }
 
+impl Timestamp {
+    /// The least time: a parameter change effective from it holds for the
+    /// whole series (`Store::set_parameters`).
+    pub const MIN: Timestamp = Timestamp(i64::MIN);
+}
+
 impl Add<Duration> for Timestamp {
     type Output = Timestamp;
     /// # Panics

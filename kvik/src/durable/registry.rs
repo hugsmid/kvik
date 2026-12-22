@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use kvik_log::entries::{
     CounterRules as LogCounter, Definition, Entry, IntervalLength as LogInterval, Kind as LogKind,
-    Retention, Timing as LogTiming, Versioning,
+    ParameterChange, Retention, Timing as LogTiming, Versioning,
 };
 use kvik_log::facts::ValueType as LogType;
 use kvik_model as km;
@@ -30,20 +30,61 @@ const MAX_STATE_NAME: usize = 63;
 /// One series as the registry holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Series {
-    /// The definition entry, with the retention class in force.
+    /// The definition entry, with the retention class and staleness limit in force. Its expected interval stays the
+    /// definition's: it is read only to say which tree levels are stored, which are fixed for life (spec §5.1).
     pub(crate) def: Definition,
-    /// The definition as the interface shows it.
+    /// The definition as the interface shows it, with the parameters in force.
     pub(crate) spec: SeriesSpec,
     /// Names in the order given; the last is the display name.
     pub(crate) names: Vec<String>,
     /// The effective time of its retirement.
     pub(crate) retired_at: Option<i64>,
+    /// Lateness bounds set by parameter changes, by effective time.
+    pub(crate) lateness: BTreeMap<i64, i64>,
 }
 
 impl Series {
     /// The definition with the parameters in force, which a definition given again is compared with.
     pub(crate) fn in_force(&self) -> Definition {
-        self.def.clone()
+        Definition {
+            expected_interval: self
+                .spec
+                .expected_interval
+                .and_then(|d| i64::try_from(d.as_nanos()).ok()),
+            lateness_bound: self.lateness_bound_at(i64::MAX),
+            ..self.def.clone()
+        }
+    }
+
+    /// The lateness bound in force for a reading at `t` (spec §2.1, §2.2).
+    pub(crate) fn lateness_bound_at(&self, t: i64) -> i64 {
+        self.lateness
+            .range(..=t)
+            .next_back()
+            .map_or(self.def.lateness_bound, |(_, l)| *l)
+    }
+
+    fn change(&mut self, p: &ParameterChange) {
+        match (p.retention_class, p.retention_period) {
+            (Some(0), _) => self.def.retention = Retention::LongTerm,
+            (Some(1), Some(period)) => self.def.retention = Retention::Diagnostic { period },
+            _ => {}
+        }
+        self.spec.retention = retention_out(self.def.retention);
+        if let Some(e) = p.expected_interval {
+            self.spec.expected_interval = e.map(dur);
+        }
+        if let Some((limit, set)) = p.staleness {
+            self.def.staleness = limit;
+            self.def.staleness_set = set;
+            self.spec.staleness = limit.filter(|_| set).map(dur);
+        }
+        if let (Some(bound), Some(from)) = (p.lateness_bound, p.effective) {
+            // Q-13267: the later entry holds from its time on.
+            self.lateness.split_off(&from);
+            self.lateness.insert(from, bound);
+            self.spec.lateness_bound = Some(dur(bound));
+        }
     }
 
     /// Whether the series is retired: it then leaves name resolution (spec §2.1).
@@ -76,6 +117,7 @@ impl Registry {
                         spec: spec_of(d),
                         names: vec![d.name.clone()],
                         retired_at: None,
+                        lateness: BTreeMap::new(),
                         def: (**d).clone(),
                     }),
                 );
@@ -92,15 +134,7 @@ impl Registry {
             }
             Entry::ParameterChange(p) => {
                 if let Some(s) = self.series.get_mut(&p.id) {
-                    let s = Arc::make_mut(s);
-                    match (p.retention_class, p.retention_period) {
-                        (Some(0), _) => s.def.retention = Retention::LongTerm,
-                        (Some(1), Some(period)) => {
-                            s.def.retention = Retention::Diagnostic { period }
-                        }
-                        _ => {}
-                    }
-                    s.spec.retention = retention_out(s.def.retention);
+                    Arc::make_mut(s).change(p);
                 }
             }
             Entry::SiteZone { zone, effective } => {

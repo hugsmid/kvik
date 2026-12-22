@@ -451,6 +451,9 @@ impl Deliverer {
                     {
                         self.folds.get_mut().registry_changed(s);
                     }
+                    if let Some(s) = gate_history::params_changed(&e) {
+                        self.refresh_staleness(s);
+                    }
                     if let Entry::Recovery(r) = &e {
                         let after = LogPos {
                             generation: p.generation,

@@ -16,6 +16,8 @@ mod mark_tests;
 mod pace_tests;
 #[cfg(test)]
 mod paced_tests;
+#[cfg(test)]
+mod parameter_tests;
 pub(crate) mod read;
 #[cfg(test)]
 mod reads;

@@ -148,7 +148,7 @@ roadmap 8.5) are fixed too:
 
 ## Core types (accepted at gate 3.3)
 ```rust
-pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC
+pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC; Timestamp::MIN is the least time
 pub struct Span(pub i64);          // signed ns; window offsets relative to now, either sign
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
@@ -252,7 +252,9 @@ let id: SeriesId = store.define_series(
         .excess_precision(ExcessPrecision::Round)    // default; or Refuse, or AutoRaise { max_scale }
         .durability(Durability::Synced),             // default; or Written (spec §2.1 `durability`)
 ).await?;
-store.set_parameters(id, effective_from, ParameterChange::default().staleness(s)).await?;
+store.set_parameters(id, from, ParameterChange::default().lateness_bound(d)).await?;                  // readings with t at or after `from`
+store.set_parameters(id, Timestamp::MIN, ParameterChange::default().expected_interval(d)).await?;     // the whole series
+store.set_parameters(id, from, ParameterChange::default().retention(RetentionClass::LongTerm)).await?;  // from the entry's position on, whatever `from`
 store.raise_scale(id, 3).await?;              // from this entry's position on; never lowered
 store.set_excess_precision(id, ExcessPrecision::AutoRaise { max_scale: 6 }).await?;   // from this entry's position on
 store.set_durability(id, Durability::Written).await?;                             // from this entry's position on
@@ -272,7 +274,17 @@ returns its id. An expected interval, staleness limit, counter rules or lateness
 is not compared, so a changed default (`limits.default_lateness_bound`, or a built-in one) never refuses an
 application's own definition; the series keeps what was resolved when it was defined, and `series(id)` shows it. A
 field that is given is compared with the value in force, and `DefineError::Conflict { field }` names the first that
-differs (Q-13269). A different kind, value type or unit, or a lower scale, under the same name is an error; the caller
+differs (Q-13269).
+`set_parameters(id, effective_from, change)` takes the fields set in `change` as one entry, or refuses the whole call
+and writes nothing; an empty change writes nothing. A lateness bound judges readings with `t` at or after
+`effective_from`, replacing every bound set for a later time (Q-13267). An expected interval moves the staleness limit
+to 3 × it unless the series was defined with one; past windows are then answered with the new limit, so only
+`Timestamp::MIN` (the least time: the whole series) is taken and a later time is `DefineError::NotSupportedYet`
+(Q-13266). It leaves the stored summary levels as they are (spec §5.1). Running stale-for conditions take the new
+limit at once; one that has fired clears with the next reading, as always. A zero time, or one beyond 292 years, is
+`DefineError::Invalid`. A change of the staleness limit itself or of the counter rules is
+`DefineError::NotSupportedYet` (Q-13268).
+A different kind, value type or unit, or a lower scale, under the same name is an error; the caller
 retires and defines anew. A higher scale is set with `raise_scale`, which appends a scale raise entry (spec §2.1
 `decimal scale`); it fails with `ScaleNotRaised` unless the new scale is higher, and with `ScaleOverflow` if the
 largest magnitude stored so far would overflow `i64` at it. Earlier facts keep their scale and are returned rescaled

@@ -203,9 +203,14 @@ impl Store {
             _r => Err(DefineError::Write(drill_refusal())))
     }
 
-    /// Changes a series' parameters from an effective event time (spec
-    /// §2.1). Both backends support only the retention class, which takes
-    /// effect at its position.
+    /// Changes a series' parameters (spec §2.1): the lateness bound for
+    /// readings with `t` at or after `effective_from`, the expected interval
+    /// and the retention class. The staleness limit, unless it was set,
+    /// follows the expected interval, which is then taken from
+    /// [`Timestamp::MIN`] only. The retention class takes effect at once,
+    /// whatever `effective_from` says. A change of the staleness limit itself
+    /// or of the counter rules is not supported yet; a refused call changes
+    /// nothing.
     pub async fn set_parameters(
         &self,
         id: SeriesId,
@@ -217,7 +222,7 @@ impl Store {
             m => m.shared
                 .with(|s| s.set_parameters(m.epoch, id, effective_from, change))
                 .map_err(|e| e.define(dir)),
-            d => d.set_parameters(id, &change).map_err(|e| e.define(dir)),
+            d => d.set_parameters(id, effective_from, &change).map_err(|e| e.define(dir)),
             _r => Err(DefineError::Write(drill_refusal())))
     }
 

@@ -20,6 +20,7 @@ mod faults;
 mod gates;
 mod labels;
 mod lost;
+mod parameters;
 mod provisional;
 mod recovery;
 mod release;
@@ -3171,7 +3172,7 @@ impl Model {
                 (Some(n), Some(s)) => observed && !future && r.t < n.saturating_sub(2 * s),
                 _ => false,
             };
-            let bound = def.options.lateness_bound.unwrap_or(cfg.lateness_bound);
+            let bound = def.lateness_bound_at(r.t).unwrap_or(cfg.lateness_bound);
             let late = synced && (out_of_order || wall.saturating_sub(reach) > bound);
             let fact = Fact {
                 series: r.series,
@@ -3721,7 +3722,7 @@ impl Model {
         c.runners.retain(|f, _| funnels.contains_key(f));
         c.emitted.retain(|f, _| funnels.contains_key(f));
         for (id, f) in funnels {
-            if let Some(cond) = f.condition
+            if let Some(cond) = parameters::condition_in_force(&v.registry, &f)
                 && !c.runners.contains_key(&id)
             {
                 let r = Runner::new(cond, mono);
@@ -4020,14 +4021,14 @@ impl Model {
                 .map(|s| (s, self.latest(s).ok().flatten()))
                 .collect();
             let inc = incarnation(&decl, &v.routes, *id).unwrap_or(Position::ORIGIN);
-            let condition = f.condition.as_ref().map(|cond| {
+            let condition = parameters::condition_in_force(&v.registry, f).map(|cond| {
                 let latch = self
                     .disk
                     .latches
                     .get(&(decl.id, *id))
                     .filter(|l| l.incarnation == inc)
                     .map(|l| &l.state);
-                let history = self.resume_history(f, cond);
+                let history = self.resume_history(f, &cond);
                 let mut runner = Runner::resume(
                     cond.clone(),
                     self.mono,
@@ -6512,14 +6513,16 @@ fn build_trees(
 ) -> BTreeMap<SeriesId, SeriesTree> {
     registry
         .all()
-        .map(|d| {
-            let rs: Vec<(Nanos, Value)> = view::summarised_series(current, d.id)
-                .into_iter()
-                .map(|f| (f.t, f.value))
-                .collect();
-            (d.id, SeriesTree::build(params_of(d), &rs))
-        })
+        .map(|d| (d.id, build_tree(d, current)))
         .collect()
+}
+
+fn build_tree(d: &SeriesDef, current: &BTreeMap<(SeriesId, Nanos), Fact>) -> SeriesTree {
+    let rs: Vec<(Nanos, Value)> = view::summarised_series(current, d.id)
+        .into_iter()
+        .map(|f| (f.t, f.value))
+        .collect();
+    SeriesTree::build(params_of(d), &rs)
 }
 
 /// The last position before the first gap in sorted, distinct positions: the

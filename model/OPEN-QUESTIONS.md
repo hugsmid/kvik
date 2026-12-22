@@ -526,8 +526,8 @@ at once at commit (a week of nodes, or years of them, some over detail that is n
 and results show meanwhile. Until they are, invariant 5 fails for nodes still folded under the old S unless those
 nodes are flagged, and invariant 8 (a rebuild gives the live nodes) fails as well. The same holds for any other
 parameter a node depends on: an expected interval that sets S by default, `wrap_at` and `reset_ceiling` on a counter.
-**Model.** Every parameter is fixed for the life of a series (no parameter entries), so the case does not arise (see
-"Effective-dated parameters" in the table below).
+**Model.** A staleness limit moves for the whole series only (Q-13266): its nodes are folded again at the entry, so
+the case arises for no dated change yet. This question stays open for those.
 **Needed.** How stored nodes from a past effective time are brought to the parameters now in force, and what holds
 until they are.
 **Proposal (smallest rule).** Treat the entry as late data (§5.6) for every minute from its effective time on: those
@@ -9416,7 +9416,7 @@ finds a higher generation claimed stops uploading and stays read-only across res
 |---|---|---|---|
 | Commit time and as-of time | §2.2, §2.3 | As-of by `received_at` | — |
 | Durability levels | §2.1 `durability`, §3 Batches, Commit, Recovery rules 1–3 | The level is fixed for the life of a series (no parameter change, Q-60, Q-256), so the registry at K is read from the definitions; the queue commits as one batch, flagged only when every reading is at the `written` level (the engine cuts the queue by call into runs of one class, Q-255); `max_unsynced` is the caller's `sync_log`; batches reach the disk in order, so an invalid region before a complete flagged batch (rule 2, Q-257) and writing kept batches again are not modelled; adoption is not modelled; `Outcome`'s level and `LogStats.acknowledged` are not modelled (Q-680); a failed sync keeps its flagged batches on the same boot unless `evict_failed_write_back` drops them (Q-254); `remount_keeping` says how many unsynced flagged batches reached the disk (Q-250) | `tests/durability.rs` |
-| Effective-dated parameters | §2.1, §5.1 | Every parameter (staleness limit, expected interval, counter rules, lateness bound) is fixed for the life of a series, so neither a later change of the expected interval, which leaves the stored levels as they are (§5.1), nor a past-effective change of a parameter a node depends on (Q-83) arises | `calendar_depends_on_zone_utc_levels_do_not` |
+| Effective-dated parameters | §2.1, §5.1 | The lateness bound changes from any effective time. An expected interval, with the staleness limit that follows it, changes for the whole series only (Q-13266) and leaves the stored levels as they are (§5.1). The staleness limit itself and the counter rules are fixed for the life of a series (Q-13268), so a dated change of a parameter a node depends on (Q-83) does not arise | `calendar_depends_on_zone_utc_levels_do_not`, `a_parameter_change_refolds_the_tree_and_keeps_its_levels` |
 | Zones compared by canonical name | §5.7: "after resolving IANA links" | The bundled database has no link table, so a zone's identity is a fingerprint of its bundled rules (initial offset and abbreviation, every transition to 2200), which a link shares; two zones with identical rules would count as one. Europe/Amsterdam is a link to Europe/Brussels there | `tests/rules.rs` `s5_7_named_zone_compared_after_resolving_links` |
 | tzdata version | §5.7: recorded per calendar file | The bundled database is labelled `bundled`; a later release is the bundled data with one zone's rules replaced (`Tzdb::with_rules`) | `tests/edge_cases.rs` `row_21_tzdata_change_rebuilds_the_affected_days` |
 | Calendar files | §5.1: per-series files on hot, loaded at start | Built from the trees at every start with the tzdata version the log names, taken from the releases this process has seen (the host's database when it has not seen that version), and refreshed per changed minute at commit | `tests/invariants.rs` `inv08_calendar_rebuild_equals_live` |
@@ -11185,12 +11185,13 @@ Lead, API. Settled provisionally.
 A gate fold takes its series' summary parameters as of the evaluation that creates it (Q-8217, Q-8218).
 **Provisional default (adopted).** `History::params` reads the routing view as of `through` (the view is reachable:
 the deliverer rebuilds it from its entries, as `matching` does), so `Define` carries no parameters. On this backend
-parameters change only at an entry's position: a definition carries them and a parameter-change entry changes
-retention only, with no effective time for fields 7 to 12. So dropping a series' folds at a definition, alias,
+the parameters a fold reads change only at an entry's position: a definition carries them, and a parameter-change
+entry that moves the staleness limit does so for the whole series (Q-13266); a lateness bound with a later effective
+time is no fold parameter. So dropping a series' folds at a definition, alias,
 retirement or parameter-change entry is exact, and no per-evaluation comparison is made. If parameter changes with a
 later effective time are admitted, the core compares the parameters in force at each evaluation with the fold's.
 `History::params` also returns the state names a named-state window needs.
-**Settle by.** The step that admits parameter changes with an effective time.
+**Settle by.** The step that admits a staleness limit or counter rules with a later effective time.
 
 ## Q-8611 — The seed's own core reads windows below its look-back
 Lead, durability. Settled provisionally.
@@ -15185,6 +15186,37 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13266 — From which time a new expected interval is taken (lead)
+**Scenario.** A gauge defined at 60 s without a staleness limit (so 180 s) is slowed to one reading every 10 minutes
+from noon. A limit of 30 minutes from noon on would need stored nodes, windows, live state, gates and conditions that
+each use the limit in force at a reading's `t` (Q-83), and applying it to the whole series unasked would change
+answers about the morning.
+**Provisional default.** Where the staleness limit follows the interval, only the least effective time
+(`Timestamp::MIN`) is taken: the caller says the whole series, whose summaries are folded again. A later time is
+`NotSupportedYet`, which a later version can widen; ignoring it could not be undone. Where a limit was set, nothing
+dated depends on the interval and any time is taken. Running stale-for conditions take the new limit at the entry; one
+that has fired clears with the next reading. Pinned in `kvik/tests/parameters.rs` by
+`an_expected_interval_from_a_later_time_is_refused_and_writes_nothing`,
+`an_expected_interval_moves_a_staleness_limit_that_was_not_set` and
+`a_running_stale_for_condition_takes_the_new_staleness_limit`.
+**Settle by.** The step that admits dated staleness limits (Q-83).
+
+## Q-13267 — Two lateness bounds with different effective times (lead)
+**Scenario.** A bound of 1 s is set from 13:00, then one of 3 minutes from 12:00. A reading for 13:30 could be judged
+by either: the greater effective time, or the later entry.
+**Provisional default.** The later entry holds from its effective time on: it replaces every bound at or after it, so
+the last call always says what applies to new readings, and `series(id)` shows it. Site-zone entries (spec §5.7) go by
+effective time instead, as each names a move that happened then. Pinned by
+`a_later_bound_replaces_those_from_its_time_on` in `kvik/tests/parameters.rs`.
+**Settle by.** The 1.0 release.
+
+## Q-13268 — Changes of the staleness limit and the counter rules (lead)
+**Scenario.** `ParameterChange` has fields for both, and a caller sets one, perhaps beside a lateness bound.
+**Provisional default.** Both stay public and refused with `NotSupportedYet`, and the whole call writes nothing, the
+fields that are supported included. Pinned by `staleness_and_counter_changes_are_still_refused` in
+`kvik/tests/parameters.rs`.
+**Settle by.** The step that admits dated staleness limits (Q-83).
 
 ## Q-13269 — Which unset fields a definition given again leaves out of the comparison (lead)
 **Scenario.** An application defines a series without a lateness bound while the configured default is 5 minutes, and

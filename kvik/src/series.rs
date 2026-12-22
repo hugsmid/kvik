@@ -306,18 +306,19 @@ impl SeriesSpec {
     }
 }
 
-/// A change of a series' parameters from an effective time (spec §2.1).
+/// A change of a series' parameters (spec §2.1), for `Store::set_parameters`.
 /// Fields left `None` are unchanged.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ParameterChange {
-    /// New expected interval.
+    /// New expected interval. The staleness limit becomes 3 × it unless one
+    /// was set; the summary levels a series stores never change.
     pub expected_interval: Option<Duration>,
-    /// New staleness limit.
+    /// New staleness limit: not supported yet.
     pub staleness: Option<Duration>,
-    /// New lateness bound.
+    /// New lateness bound, for readings with `t` at or after the effective time.
     pub lateness_bound: Option<Duration>,
-    /// New counter rules.
+    /// New counter rules: not supported yet.
     pub counter: Option<CounterRules>,
     /// New retention class: takes effect at its position, not at the
     /// effective time (spec §2.1).

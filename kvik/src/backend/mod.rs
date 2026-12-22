@@ -14,6 +14,7 @@ mod define;
 mod error;
 pub(crate) mod gates;
 pub(crate) mod live;
+pub(crate) mod parameters;
 pub(crate) mod reads;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -48,8 +49,7 @@ use crate::rules::{
     plain_span, window_result,
 };
 use crate::series::{
-    ExcessPrecision, IntervalLength, Kind, ParameterChange, SeriesInfo, SeriesKey, SeriesSpec,
-    StateValues, Timing,
+    ExcessPrecision, IntervalLength, Kind, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
 };
 use crate::time::{Span, TimeRange, Timestamp};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
@@ -557,35 +557,6 @@ impl Slot {
         Err(Error::NotSupportedYet(
             "decimal series and their excess-precision policy: the reference model has no exact decimal values",
         ))
-    }
-
-    pub(crate) fn set_parameters(
-        &mut self,
-        epoch: u64,
-        id: SeriesId,
-        _effective_from: Timestamp,
-        change: ParameterChange,
-    ) -> Result<()> {
-        self.writable(epoch)?;
-        self.spec(id)?;
-        if change.expected_interval.is_some()
-            || change.staleness.is_some()
-            || change.lateness_bound.is_some()
-            || change.counter.is_some()
-        {
-            return Err(Error::NotSupportedYet(
-                "parameter changes other than the retention class",
-            ));
-        }
-        if let Some(r) = change.retention {
-            self.model
-                .set_retention(msid(id), convert::retention(r)?)
-                .map_err(convert::error)?;
-            if let Some(s) = self.specs.get_mut(&id) {
-                s.retention = r;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn alias(&mut self, epoch: u64, id: SeriesId, name: &str) -> Result<()> {

@@ -425,7 +425,8 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
         }),
         ..ParameterChange::default()
     };
-    st.w.set_parameters(id, &change).unwrap();
+    st.w.set_parameters(id, crate::time::Timestamp::MIN, &change)
+        .unwrap();
     let p = st.params();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);

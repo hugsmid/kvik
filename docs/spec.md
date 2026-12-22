@@ -68,6 +68,14 @@ staleness limit, counter rules or lateness bound left unset is not compared, and
 the value in force. A definition entry records every default as resolved when the series was defined, so a later
 default moves no existing series.
 
+This version takes parameter changes of the expected interval, the lateness bound and the retention class. A lateness
+bound applies to readings with `t` at or after its effective time and replaces every bound set for a time at or after
+it, so of two entries the later in the log holds from its own effective time on (Q-13267). A new expected interval
+moves the staleness limit to 3 × it unless a limit was set, and never the stored tree levels (§5.1). Where the limit
+moves, the entry is taken only with the least effective time, `i64::MIN`: the new limit then holds for the whole
+series, whose stored nodes are folded again (Q-13266). With a limit that was set, any effective time is taken.
+Changes of the staleness limit itself and of the counter rules are refused (Q-13268).
+
 After a lost range (§3) only the entries of the kept log apply; a lost definition, parameter change, alias,
 retirement, scale raise, label change, routing change or zone entry is never appended again by the engine and is issued again through the
 normal calls; a definition issued again is a new series. A kept fact whose series has no definition in the kept log
