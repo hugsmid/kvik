@@ -602,7 +602,7 @@ fn a_replacement_record_with_more_outputs_than_files_retired_has_a_broken_shape(
 }
 
 /// `n` runs of one segment each, every ten merged into one file that retires them.
-fn merged_history(n: u64) -> Catalogue {
+fn merged_history(n: u64) -> Vec<Record> {
     let segs: Vec<_> = (1..=n).map(|i| segment(i, i, i)).collect();
     let mut records = vec![sealed(1, &segs)];
     let mut outputs = Vec::new();
@@ -619,25 +619,39 @@ fn merged_history(n: u64) -> Catalogue {
         let l = laid(&m, 1_000_000 + k, 1, 10);
         records.push(Record::new(n + 2 + k, 0, T0, publish(&[(m, l)], ten)));
     }
-    Catalogue::replay(&records).unwrap()
+    records
+}
+
+/// Eight times the files: linear is 8x, a scan of all files for each one is 64x.
+fn assert_near_linear(run: impl Fn(&[Record]) -> std::time::Duration) {
+    let fastest = |n| {
+        let h = merged_history(n);
+        (0..3).map(|_| run(&h)).min().unwrap()
+    };
+    let (small, large) = (fastest(500), fastest(4_000));
+    assert!(
+        large < small * 24 + std::time::Duration::from_millis(20),
+        "500: {small:?}, 4000: {large:?}"
+    );
 }
 
 /// The rule is judged at every publish, over every file the store ever made.
 #[test]
 fn judging_a_merged_history_grows_near_linearly() {
-    let fastest = |n| {
-        let c = merged_history(n);
-        let once = || {
-            let t = std::time::Instant::now();
-            assert_eq!(judge(&c), Judgement::Holds);
-            t.elapsed()
-        };
-        (0..3).map(|_| once()).min().unwrap()
-    };
-    let (small, large) = (fastest(500), fastest(4_000));
-    // Eight times the files: linear is 8x, a scan of all files for each retired one is 64x.
-    assert!(
-        large < small * 24 + std::time::Duration::from_millis(20),
-        "500: {small:?}, 4000: {large:?}"
-    );
+    assert_near_linear(|h| {
+        let c = Catalogue::replay(h).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(judge(&c), Judgement::Holds);
+        t.elapsed()
+    });
+}
+
+/// Every reader and start folds the whole manifest.
+#[test]
+fn folding_a_merged_history_grows_near_linearly() {
+    assert_near_linear(|h| {
+        let t = std::time::Instant::now();
+        Catalogue::replay(h).unwrap();
+        t.elapsed()
+    });
 }

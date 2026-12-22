@@ -149,6 +149,8 @@ pub enum CatalogueError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
     files: BTreeMap<FileRef, FileEntry>,
+    /// The compacted files whose inputs name a compacted file, by that input.
+    named_by: BTreeMap<FileRef, BTreeSet<FileRef>>,
     losses: BTreeMap<RecordPosition, Loss>,
     /// Acknowledged ranges by identity, also for losses not yet recorded (`spec.md` §8 Acknowledging a loss).
     acks: BTreeMap<RecordPosition, Vec<loss::Closing>>,
@@ -359,25 +361,18 @@ impl Catalogue {
                 }
                 for d in &p.published {
                     let t = self.placed_tier(d.file_ref());
-                    self.files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch), t));
+                    self.enter(d, Some(r.epoch), t);
                 }
                 for d in &p.retired {
                     let t = self.placed_tier(d.file_ref());
-                    let e = self
-                        .files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, None, t));
+                    let e = self.enter(d, None, t);
                     e.retired.get_or_insert(r.epoch);
                 }
             }
             Body::Sealed(s) => {
                 for d in s {
                     let t = self.placed_tier(d.file_ref());
-                    self.files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch), t));
+                    self.enter(d, Some(r.epoch), t);
                 }
             }
             Body::LostRange(l) => self.record_loss(r.epoch, r.written_at, l),
@@ -435,6 +430,16 @@ impl Catalogue {
         }
     }
 
+    /// The entry of the file `d` describes, made if no record named it before.
+    fn enter(&mut self, d: &FileDescription, published: Option<u64>, tier: Tier) -> &mut FileEntry {
+        for i in d.inputs.iter().filter(|i| i.kind == kind::COMPACTED) {
+            self.named_by.entry(*i).or_default().insert(d.file_ref());
+        }
+        self.files
+            .entry(d.file_ref())
+            .or_insert_with(|| entry(d, published, tier))
+    }
+
     /// A record naming a file must describe it as earlier records do.
     fn check_described(&self, d: &FileDescription) -> Result<(), CatalogueError> {
         match self.files.get(&d.file_ref()) {
@@ -447,10 +452,7 @@ impl Catalogue {
     /// (`spec.md` §7 Manifest, Q-295).
     fn apply_restore(&mut self, epoch: u64, written_at: i64, rr: RestoreRecord, carried: bool) {
         for f in &rr.files {
-            let e = self
-                .files
-                .entry(f.description.file_ref())
-                .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
+            let e = self.enter(&f.description, Some(epoch), Tier::Hot);
             e.tier = f.tier;
             e.restatement = e.restatement.max(f.copy.restatement);
             e.deep = Some(f.copy.clone());
@@ -519,14 +521,12 @@ impl Catalogue {
         }
         for d in published {
             let f = d.file_ref();
-            if let Some(o) = self.files.values().find(|e| {
-                e.is_live()
-                    && !retiring.contains(&e.description.file_ref())
-                    && e.description.inputs.contains(&f)
-                    && f.kind == kind::COMPACTED
+            let mut outputs = self.named_by.get(&f).into_iter().flatten();
+            if let Some(o) = outputs.find(|o| {
+                !retiring.contains(o) && self.files.get(o).is_some_and(FileEntry::is_live)
             }) {
                 return Err(CatalogueError::InputStillLive {
-                    output: o.description.file_ref(),
+                    output: *o,
                     input: f,
                 });
             }

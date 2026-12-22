@@ -272,3 +272,76 @@ fn a_restore_record_that_does_not_decode_or_contradicts_is_refused_and_changes_n
     );
     assert_eq!(c, before);
 }
+
+/// Compacted file `id` made from the compacted files of `inputs`.
+fn merged(id: u64, inputs: &[u64]) -> FileDescription {
+    FileDescription {
+        kind: kind::COMPACTED,
+        file_id: id,
+        inputs: inputs
+            .iter()
+            .map(|i| FileRef {
+                kind: kind::COMPACTED,
+                file_id: *i,
+            })
+            .collect(),
+        ..segment(id)
+    }
+}
+
+/// The first live file, not retired by the record, that names a file the record publishes: a scan of every file.
+fn scanned(
+    c: &Catalogue,
+    published: &[FileDescription],
+    retired: &[FileDescription],
+) -> Option<(FileRef, FileRef)> {
+    published.iter().find_map(|d| {
+        c.files()
+            .filter(|e| e.is_live() && !retired.contains(&e.description))
+            .find(|e| e.description.inputs.contains(&d.file_ref()))
+            .map(|e| (e.description.file_ref(), d.file_ref()))
+    })
+}
+
+proptest::proptest! {
+    /// Spec §10 invariant 14, a file published after one that names it: the index finds what a scan of every file does.
+    #[test]
+    fn a_file_named_by_a_live_one_is_found_as_a_scan_finds_it(
+        inputs in proptest::collection::vec(proptest::collection::btree_set(0u64..8, 0..3), 8),
+        steps in proptest::collection::vec(
+            (proptest::collection::btree_set(0u64..8, 1..3), proptest::collection::btree_set(0u64..8, 0..3)),
+            1..12,
+        ),
+    ) {
+        let of = |ids: &std::collections::BTreeSet<u64>| -> Vec<FileDescription> {
+            ids.iter()
+                .map(|i| {
+                    let named: Vec<u64> = inputs[*i as usize].iter().copied().filter(|n| n != i).collect();
+                    merged(*i, &named)
+                })
+                .collect()
+        };
+        let mut c = Catalogue::new();
+        for (n, (published, retired)) in steps.iter().enumerate() {
+            let (published, retired) = (of(published), of(retired));
+            let got = c.check_publish(&published, &retired);
+            let want = scanned(&c, &published, &retired);
+            match &got {
+                Ok(()) => proptest::prop_assert_eq!(want, None),
+                Err(CatalogueError::InputStillLive { output, input })
+                    if !published.iter().any(|d| d.file_ref() == *output) =>
+                {
+                    proptest::prop_assert_eq!(want, Some((*output, *input)));
+                }
+                Err(_) => {}
+            }
+            let body = Body::Publish(crate::record::Publish {
+                left_out: Vec::new(),
+                layouts: Vec::new(),
+                published,
+                retired,
+            });
+            let _ = c.apply(&Record::new(n as u64 + 1, 0, 0, body));
+        }
+    }
+}
