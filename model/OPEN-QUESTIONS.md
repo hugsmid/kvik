@@ -345,7 +345,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 | Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
 | Q-12696 | §7 Readers; Q-951, Q-1066 | Which lookups fail once a segment a reader took facts from has vanished (ruled by the lead) |
+| Q-12697 | §7 Readers; Q-12696 | A reader's first lookup and the budgets of its reads (ruled by the lead) |
 | Q-12836 | §7 Readers; `format.md` A.8 | The index of a sealed segment that is rewritten (ruled by the lead) |
+| Q-12837 | §7 Readers; Q-9400, Q-12937 | Who decides what a released segment means for a lookup (ruled by the lead) |
 | Q-12936 | §7 Readers; Q-1066, Q-12696 | Two passes of one read, and a segment that vanished between them (lead's default, open) |
 | Q-12937 | §7 Readers; Q-9400 | A chosen segment that was released (lead's default, open) |
 | Q-12938 | §2.3 As-of time; §7 Readers | `position_at` and the summary of sealed segments (lead's default, open) |
@@ -15117,6 +15119,16 @@ is still there, so it neither fails nor notices. Pinned as `a_vanished_segment_f
 `a_lookup_through_the_spans_equals_the_walk`.
 **Settle by.** Settled.
 
+## Q-12697 — A reader's first lookup and the budgets of its reads (lead)
+Lead, reads. The first lookup of a reader builds the summary of sealed segments and reads every segment's index once,
+about 2 s warm at a year of seals (105,120 segments), however short the range it asks for. The budget of a short read,
+5 ms, cannot hold for it.
+**Ruled (lead).** The read budgets are medians of a reader that has made a lookup; the first is outside them, and is no
+slower than a lookup was without the summary. Its time is reported beside theirs, in
+`docs/measurements/segment-lookup.md`. A summary kept on disk, which would shorten it, is not built for 1.0. Pinned as
+`a_lookup_opens_as_many_segments_at_1_000_seals_as_at_10_000`, for the lookups after the first.
+**Settle by.** Settled.
+
 ## Q-12836 — The index of a sealed segment that is rewritten (lead)
 Lead, durability. A reader keeps what a sealed segment's index said for as long as the mark's reset stamp and generation
 stand, and leaves the segment out of the ranges it excludes. A segment rewritten under its name with a series, or a
@@ -15124,6 +15136,18 @@ time, its old index did not have would hide that fact from every reader that is 
 **Ruled (lead).** Whatever rewrites a sealed segment under its name leaves an index that lists no series and no time
 outside the old one's, or changes the reset stamp. Nothing rewrites one today.
 **Settle by.** Settled; it binds any later repair of a sealed segment.
+
+## Q-12837 — Who decides what a released segment means for a lookup (lead)
+Lead, reads. A lookup that meets a released segment fails with `Released`. The segment then leaves the summary, so the
+same lookup made again no longer meets it, and would answer without its facts under a cut from before the release, which
+does not hold the compacted files that serve them.
+**Ruled (lead).** The log reader reports the epoch of the releasing record and the caller decides by its cut: older than
+the record, the read ends with `CutExpired`; otherwise it looks up once more, and only once, as the compacted files its
+view holds serve the facts. So one `Released` lets every released segment of the summary go. Q-12937 says how a lookup
+that goes on past a released segment still names the record. Pinned as
+`a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and
+`a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`.
+**Settle by.** Settled.
 
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
