@@ -5,3 +5,8 @@ log/tests/golden/*.mark binary
 chunk/tests/golden/*.blk binary
 files/tests/golden/*.manifest binary
 tree/tests/golden/*.node binary
+# Kept for good and pinned by hash (docs/format.md A.3).
+cli/tests/kept/** binary
+cli/tests/kept/README.md -binary text
+kvik/tests/kept/** binary
+kvik/tests/kept/README.md -binary text

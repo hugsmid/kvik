@@ -37,5 +37,6 @@ format change: `KVIK_BLESS_GOLDEN=1 cargo test -p kvik-log --test golden`.
 | `registry.reg` | A registry file (A.16): the definition of `in-use.open`'s first batch (sequence 1) and its alias (sequence 4), each in an entries block of its own, then the summary (through 5, id floor 1) |
 
 Still to be added by their roadmap items (A.11): recovery entries, a gap before a recovery entry and an adopted
-recovery entry (4.5); a stale mark below
-acknowledged batches (4.5); the store descriptor and manifests (by the items that write them).
+recovery entry (4.5); a stale mark below acknowledged batches (4.5). The store descriptor is in
+[`kvik/tests/kept`](../../../kvik/tests/kept/README.md), and manifests are in
+[`files/tests/golden`](../../../files/tests/golden/README.md).
