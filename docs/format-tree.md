@@ -216,7 +216,7 @@ reserved bytes zero) and exactly one block (`0x64`, not skippable) that ends the
 |---:|---:|---|
 | 0 | 8 | `seq`: rises by one per root |
 | 8 | 12 | K, the checkpoint: the visible nodes are the canonical nodes of the current view at K |
-| 20 | 4 | reserved |
+| 20 | 4 | `lost`: how many of the manifest's lost ranges at or below K the nodes were folded without (Q-13286) |
 | 24 | 16 | the mark's reset stamp when written (A.10 bytes 84..100) |
 | 40 | 8 | `next_file_id`: above every part `file_id` the root names, live or retired |
 | 48 | 8 | global floor: entries of a part whose `seq` is below it are invisible |
@@ -248,7 +248,19 @@ Q-12526), is kept when it and every
 part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
 removed (Q-12457). Any other root of another stamp is refused and its parts removed.
 
+**Losses.** `lost` counts the distinct lost-range records (`format.md` A.14) whose first position is at or below K,
+compared by generation, then sequence, so records of older generations, file-scoped records and extensions each count;
+it saturates at 2^32 − 1. The count describes the nodes, not the manifest now: it changes only with a new K, whose
+facts are read at a cut that has those records, or with a root that covers nothing. A reader takes a root only when
+the count over the manifest at its cut, at the root's K, equals `lost`; otherwise it takes an older root that fits, or
+facts. A start or a checkpoint that finds them unequal discards the tree (`spec.md` §5.6). The four bytes were reserved
+and zero before, so a root written without the field reads as folded before any loss: with a recorded loss at or
+below its K the tree is rebuilt once. A build from before the field refuses a root whose `lost` is not zero, as this
+crate refuses any reserved byte that is not (stricter than the common rules, a tree file being derived), and takes
+facts.
+
 ## T.13 What an implementation of T.8 to T.12 must test
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated
 files and a fuzz target over raw and re-checksummed bytes); every refusal of T.11 and T.12 has a named vector; golden
-files of a part, an empty part, a newer major version and a root.
+files of a part, an empty part, a newer major version and a root; and a root is refused by a reader and discarded by a
+writer whenever `lost` differs from the manifest's count, in either direction.

@@ -28,6 +28,7 @@ pub fn empty_root() -> Root {
         header: FileHeader::new(root::KIND, 3, 100, T0 + DAY, super::STORE),
         seq: 100,
         checkpoint: pos(3, 10_000),
+        lost: 0,
         reset: ResetStamp {
             sequence: 1,
             nonce: 7,

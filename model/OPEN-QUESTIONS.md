@@ -310,6 +310,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
+| Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
+| Q-13287 | §5.6, §3 Corrupt block | A loss found while running and not yet recorded, and the tree (provisional) |
+| Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15185,3 +15188,34 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13286 — How a tree root says which losses its nodes leave out (lead)
+Lead, format. A tree checkpointed before a loss was recorded holds the lost facts in its nodes, and nothing in its root
+said so: the start that recorded the loss counted it as already known and kept the tree, republished under the new
+reset stamp, so a new reader answered a calendar day from a fact that was lost (Q-12906).
+**Provisional default (recommended).** The root holds `lost`, the number of distinct lost-range records that begin at
+or below its K, in four bytes that were reserved (T.12). A reader and the writer compare it for equality with the
+manifest's: a difference either way sends the read to facts and discards the tree. The alternatives: the number of lost
+positions, as A.18 has for a series directory, which misses a file-scoped record over positions already lost and a
+record of an older generation; or the manifest's epoch, which does not fit four bytes and changes with every publish.
+Cost: a store with a loss recorded below K rebuilds its tree once after the upgrade. Pinned in
+`kvik/src/durable/tree/loss_tests.rs`, `tree/src/write/loss_tests.rs` and
+`lost_at_counts_each_distinct_record_at_or_below_k`.
+**Settle by.** The next change to the tree root's format, or the freeze of the file formats.
+
+## Q-13287 — A loss found while running, not yet recorded, and the tree (lead)
+Lead, reads. A read or a scrub finds a damaged region below the root's K while the store runs. No record names it until
+the next start, so the root's `lost` equals the manifest's count and the tree may still answer with the lost facts.
+**Provisional default.** Q-2182 stands: the next checkpoint discards the tree for a found loss, once, and until then the
+tree may answer. The next start records the loss; the count then differs and the tree is discarded again, at the price
+of one more rebuild. The alternative is to refuse the tree as soon as this process has found a loss, which would not
+help another process that has not. Pinned: `a_loss_found_while_running_discards_the_tree_once`.
+**Settle by.** The change that records a loss while the store runs, or the first report of such a read.
+
+## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
+Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again
+(as in Q-12661) leaves the count as it was, and so does a manifest rebuild that drops one record when another is added
+before the tree is next compared. The nodes may then differ from the facts while the counts agree.
+**Provisional default.** Accepted: it needs two faults below one K with no checkpoint or start between them. The
+alternative is a hash of the records, which does fit four bytes but turns a harmless rewrite of a record into a rebuild.
+**Settle by.** The next change to the tree root's format, or a run that shows it.
