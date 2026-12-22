@@ -7,7 +7,7 @@ mod bound_tests;
 pub(crate) mod dirty;
 #[cfg(test)]
 mod drop_tests;
-#[cfg(feature = "tree-gauges")]
+#[cfg(feature = "unstable-tree-gauges")]
 pub(crate) mod gauge;
 pub(crate) mod job;
 #[cfg(test)]
@@ -16,6 +16,8 @@ mod mark_tests;
 mod pace_tests;
 #[cfg(test)]
 mod paced_tests;
+#[cfg(test)]
+mod parameter_tests;
 pub(crate) mod read;
 #[cfg(test)]
 mod reads;

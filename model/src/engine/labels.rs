@@ -217,7 +217,7 @@ impl Model {
                     });
                     continue;
                 }
-                Ok(ev) => ev,
+                Ok(ev) => ev.resolve_lateness(self.config.lateness_bound),
             };
             let RegistryEvent::Define { id, .. } = ev else {
                 unreachable!("plan_define plans a definition")

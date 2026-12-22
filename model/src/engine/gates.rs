@@ -124,6 +124,7 @@ impl Model {
                     match r {
                         RegistryEvent::Define { id, .. }
                         | RegistryEvent::Alias { id, .. }
+                        | RegistryEvent::Parameters { id, .. }
                         | RegistryEvent::Retire { id, .. } => match registry.get(*id) {
                             Some(d) => gate::Entry::Define {
                                 position,

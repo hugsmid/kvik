@@ -31,8 +31,8 @@ devices.
 > - **Built, tested only against a local stand-in for object storage:** that backup, and restore from it into an
 >   empty directory, in full or as a read-only drill (`Store::restore`, or
 >   [`kvik restore`](cli/README.md#restore-drill) from the command line).
-> - **Not built yet:** partial restore, moving files between storage tiers, decimal value types, labels in the
->   public interface, and durability levels chosen per series. [`kvik/README.md`](kvik/README.md) lists
+> - **Not built yet:** moving files between storage tiers, labels in the public interface, durability levels chosen
+>   per series, and what else the roadmap lists [after 1.0](docs/roadmap.md#after-10). [`kvik/README.md`](kvik/README.md) lists
 >   what each backend supports.
 >
 > 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates (reviews of the whole design so far). The

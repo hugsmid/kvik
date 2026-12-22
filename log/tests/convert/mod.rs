@@ -10,7 +10,9 @@ use kvik_log::entries::{
 use kvik_log::facts::{
     FactFlags, FactRow, Quality as LogQuality, Value as LogValue, ValueType as LogValueType,
 };
-use kvik_model::registry::{ChangedAtKind, RegistryEvent, RetentionClass, SeriesOptions, Timing};
+use kvik_model::registry::{
+    ChangedAtKind, Parameters, RegistryEvent, RetentionClass, SeriesOptions, Timing,
+};
 use kvik_model::summary::CounterRules;
 use kvik_model::types::{
     Fact, Flags, IntervalSpec, Kind, Position, Quality, SeriesId, Value, ValueType,
@@ -211,6 +213,24 @@ pub fn event_to_entry(e: &RegistryEvent) -> Entry {
             },
             ..ParameterChange::default()
         }),
+        RegistryEvent::Parameters {
+            id,
+            effective,
+            change,
+        } => Entry::ParameterChange(ParameterChange {
+            id: id.0,
+            effective: Some(*effective),
+            expected_interval: change.expected_interval.map(Some),
+            staleness: change.staleness.map(|s| (Some(s), false)),
+            lateness_bound: change.lateness_bound,
+            ..match change.retention {
+                None => ParameterChange::default(),
+                Some(class) => match event_to_entry(&RegistryEvent::Retention { id: *id, class }) {
+                    Entry::ParameterChange(p) => p,
+                    _ => unreachable!("a retention change is a parameter change"),
+                },
+            }
+        }),
         RegistryEvent::Retire { id, at } => Entry::Retirement { id: id.0, t_r: *at },
         RegistryEvent::SiteZone { zone, effective } => Entry::SiteZone {
             zone: zone.clone(),
@@ -263,13 +283,28 @@ pub fn entry_to_event(e: &Entry) -> RegistryEvent {
             id: SeriesId(*id),
             name: name.clone(),
         },
-        Entry::ParameterChange(p) => RegistryEvent::Retention {
-            id: SeriesId(p.id),
-            class: match (p.retention_class, p.retention_period) {
+        Entry::ParameterChange(p) => {
+            let class = match (p.retention_class, p.retention_period) {
                 (Some(1), Some(period)) => RetentionClass::Diagnostic { period },
                 _ => RetentionClass::LongTerm,
-            },
-        },
+            };
+            match p.effective {
+                None => RegistryEvent::Retention {
+                    id: SeriesId(p.id),
+                    class,
+                },
+                Some(effective) => RegistryEvent::Parameters {
+                    id: SeriesId(p.id),
+                    effective,
+                    change: Parameters {
+                        expected_interval: p.expected_interval.flatten(),
+                        staleness: p.staleness.and_then(|(s, _)| s),
+                        lateness_bound: p.lateness_bound,
+                        retention: p.retention_class.map(|_| class),
+                    },
+                },
+            }
+        }
         Entry::Retirement { id, t_r } => RegistryEvent::Retire {
             id: SeriesId(*id),
             at: *t_r,

@@ -20,7 +20,9 @@ use kvik_model::oracle;
 use kvik_model::recovery::{
     LossCause, LossKind, MarkState, PointCheck, ResetPoint, SavedPoint, Tail,
 };
-use kvik_model::registry::{ChangedAtKind, RegistryError, RetentionClass, SeriesOptions, Timing};
+use kvik_model::registry::{
+    ChangedAtKind, Parameters, RegistryError, RetentionClass, SeriesOptions, Timing,
+};
 use kvik_model::summary::{AggValue, Aggregate, Body, Params, direct};
 use kvik_model::tree::SeriesTree;
 use kvik_model::types::{
@@ -5342,4 +5344,68 @@ proptest::proptest! {
             plain.restart();
         }
     }
+}
+
+/// §2.1, Q-13269: an expected interval or lateness bound left unset is not compared, and the bound of the definition
+/// outlives a changed default.
+#[test]
+fn defining_again_compares_the_interval_and_the_bound_only_where_given() {
+    let (mut m, _) = model(10 * MINUTE);
+    let define = |m: &mut Model, options| {
+        m.define_with("a/b/c", Kind::Gauge, ValueType::Number, "W", None, options)
+    };
+    let bound = |l| SeriesOptions {
+        lateness_bound: Some(l),
+        ..SeriesOptions::default()
+    };
+    let s = define(&mut m, SeriesOptions::default()).unwrap();
+    m.config.lateness_bound = 10 * MINUTE;
+    for same in [
+        SeriesOptions::default(),
+        SeriesOptions::expected(MINUTE),
+        bound(5 * MINUTE),
+    ] {
+        assert_eq!(define(&mut m, same).unwrap(), s, "{same:?}");
+    }
+    for other in [SeriesOptions::expected(SECOND), bound(10 * MINUTE)] {
+        assert!(define(&mut m, other).is_err(), "{other:?}");
+    }
+}
+
+/// §2.1, §5.1: a changed expected interval folds the summaries again under the limit that follows it, keeps the
+/// levels of the definition, and gives what a restart rebuilds.
+#[test]
+fn a_parameter_change_refolds_the_tree_and_keeps_its_levels() {
+    let mut m = Model::new(Config::default(), vec![], T0 + DAY);
+    let one = SeriesOptions::expected(SECOND);
+    let s = m
+        .define_with("a/b/c", Kind::Gauge, ValueType::Number, "W", None, one)
+        .unwrap();
+    let rs: Vec<Reading> = (0..10)
+        .map(|i| Reading::num(s, T0 + i * 7 * MINUTE, i as f64))
+        .collect();
+    m.ingest(rs).unwrap();
+    let before = m.window(s, T0, T0 + HOUR).unwrap();
+    let change = Parameters {
+        expected_interval: Some(HOUR),
+        staleness: Some(3 * HOUR),
+        lateness_bound: Some(MINUTE),
+        retention: None,
+    };
+    let dated = m.set_parameters(s, T0, change);
+    assert_eq!(dated, Err(Error::Registry(RegistryError::DatedStaleness)));
+    assert_eq!(m.window(s, T0, T0 + HOUR).unwrap(), before);
+    m.set_parameters(s, Nanos::MIN, change).unwrap();
+    let after = m.window(s, T0, T0 + HOUR).unwrap();
+    assert_ne!(after, before);
+    assert!(m.tree(s).unwrap().stores(0) && m.tree(s).unwrap().stores(1));
+    assert_eq!(m.trees().unwrap(), &m.rebuild_trees().unwrap());
+    let calendars = m.calendars().unwrap().clone();
+    m.crash();
+    m.restart();
+    assert_eq!(m.window(s, T0, T0 + HOUR).unwrap(), after);
+    assert_eq!(m.calendars().unwrap(), &calendars);
+    let d = m.registry().unwrap().get(s).unwrap();
+    assert_eq!(d.lateness_bound_at(T0), Some(MINUTE));
+    assert_eq!(d.staleness, Some(3 * HOUR));
 }

@@ -1,4 +1,4 @@
-//! Measurement hooks for the tree's memory and pacing work, built only with the `tree-gauges` feature. Not a
+//! Measurement hooks for the tree's memory and pacing work, built only with the `unstable-tree-gauges` feature. Not a
 //! setting: `KVIK_GAUGE_TREE_OFF=1` skips the tree job, as a store without a tree; `KVIK_GAUGE=1` prints one line
 //! per tree task to stderr (a checkpoint's line carries the dirty pairs it took or left, a start's the pairs its scan
 //! found).

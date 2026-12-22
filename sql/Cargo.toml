@@ -1,7 +1,8 @@
 [package]
 name = "kvik-sql"
 version = "0.1.0"
-description = "SQL over kvik stores: tables and functions over one snapshot per statement (roadmap 9.1a)"
+# The signatures carry datafusion's types, whose major versions come often.
+description = "SQL over kvik stores: tables and functions over one snapshot per statement (roadmap 9.1a); outside kvik's 1.0 compatibility promise"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

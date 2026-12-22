@@ -176,6 +176,7 @@ fn a_decimal_fact_is_a_live_value_at_the_i64_extremes_and_at_another_scale() {
         def,
         names: vec!["a/b/cost".into()],
         retired_at: None,
+        lateness: Default::default(),
     };
     let p = super::params(&series.def);
     for (units, scale) in [(i64::MAX, 2), (i64::MIN, 2), (12_345, 3)] {

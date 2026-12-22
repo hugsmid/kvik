@@ -1867,6 +1867,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "jiff",
+ "kvik",
  "kvik-backup",
  "kvik-chunk",
  "kvik-files",

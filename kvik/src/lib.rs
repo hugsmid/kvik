@@ -51,7 +51,7 @@
 //! [`Consumer::next`], which waits for a delivery, and [`Store::emit`], which
 //! waits under back-pressure; its timers (window expiry, held-for and
 //! stale-for conditions, scheduled values) advance only when the store is
-//! called, and [`Store::tick`] is a temporary way to run them.
+//! called, and [`Store::tick`] runs those due now.
 //!
 //! # Example
 //!
@@ -141,19 +141,23 @@ struct RepositoryReadme;
 
 pub mod env;
 
+#[cfg(feature = "unstable")]
 #[doc(hidden)]
 pub use backend::{ModelFault, model_fault};
 
 /// Parts of static `facts` reads read again after their shelf was emptied, over the process; a measurement hook for
 /// the read-shape rig, not API (Q-9970).
+#[cfg(feature = "unstable")]
 #[doc(hidden)]
 pub fn pass_rereads() -> u64 {
     durable::read::source::PASS_REREADS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(feature = "unstable")]
+pub use backup::RestoreScope;
 pub use backup::{
-    BackupSink, Encryption, ListPage, Rebuild, RestoreMode, RestoreScope, SinkError, SinkFuture,
-    Stored, Verified, VerifyError,
+    BackupSink, Encryption, ListPage, Rebuild, RestoreMode, SinkError, SinkFuture, Stored,
+    Verified, VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
@@ -194,10 +198,13 @@ pub use read::{
     ReaderState, Resolution, ResultFlags, Selection, SessionOptions, Snapshot, Statement,
     UpdateBatch, Updated, View, Window, WindowResult,
 };
+#[doc(hidden)]
+pub use series::CalendarUnit;
+#[cfg(feature = "unstable")]
+pub use series::ExcessPrecision;
 pub use series::{
-    CalendarUnit, ChangedAtKind, CounterRules, ExcessPrecision, IntervalLength, Kind,
-    ParameterChange, RetentionClass, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
-    ValueType,
+    ChangedAtKind, CounterRules, IntervalLength, Kind, ParameterChange, RetentionClass, SeriesInfo,
+    SeriesKey, SeriesSpec, StateValues, Timing, ValueType,
 };
 pub use store::{Consumer, LiveSession, Reader, Repairs, Store};
 pub use time::{LocalDate, LocalTime, ParseError, Span, TimeRange, Timestamp, ZoneName};
