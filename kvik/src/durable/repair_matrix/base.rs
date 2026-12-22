@@ -5,7 +5,7 @@
 //! overlap. Segment 5 is compacted too and never damaged or released: the highest sealed segment always stays
 //! (`docs/spec.md` §7). The segment above it stays open.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ pub(super) struct Built {
 impl Built {
     pub(super) fn get() -> &'static Built {
         static BUILT: OnceLock<Built> = OnceLock::new();
-        BUILT.get_or_init(|| (0..20).find_map(|_| build()).unwrap())
+        BUILT.get_or_init(build)
     }
 
     pub(super) fn copy(&self, base: Base) -> (MemFs, Twin) {
@@ -137,13 +137,11 @@ struct Builder {
     rig: ChunkRig,
     twin: Twin,
     rows: i64,
-    /// The first position of the batch that sealed the last segment.
-    sealing: Position,
 }
 
 impl Builder {
     /// One batch with a fact of each of `days`, counted back from `T0`.
-    fn batch(&mut self, days: &[i64]) -> Position {
+    fn batch(&mut self, days: &[i64]) {
         let times: Vec<(i64, i64)> = days
             .iter()
             .map(|&d| {
@@ -158,60 +156,45 @@ impl Builder {
             .collect();
         let got = commit(&self.rig.w, &rs, Some(&self.rig.clock));
         self.twin.batch(&times, &got);
-        got[0]
     }
 
-    /// Seals the open segment by time: `days`' batch goes to the next one, and seals first only once that segment is
-    /// ready ([`Self::compact`] checks it).
+    /// Seals the open segment, then commits `days`' batch, the next one's first.
     fn seal_then(&mut self, days: &[i64]) {
         let w = self.rig.w.clone();
-        let sealed = || w.log().as_ref().unwrap().stats().sealed_segments;
-        let before = sealed();
-        let log = Path::new(DIR).join(LOG_DIR);
-        let open = |p: &PathBuf| p.starts_with(&log) && p.extension().is_some_and(|e| e == "open");
-        until(|| self.rig.fs.paths().iter().filter(|p| open(p)).count() == 2);
+        let watch = w.log().as_ref().unwrap().watch();
+        let stats = || w.log().as_ref().unwrap().stats();
+        let before = stats();
         self.rig.clock.advance(SEAL + Duration::from_secs(1));
-        self.twin.model.seal_active();
-        self.sealing = self.batch(days);
-        until(|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (sealed, open) = (before.sealed_segments, before.open_file_id);
+        while stats().sealed_segments == sealed || stats().open_file_id == open {
+            assert!(Instant::now() < deadline, "no segment sealed");
             self.rig.clock.advance(Duration::from_millis(100));
-            sealed() > before
-        });
+            // The writer sleeps on real time: asking for the mark gives it the turn a due seal needs.
+            watch.sync_mark().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.twin.model.seal_active();
+        self.batch(days);
     }
 
-    /// Compacts the sealed segment on both sides and pairs its files when `pair` says so. `None` when the batch that
-    /// sealed the segment went to it.
-    fn compact(&mut self, files: usize, pair: bool) -> Option<()> {
+    /// Compacts the sealed segment on both sides, a file a day it holds, and pairs its files when `pair` says so.
+    fn compact(&mut self, files: usize, pair: bool) {
         let id = self.rig.w.store_id;
         let before = live_files(&self.rig.fs, &id);
         self.rig.compact();
         let mut new = live_files(&self.rig.fs, &id);
         new.retain(|d| !before.contains(d));
-        let through = new.iter().filter_map(|d| d.range).map(|r| r.1).max();
-        if through >= Some((self.sealing.generation, self.sealing.sequence)) {
-            return None;
-        }
         new.sort_by_key(|d| d.range);
         let twins = self.twin.model.compact(None).unwrap();
         if pair {
             assert_eq!(new.len(), files);
             self.twin.pair(&new, &twins);
         }
-        Some(())
     }
 }
 
-/// Waits for the log's threads.
-fn until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        assert!(Instant::now() < deadline, "the log never got there");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// The two bases; `None` when a batch lost the race with the segment it was to open.
-fn build() -> Option<Built> {
+fn build() -> Built {
     let rig = ChunkRig::with_config("repair-matrix", 0, |c| {
         c.tree.enabled = false;
         c.scrub.period = None;
@@ -220,7 +203,6 @@ fn build() -> Option<Built> {
         rig,
         twin: Twin::new(T0),
         rows: 0,
-        sealing: Position::default(),
     };
     let value = ValueType::F64;
     let power = SeriesSpec::new("plant/line-1/power", Kind::Gauge { value }, "kW");
@@ -228,19 +210,18 @@ fn build() -> Option<Built> {
     b.rig
         .define(&SeriesSpec::new("plant/line-1/note", Kind::Text, ""));
     b.batch(&[9]);
-    b.batch(&[9]);
     for (run, day) in [(0, 8), (1, 7), (2, 6)] {
         b.seal_then(&[day]);
-        b.compact(1, run > 0)?;
+        b.compact(1, run > 0);
         b.batch(&[day, day]);
     }
     b.seal_then(&[5, 4, 5]);
-    b.compact(1, true)?;
+    b.compact(1, true);
     b.batch(&[4, 5, 4]);
     b.seal_then(&[3]);
-    b.compact(2, true)?;
+    b.compact(2, true);
     b.seal_then(&[0]);
-    b.compact(1, false)?;
+    b.compact(1, false);
 
     let rig = b.rig;
     let (fs, id) = (rig.fs.clone(), rig.w.store_id);
@@ -252,13 +233,13 @@ fn build() -> Option<Built> {
     let kept = (fs.snapshot(), b.twin.clone());
     release(&fs, id, wall);
     b.twin.release();
-    Some(Built {
+    Built {
         kept,
         released: (fs.snapshot(), b.twin),
         wall,
         power: rig.ids[0],
         note: rig.ids[1],
-    })
+    }
 }
 
 /// Releases the compacted segments of the stopped store below the highest: one residence record, then the unlinks.
