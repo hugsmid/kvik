@@ -15229,7 +15229,12 @@ the next segment's header does not read, its first valid batch gives its first p
 it has none: a loss at its head is then part of the one before it. Where no end is known, (a) holds, but for Q-13629.
 A lookup over such a segment is incomplete until the region is taken as lost. In the mark's generation nothing
 changes. Pinned in `log/tests/generation/lost_tail.rs`, over any damage to the end by
-`every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`.
+`every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`. A start, a reader process, a consumer
+behind it and health take it from there, pinned in `kvik/src/durable/restore_tail_tests.rs`. A process that had read
+the segment before the damage meets it at a query or a consumer's read, as any damage (Q-928, Q-929). `kvik verify`
+states the lost positions on the row of the damaged segment and does not fail the next segment's row for the same gap;
+where that next segment is missing or its header does not read, the manifest's entry gives its first position. Pinned
+in `cli/tests/verify_restored_tail.rs`.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13338 — A loss in the log from before a restore is never recorded (lead)

@@ -34,17 +34,11 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
 
     let merged = super::checks::merged_log_ranges(summary);
 
-    let released: Vec<_> = summary
-        .manifest
-        .as_ref()
-        .map(|m| {
-            m.catalogue
-                .released()
-                .keys()
-                .map(|f| m.catalogue.file(*f).and_then(|e| e.description.range))
-                .collect()
-        })
-        .unwrap_or_default();
+    let lost_ends: Vec<_> = summary
+        .log_segments
+        .iter()
+        .filter_map(|s| super::checks::lost_end(s, summary).map(|r| (s.generation, r)))
+        .collect();
 
     let is_gap_explained = |generation: u32, after_inclusive: u64, next_first: u64| -> bool {
         if after_inclusive >= next_first {
@@ -61,15 +55,18 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
         }
         // format.md A.14 0x29: a position at or below C(g) is never a log gap, whatever
         // became of its segment.
-        let compacted_through = compacted_through(
-            summary
-                .compacted
-                .iter()
-                .map(|c| c.layout.range.1)
-                .chain(released.iter().filter_map(|r| r.map(|(_, last)| last))),
-            generation,
-        );
-        if compacted_through.is_some_and(|c| gap_last <= c) {
+        let compacted = super::checks::compacted_through(summary, generation);
+        if compacted.is_some_and(|c| gap_last.1 <= c) {
+            return true;
+        }
+        // Stated on the row of the segment damaged to its end (Q-13337).
+        let unheld = compacted.map_or(after_inclusive, |c| {
+            after_inclusive.max(c.saturating_add(1))
+        });
+        if lost_ends
+            .iter()
+            .any(|&(g, (from, to))| g == generation && from <= unheld && next_first - 1 <= to)
+        {
             return true;
         }
         summary.log_segments.iter().any(|s| {
@@ -107,14 +104,6 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
             expected_next = last.checked_add(1);
         }
     }
-}
-
-/// C(g): the highest position of `generation` that compaction covers (format.md A.14 0x29).
-fn compacted_through(
-    lasts: impl Iterator<Item = (u32, u64)>,
-    generation: u32,
-) -> Option<(u32, u64)> {
-    lasts.filter(|p| p.0 == generation).max()
 }
 
 fn check_mark_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
@@ -530,12 +519,5 @@ mod tests {
         assert!(is_above_every_listed((1, 10), &listed));
         assert!(!is_above_every_listed((1, 8), &listed));
         assert!(is_above_every_listed((2, 1), &listed));
-    }
-
-    #[test]
-    fn compacted_through_of_a_generation_ignores_compaction_of_other_generations() {
-        let lasts = [(1, 40), (2, 90), (1, 30)];
-        assert_eq!(compacted_through(lasts.into_iter(), 1), Some((1, 40)));
-        assert_eq!(compacted_through(lasts.into_iter(), 0), None);
     }
 }

@@ -80,6 +80,14 @@ impl VerifyRow {
         self.detail = detail.into();
     }
 
+    /// Adds `detail` to what the row says, leaving its result and clause.
+    pub(crate) fn add(&mut self, detail: &str) {
+        if !self.detail.is_empty() {
+            self.detail.push_str("; ");
+        }
+        self.detail.push_str(detail);
+    }
+
     pub(crate) fn fail(
         &mut self,
         result: ResultKind,
@@ -218,6 +226,7 @@ pub(crate) struct LogSegmentInfo {
     /// A.8 bit 1 of a sealed segment's index.
     pub index_has_labels: bool,
     pub fact_count: u64,
+    /// Its trailer's; `None` when it has no seal that reads.
     pub file_crc32c: Option<u32>,
     pub batch_ends: Vec<(u64, u64)>,
     pub torn_start: Option<u64>,
