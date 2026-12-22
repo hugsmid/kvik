@@ -173,6 +173,41 @@ impl Cuts {
     }
 }
 
+/// An operation, whether a cut follows it, and whether the manifest is replaced by a new file at that cut.
+type Step = (Op, bool, bool);
+
+/// The held view against one read whole at each cut of `steps`, and each view given out against its later self.
+fn assert_as_read_whole(steps: &[Step]) {
+    let mut h = Held::new();
+    let mut views: Vec<(Arc<Chunks>, Chunks)> = Vec::new();
+    for (op, cut, replaced) in steps {
+        if let Some(body) = body(&h.c, op) {
+            h.push(body);
+        }
+        if !cut {
+            continue;
+        }
+        if *replaced {
+            h.image.write(&h.fs, &h.dir);
+        } else {
+            h.write();
+        }
+        let had = h.held.is_some();
+        let now = h.cut();
+        if let Ok(view) = now.got {
+            let (epoch, w) = h.d.cut_witness();
+            let whole = Chunks::at_cut(&h.fs, &h.dir, &h.store_id, epoch, &w).unwrap();
+            views.push((view, whole));
+            let judged = h.held.as_ref().unwrap().judged.as_ref().unwrap();
+            assert!(*judged == JudgedCatalogue::new(h.c.clone()));
+            assert_eq!(had && !replaced, now.read < now.len);
+        }
+    }
+    for (view, then) in &views {
+        assert_eq!(&**view, then, "a view taken before an extension");
+    }
+}
+
 proptest! {
     #[test]
     fn an_extended_view_equals_a_full_read_at_every_cut(
@@ -181,35 +216,19 @@ proptest! {
             1..40,
         ),
     ) {
-        let mut h = Held::new();
-        let mut views: Vec<(Arc<Chunks>, Chunks)> = Vec::new();
-        for (op, cut, replaced) in &steps {
-            if let Some(body) = body(&h.c, op) {
-                h.push(body);
-            }
-            if !cut {
-                continue;
-            }
-            if *replaced {
-                h.image.write(&h.fs, &h.dir);
-            } else {
-                h.write();
-            }
-            let had = h.held.is_some();
-            let now = h.cut();
-            if let Ok(view) = now.got {
-                let (epoch, w) = h.d.cut_witness();
-                let whole = Chunks::at_cut(&h.fs, &h.dir, &h.store_id, epoch, &w).unwrap();
-                views.push((view, whole));
-                let judged = h.held.as_ref().unwrap().judged.as_ref().unwrap();
-                prop_assert!(*judged == JudgedCatalogue::new(h.c.clone()));
-                prop_assert_eq!(had && !replaced, now.read < now.len);
-            }
-        }
-        for (view, then) in &views {
-            prop_assert_eq!(&**view, then, "a view taken before an extension");
-        }
+        assert_as_read_whole(&steps);
     }
+}
+
+#[test]
+fn a_file_of_one_row_merged_twice_keeps_a_record_that_can_be_written() {
+    let ops = [
+        Op::Seal(1),
+        Op::Run(1, false),
+        Op::MergeDroppingARow(0),
+        Op::Merge(0, 2),
+    ];
+    assert_as_read_whole(&ops.map(|op| (op, true, false)));
 }
 
 /// A store with `n` compacted segments and `open` listed after them; the reader holds its view.
