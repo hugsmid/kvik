@@ -1,5 +1,6 @@
 //! What the bucket holds for a damaged file no copy record names (repair design A1.4, last row; Q-12781): asked by
-//! key, outside the passes, as the file waits for the answer. The answers last for the process (Q-10422).
+//! key, in a step of its own that needs no pass and no schedule, as the file waits for the answer. The answers last for
+//! the process (Q-10422).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,6 +15,15 @@ use super::{BucketCheck, CheckError, CheckStep, retry};
 use crate::envelope::Envelope;
 use crate::fetch::{FetchState, LookedUp, Tried, fetch, reported};
 use crate::port::ManifestPort;
+
+/// What one [`BucketCheck::ask`] did.
+#[derive(Debug)]
+pub struct AskStep {
+    /// One lookup, download or record; `None` with no file due.
+    pub did: Option<CheckStep>,
+    /// How long until a file is due, if one is asked for.
+    pub next: Option<Duration>,
+}
 
 /// One file under the key its next upload would use.
 type Key = (FileRef, u32);
@@ -65,8 +75,33 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             .map(|((f, _), _)| *f)
     }
 
-    /// One lookup, download or append for a file that is due, if any is.
-    pub(super) async fn ask<M: ManifestPort>(
+    /// One step, at `mono` on the monotonic clock, for a file that is due, if any is; nothing while the port holds
+    /// uploads back. A record that fails is tried again by the next call.
+    pub async fn ask<M: ManifestPort>(&mut self, port: &mut M, mono: Duration) -> AskStep {
+        if port.holds() {
+            return AskStep {
+                did: None,
+                next: None,
+            };
+        }
+        let snap = port.snapshot();
+        let did = match self.ask_one(port, &snap, mono).await {
+            Ok(s) => s,
+            Err(e) => Some(CheckStep::Failed(e)),
+        };
+        let due = |a: &Asked| match &a.answer {
+            None => Some(a.tries.not_before()),
+            Some(Answer::Verified(_)) => Some(mono),
+            Some(Answer::NoCopy | Answer::Present) => None,
+        };
+        let next = self.asked.values().filter_map(due).min();
+        AskStep {
+            did,
+            next: next.map(|t| t.saturating_sub(mono)),
+        }
+    }
+
+    async fn ask_one<M: ManifestPort>(
         &mut self,
         port: &mut M,
         snap: &Catalogue,

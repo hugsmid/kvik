@@ -1,99 +1,25 @@
 //! Repair of a damaged compacted file from its verified copy (restore-83 2.4, A.4; I-8 to I-11).
 
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::Duration;
 
 use super::executor::appender;
 use super::lost_file::{call, damage, live_compacted};
 use super::*;
+use crate::durable::repair_copy::fake::{Answer, Fake};
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep, NO_IDENTITY, NO_LINKS};
 use crate::health::Reason as HealthReason;
 use crate::lost::{LostRefusal, RecordLostError};
-use kvik_backup::DriverFuture;
-use kvik_backup::fetch::FetchState;
-use kvik_backup::repair::{DeepSource, Fetched};
 use kvik_files::catalogue::Tier;
 use kvik_files::corruption::Corruption;
-use kvik_files::restore::RestoredFile;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 
+mod failures;
 mod lost_back;
 mod model_twin;
 mod recheck;
 mod start;
-
-/// What the fake bucket answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Answer {
-    Copy,
-    /// The copy, cut short: it passes the fake's own check and fails the device read-back (S3).
-    Torn,
-    Unreachable,
-    Retry,
-    Lost,
-}
-
-/// A [`DeepSource`] holding one file's plaintext; three bad downloads are a loss (Q-82).
-#[derive(Debug)]
-pub(super) struct Fake {
-    plain: Vec<u8>,
-    answer: Mutex<Answer>,
-    bad: AtomicU32,
-    pub(super) fetches: AtomicU32,
-}
-
-impl Fake {
-    pub(super) fn new(plain: Vec<u8>) -> Arc<Self> {
-        Arc::new(Self {
-            plain,
-            answer: Mutex::new(Answer::Copy),
-            bad: AtomicU32::new(0),
-            fetches: AtomicU32::new(0),
-        })
-    }
-
-    pub(super) fn set(&self, a: Answer) {
-        *self.answer.lock().unwrap() = a;
-    }
-}
-
-impl DeepSource for Fake {
-    fn fetch<'a>(
-        &'a self,
-        _file: &'a RestoredFile,
-        _state: &'a mut FetchState,
-        _now: Duration,
-    ) -> DriverFuture<'a, Fetched> {
-        self.fetches.fetch_add(1, AtomicOrdering::SeqCst);
-        let a = *self.answer.lock().unwrap();
-        Box::pin(async move {
-            match a {
-                Answer::Copy => Fetched::Plain(self.plain.clone()),
-                Answer::Torn => Fetched::Plain(self.plain[..self.plain.len() / 2].to_vec()),
-                Answer::Unreachable => Fetched::Unreachable {
-                    reason: "no answer".into(),
-                },
-                Answer::Retry => Fetched::Retry {
-                    after: Duration::ZERO,
-                    reason: "absent".into(),
-                },
-                Answer::Lost => Fetched::Lost,
-            }
-        })
-    }
-
-    fn bad_download(&self, _state: &mut FetchState, _now: Duration, reason: String) -> Fetched {
-        if self.bad.fetch_add(1, AtomicOrdering::SeqCst) + 1 >= 3 {
-            Fetched::Lost
-        } else {
-            Fetched::Retry {
-                after: Duration::ZERO,
-                reason,
-            }
-        }
-    }
-}
 
 pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);

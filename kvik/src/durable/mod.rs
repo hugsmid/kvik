@@ -394,6 +394,8 @@ pub(crate) struct Writer {
     lists_segments: bool,
     /// The repair from a verified copy's state in this run (restore-83 2.4).
     copy: Arc<repair_copy::Shared>,
+    /// What a file listed again voids or owes (Q-12881).
+    made: repair_copy::MadeWithout,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.

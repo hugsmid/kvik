@@ -7,6 +7,7 @@ use kvik_files::record::{OUTCOME_RESTORED, Publish};
 use super::super::loss::stage::Held;
 use super::super::manifest::DriveError;
 use super::super::repair::driver::close_with;
+use super::super::tree::{Dirty, Relisted};
 use super::*;
 use crate::health::LossReport;
 
@@ -27,16 +28,41 @@ pub(super) fn relist_check(
     m.check_append(relist(desc), wall)
 }
 
+/// What is made from the rows of files and was made without those of a lost one (Q-12881).
+#[derive(Clone, Debug)]
+pub(crate) struct MadeWithout {
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) fold: Arc<super::super::derived::SeriesFold>,
+    pub(crate) dirty: Arc<Dirty>,
+}
+
+impl MadeWithout {
+    /// No series directory is written from here on, nor is one on disk trusted. The fold first: a directory made from
+    /// it before is then covered by the marker, and none is made after the marker is removed with those it covers.
+    pub(super) fn void_directories(&self) -> io::Result<Voided<'_>> {
+        self.fold.give_up();
+        kvik_log::directory::mark_series_void(&*self.fs, &self.dir)?;
+        Ok(Voided(self))
+    }
+}
+
+/// The series directories are void: a file may be listed again.
+pub(super) struct Voided<'a>(&'a MadeWithout);
+
 /// Lists `desc` again, its copy in place, then clears finding `epoch` by outcome 5 and lets the file serve; the
 /// epoch of the last record. In this order a start between the two still finds the finding its kept file names.
 pub(super) fn list_again(
     m: &mut StoreManifest,
     latch: &Latch,
+    voided: &Voided<'_>,
     desc: &FileDescription,
     epoch: u64,
     wall: i64,
 ) -> Result<u64, DriveError> {
-    m.append(relist(desc), wall)?;
+    let listed = m.append(relist(desc), wall)?;
+    let owed = Relisted::of(m.appender().catalogue(), desc.file_ref(), listed);
+    voided.0.dirty.relist([owed]);
     let e = m.append(clearing(desc.file_ref(), epoch, OUTCOME_FROM_COPY), wall)?;
     latch.mark_back((desc.generation, desc.file_id));
     Ok(e)
@@ -48,6 +74,7 @@ pub(super) fn list_again(
 pub(super) fn roll_forward(
     m: &mut StoreManifest,
     latch: &Latch,
+    made: &MadeWithout,
     desc: &FileDescription,
     epoch: u64,
     (swapped, clean): (bool, bool),
@@ -57,7 +84,11 @@ pub(super) fn roll_forward(
     if !(swapped && clean && open) || relist_check(m, desc, wall).is_err() {
         return Ok(());
     }
-    list_again(m, latch, desc, epoch, wall)
+    // Not voided, the file stays a candidate: its copy is asked for again.
+    let Ok(voided) = made.void_directories() else {
+        return Ok(());
+    };
+    list_again(m, latch, &voided, desc, epoch, wall)
         .map(|_| ())
         .map_err(io::Error::other)
 }
@@ -104,23 +135,20 @@ impl Writer {
             judged: self.copy.judged(lost.iter().map(|f| f.file)),
         }
     }
+}
 
+impl Repairer {
     /// Closes as restored in full every open loss of files that are all listed again, from the records alone, so a
     /// torn closing record is given again and one over a later loss is not (Q-249); under `Manual` too. Returns how
     /// many records were written.
     pub(crate) fn close_restored_losses(&self) -> usize {
-        if self.writable().is_err() || !lock(&self.acks).any_restored() {
+        if !self.writable() || !lock(&self.acks).any_restored() {
             return 0;
         }
-        let Some(mut d) = self
-            .manifest
-            .as_ref()
-            .and_then(|m| m.slot.clone())
-            .and_then(|s| s.wait().ok())
-        else {
+        let Some(mut d) = self.slot.as_ref().and_then(|s| s.wait().ok()) else {
             return 0;
         };
-        let wall = self.env.clock.wall().0;
+        let wall = self.clock.wall().0;
         let mut n = 0;
         for w in whole(d.appender().catalogue().restored_losses()) {
             let range = (w.first, w.last);

@@ -5,6 +5,7 @@ mod check_support;
 mod upload_support;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use check_support::*;
@@ -13,8 +14,12 @@ use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{SinkFault, TestEnvelope, block_on};
 use kvik_backup::fetch::Judge;
 use kvik_backup::keys::Keys;
+use kvik_backup::port::{ManifestPort, PortError};
+use kvik_files::appender::Settled;
+use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::FileRef;
-use kvik_files::quarantine::Reason;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+use kvik_files::record::{Body, Record};
 use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::manifest::LossCause;
@@ -532,4 +537,84 @@ fn a_crash_at_any_write_of_the_state_leaves_a_pass_that_ends() {
         assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
         assert_eq!(r.findings(), [], "stopped at {n}");
     }
+}
+
+/// A port that holds uploads back.
+struct Holding(Port);
+
+impl ManifestPort for Holding {
+    fn append(&mut self, body: Body) -> Result<u64, PortError> {
+        self.0.append(body)
+    }
+    fn settle(&mut self, epoch: u64) -> Result<Settled, PortError> {
+        self.0.settle(epoch)
+    }
+    fn holds(&self) -> bool {
+        true
+    }
+    fn snapshot(&self) -> Arc<Catalogue> {
+        self.0.snapshot()
+    }
+    fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError> {
+        self.0.records_after(after)
+    }
+}
+
+/// A damaged file no copy record names, whose object is there: found and recorded with no pass, in two steps.
+#[test]
+fn a_file_is_asked_for_with_no_pass_and_not_while_the_port_holds() {
+    let mut r = Run::new(2, every(5 * MIN));
+    let d = r.h.seal(20);
+    let key = r.key(2);
+    let sealed = TestEnvelope::new(KEY).seal(&key, &r.h.segments[2].1);
+    r.h.sink.mem.set(&key, &sealed.unwrap());
+    let q = Quarantine {
+        file: d.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    r.h.port().append(q.to_body()).unwrap();
+    let mut check = r.check.take().unwrap();
+    let before = lock(&r.sink.calls).len();
+    let held = block_on(check.ask(&mut Holding(r.h.port()), MIN));
+    assert!(held.did.is_none() && held.next.is_none(), "{held:?}");
+    assert_eq!(lock(&r.sink.calls).len(), before);
+
+    let first = block_on(check.ask(&mut r.h.port(), MIN));
+    assert!(matches!(first.did, Some(CheckStep::LookedUp)), "{first:?}");
+    assert_eq!(
+        first.next,
+        Some(Duration::ZERO),
+        "its record is to be written"
+    );
+    let asked = r.stats(&key).len();
+    let second = block_on(check.ask(&mut r.h.port(), MIN));
+    assert!(matches!(second.did, Some(CheckStep::Found { file }) if file == d.file_ref()));
+    assert!(r.verified(2));
+    let done = block_on(check.ask(&mut r.h.port(), 2 * MIN));
+    assert!(done.did.is_none() && done.next.is_none(), "{done:?}");
+    assert_eq!(r.stats(&key).len(), asked, "answered once");
+}
+
+#[test]
+fn an_ask_says_when_the_file_is_due_again() {
+    let mut r = Run::new(1, every(5 * MIN));
+    let d = r.h.seal(20);
+    let q = Quarantine {
+        file: d.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    r.h.port().append(q.to_body()).unwrap();
+    let mut check = r.check.take().unwrap();
+    let mut ask = |now| block_on(check.ask(&mut r.h.port(), now));
+    assert_eq!(ask(MIN).next, Some(5 * MIN));
+    let early = ask(3 * MIN);
+    assert!(early.did.is_none());
+    assert_eq!(early.next, Some(3 * MIN));
+    ask(6 * MIN);
+    let last = ask(11 * MIN);
+    assert!(matches!(last.did, Some(CheckStep::NoCopy { file }) if file == d.file_ref()));
+    assert_eq!(last.next, None, "answered");
+    assert_eq!(check.no_copies().collect::<Vec<_>>(), [d.file_ref()]);
 }

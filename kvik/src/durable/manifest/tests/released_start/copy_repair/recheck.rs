@@ -1,11 +1,8 @@
-//! Phase 3's re-check (restore-83 A.4 S3c), a failed sync inside the swap (Q-11116), a copy that cannot be read
-//! back (Q-11115) and a start beside a kept file whose finding is settled.
+//! The swap's re-check, a copy that cannot be read back (Q-11115) and a start beside a kept file whose finding is settled.
 
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN};
-use kvik_log::fs::FaultOp;
 
 use super::*;
-use crate::durable::compact::run::DATA_DIR;
 
 fn rewrite(r: &Rig, p: &Path, bytes: &[u8]) {
     r.fs.remove_file(p).unwrap();
@@ -69,33 +66,6 @@ fn a_copy_replaced_under_its_name_is_not_swapped() {
     w.shutdown().unwrap();
 }
 
-/// Q-11116: no record depends on the names before S6, so a failed sync after the link waits with `N` untouched.
-#[test]
-fn a_failed_directory_sync_after_the_link_waits_leaves_the_file_as_it_was_and_the_next_swap_succeeds()
- {
-    let (r, f, plain) = copy_store("copy-link-sync");
-    let source = Fake::new(plain.clone());
-    let w = open_with(&r, &source);
-    let e = quarantine_epoch(&w, &f).unwrap();
-    let before = r.fs.read(&n_path(&r, &f));
-    assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
-    let data = r.dir.join(DATA_DIR);
-    r.fs.fail_nth(
-        FaultOp::SyncDir,
-        data.to_str().unwrap(),
-        0,
-        std::io::ErrorKind::Other,
-    );
-    assert!(matches!(step(&w), CopyStep::Waiting { .. }));
-    assert!(r.fs.read(&n_path(&r, &f)) == before);
-    assert_eq!(r.fs.read(&tmp(&r, &f)), None);
-    assert_eq!(cleared_by(&w, &f, e), None);
-    assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
-    assert!(r.fs.read(&n_path(&r, &f)) == Some(plain));
-    assert!(r.fs.read(&kept(&r, &f, e)) == before);
-    w.shutdown().unwrap();
-}
-
 /// Q-11115: a local read error is no verdict on the download, so it never counts towards `NoCopy`.
 #[test]
 fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
@@ -106,6 +76,7 @@ fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
     for _ in 0..4 {
         assert!(matches!(step(&w), CopyStep::Waiting { .. }));
         assert_eq!(r.fs.read(&tmp(&r, &f)), None);
+        r.clock.advance(Duration::from_secs(3_600));
     }
     r.fs.fail_reads(None);
     assert!(matches!(

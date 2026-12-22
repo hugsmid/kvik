@@ -8,7 +8,7 @@ mod served;
 pub(crate) mod stage;
 mod watch;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::TAIL;
@@ -20,6 +20,7 @@ pub(crate) use served::unserved;
 pub(crate) use watch::Watch;
 
 use super::index::log_pos;
+use super::manifest::Bell;
 use crate::health::{LossKind, LossReport};
 use crate::types::Position;
 
@@ -42,6 +43,8 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Rung at each new mark, while a backup is attached: its thread repairs the file.
+    bell: Option<Arc<Bell>>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -178,9 +181,20 @@ impl Latch {
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
     pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
         let mut s = self.lock();
-        if !s.gone.contains(&file) {
-            s.damaged.entry(file).or_insert(error);
+        if s.gone.contains(&file) || s.damaged.contains_key(&file) {
+            return;
         }
+        s.damaged.insert(file, error);
+        let bell = s.bell.clone();
+        drop(s);
+        if let Some(b) = bell {
+            b.ring();
+        }
+    }
+
+    /// Rings `bell` at each new mark from now on, or nothing.
+    pub(crate) fn ring_at_marks(&self, bell: Option<Arc<Bell>>) {
+        self.lock().bell = bell;
     }
 
     /// Drops the mark of a file recorded lost and keeps any later one from being made (design 5).

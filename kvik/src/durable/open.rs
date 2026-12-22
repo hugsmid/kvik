@@ -488,6 +488,12 @@ impl Writer {
             )
         });
         // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.
+        let made = super::repair_copy::MadeWithout {
+            fs: env.fs.clone(),
+            dir: dir.clone(),
+            fold: hook.fold.clone(),
+            dirty: dirty.clone(),
+        };
         if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone())
             && let Ok(mut d) = slot.wait()
         {
@@ -497,8 +503,10 @@ impl Writer {
                 &*env.fs,
                 &dir,
                 &latch,
+                &made,
                 env.clock.wall().0,
             );
+            dirty.relist(tree::Relisted::back(d.appender().catalogue()));
         }
         if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone()) {
             let _ = slot_cell.0.set(slot);
@@ -577,6 +585,7 @@ impl Writer {
         let w = Arc::new(Writer {
             restore,
             copy,
+            made,
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,

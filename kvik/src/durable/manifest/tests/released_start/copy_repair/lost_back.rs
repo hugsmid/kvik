@@ -5,6 +5,7 @@ use super::*;
 use crate::Position;
 use crate::config::{ReaderConfig, RepairAcknowledge, RepairConfig};
 use crate::durable::acks::catalogue;
+use crate::durable::compact::run::DATA_DIR;
 use crate::health::{Closed, LossKind, LossReport, LossState};
 use crate::read::View;
 use crate::store::Reader;
@@ -13,6 +14,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::record::{Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_RESTORED, Publish};
 
 mod crash;
+mod directory;
 mod merged;
 mod model_twin;
 mod pair;
@@ -378,7 +380,13 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
     let file = l.f.file_ref();
     assert_eq!(step(&l.w), CopyStep::Fetched { file });
     let (damaged, len) = (l.n(), manifest_len(&l.r));
-    let paths = l.r.fs.paths().len();
+    // The lease and the status file are written beside the step.
+    let data = || {
+        let mut p = l.r.fs.paths();
+        p.retain(|p| p.starts_with(l.r.dir.join(DATA_DIR)));
+        p
+    };
+    let mut paths = data();
     slot(&l.w).wait().unwrap().set_synced(Box::new(|| (0, 0)));
     let refused = step(&l.w);
     assert!(
@@ -386,7 +394,8 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
         "{refused:?}"
     );
     assert_eq!((l.n(), manifest_len(&l.r)), (damaged, len));
-    assert_eq!(l.r.fs.paths().len(), paths - 1, "only the copy went");
+    paths.retain(|p| *p != tmp(&l.r, &l.f));
+    assert_eq!(data(), paths, "only the copy went");
     assert_eq!(l.r.fs.read(&tmp(&l.r, &l.f)), None);
     assert_eq!(step(&l.w), CopyStep::Idle, "handed back");
     assert!(matches!(l.state(), Some(LossState::AwaitingResend { .. })));

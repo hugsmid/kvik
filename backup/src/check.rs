@@ -26,6 +26,7 @@ mod ask;
 mod pass;
 mod state;
 
+pub use ask::AskStep;
 pub use pass::Listing;
 use pass::{Due, Job, Pass};
 use state::{Key, State};
@@ -300,9 +301,6 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         self.save()?;
         let snap = port.snapshot();
         if let Some(s) = record_loss(port, &snap, local)? {
-            return Ok(s);
-        }
-        if let Some(s) = self.ask(port, &snap, mono).await? {
             return Ok(s);
         }
         if self.pass.as_ref().is_none_or(Pass::ended) {

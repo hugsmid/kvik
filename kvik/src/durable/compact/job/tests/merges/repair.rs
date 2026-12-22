@@ -524,6 +524,19 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
 struct Never;
 
 impl kvik_backup::repair::DeepSource for Never {
+    fn look_up<'a>(
+        &'a self,
+        _: &'a kvik_files::restore::RestoredFile,
+        _: &'a mut kvik_backup::fetch::FetchState,
+        _: std::time::Duration,
+    ) -> kvik_backup::DriverFuture<'a, kvik_backup::repair::Looked> {
+        Box::pin(async {
+            kvik_backup::repair::Looked::Unreachable {
+                reason: "no answer".into(),
+            }
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         _: &'a kvik_files::restore::RestoredFile,

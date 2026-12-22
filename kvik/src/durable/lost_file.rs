@@ -319,15 +319,7 @@ impl Writer {
     }
 
     pub(super) fn marks(&self, c: &Catalogue) -> Vec<FileRef> {
-        self.latch
-            .damaged()
-            .into_iter()
-            .map(|((_, file_id), _)| FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            })
-            .filter(|f| c.file(*f).is_some())
-            .collect()
+        marks(&self.latch, c)
     }
 
     fn append_failed(&self) -> RecordLostError {
@@ -343,6 +335,19 @@ impl Writer {
             .cloned()
             .ok_or_else(|| self.append_failed())
     }
+}
+
+/// The files `c` knows that this run marked damaged.
+pub(super) fn marks(latch: &Latch, c: &Catalogue) -> Vec<FileRef> {
+    latch
+        .damaged()
+        .into_iter()
+        .map(|((_, file_id), _)| FileRef {
+            kind: kind::COMPACTED,
+            file_id,
+        })
+        .filter(|f| c.file(*f).is_some())
+        .collect()
 }
 
 fn desc_generation(d: &FileDescription) -> u32 {

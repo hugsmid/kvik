@@ -162,6 +162,9 @@ impl Run {
         let local = |f: FileRef| !evicted.contains(&f);
         let wall = T0 + self.now.as_nanos() as i64;
         let check = self.check.as_mut().unwrap();
+        if let Some(s) = block_on(check.ask(&mut self.h.port(), self.now)).did {
+            return s;
+        }
         block_on(check.step(&mut self.h.port(), self.now, wall, &local))
     }
 
