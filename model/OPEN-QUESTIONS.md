@@ -15219,6 +15219,8 @@ no limit, and the resume was counted `gates_reseeded` alone.
 replayed, the gates are seeded at the take, the resync alone carries each state with `set_by` none, and the resume is
 counted `transitions_not_replayed`. A transition is never judged at a guessed commit time. A read that fails is not
 counted there: it says nothing about what the log holds.
+**Limit.** The model's resume (`model/src/gate/resume.rs`) knows no release, so this rule is held by assertions of the
+kvik tests, the property's own among them, and not by comparison with the model.
 **Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
 `a_checkpoint_in_a_released_segment_replays_nothing_and_is_counted`.
 **Settle by.** Before `compaction.enabled` is on by default, which release waits for.
@@ -15261,12 +15263,20 @@ other than those first delivered. Measured in three cases:
 - A reading with a future time, not yet in effect at the checkpoint: it never takes effect.
 
 Gates on a series' value watched before the checkpoint, over readings none of which is ahead of the clock, replayed
-under their first ids over 512 generated histories. Live judgement after the release reads the same history.
-**Provisional default.** Left as it is, and `spec.md` §6 Gates, Resume names it as the limit of the promise. It should be
-a change of its own, giving the gates' history the compacted files as key lookups have them. The property that replays
-over a release has no window gate, and releases only segments that none of these reads reaches.
+under their first ids over 512 generated histories. Live judgement after the release reads the same history, so the
+transitions, their ids and the states a resync carries all differ, not the ids alone.
+**Reach.** Any store with `compaction.enabled` on, which `log.release_after` (7 days by default) then follows. With
+`conditions.replay_max` raised to a week, a consumer away about six and a half days replays from a checkpoint close
+above the released segments, and a gate with a look-back or a window of a day reads below them (from the documented
+defaults, not run). Live, a window wider than `log.release_after`, or a reading whose time is further ahead than that,
+reaches them with no restart.
+**Provisional default (recommended).** Left as it is, as it was before replays kept their ids, and `spec.md` §6 Gates,
+Resume names it as the limit of the promise. The change that settles it gives the gates' history the compacted files, as
+key lookups have them. Refusing such a replay instead would need the first commit time kept and how far back each gate
+reads. The property that replays over a release has no window gate, and releases only segments that none of these reads
+reaches.
 **Pinned by.** Nothing yet; the change that settles it adds the test.
-**Settle by.** Before `compaction.enabled` is on by default, which release waits for.
+**Settle by.** A change of its own, next after the one that made replays keep their ids.
 
 ## Q-13411 — Label changes counted as facts by the replay bound (lead)
 Lead, delivery. Open, given a default.
