@@ -1046,7 +1046,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
 //               evaluations without every fact they rest on, delivered or not */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
-//               /* gate transitions judged during a catch-up and not delivered */, gates_reseeded /* starts whose gates
+//               /* gate and condition transitions judged during a catch-up and not delivered, below */, gates_reseeded /* starts whose gates
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
@@ -1184,14 +1184,17 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `refresh_errors` counts the failed reads, not the calls (Q-706).
 - Clock jumps are statistics, each with its size; they are not a health reason.
 - Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per
-  calendar-length interval series, `interval_displaced`, the readings found displaced (spec §5.4), and, per funnel,
-  `evaluations_unknown`, the evaluations skipped during a restore for lack of local detail (spec §6 Conditions), and
-  per condition funnel `transitions_not_delivered` while its consumer caught up (spec §4 Overflow), the gate counts
-of `DeliveryStats`, and restore
-  progress (files and bytes remaining), which is not a health condition (spec §8 Restore). Health reasons added by
-  their roadmap items (the enums are non-exhaustive): `restore_failed` (naming the file), the set-aside range of each
-  restore record, a tzdata change with both versions and the days rebuilt, a series whose interval zone the tzdata
-  version in force does not know (spec §2.1, §5.7), per-consumer and backup reasons.
+  store, the gate counts of `DeliveryStats` and `transitions_not_delivered`: the transitions of gates and conditions
+  judged while their consumer was behind or its queue full, and not delivered (spec §4 Overflow), one total and not a
+  count per funnel (Q-13232). A condition's last skipped transition is counted once the consumer has re-attached
+  without being sent its state, so none is counted both delivered and skipped, and one still held back is not counted.
+  Not built, so not in the interface (the structs and enums are non-exhaustive, so each can be added): per
+  calendar-length interval series the readings found displaced (spec §5.4), per decimal series the values rounded or
+  out of range and the scale raises, the count of orphaned facts, per funnel the evaluations skipped during a restore
+  for lack of local detail (spec §6 Conditions), and restore progress (files and bytes remaining), which is not a health
+  condition (spec §8 Restore). Health reasons to come with their roadmap items: a tzdata change with both versions and
+  the days rebuilt, a series whose interval zone the tzdata version in force does not know (spec §2.1, §5.7), and
+  reasons for a consumer.
 
 ## Backup and restore
 ```rust

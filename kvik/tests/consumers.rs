@@ -15,8 +15,8 @@ use common::world::{World, drain, gauge, num, ready, resync};
 use kvik::env::{Fs, OpenMode};
 use kvik::{
     Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery, DeliveryKind,
-    Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause, SavedPoint, Select,
-    Start, Store, TriggerCause,
+    Funnel, MarkSync, Outcome, Position, Refusal, ResetStamp, ResyncCause, ResyncPart, SavedPoint,
+    Select, Start, Store, TriggerCause,
 };
 
 /// A consumer taken for the first time: it is sent no resync (Q-131).
@@ -699,5 +699,101 @@ fn a_condition_routed_between_polls_is_evaluated_at_the_next() {
         })
         .collect();
     assert_eq!(triggers, vec![(cond, ConditionState::True)]);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// The states of the condition deliveries among `ds`.
+fn triggers(ds: &[Delivery]) -> usize {
+    ds.iter()
+        .filter(|d| matches!(d.kind, DeliveryKind::Trigger(_)))
+        .count()
+}
+
+/// Two consumers with the same condition on one series: `kept` takes each delivery as it comes, `slow` takes none
+/// until the end. Each value of `vs` is emitted a second apart. Returns how many condition deliveries each was sent
+/// and the store's count of those not delivered.
+fn kept_up_and_slow(name: &str, first_facts: i64, vs: &[f64], again: bool) -> (usize, usize, u64) {
+    let w = World::quiet(name);
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 4;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let h = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+    let mut kept = new_consumer(&s, "kept", Select::None);
+    let mut slow = new_consumer(&s, "slow", Select::None);
+    block_on(slow.route(Funnel::facts(Select::Ids(vec![h])))).unwrap();
+    for c in [&mut kept, &mut slow] {
+        block_on(c.route(condition(g))).unwrap();
+    }
+    for i in 0..first_facts {
+        block_on(s.emit(&[num(h, i, 1.0)])).unwrap();
+        w.clock.advance(Duration::from_secs(1));
+    }
+    let (mut all, mut some) = (0, 0);
+    for (i, v) in vs.iter().enumerate() {
+        block_on(s.emit(&[num(g, first_facts + i as i64, *v)])).unwrap();
+        w.clock.advance(Duration::from_secs(1));
+        all += triggers(&drain(&mut kept));
+    }
+    if again {
+        drop(slow);
+        slow = block_on(s.consumer("slow", Start::Now, Select::None)).unwrap();
+    }
+    for d in drain(&mut slow) {
+        some += triggers(std::slice::from_ref(&d));
+        if let DeliveryKind::Resync(ResyncPart { funnels, .. }) = &d.kind {
+            some += funnels.iter().filter(|f| f.transition).count();
+        }
+    }
+    let n = s.stats().delivery.transitions_not_delivered;
+    block_on(s.shutdown()).unwrap();
+    (all, some, n)
+}
+
+/// Spec §4 Overflow, Q-13232: a state sent on re-attaching is delivered, not skipped as well.
+#[test]
+fn condition_transitions_skipped_in_catch_up_are_counted() {
+    let (on, off) = (20.0, 5.0);
+    let flips: Vec<f64> = [on, off].into_iter().cycle().take(11).collect();
+    for n in 4..=11 {
+        let (all, some, skipped) = kept_up_and_slow("skipped", 0, &flips[..n], false);
+        assert_eq!(all, n, "every change of {n} is a transition");
+        assert_eq!(skipped, (all - some) as u64, "of {n}, {some} delivered");
+        assert_eq!(skipped > 0, n > 5, "of {n}");
+    }
+}
+
+#[test]
+fn a_condition_transition_that_finds_the_queue_full_is_counted() {
+    let (on, off) = (20.0, 5.0);
+    for (vs, want, again) in [
+        (&[on][..], (1, 1, 0), (1, 1, 0)),
+        (&[on, off], (2, 0, 2), (2, 1, 1)),
+        (&[on, off, on], (3, 1, 2), (3, 1, 2)),
+    ] {
+        assert_eq!(kept_up_and_slow("full", 4, vs, false), want, "{vs:?}");
+        // Taken again with nothing confirmed, its resync sends the state now as a transition.
+        assert_eq!(kept_up_and_slow("full-again", 4, vs, true), again, "{vs:?}");
+    }
+}
+
+/// A transition held back whose funnel is removed before the consumer re-attaches is never sent.
+#[test]
+fn a_transition_skipped_for_a_funnel_then_removed_is_counted() {
+    let w = World::quiet("skipped-removed");
+    let mut cfg = w.config();
+    cfg.limits.consumer_queue = 1;
+    let s = block_on(Store::open(cfg)).unwrap();
+    let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+    let mut c = new_consumer(&s, "alarms", Select::None);
+    block_on(c.route(Funnel::facts(Select::All))).unwrap();
+    let cond = block_on(c.route(condition(g))).unwrap();
+    block_on(s.emit(&[num(g, 0, 20.0)])).unwrap();
+    let count = || s.stats().delivery.transitions_not_delivered;
+    s.tick().unwrap();
+    assert_eq!(count(), 0, "its state may still be sent");
+    block_on(c.unroute(cond)).unwrap();
+    drain(&mut c);
+    assert_eq!(count(), 1);
     block_on(s.shutdown()).unwrap();
 }

@@ -842,7 +842,9 @@ pub struct DeliveryStats {
     pub evaluations_unchecked: u64,
     /// Damaged regions a consumer's read of the log passed over that the store's start had not (Q-750).
     pub regions_unread: u64,
-    /// Gate transitions judged while their consumer caught up and not delivered (spec §4 Overflow; Q-1396).
+    /// Transitions of gates and conditions judged while their consumer was behind or its queue full, and not
+    /// delivered (spec §4 Overflow; Q-1396, Q-13232): one total over every consumer and funnel. The last one of a
+    /// condition funnel is counted once the consumer has re-attached without being sent its state.
     pub transitions_not_delivered: u64,
     /// Starts whose gates were rebuilt from history rather than replayed (spec §6 Gates, Resume; Q-1392).
     pub gates_reseeded: u64,

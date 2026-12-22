@@ -15172,6 +15172,23 @@ differs from them.
 **Provisional default (recommended).** Accepted whatever the value, and documented as not used in this version.
 **Settle by.** The roadmap item that builds eviction, which sets their limits.
 
+## Q-13030 — Condition transitions skipped in a catch-up (lead)
+Lead, statistics. The specification counts them; only those of gates were.
+**Ruled (22 December).** They are counted in `transitions_not_delivered`, those of a consumer behind and the one that
+finds the queue full.
+**Settle by.** Settled: pinned in `kvik/tests/consumers.rs`.
+
+## Q-13232 — What the count of skipped transitions means (lead)
+Lead, statistics. The text promised a count per funnel; the field is one total, gates included. A skipped transition
+whose state is then sent on re-attaching would be both delivered and skipped if counted as it is skipped, and a count
+must not go down.
+**Provisional default (recommended).** One total. The last transition skipped of a condition funnel is held back until
+the consumer re-attaches, is sent a resync, or the funnel is removed, and counted then unless its state is sent. So
+over a run the total is the transitions a consumer that kept up is sent less those this one is sent, and it is up to
+one per funnel short while a consumer is behind. A resync sends a state only where it differs from the last one
+emitted, or, for a consumer taken again, from the last one confirmed.
+**Settle by.** The next public API review.
+
 ## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
 Lead, API. A zero that means "not measured" reads as "none".
 **Ruled (22 December).** What no step builds yet is taken out; what the model backend alone sets says so.

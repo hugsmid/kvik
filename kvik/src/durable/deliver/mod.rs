@@ -33,6 +33,7 @@ mod resync;
 mod seeded;
 mod signal;
 mod take;
+mod skipped;
 
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
@@ -260,6 +261,8 @@ struct Rt {
     stale_runners: bool,
     emitted: BTreeMap<u32, MState>,
     /// The `now` of each condition funnel's last evaluation, to tell whether its timer is due.
+    /// Per condition funnel, the last transition not queued while behind, not counted yet ([`skipped`]).
+    skipped: BTreeMap<u32, MState>,
     evaluated: BTreeMap<u32, i64>,
     // Durable state.
     has_cursor: bool,
