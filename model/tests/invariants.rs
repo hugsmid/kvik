@@ -1102,8 +1102,10 @@ fn inv02_resync_excused_by_locality_when_issued() {
     m.upload();
     m.advance(91 * DAY);
     m.housekeeping().unwrap();
-    track_resyncs(&mut m, &mut basis, |m| m.reconnect(c)).unwrap();
-    m.drain().unwrap();
+    track_resyncs(&mut m, &mut basis, |m| {
+        m.reconnect(c).unwrap();
+        m.drain().unwrap();
+    });
     let justified = resync_replaced_justified(&m, &basis, 0);
     assert_eq!(
         justified.len(),
