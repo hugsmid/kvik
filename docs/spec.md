@@ -597,13 +597,14 @@ outranked fact (§4), so a forward jump of the system clock cannot make an obser
 revision that leaves live state as it was refreshes it: staleness says whether the feed is alive. Where this process
 has seen no such commit since the store was opened, as after a restart, and always in a reader process, the time
 passed is `now` less the `received_at` of the live-state fact, not below zero (Q-16, Q-140): never fresher than the
-true age, and a forward step of the system clock can then make a series look older. A scheduled
-series is stale when `now` is later than the `t` of its live-state fact by more than S, or when it has no live-state
-fact; commits do not refresh it. A forecast series has no live staleness. **Event-time staleness** applies to history
-and to every window evaluation (§6): a series is stale at event time x when x > (`t` of its latest reading before x
-that is not bad quality) + S; for an interval series, x is covered if and only if it lies in the interval `[t, end)`
-of a current reading that is neither bad quality nor displaced (below). Coverage stops at that point and
-time-weighted results exclude the gap. Every windowed result carries coverage in seconds and as a fraction of the
+true age while the system clock has not been set back, and a forward step of it can then make a series look older. A
+system clock behind the receipt reads the series as fresh until it has passed the receipt by more than S (Q-12981). A
+scheduled series is stale when `now` is later than the `t` of its live-state fact by more than S, or when it has no
+live-state fact; commits do not refresh it. A forecast series has no live staleness. **Event-time staleness** applies
+to history and to every window evaluation (§6): a series is stale at event time x when x > (`t` of its latest
+reading before x that is not bad quality) + S; for an interval series, x is covered if and only if it lies in the
+interval `[t, end)` of a current reading that is neither bad quality nor displaced (below). Coverage stops at that point
+and time-weighted results exclude the gap. Every windowed result carries coverage in seconds and as a fraction of the
 window. Live staleness applies only to live state and stale-for conditions.
 
 **Displaced readings.** After a tzdata change, a recorded reading of a calendar-length series whose `t` is no longer

@@ -134,20 +134,35 @@ fn a_reader_process_measures_staleness_from_received_at() {
     block_on(s.shutdown()).unwrap();
 }
 
+/// Q-12981: the model backend keeps its `now` over the restart, so the age goes on from there.
 #[test]
-fn a_wall_clock_behind_the_receipt_reads_fresh() {
+fn a_wall_clock_behind_the_receipt_reads_fresh_until_it_has_passed_it() {
+    const STEP: Duration = Duration::from_secs(3_600);
     for backend in [Backend::Model, Backend::Durable] {
         let w = World::new(backend, "wall-behind");
         let s = w.open();
         let id = feed(&s);
         w.emit(&s, id, 7_200, 1.0);
         block_on(s.shutdown()).unwrap();
-        w.clock.jump_wall(Span::from_secs(-3_600));
+        w.clock.jump_wall(Span::from_secs(-(STEP.as_secs() as i64)));
         let s = w.open();
-        assert_eq!(live(&s.reader(), id), (Some(1.0), false), "{backend:?}");
+        let mut readers = vec![s.reader()];
         if backend == Backend::Durable {
-            assert_eq!(live(&w.process(), id), (Some(1.0), false));
+            readers.push(w.process());
         }
+        let all = |stale| {
+            for r in &readers {
+                assert_eq!(live(r, id), (Some(1.0), stale), "{backend:?}");
+            }
+        };
+        all(false);
+        w.clock.advance(LIMIT + NANO);
+        all(backend == Backend::Model);
+        w.clock.advance(STEP - NANO);
+        all(backend == Backend::Model);
+        w.clock.advance(NANO);
+        all(true);
+        drop(readers);
         block_on(s.shutdown()).unwrap();
     }
 }

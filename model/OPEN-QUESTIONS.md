@@ -329,6 +329,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12978 | `format.md` A.1, A.2 | Undefined block and header flags stay unread (provisional, lead) |
 | Q-12979 | `format.md` A.5, A.6, A.15; `format-chunk.md` C.11 | Undefined one-byte codes refused, a defined encoding on another column invalid (provisional, lead) |
 | Q-12980 | §5.4; Q-16 | A future fact that falls due after a restart is aged from its receipt (provisional, lead) |
+| Q-12981 | §5.4, §6; Q-16, Q-140 | An observed series reads fresh while the system clock is behind its receipt (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8744,6 +8745,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12978 | next `format_major` | Lead; block and header flags stay unread |
 | Q-12979 | next value type, encoding or code | Lead; an undefined code is refused, a defined encoding out of place is damage |
 | Q-12980 | next change to live staleness | Lead; a matured future fact after a restart, aged from `received_at` |
+| Q-12981 | next change to live staleness or to `now` | Lead; the system clock set back across a restart |
 | Q-254 | 5.5b | Faster-level batches evicted after a failed write-back; recorded at the review of 5.5a; owner decision pending |
 | Q-255 | 5.5b | Cutting calls of two levels into batches; recorded at the review of 5.5a; owner confirmation pending |
 | Q-256 | 5.5b | `set_durability` at run time; recorded at the review of 5.5a; owner confirmation pending |
@@ -15047,7 +15049,9 @@ by the wrong rule (Q-253).
 ## Q-12977 — Reserved bytes of a manifest record (lead)
 Lead, format. Open. A.14 says of some reserved bytes that they are zero and kvik-files checked them: a layout's bytes
 3 and 84 to 88, a positions left out's 4 to 8, a corruption seen's. Set, they were an invalid record, the input of a
-rebuild. No parser reads the others: a file description's and its flag bits 1 to 7, the record prefix's, `0x24` field
+rebuild. One byte refused with them was valid before, whatever it held: the file kind of a corruption seen (`0x24`
+field 5, byte 4). Refusing it shuts no store out, as every writer takes that kind from the record of a described file,
+so it is 1 or 2. No parser reads the others: a file description's and its flag bits 1 to 7, the record prefix's, `0x24` field
 6 bytes 4 to 8 (which A.14 also calls zero), `0x25` field 9 bytes 1 to 4.
 **Provisional default (recommended).** The checked bytes are a version refusal when set; the unread ones stay unread,
 so a later version uses them only for what may be ignored.
@@ -15082,3 +15086,16 @@ restart. Before the ruling on Q-16 (d) its age was counted from `t`, and it was 
 arrived for 10 minutes. The commit of a future fact refreshes nothing in the writer's process either
 (`a_future_fact_that_falls_due_after_a_restart_is_aged_from_its_receipt`).
 **Settle by.** The next change to live staleness.
+
+## Q-12981 — Live staleness after the system clock was set back across a restart (lead)
+Lead, staleness. Open. S = 3 minutes. A reading is received at 12:00, the store shuts down, the system clock is set
+back one hour (a host with no battery clock starts behind after a power cut), the store opens again and nothing more
+arrives. The durable backend's `now` starts again from the system clock, 11:00, so the time passed since the receipt
+is held at zero until 12:00 and the series reads fresh until 12:03 by that clock, for 63 minutes after the open. A
+reader process opened then says the same. The model backend keeps its `now` over the restart and says stale 3 minutes
+after the open.
+**Provisional default (recommended).** The durable behaviour: it ends by itself when the clock is corrected or has
+passed the receipt, and any arrival gives the series a refresh instant on the monotonic clock. Keeping `now` over a
+restart would need it recorded in the store, or a floor at the latest `received_at` of the log, which moves every
+rule on `now` and not staleness alone (`a_wall_clock_behind_the_receipt_reads_fresh_until_it_has_passed_it`).
+**Settle by.** The next change to live staleness or to `now`.
