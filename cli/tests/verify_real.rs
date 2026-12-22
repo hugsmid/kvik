@@ -146,7 +146,8 @@ fn rows_after_a_vanished_file(end: &str) -> (String, Option<String>, bool) {
     ));
     let (out, done) = f.run_both("verify --no-lease --format csv", f.env.clone());
     assert!(f.fs.read(path).is_none(), "{path:?} was not removed");
-    let own = out.lines().find(|r| r.contains(end)).map(String::from);
+    let name = path.file_name().unwrap().to_string_lossy();
+    let own = out.lines().find(|r| r.contains(&*name)).map(String::from);
     (out, own, done.is_ok())
 }
 
