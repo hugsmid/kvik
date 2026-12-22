@@ -289,12 +289,13 @@ fn a_series_directory_counting_a_fact_found_lost_is_removed_while_the_store_idle
     let id = store_id(&w);
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let (_, st) = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
+        let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
             StatusFile::decode(b, &id)
         })
-        .unwrap()
         .unwrap();
-        if st.health == health::DEGRADED && st.reasons.contains(&reason::DATA_LOST) {
+        if st.as_ref().is_some_and(|(_, s)| {
+            s.health == health::DEGRADED && s.reasons.contains(&reason::DATA_LOST)
+        }) {
             break;
         }
         assert!(

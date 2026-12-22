@@ -21,10 +21,25 @@ use crate::{Span, Timestamp, Wait};
 
 const TOTAL: u64 = 1_000_000_000;
 
-/// The hook's reasons are the caller's, in the same order.
+/// The hook's reasons are the caller's, in the same order. The space a filling disk has left is not compared: the
+/// status file itself may be written between the two looks.
 pub(crate) fn agree(w: &Writer) {
+    let but_space = |mut reasons: Vec<Reason>| {
+        for r in &mut reasons {
+            if let Reason::DiskFilling {
+                used,
+                free,
+                days_left,
+                ..
+            } = r
+            {
+                (*used, *free, *days_left) = (None, 0, None);
+            }
+        }
+        reasons
+    };
     let kept = w.sources.kept().expect("no reasons for the status file");
-    assert_eq!(kept, listed(w));
+    assert_eq!(but_space(kept), but_space(listed(w)));
 }
 
 fn listed(w: &Writer) -> Vec<Reason> {
@@ -380,14 +395,15 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
     let r = open("held", Arc::new(MemFs::new()));
     emit(&r.w, &r.clock, 1.0);
     let s = r.w.sources.clone();
+    let hub = r.w.hub.as_ref().unwrap();
+    // Held first: the store's own hook looks once a second too.
+    let deliverer = hub.hold();
+    let watch = lock(&r.w.reports.watch);
     lock(&s.last).delivery.regions = 2;
     // Not quiet, so the losses are asked for, and an interval past the last answer.
     r.w.reports
         .failed
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let hub = r.w.hub.as_ref().unwrap();
-    let deliverer = hub.hold();
-    let watch = lock(&r.w.reports.watch);
     let ask = |s: Arc<Sources>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(s.kept()));
@@ -418,7 +434,9 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
         ])
     );
     drop((deliverer, watch));
-    assert_eq!(ask(s), Some(Vec::new()));
+    until("the hook never asked again", || {
+        ask(s.clone()) == Some(Vec::new())
+    });
     r.w.shutdown().unwrap();
 }
 
