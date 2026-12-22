@@ -45,7 +45,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-250 | §1 principle 5, §3 Recovery rule 1, invariant 10 | Unsynced faster-level batches that a remount within the boot removes |
 | Q-251 | §3 Recovery rule 3, Adoption, §11 Health; `format.md` A.6 field 48 | Which recovery entries report a `possible_loss` for the faster level |
 | Q-252 | §2.1 `durability`; `api.md` Writing, Configuration | A per-call wait for the sync on a faster-level series, and the `max_unsynced` default |
-| Q-253 | `format.md` A.7 `flags`, A.3 | The commit-block flag in formerly reserved bytes, which earlier builds read as nothing |
 | Q-254 | §1 principles 3 and 5, §2.1 `durability`, §3 Write or sync failure, Recovery rule 1, rows 7 and 12, invariant 10; `api.md` Series | Acknowledged faster-level batches evicted after a failed write-back, then a restart on the same boot |
 | Q-255 | §2.1 `durability`, §3 Batches, Commit, Group commit; `api.md` Writing | How calls of two levels are cut into batches and acknowledged |
 | Q-256 | §2.1 `durability`; `api.md` Series | The level changed at run time by `set_durability` |
@@ -328,6 +327,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
+| Q-12976 | `format.md` A.7; Q-253, Q-4141 | The `written` commit flag refused until its level is built (provisional, lead) |
+| Q-12977 | `format.md` A.14; Q-7300 | Which reserved bytes of a manifest record are refused when set (provisional, lead) |
+| Q-12978 | `format.md` A.1, A.2 | Undefined block and header flags stay unread (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -930,7 +932,7 @@ override (wait for the sync on a faster-level series) is offered; and, since rul
 mark on the same boot (Q-125), rule 1, principle 3 and invariant 2 rewritten for the faster level so that a process
 crash keeps checksum-valid complete batches beyond the mark.
 
-**Settled at roadmap 5.5a** (the owner's decision above; the design below; open parts in Q-250 to Q-253).
+**Settled at roadmap 5.5a** (the owner's decision above; the design below; open parts in Q-250 to Q-252).
 - *Parameter.* `durability`, `synced` (default) or `written`, a definition field (`format.md` A.6 field 28),
   changed by a parameter change that takes effect at its position, like the retention class: it changes no fact
   and recovery reads the level from each batch, never from the registry (`spec.md` §2.1). The model fixes it for the
@@ -1455,7 +1457,7 @@ Q-170, at most the mark-sync interval.
 call is durable, forcing a sync if one is not due; no per-reading flag. And confirmation of the 1 s default.
 
 ## Q-253 — The commit-block flag in formerly reserved bytes
-Recorded by roadmap 5.5a. To be settled by 5.5b.
+Recorded by roadmap 5.5a. Settled with Q-4140.
 **Scenario.** The 5.5a design note asked for "a format change, version bump of A.7". The flag is bit 0 of `flags`,
 bytes 44 to 48 of the commit block, which v1 reserved and readers do not test (common rules). A build from before
 5.5b that opens a store holding flagged batches reads them as unflagged: on the same boot it would truncate them as
@@ -1465,8 +1467,8 @@ which keeps complete batches). A set bit other than bit 0 is critical, like a fa
 holds zero (unflagged), and the golden files stay valid. If a released build must refuse such a store, the
 alternative is a new non-skippable commit block type (`0x0E`, same body), which an earlier reader refuses as an
 unknown critical block; 5.5b chooses when it writes the flag.
-**OWNER.** As built: a build from before 5.5b reads a flagged batch as unflagged, and `format.md` A.3's "readers do
-not test reserved bytes" has this exception. Proposed: accept while no release predates the flag.
+**Ruling.** Neither: this version refuses every commit flag, bit 0 included (Q-4140, Q-12976), so a build before 5.5b
+refuses a store holding flagged batches and changes nothing in it. Block type `0x0E` is not needed.
 
 ## Q-254 — Acknowledged faster-level batches evicted after a failed write-back, then a restart on the same boot
 Recorded at the review of roadmap 5.5a. **OWNER** (it decides what the faster level promises across a failed sync).
@@ -8123,12 +8125,12 @@ run. Writers never produce one.
 **Provisional default.** Refuse 0 as invalid content in the entries decoder, with a named test, in a later item.
 
 ## Q-4140 — An undefined commit flag bit is accepted, though A.7 calls it critical
-Lead, format. Open.
-`format.md` A.7 says a set `flags` bit not defined there is critical; the reader accepts a commit block with such a
-bit set and reads the batch as unflagged.
-**Provisional default (recommended).** Follow the text: refuse such a batch as unsupported, with a test, in a later
-round; until then a writer sets no undefined bit.
-**Settle by.** The next change to commit-block reading.
+Lead, format. Settled.
+`format.md` A.7 says a set `flags` bit not defined there is critical; the reader accepted a commit block with such a
+bit set and read the batch as unflagged.
+**Ruling.** As the text: a valid commit block with a set flag is a version refusal at its offset, in the bounded and
+the reference scan, at a start and in a reader; at a resynchronisation candidate only once the batch is complete
+(`log/tests/commit_flags.rs`).
 
 ## Q-4141 — A definition carrying field 28 passes in a registry file but is refused in a segment
 Lead, format. Open.
@@ -8725,7 +8727,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-250 | 5.5b | Unsynced faster-level batches lost to a remount; recorded by roadmap 5.5a; owner decision pending |
 | Q-251 | 5.5b | `possible_loss` for the faster level; recorded by roadmap 5.5a; decided provisionally, the clean-shutdown refinement open; owner confirmation pending |
 | Q-252 | 5.5c | A per-call sync and the `max_unsynced` default; recorded by roadmap 5.5a; owner decision pending |
-| Q-253 | 5.5b | The commit-block flag in reserved bytes; recorded and decided by roadmap 5.5a, the block type left to 5.5b; owner confirmation pending |
+| Q-12976 | 5.5b | Lead; the commit flag `written` is refused until the level is built |
+| Q-12977 | next manifest record change | Lead; which reserved bytes of A.14 are refused |
+| Q-12978 | next `format_major` | Lead; block and header flags stay unread |
 | Q-254 | 5.5b | Faster-level batches evicted after a failed write-back; recorded at the review of 5.5a; owner decision pending |
 | Q-255 | 5.5b | Cutting calls of two levels into batches; recorded at the review of 5.5a; owner confirmation pending |
 | Q-256 | 5.5b | `set_durability` at run time; recorded at the review of 5.5a; owner confirmation pending |
@@ -9313,6 +9317,9 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-341 | The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore | §8 Bucket; `format.md` A.17 Probe (settled by roadmap 8.1d as the question suggested: one probe for both callers, in A.17's form). Scenario: the attach probe put its wrong-hash object at `<sid>/probe`, so a bucket refused once for `NoChecksums` met `Exists` at the next attach, and a restored store's attach met the restore's probe object and failed with `Sink(Exists)`. Now `attach` lists for other stores and checks the key, then runs `restore/probe.rs`: an object already at `<sid>/probe` must refuse a second `put` and be reported unchanged, a fresh one must refuse a second, and the wrong-hash `put` goes to a fresh `<sid>/probe/<nonce>`; last, the claims above the catalogue's generation are read as before a record `put` and a higher one refuses with `Refused::Superseded` (Q-265), after which every step fails `Superseded`. `BackupDriver::probe` takes the nonce source the restore's probe takes. A bucket that reports another hash for the probe object is now refused as the restore refuses it, `NoConditionalWrites` (reported changed), where the attach said `NoChecksums`. `backup/tests/upload_restored.rs` `i8_the_probe_passes_in_each_order_of_attach_and_restore`, `q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refused`; `backup/tests/upload_bucket.rs` `q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach`, `q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation` |
 | Q-342 | `backed_up_through` in a restored generation | §8 Continuous backup, Generations; `api.md` `BackupStats` (settled by roadmap 8.1d as the question suggested). Scenario: a full restore installs segments whose fold gives each a deep copy, so the upload queue skips them and no fresh copy-verified record is written for them; the figure stayed `None`. Now the record cursor takes a restore record that is not carried (no field 100) as the copy-verified record, at its epoch, of each file it lists that the snapshot shows verified in deep: a restore fetched each, compared the reported hash with the copy and checked the plaintext hash, which is more than a copy check proves; a carried one does not count. The figure reaches the restored end once the restore record is uploaded. `backup/src/upload/driver.rs` `take`; `backup/tests/upload_restored.rs` `i9_after_a_full_restore_an_attach_uploads_to_idle_backed_up_through_the_restored_end` |
 | Q-10355 | An attach to a bucket without `STORE` while the manifest records a backup in it | §8 Bucket, Hashes; `format.md` A.17 Probe (decided by the lead at the review of the attach probe). Scenario: the probe accepted a missing `STORE`, so a second attach to a new or emptied bucket passed while the manifest's fold still took its files' copies as verified there, and a release could later pass on copies the bucket no longer holds. A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent and the snapshot holding a deep copy or a restore record, the probe refuses with `Refused::BackupMissing` before any write. A new store, with neither, still attaches to an empty bucket. `backup/tests/upload_bucket.rs` `a_bucket_without_the_store_descriptor_is_refused_where_the_manifest_records_copies_in_it` |
+| Q-253 | The commit-block flag in formerly reserved bytes | `format.md` A.7, A.3 (settled by the lead with Q-4140): this version refuses every commit flag, bit 0 included, so a build before roadmap 5.5b never reads a flagged batch as unflagged and no block type `0x0E` is needed (`log/tests/commit_flags.rs`) |
+| Q-4140 | An undefined commit flag bit | `format.md` A.7 (settled by the lead, to the provisional default): a commit block with a set flag is a version refusal in every scan, at a start and in a reader (`log/tests/commit_flags.rs`; golden `unknown-critical-commit-flag.open`, `unknown-critical-written-batch.open`) |
+| Q-7300 | The refusal class of a value a later version writes | `format.md` A.14 and Values this version does not define (settled by the lead): every one-byte code outside its range is a version refusal in both parsers, and no rebuild leaves such a record out (`files/tests/manifest_critical.rs`; golden `unknown-lost-scope.manifest`) |
 
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
@@ -9983,13 +9990,13 @@ Nothing is unlinked. Q-7710 covers the directory sync only.
 **Settle by.** Release-on's brief.
 
 ## Q-7300 — The refusal class of a value a later version writes
-Lead, format. Open (first half decided).
+Lead, format. Settled.
 `0x24` outcomes 1 and 2 and a `0x23` scope other than 2 are values a later binary will write in critical fields.
 Reading them as corrupt makes a corrupt span, the input of a rebuild.
-**Provisional default (recommended).** Outcomes other than 3 and 4 are `Unsupported` in both parsers, the log's
-included (done, Q-7576). A scope
-other than 2 stays invalid in both parsers until the per-type field table decides it.
-**Settle by.** The per-type field table's review, for the second half.
+**Ruling.** Every one-byte code of A.14 outside its range, the scope and the cause included, is `Unsupported` in both
+parsers, judged by one function (`log/src/manifest/values.rs`) once the field list fits and the value has its length,
+before any content. An open whose manifest holds a corrupt record before such a one refuses by version too, so no
+rebuild leaves it out (`an_undefined_scope_after_a_corrupt_record_is_unsupported_and_never_rebuilt`).
 
 ## Q-7301 — A restore from a source with a file-scoped loss
 Lead, format and durability. Open.
@@ -10323,9 +10330,9 @@ covered whatever the segment map cached before the damage; not a test change.
 Lead, format. Settled.
 A `0x24` record whose first field 3 is one byte holding 0 or 5 to 255 (or 1 or 2, not yet decoded) was refused by
 kvik-files as a later version's and read by the log; a nested lost range holding an id outside 1 to 13 likewise.
-**Ruling.** The log refuses both as kvik-files does, a version refusal. Value checks kvik-files makes elsewhere: `0x21`
-layout flags, a version refusal in both; `0x23` cause outside 1 to 5 and scope other than 2, invalid in both (Q-7300,
-second half); quarantine, tier move, residence and restore refuse critical fields by id only.
+**Ruling.** The log refuses both as kvik-files does, a version refusal. The other values kvik-files
+checks, `0x23` cause and scope and the codes of quarantine, tier move, residence and restore records, are version
+refusals in both since Q-7300.
 
 ## Q-7840 — An undefined outcome after an invalid field
 Lead, format. Settled.
@@ -15010,3 +15017,26 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12976 — The `written` commit flag before its level is built (lead)
+Lead, format. Open. `format.md` A.7 keeps bit 0 of the commit flags for the `written` level, which is not built. A
+reader that accepted the bit would read a flagged batch as a synced one, and a start on the same boot would judge it
+by the wrong rule (Q-253).
+**Provisional default (recommended).** Bit 0 is refused like any other set bit, as definition field 28 is (Q-4141).
+**Settle by.** Roadmap 5.5b, which reads the bit.
+
+## Q-12977 — Reserved bytes of a manifest record (lead)
+Lead, format. Open. A.14 says of some reserved bytes that they are zero and kvik-files checked them: a layout's bytes
+3 and 84 to 88, a positions left out's 4 to 8, a corruption seen's. Set, they were an invalid record, the input of a
+rebuild. No parser reads the others: a file description's and its flag bits 1 to 7, the record prefix's, `0x24` field
+6 bytes 4 to 8 (which A.14 also calls zero), `0x25` field 9 bytes 1 to 4.
+**Provisional default (recommended).** The checked bytes are a version refusal when set; the unread ones stay unread,
+so a later version uses them only for what may be ignored.
+**Settle by.** The next change to a manifest record's layout.
+
+## Q-12978 — Undefined block and header flags (lead)
+Lead, format. Open. Readers do not read bits 1 to 7 of an A.2 block's `flags` or the A.1 header's `flags` (a tree file,
+which is a cache, excepted). A later version that gave one a critical meaning would be misread by this one.
+**Provisional default (recommended).** They stay unread: refusing them now would gain nothing that a new block type or
+a new `format_major`, both refused already, does not give. A later critical meaning takes one of those.
+**Settle by.** The next `format_major`, or the first use of such a bit.

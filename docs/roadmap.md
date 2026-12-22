@@ -125,8 +125,8 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 
 ## After 1.0
 Moved out of 1.0; not counted above. The format keeps room for each.
-- 5.5b and 5.5c durability levels: the writer's acknowledgement at write, the commit-block flag (its bytes stay
-  reserved, Q-253), the definition parameter, `Outcome` and the durable-up-to watermark
+- 5.5b and 5.5c durability levels: the writer's acknowledgement at write, the commit-block flag (refused
+  until then, Q-12976), the definition parameter, `Outcome` and the durable-up-to watermark
 - Partial restore: a time range or a set of series into an empty directory
 - The local cold-tier mover: moving files to the cold path, the hot path's ladder with a cold path, and the cold tier
   with release (the tier records and their catalogue fold are in 1.0)
