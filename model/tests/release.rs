@@ -676,6 +676,20 @@ fn a_fact_committed_after_the_resync_of_a_cursor_in_a_released_segment_is_live()
     assert!(!after[0].replayed);
 }
 
+/// §4 Resync, Q-12808: the resync is at the head of the first catch-up, not of the resume.
+#[test]
+fn a_fact_committed_between_a_resume_in_a_released_segment_and_its_first_catch_up_is_in_the_resync()
+{
+    let (mut m, s) = released_store();
+    m.reconnect(C).unwrap();
+    let covered = m.ingest(vec![num(s, T0 + 100, 1.0)]).unwrap().positions[0];
+    m.catch_up(C, 100).unwrap();
+    let got = m.receive(C, 100).unwrap();
+    assert_eq!(got.len(), 1, "the resync alone");
+    assert_eq!(got[0].resync().unwrap().cause, ResyncCause::CursorBehindLog);
+    assert_eq!(got[0].position, covered);
+}
+
 /// Q-8090: no fact from the kept part either.
 #[test]
 fn a_consumer_started_in_a_released_segment_is_sent_a_resync_and_no_replay() {

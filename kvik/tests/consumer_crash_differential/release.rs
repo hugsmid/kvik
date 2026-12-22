@@ -223,6 +223,42 @@ fn a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in
     assert!(last.contains(BEHIND), "no fact follows it: {last}");
 }
 
+/// Q-12808.
+#[test]
+fn a_fact_committed_before_the_first_poll_of_a_resume_in_a_released_segment_is_in_the_resync_on_both_backends()
+ {
+    let mut p = Pair::new("release-commit-before-poll");
+    let ids = define_all(&p);
+    let take = |s: &Store| block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let emit = |p: &Pair| {
+        let r = p.reading(ids[0], 1.0);
+        for s in [p.d(), p.m()] {
+            block_on(s.emit(std::slice::from_ref(&r))).unwrap();
+        }
+        p.advance(Duration::from_secs(1));
+    };
+    for s in [p.d(), p.m()] {
+        block_on(take(s).route(Funnel::facts(Select::Ids(vec![ids[0]])))).unwrap();
+    }
+    for _ in 0..2 {
+        emit(&p);
+        p.release(Vec::new(), &ids);
+    }
+    assert!(p.released_segments() > 0);
+    let taken = [take(p.d()), take(p.m())];
+    emit(&p);
+    for (s, mut c) in [p.d(), p.m()].into_iter().zip(taken) {
+        let mut got = Vec::new();
+        while let Some(d) = c.try_next().unwrap() {
+            block_on(c.confirm(d.id)).unwrap();
+            got.push(d);
+        }
+        assert_eq!(got.len(), 1, "the resync alone: {got:?}");
+        assert_eq!(resync(&got[0]).unwrap().cause, ResyncCause::CursorBehindLog);
+        assert_eq!(Some(&got[0].position), positions(s, &ids).last());
+    }
+}
+
 /// Q-12810: the recovery entry of a torn tail is in a compacted file only, and the power loss leaves no seed.
 #[test]
 fn a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss() {
