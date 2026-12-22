@@ -1,4 +1,4 @@
-//! The scheduled check of the bucket on the `kvik-backup` thread (repair design 2.7; Q-10257): its schedule, its
+//! The scheduled check of the bucket on the `kvik-backup` thread (Q-10257): its schedule, its
 //! figures, and what it tells [`Answers`](crate::durable::repair::copy::Answers).
 
 use std::io::ErrorKind;

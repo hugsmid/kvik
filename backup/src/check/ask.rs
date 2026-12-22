@@ -1,4 +1,4 @@
-//! What the bucket holds for a damaged file no copy record names (repair design A1.4, last row; Q-12781): asked by
+//! What the bucket holds for a damaged file no copy record names (Q-12781): asked by
 //! key, outside the passes, as the file waits for the answer. The answers last for the process (Q-10422).
 
 use std::collections::BTreeMap;

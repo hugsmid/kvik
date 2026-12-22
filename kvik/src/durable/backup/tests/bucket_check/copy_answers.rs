@@ -1,4 +1,4 @@
-//! What the check answers for a damaged file no copy record names (repair design A1.4, last row; Q-12781).
+//! What the check answers for a damaged file no copy record names (Q-12781).
 
 use kvik_backup::envelope::Envelope;
 

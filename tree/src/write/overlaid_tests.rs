@@ -1,4 +1,4 @@
-//! What late data over a settled period costs in rewritten bytes and in live parts (design tree-71b A1.3).
+//! What late data over a settled period costs in rewritten bytes and in live parts (Q-12766 to Q-12768).
 
 use std::collections::BTreeSet;
 

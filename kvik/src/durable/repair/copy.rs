@@ -27,7 +27,7 @@ pub(crate) trait CopyOracle {
     fn answer(&self, file: FileRef, now: i64) -> CopyAnswer;
 }
 
-/// A1.4's first three rows: whether the store has a backup and one is attached.
+/// Whether the store has a backup and one is attached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Attachment {
     pub(crate) attached: bool,
@@ -44,7 +44,7 @@ impl Attachment {
     }
 }
 
-/// What the bucket has said of single files, for this run (A1.4's last three rows; Q-10422). Only a judgement puts a
+/// What the bucket has said of single files, for this run (Q-10422). Only a judgement puts a
 /// file here: a copy record that is missing says nothing (I-19).
 #[derive(Debug, Default)]
 pub(crate) struct Answers(Mutex<Known>);
@@ -106,7 +106,7 @@ impl Answers {
     }
 }
 
-/// Every row of A1.4.
+/// The answer for a file, from the attachment and what the bucket has said.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Oracle<'a> {
     pub(crate) attachment: Attachment,

@@ -1,4 +1,4 @@
-//! The scheduled check of the bucket in a running store (repair design 2.7, section 9 rows 22 and 23, A1.4; Q-10257).
+//! The scheduled check of the bucket in a running store (`spec.md` §8 Self-repair; Q-10257).
 
 use std::collections::BTreeSet;
 use std::ops::Range;

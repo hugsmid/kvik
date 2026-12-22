@@ -1,4 +1,4 @@
-//! The scheduled check of the bucket (repair design 2.7; Q-82, Q-10257, Q-12776 to Q-12783): which lookups count, what
+//! The scheduled check of the bucket (Q-82, Q-10257, Q-12776 to Q-12783): which lookups count, what
 //! is recorded, and what a pass asks of the bucket.
 
 mod check_support;

@@ -1,4 +1,4 @@
-//! When late data merges a settled period again (design tree-71b A1.3, Q-12766 to Q-12768).
+//! When late data merges a settled period again (Q-12766 to Q-12768).
 
 use kvik_tree::set::Tier;
 
