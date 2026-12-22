@@ -59,6 +59,9 @@ struct MemState {
     faults: BTreeMap<String, SinkFault>,
 }
 
+/// The keys a page of [`MemSink`] lists at most, as the buckets do.
+const PAGE: usize = 1000;
+
 /// A fault [`MemSink::fault`] applies to one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SinkFault {
@@ -220,9 +223,11 @@ impl BackupSink for MemSink {
                         Some(SinkFault::Absent | SinkFault::Lagging)
                     )
                 })
+                .take(PAGE + 1)
                 .cloned()
-                .collect();
-            Ok(ListPage::new(keys, false))
+                .collect::<Vec<_>>();
+            let more = keys.len() > PAGE;
+            Ok(ListPage::new(keys.into_iter().take(PAGE).collect(), more))
         });
         Box::pin(async move { r })
     }

@@ -1,9 +1,12 @@
+use std::collections::{BTreeMap, VecDeque};
+
 use kvik_files::desc::FileClass;
 use kvik_files::restore::RestoredFile;
 use kvik_files::tier::DeepCopy;
 use kvik_log::mark::ResetStamp;
 
 use super::*;
+use crate::marker::Summary;
 
 fn segment() -> FileDescription {
     FileDescription {
@@ -106,4 +109,38 @@ fn q342_a_carried_restore_record_does_not_count_its_files_as_copied() {
     let mut c = cursor();
     take(&mut c, vec![record(2, Some(1), restore_body())], &snap);
     assert!(c.copied_at.is_empty());
+}
+
+#[test]
+fn a_judged_copy_counts_as_neither_copied_nor_seen_until_a_later_copy_record() {
+    let copy = CopyVerified {
+        file: segment(),
+        tier: Tier::Deep,
+        copy: DeepCopy {
+            restatement: 0,
+            size: 100,
+            sha256: [4; 32],
+        },
+    };
+    let finding = Quarantine {
+        file: segment(),
+        reason: Reason::LostInBucket,
+        copy_tried: kvik_files::quarantine::CopyTried::Deep,
+    };
+    let records = [
+        record(1, None, Body::Sealed(vec![segment()])),
+        record(2, None, copy.to_body()),
+        record(3, None, finding.to_body()),
+        record(4, None, copy.to_body()),
+    ];
+    let f = segment().file_ref();
+    let snap = snapshot(&records, true);
+    let mut c = cursor();
+    let judged = take(&mut c, records[..3].to_vec(), &snap);
+    assert_eq!((judged, c.copied_at.get(&f)), (BTreeSet::from([f]), None));
+    let judged = take(&mut c, records[3..].to_vec(), &snap);
+    assert_eq!((judged, c.copied_at.get(&f)), (BTreeSet::new(), Some(&4)));
+    let mut c = cursor();
+    let judged = take(&mut c, records.to_vec(), &snap);
+    assert_eq!((judged, c.copied_at.get(&f)), (BTreeSet::new(), Some(&4)));
 }

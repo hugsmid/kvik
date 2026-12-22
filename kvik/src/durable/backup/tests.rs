@@ -803,6 +803,7 @@ fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
         bell: bell.clone(),
         clock: Arc::new(crate::env::ManualClock::new(crate::time::Timestamp(0))),
         tuning: fast(),
+        checker: None,
     };
     (run, shared, stop, bell)
 }
@@ -931,6 +932,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     assert!(s.stuck.is_none());
 }
 
+mod bucket_check;
 mod drill;
 mod gauge;
 mod quarantine;

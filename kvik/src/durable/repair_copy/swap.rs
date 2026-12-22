@@ -91,7 +91,7 @@ impl Writer {
         t.unanswered_since = unanswered.map(|now| t.unanswered_since.unwrap_or(now));
     }
 
-    /// S1: the epoch of the file's uncleared finding, appending a quarantine record if none names it; `None` when
+    /// S1: the epoch of the file's uncleared reason 1 finding, appending a quarantine record if none names it; `None` when
     /// the file is no longer a candidate or the record cannot be written.
     fn quarantine_for_copy(&self, desc: &FileDescription) -> Option<u64> {
         let f = desc.file_ref();
@@ -102,8 +102,8 @@ impl Writer {
         if !self.copy_candidates(c).contains(&f) {
             return None;
         }
-        let e = match c.quarantined().get(&f) {
-            Some(e) => *e,
+        let e = match c.hot_finding(f) {
+            Some(e) => e,
             None => d
                 .append(quarantine_of(desc), self.env.clock.wall().0)
                 .ok()?,
@@ -168,7 +168,7 @@ impl Writer {
             return CopyStep::Idle;
         };
         let still = Damaged::of(self.marks(c), c).contains(&p.file)
-            && c.quarantined().get(&p.file) == Some(&p.epoch)
+            && c.hot_finding(p.file) == Some(p.epoch)
             && p.tmp.is_some()
             && identity(fs, &tmp).ok().flatten() == p.tmp;
         if !still {

@@ -676,6 +676,7 @@ while it exists; a new file is created only when none exists.
 <dir>/MANIFEST.new                           a rebuilt manifest before its rename (A.14); removed at start if left by a crash
 <dir>/REBUILD                                an unfinished `Store::rebuild`; text "<generation> <sequence>\n", the durable position at the call
 <dir>/SCRUB                                  the scheduled check's state (below); `SCRUB.tmp` before its rename
+<dir>/BUCKET-CHECK                           the bucket check's state (below); `BUCKET-CHECK.tmp` before its rename
 <dir>/log/MARK                               A.10
 <dir>/log/<generation:8 hex>-<file_id:16 hex>.open | .kvl
 <dir>/cursors/<consumer name>.cur            kind 4 (A.15)
@@ -707,6 +708,12 @@ while it exists; a new file is created only when none exists.
   through), `last_complete` i64 (`i64::MIN` for none), a count u8 of at most 64 pending findings, each a key as `next`,
   then CRC-32C of everything before it. Written as `SCRUB.tmp`, synced, renamed and the directory synced. A missing,
   short, torn or unknown-version file starts a new pass; nothing else depends on it.
+- **`BUCKET-CHECK`** (spec §8 Hashes; Q-12779) is local state as `SCRUB` is, of the scheduled check of the bucket. 44
+  bytes, little-endian: magic `KVBCHECK`, version u16 = 1, `pass_start` i64 (wall nanoseconds), `last_complete` i64
+  (`i64::MIN` for none; a pass is under way while it is before `pass_start`), `sampled` u8 (1 once this pass has
+  downloaded its object, else 0), the file last downloaded (kind u8, generation u32, `file_id` u64; all zero for none),
+  then CRC-32C of everything before it. Written as `BUCKET-CHECK.tmp`, synced, renamed and the directory synced. A
+  missing, short, torn or unknown-version file starts a new pass; the thresholds of Q-82 are in memory only.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
@@ -885,7 +892,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   it stays listed and the restore judges it (`spec.md` §8 Restore, Failures and end). A
   re-upload from a verified local copy writes a new `0x27`, as does an object that answers again while its loss is
   open and so restores it in full; one that answers again after its loss was closed gets none, so it stays out of
-  every restore's plan and the closed loss stays closed in every generation (Q-600). Decoded strictly
+  every restore's plan and the closed loss stays closed in every generation (Q-600). In the fold a reason 3 or 4 ends
+  the file's verified mark in deep in the same step and keeps its copy record. A deep `0x27` of the file
+  whose epoch (field 100 where present) is above the finding's settles it: the file is no longer quarantined and may
+  count as verified again, and the corruption stays until it is seen. Reason 3 is written for an
+  object with other content than its copy record says, or whose downloads do not verify; no object is overwritten, so
+  the file is not uploaded again while that finding is open (Q-12777). Decoded strictly
   from roadmap 8.5b, with `0x24` fields 3 to 5 and `0x25` fields 11 to 13; until then it is read as a reserved type.
 - Corruption seen (the value of `0x24` field 5 and `0x25` fields 12 and 13, 24 bytes): 0 kind `u8` (1 a file, by its
   quarantine record; 2 a lost range, by its loss's identity; 3 a manifest record); 1 reserved (3 bytes); 4 for a

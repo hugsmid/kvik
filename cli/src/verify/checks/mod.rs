@@ -151,8 +151,11 @@ pub(crate) fn verify_file(
     let mut row = VerifyRow::ok(rel, kind.label());
     match kind {
         FileKind::Store => unreachable!(),
-        FileKind::Lock | FileKind::RebuildMarker | FileKind::DiskSamples | FileKind::ScrubState => {
-        }
+        FileKind::Lock
+        | FileKind::RebuildMarker
+        | FileKind::DiskSamples
+        | FileKind::ScrubState
+        | FileKind::BucketCheckState => {}
         FileKind::Temp => {
             row.fail(
                 ResultKind::Warning,

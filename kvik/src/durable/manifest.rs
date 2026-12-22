@@ -142,8 +142,8 @@ impl StoreManifest {
     }
 
     /// Appends a `0x26` reason 1 naming log segment `file_id`, built from the catalogue's entry at the append: only
-    /// while it is listed, live and on hot with `hash` and no uncleared record names it (repair design A1.3, 2.5
-    /// step 3; amendment 2 A2.3 item 6). `Ok(None)` when there is nothing to write.
+    /// while it is listed, live and on hot with `hash` and no uncleared reason 1 record names it (repair design A1.3,
+    /// 2.5 step 3; amendment 2 A2.3 item 6). `Ok(None)` when there is nothing to write.
     pub(crate) fn quarantine_segment(
         &mut self,
         file_id: u64,
@@ -158,7 +158,7 @@ impl StoreManifest {
             file_id,
         };
         let c = self.appender.catalogue();
-        if c.quarantined().contains_key(&f) {
+        if c.damaged_on_hot(f) {
             return Ok(None);
         }
         let Some(e) = c
