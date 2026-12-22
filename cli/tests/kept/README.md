@@ -19,7 +19,7 @@ use with facts. Nothing was released, so every compacted fact is also in the log
 
 | File | Holds |
 |---|---|
-| `store/` | The store's files, each without the zeros at its end. The segments made ahead of use are 4 and 16 MiB of almost only zeros, so this is what keeps a store small |
+| `store/` | The store's files, each without the zeros at its end. The two unsealed segments are 4 and 16 MiB of almost only zeros, so this is what keeps a store small |
 | `FILES` | `dir <path>` for each directory with a file in it, then `file <true length> <SHA-256> <path>` for each file. The hash is of the bytes as held here; the test adds the zeros back up to the true length |
 | `facts.txt` | Every fact in the current and history views, then two aggregates over each of four days, as the store that wrote them gave them |
 
@@ -33,5 +33,6 @@ cargo run -p kvik-cli --example keep_store -- cli/tests/kept/v1-<year>-<month>
 
 The directory must not exist. The example takes the store's files at a moment when `kvik verify` finds only `ok` rows
 and a second reader sees the same facts, then prints the clock and the two hashes. Add them to `KEPT` in the test, and
-a row to the table above. The kept files together stay under 1 MiB. Single kept files are in
+a row to the table above. Sealing and compaction follow real time, so the hash of `FILES` differs between two makes
+from one commit; that is not a format change. The kept files together stay under 1 MiB. Single kept files are in
 [`kvik/tests/kept`](../../../kvik/tests/kept/README.md).

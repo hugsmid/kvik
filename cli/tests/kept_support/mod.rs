@@ -188,8 +188,14 @@ pub fn check(tree: &Tree, files_sha256: &str, facts_sha256: &str) -> Result<Imag
             .get(&format!("store/{name}"))
             .ok_or(format!("{name} is missing"))?;
         let len = len.parse().map_err(|e| format!("FILES: {line}: {e}"))?;
+        if bytes.len() as u64 > len {
+            let held = bytes.len();
+            return Err(format!(
+                "{name} holds {held} bytes, its true length is {len}"
+            ));
+        }
         let found = sha256(bytes);
-        if found != hash || bytes.len() as u64 > len {
+        if found != hash {
             return Err(format!("{name} has SHA-256 {found}, recorded {hash}"));
         }
         let bytes = bytes.clone();

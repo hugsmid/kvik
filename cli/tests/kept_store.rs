@@ -5,7 +5,7 @@ mod kept_support;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kept_support::*;
 use kvik::env::{ManualClock, MemFs};
@@ -141,6 +141,10 @@ fn a_changed_byte_in_any_kept_file_is_found() {
             t.remove(name);
             assert!(found(&t), "{name} missing");
         }
+        let mut long = whole.clone();
+        long.get_mut("store/STORE").unwrap().resize(1 << 16, 0);
+        let e = check(&long, k.files, k.facts).unwrap_err();
+        assert!(e.starts_with("STORE holds 65536 bytes"), "{e}");
         for extra in ["store/log/extra.kvl", "extra"] {
             let mut t = whole.clone();
             t.insert(extra.into(), Vec::new());
@@ -260,6 +264,41 @@ fn opens_verifies_appends_and_reopens(k: &Kept) {
     assert_eq!(states, [GateState::Level(0), GateState::Level(0)]);
     drop(consumer);
     block_on(store.shutdown()).unwrap();
+    drop(store);
+
+    compacts_with_the_kept_files(&fs, &clock, last, &after);
+}
+
+/// The segment in use when the store was kept is sealed and compacted beside the kept compacted files. No merge takes
+/// a kept file: each of their days is merged, and week merges are off.
+fn compacts_with_the_kept_files(fs: &MemFs, clock: &ManualClock, last: Timestamp, facts: &str) {
+    let kept = compacted(fs);
+    let mut c =
+        config(fs, clock, ZONE, 1 << 45).compaction(CompactionConfig::default().enabled(true));
+    c.log.seal_interval = Duration::from_secs(1);
+    let store = block_on(Store::open(c)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while compacted(fs).is_subset(&kept) {
+        assert!(Instant::now() < deadline, "no compacted file");
+        std::thread::sleep(Duration::from_millis(50));
+        store.tick().unwrap();
+        store.settle().unwrap();
+    }
+    assert_eq!(dump(&store.reader(), last), facts, "compacted");
+    assert!(matches!(store.health(), Health::Ok), "{:?}", store.health());
+    block_on(store.shutdown()).unwrap();
+    drop(store);
+    // A shutdown may leave the temporary files of a merge it cut short.
+    let (rows, _) = verify(env(fs, clock, 1 << 50));
+    let mut bad = not_ok(&rows);
+    bad.retain(|r| !r.contains(",temp,warning,"));
+    assert!(bad.is_empty(), "after a compaction: {bad:#?}");
+}
+
+fn compacted(fs: &MemFs) -> BTreeSet<PathBuf> {
+    let mut paths = fs.paths();
+    paths.retain(|p| p.extension().is_some_and(|e| e == "kvc"));
+    paths.into_iter().collect()
 }
 
 #[test]
