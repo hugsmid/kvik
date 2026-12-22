@@ -1,5 +1,5 @@
-//! The file-system seam (`docs/api.md` Environment seams) implemented outside the workspace: this test names `kvik`
-//! and `std` only, and every method of both traits.
+//! The file-system seam (`docs/api.md` Environment seams) implemented through `kvik` and `std` alone, with every
+//! method of both traits.
 
 use std::future::Future;
 use std::io;

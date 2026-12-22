@@ -487,6 +487,16 @@ mod tests {
         );
     }
 
+    /// Spec §2.1 `decimal scale`.
+    #[test]
+    fn a_decimal_entry_without_a_scale_is_shown_at_scale_4() {
+        let mut d = definition_of(&gauge(), 1, Duration::from_secs(300)).unwrap();
+        d.value_type = LogType::Decimal;
+        d.scale = None;
+        let value = ValueType::Decimal { scale: 4 };
+        assert_eq!(spec_of(&d).kind, Kind::Gauge { value });
+    }
+
     #[test]
     fn ids_go_above_every_floor() {
         let mut r = Registry::default();

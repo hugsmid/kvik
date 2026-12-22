@@ -835,6 +835,13 @@ impl ReaderConfig {
 mod tests {
     use super::*;
 
+    /// Q-3207.
+    #[test]
+    fn commits_are_on_the_calling_thread_by_default_only_with_the_test_feature() {
+        let on = cfg!(feature = "unstable-commit-on-caller-default");
+        assert_eq!(LogConfig::default().commit_on_caller, on);
+    }
+
     #[test]
     fn the_bucket_warning_is_given_above_the_default_segment_size_only_and_names_the_ratio() {
         let mut log = LogConfig::default();
