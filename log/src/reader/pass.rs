@@ -175,7 +175,7 @@ impl LogReader {
                         .map_err(io_err(&path))?;
                 }
                 if resumed.is_none()
-                    && let Some(gap) = self.gap_before(view, n, &scratch.bytes)
+                    && let Some(gap) = self.gap_before(view, n, &scratch.bytes)?
                 {
                     // The lowest segment of a first pass above the position needed: the listing once more (3.4).
                     if first == 0 && prev.is_none() && !relisted {

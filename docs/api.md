@@ -199,7 +199,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
@@ -222,6 +222,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // for an unknown critical element (Q-13278), or for `log/MARK` the mark's own versions
                                    // (format.md A.10); detail says a newer version of kvik wrote the file; offset where the refusal has one (Q-7060). A `.kvc` refused
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
+    Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
+                                   // nothing was taken from it; the call fails again until the file is put right
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
@@ -1413,6 +1415,7 @@ pub trait Fs: Send + Sync {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;               // DirEntry { name: String, len: u64, is_dir: bool }
+    fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
@@ -1434,7 +1437,8 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
   reports, per page, whether a sync wrote it, so that a test can assert that a rewrite reached the disk (spec §3
   Recovery rule 3, §7 Manifest).
-- `Fs` also has provided methods. `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
+- `Fs` also has provided methods. `file_len(path)` is a file's length, equal to the one `read_dir` gives; by default it
+  opens the file for it, and a wrapper that changes lengths changes both (Q-12817). `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.

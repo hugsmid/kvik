@@ -15173,6 +15173,37 @@ not reach it, as nothing gives the fold the region. **Provisional default (recom
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
 voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
 
+## Q-12687 — When a reader checks a sealed segment's name (lead)
+Lead, format. A.12 had a reader compare every unlisted sealed segment's header with its name when it opens: one file
+opened for each seal the store ever made, and no protection from a file renamed after the open, whose index a lookup
+then trusted to rule the segment out.
+**Ruled (lead).** A name may be checked at first use, provided nothing is served before the check: no fact, position or
+exclusion comes from a sealed segment whose header was not compared with its name. `LogReader::named`
+(`log/src/reader/named.rs`) checks before a trailer, an index or a base sequence is used; scans and listed reads already
+refuse another identity. The writer's start and a drill still check every segment; what a reader's open checks is
+Q-12700.
+Pinned in `log/src/reader/tests/named.rs`.
+**Settle by.** Settled.
+
+## Q-12699 — How a call reports a segment found misnamed at first use (lead)
+Lead, API. The open reports `OpenError::Misnamed`. A read that meets such a segment later had only `Corrupt`, which says
+nothing of the name.
+**Ruled (lead).** A new `QueryError::Misnamed { file, detail }`; the enum is non-exhaustive. A newer major version or
+another kind is `UnsupportedFormat`, as at the open. Calls that treat any read error as unread (key lookups, seeded
+starts) go on doing so.
+**Settle by.** Settled.
+
+## Q-12700 — Which sealed segments a reader's open checks by name (lead)
+Lead, format. With every name checked at first use (Q-12687), a check of the whole log at each open costs one file
+opened for each seal and protects nothing more. A listing alone would show a file far above the mark, but at a year of
+seals it costs more than the time a reader's open may take.
+**Ruled (lead).** The open checks the sealed segments nearest the mark and the ids just above it
+(`sealed_check::check_near`), by name; the rest are checked at first use. A file far above the mark no longer refuses a
+reader: it follows names up to the mark, so no fact comes from such a file, and the writer's start still refuses it.
+The three cases of `kvik/tests/unsupported_format.rs` that planted a file far above the mark plant it at the next id;
+`a_file_far_above_the_mark_is_refused_by_the_writer_and_never_read_by_a_reader` pins the rest.
+**Settle by.** Settled.
+
 ## Q-12756 — Stored nodes reach a window fold through its source (lead)
 Lead, structure. Open.
 **Scenario.** A funnel operator over 30 days needs its window at every evaluation. The window fold (`kvik/src/wfold/`)
@@ -15454,6 +15485,58 @@ on a full disk.
 `files/tests/move_plan.rs`; the model keeps the order (log before current detail) and the cold copy, which are what a
 promise rests on. A comparison of the store's moves with the model must allow for the floor.
 **Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12816 — A lookup over a refused segment is an error, where a property test expected an incomplete range (lead)
+Lead, test method. `a_reader_looking_up_again_finds_what_a_fresh_reader_and_a_refresh_find` changes a header field of an
+unlisted sealed segment and then expected both readers' lookups to succeed with incomplete ranges. Under Q-12699 a fresh
+reader's lookup fails.
+**Provisional default.** Only that arm of the test changes: the fresh reader must fail naming the file, as misnamed or,
+for the kind field, as unsupported; the reader that read the segment before either fails the same way or still finds
+only what a refresh took outside the segment.
+**Settle by.** The review of the change that made it.
+
+## Q-12817 — How a reader learns the lengths of the segments ahead of it without a listing (lead)
+Lead, API. A reader placed by a series directory sums the sealed bytes from its segment to the mark's against its
+allowance. The file-system seam gave a length only in a listing of the whole log, or from an opened file.
+**Provisional default.** `Fs` gains the provided method `file_len(path)`, which opens the file and asks; the system's
+own file system overrides it with one metadata call. Existing implementations compile unchanged. The longest sealed
+segment (Q-11321) still takes a listing, made only once the sum passes the allowance. The sum covers the mark's
+generation up to the mark: a seal above the mark no longer counts until the mark reaches it.
+**Settle by.** The next public API review.
+
+## Q-12818 — The index of a sealed segment whose header does not decode (lead)
+Lead, durability. Such a segment is left to its own checks (Q-4161). A lookup used its index all the same, so another
+segment's bytes under this name, with a damaged header, could rule out a range the named segment held.
+**Provisional default.** Its index and trailer are not used: every range may lie in it, and its scan judges it. If its
+own batches read, the range is complete; each lookup costs one more segment read until the header is repaired. The
+trailer's last sequence alone is still read, and not kept, to see a hole after the segment: if the bytes are another
+segment's, the scan finds none of its own batches and the range is incomplete all the same. No existing test pinned the
+exclusion. Pinned as `a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index` and
+`a_hole_after_a_segment_whose_header_does_not_decode_is_still_incomplete`.
+**Settle by.** The review of the change that made it, or a store whose reads are slow from such a segment.
+
+## Q-12819 — Whether the 64 nearest the mark are segments or file ids (lead)
+Lead, durability. The ruling of Q-12700 speaks of the 64 newest sealed segments. File ids have holes: ids of segments
+created and never used, and a released prefix. Counting segments, an open next to a long hole would try every id in it.
+**Provisional default.** A window of 64 ids, the mark's own the first, so that a hole cannot lengthen the open. Each id
+is looked for in the generation of the segment found above it, then in each earlier one. Anything passed over is
+checked at first use.
+**Settle by.** A store whose ids have holes so long that the window often holds few segments.
+
+## Q-12820 — Which copies a lookup may leave out (lead)
+Lead, durability. An identical copy below the mark adds nothing, but leaving it out must not hide a loss. Three cases:
+the copy is under the name the mark gives, so the mark's own segment is gone; the copy lies over a segment this reader
+took facts from; the copy has its original's file id in another generation, and a listing, which keeps one name a file
+id, shows only the copy.
+**Provisional default.** The first two leave the range incomplete. In the third the original is read in the copy's
+place. Any other copy is left out, and the gap its name leaves is judged as for an absent segment. Pinned as
+`a_copy_under_the_marks_name_is_incomplete_not_left_out`,
+`a_copy_over_a_segment_a_lookup_took_a_fact_from_leaves_its_lookups_incomplete` and
+`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
+A reader remembers the byte comparison, not the verdict: each call reads the header under a remembered copy's name
+again, and one that no longer names the original is met as new
+(`a_copy_put_right_is_read_again_by_the_reader_that_met_it`).
+**Settle by.** The next change to how a reader lists segments.
 
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose

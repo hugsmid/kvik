@@ -57,6 +57,10 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
             offset: *offset,
             detail: detail.clone(),
         },
+        Q::Misnamed { file, detail } => Q::Misnamed {
+            file: file.clone(),
+            detail: detail.clone(),
+        },
         Q::Corrupt { file } => Q::Corrupt { file: file.clone() },
         Q::Io { path, source } => Q::Io {
             path: path.clone(),
@@ -98,6 +102,12 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
         ReaderError::Store(kvik_log::store::StoreError::Unsupported { file, error }) => {
             QueryError::unsupported(dir.join(file), &error)
         }
+        ReaderError::Store(
+            ref e @ kvik_log::store::StoreError::SegmentMisnamed { ref file, .. },
+        ) => QueryError::Misnamed {
+            file: dir.join(kvik_log::store::LOG_DIR).join(file),
+            detail: e.to_string(),
+        },
         ReaderError::Content { path, .. } | ReaderError::TooLong { path, .. } => {
             QueryError::Corrupt { file: path }
         }
@@ -161,5 +171,20 @@ mod tests {
             query_error_at(dir, released(7), 8),
             QueryError::NotAvailable { .. }
         ));
+    }
+    #[test]
+    fn a_misnamed_segment_keeps_its_file_and_detail_through_the_query_error_and_its_copies() {
+        let e = ReaderError::Store(kvik_log::store::StoreError::SegmentMisnamed {
+            file: "a.kvl".into(),
+            detail: "file_id is 2 in the header, 1 in the name".into(),
+        });
+        let e = query_error(Path::new("store"), e);
+        for e in [copy(&e), e] {
+            let QueryError::Misnamed { file, detail } = &e else {
+                panic!("{e:?}");
+            };
+            assert_eq!(file, Path::new("store/log/a.kvl"));
+            assert!(detail.contains("file_id is 2 in the header, 1 in the name"));
+        }
     }
 }

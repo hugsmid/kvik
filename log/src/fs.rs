@@ -76,6 +76,10 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     /// The entries of a directory, files and sub-directories, sorted by name; a sub-directory's length is 0.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    /// The length in bytes of the file at `path`, as [`Fs::read_dir`] gives it. By default the file is opened for it.
+    fn file_len(&self, path: &Path) -> io::Result<u64> {
+        self.open(path, OpenMode::Read)?.len()
+    }
     /// Renames a file, replacing `to` if it exists.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Removes a file.
@@ -251,6 +255,9 @@ impl Fs for StdFs {
         }
         out.sort();
         Ok(out)
+    }
+    fn file_len(&self, path: &Path) -> io::Result<u64> {
+        Ok(std::fs::metadata(path)?.len())
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)?;
@@ -612,6 +619,8 @@ mod tests {
         fs.sync_dir(dir).unwrap();
         let entries = fs.read_dir(dir).unwrap();
         assert_eq!(entries, vec![DirEntry::new("sealed", 64)]);
+        assert_eq!(fs.file_len(&q).unwrap(), 64);
+        assert_eq!(fs.file_len(&p).unwrap_err().kind(), io::ErrorKind::NotFound);
         let g = fs.open(&q, OpenMode::Read).unwrap();
         assert_eq!(g.len().unwrap(), 64);
         drop(g);
