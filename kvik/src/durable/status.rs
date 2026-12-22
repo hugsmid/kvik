@@ -269,17 +269,17 @@ impl Writer {
             let c = lock(&self.counters);
             (c.unchecked_readings, c.start_regions)
         };
-        let (delivery, consumer_regions) = self
+        let ((deliveries, evaluations), consumer_regions) = self
             .hub
             .as_ref()
-            .map(|h| h.run_quiet(|d, _| (d.delivery_stats(), d.regions_unreported())))
+            .map(|h| h.run_quiet(|d, _| (d.unreadable(), d.regions_unreported())))
             .unwrap_or_default();
         let regions = start_regions + consumer_regions;
-        if readings + delivery.unchecked + delivery.evaluations_unchecked + regions > 0 {
+        if readings + deliveries + evaluations + regions > 0 {
             reasons.push(Reason::LocalDataUnreadable {
                 readings,
-                deliveries: delivery.unchecked,
-                evaluations: delivery.evaluations_unchecked,
+                deliveries,
+                evaluations,
                 regions,
             });
         }

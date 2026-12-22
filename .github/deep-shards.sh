@@ -152,6 +152,7 @@ kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests:: durable::tree::dirty::within::
 kvik-wfold-tree kvik  lib         durable::wfold_tree::tests::generated::the_tree_backed_fold_
+kvik-wide-funnels kvik lib        durable::deliver::wide_tests::generated::wide_funnels_deliver_
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_

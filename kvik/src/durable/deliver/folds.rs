@@ -163,11 +163,16 @@ impl Deliverer {
     }
 
     /// The funnel window `[now − width, now)` of `series` (spec §6 Windows). An incomplete source answer sets
-    /// `incomplete` (in `Src`), and so does a deferred evaluation (Q-12926).
+    /// `incomplete` (in `Src`), a deferred evaluation `deferred` (Q-12926).
     pub(crate) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
         let (ev, states) = self.window_node(series, op.width, now);
         if ev.deferred {
-            self.incomplete.set(true);
+            self.deferred.set(true);
+            // Not from the empty node: a count of it is 0.
+            return WindowValue {
+                value: None,
+                coverage: 0,
+            };
         }
         let node = fold::model_node(ev.node, &states);
         let spec = self.view.registry.get(series).map(|s| &s.spec);
@@ -238,7 +243,7 @@ impl Deliverer {
             .then(|| fold::window(p, s.before.as_ref(), &s.within, start, now, now))
     }
 
-    /// [`Deliverer::window_value`] and whether it marked the evaluation incomplete.
+    /// [`Deliverer::window_value`] and whether it left the evaluation unchecked.
     #[cfg(test)]
     pub(crate) fn marked_window_value(
         &self,
@@ -246,9 +251,9 @@ impl Deliverer {
         op: &RouteOperator,
         now: i64,
     ) -> (WindowValue, bool) {
-        self.incomplete.set(false);
+        self.take_doubt();
         let v = self.window_value(series, op, now);
-        (v, self.incomplete.replace(false))
+        (v, self.take_doubt().any())
     }
 
     #[cfg(test)]

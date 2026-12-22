@@ -334,6 +334,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
 | Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (settled, lead) |
 | Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (provisional, lead) |
+| Q-12927 | §6 Conditions; Q-8112 | A wide operator over a series that stores no quarter-hours (provisional, lead) |
+| Q-12928 | §6 Conditions; Q-12926, Q-750 | Whether a deferred window evaluation degrades health (provisional, lead) |
+| Q-12929 | §6 Restart and resume; Q-12926 | What an on-change condition resumes from when its window is deferred (provisional, lead) |
+| Q-12930 | §6 Gates; Q-8112 | Gate windows wider than 24 hours on the durable backend (provisional, lead) |
+| Q-12931 | §6 Conditions; Q-8112 | A wide operator in a store without a summary tree (provisional, lead) |
 | Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
@@ -8890,9 +8895,14 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12756 | 7.3 | Settled with the tree-backed source: the seam was enough for it |
 | Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
 | Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
-| Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
+| Q-12759 | 7.3 | With the first caller that needs an operator over an interval series wider than 24 hours |
 | Q-12760 | 7.3 | Settled with the tree-backed source: no version covers the prior reading, and nothing is keyed by one |
 | Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
+| Q-12927 | 7.3 | With the first caller that needs a wide operator over a state, or a gauge read less than once a minute |
+| Q-12928 | 7.3 | With wide operators in use: whether a deferral that lasts should be a reason of its own |
+| Q-12929 | 7.3 | With wide operators in use |
+| Q-12930 | 7.3 | With a gate window over stored nodes as of an older position |
+| Q-12931 | 7.3 | With wide operators in use |
 | Q-12932 | 7.3 | With wide operators in use: whether anything else in the process should read the tree this way |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
@@ -11841,6 +11851,9 @@ property's floor.
 A 30-day average as a gate input would seed by reading 30 days of facts.
 **Provisional default (recommended).** A constant of 24 hours (the gates' look-back and `conditions.replay_max` span);
 a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead.
+**Since.** A funnel operator goes to 400 days where stored nodes serve it: not over an interval series (Q-12759) or a
+series that stores no quarter-hours (Q-12927), nor in a store without a tree (Q-12931). Those, and gate windows
+(Q-12930), keep the 24 hours. Pinned in `an_operator_of_400_days_is_accepted_and_one_nanosecond_more_is_refused`.
 **Settle by.** Roadmap 7.3 (calendar levels, windowed operators over the tree).
 
 ## Q-8117 — Several facts of one series in one batch
@@ -15083,9 +15096,11 @@ Lead, memory. Open.
 intervals its edges cut and waits for each reading to be ready, so the fold keeps every reading of the window and holds
 no units: 16.6 MB for one series at 30 days, 0.55 MB at 24 hours (measured in a container). Stored nodes do not help.
 **Provisional default (recommended).** Operators over interval series keep the 24-hour cap (Q-8112) when it is lifted
-for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own.
-Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node`.
-**Settle by.** The step that lifts the cap (roadmap 7.3).
+for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own. The cap is
+lifted for the others, and `route` refuses a wider one over an interval series `NotSupportedYet`.
+Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node` and
+`a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`.
+**Settle by.** The first caller that needs one (roadmap 7.3).
 
 ## Q-12926 — How much of a wide window one evaluation may read as readings (lead)
 Lead, memory and cost. Open.
@@ -15101,6 +15116,67 @@ today, 4.1 ms and a 1.6 MB peak. Live rolling windows and gate windows are not b
 Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
 `a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred` and
 `a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12927 — A wide operator over a series that stores no quarter-hours (lead)
+Lead, API. Open.
+**Scenario.** An operator is routed over 30 days of a door's state, which has no expected interval, or of a gauge read
+every five minutes. The tree stores a quarter-hour only for a series with an expected interval of at most 60 s (spec
+§5.1), so no node of these is ever answered and every evaluation would be deferred (Q-12926).
+**Provisional default (adopted).** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours. The
+check is made once: raising a series' expected interval above 60 s later leaves a funnel in force deferred, counted in
+`window_deferred`, until it is lowered again or the funnel is removed. Such series have few readings, so a bound on
+readings in place of window time would serve them; not built.
+Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`.
+**Settle by.** The first caller that needs one (roadmap 7.3).
+
+## Q-12928 — Whether a deferred window evaluation degrades health (lead)
+Lead, health. Open.
+**Scenario.** A store with a 30-day operator starts. Until the start's scan has ended, every evaluation of it is deferred
+(Q-12926) and counted in `evaluations_unchecked`, and the resync is flagged `unchecked`. Both counts feed
+`LocalDataUnreadable`, which holds until the next start: every start would degrade health for its whole run although
+no data is unreadable.
+**Provisional default (adopted).** A deferral is counted in `evaluations_unchecked` and in `window_deferred`, and a
+delivery it affects is flagged `unchecked` and counted. `LocalDataUnreadable` leaves out the evaluations and deliveries
+of which it is the only cause; one that also met data it could not read is counted there. A tree that stays behind has
+its own reason, `TreeBehind`.
+Pinned in `a_deferred_evaluation_changes_no_condition_and_recovers_once_the_tree_is_back` and
+`real_damage_under_a_wide_window_still_degrades_health`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12929 — What an on-change condition resumes from when its window is deferred (lead)
+Lead, delivery. Open.
+**Scenario.** An on-change condition over 30 days last delivered 20. The store restarts and the resync is made before the
+tree answers. Resumed from "no value", it would send a transition to none, and then 20 again once the tree is back.
+**Provisional default (adopted).** Its value now is not known, so it goes on from its latch: the resync carries the
+latched value, no transition, and is flagged `unchecked`. The first evaluation that has a value compares it with the
+latch by the dead-band. With no latch the resync carries no value, as a transition. A threshold keeps its latch without a
+value already (§6 Restart and resume), and a deferred evaluation, which has no value, moves neither condition. A
+crossing that begins and ends while evaluations are deferred is not seen.
+Pinned in `a_deferred_resync_keeps_a_threshold_and_an_on_change_latch`,
+`a_deferred_count_does_not_clear_a_condition` and
+`wide_funnels_deliver_what_the_model_delivers_across_restarts_storms_and_checkpoints`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12930 — Gate windows wider than 24 hours on the durable backend (lead)
+Lead, API. Open.
+**Scenario.** Q-8112 caps a gate's window at 24 hours, but `watch` never checked it: a gate over 30 days was accepted and
+seeded by reading 30 days of facts at each start. A gate is replayed as of its cursor, where stored nodes do not serve
+it (Q-12756).
+**Provisional default (adopted).** `watch` refuses a wider window `NotSupportedYet`, after the check that returns an equal
+gate in force. A wider gate a store already holds stays in force and is judged as before: its replay and its reseed are
+unchanged, and watching it again returns its id.
+Pinned in `a_gate_window_over_the_cap_is_still_refused`.
+**Settle by.** A checked use of stored nodes as of an older position, the way to lift the cap.
+
+## Q-12931 — A wide operator in a store without a summary tree (lead)
+Lead, API. Open.
+**Scenario.** A store is opened with its tree off and an operator over 30 days is routed. No node will ever be answered.
+**Provisional default (adopted).** Refused `NotSupportedYet` at `route`. A funnel routed while the tree was on stays in
+force when the store is opened without it: routing it again returns its id, and its evaluations are deferred and counted
+until the tree is on again.
+Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`
+and `a_wide_funnel_in_force_is_returned_unchanged_when_routed_again`.
 **Settle by.** Wide operators in use (roadmap 7.3).
 
 ## Q-12932 — How a reader in the writer's process takes the tree and what is dirty over it (lead)

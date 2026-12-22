@@ -531,17 +531,24 @@ fn a_deferred_window_has_no_value_and_marks_the_evaluation() {
     r.checkpoint();
     r.reopen();
     let (id, now) = (r.ids[GAUGE].0, r.now());
-    let op = |width| kvik_log::entries::RouteOperator {
-        aggregate: 1,
-        state: None,
-        width,
+    let of = |aggregate| {
+        let op = kvik_log::entries::RouteOperator {
+            aggregate,
+            state: (aggregate == 10).then_some(kvik_log::entries::StateArg::Bool(true)),
+            width: 2 * DAY,
+        };
+        r.on(|d| d.marked_window_value(id, &op, now))
     };
-    let of = |width| r.on(|d| d.marked_window_value(id, &op(width), now));
-    let (v, unchecked) = of(2 * DAY);
-    assert_eq!((v.value, v.coverage, unchecked), (None, 0, true));
+    // Every aggregate: a count of nothing would be 0, a value that moves a condition.
+    for aggregate in 1..=10 {
+        let (v, unchecked) = of(aggregate);
+        assert_eq!((v.value, v.coverage, unchecked), (None, 0, true));
+    }
     r.start();
-    let (v, unchecked) = of(2 * DAY);
-    assert!(v.value.is_some() && v.coverage > 0 && !unchecked);
+    for aggregate in [1, 6] {
+        let (v, unchecked) = of(aggregate);
+        assert!(v.value.is_some() && v.coverage > 0 && !unchecked);
+    }
 }
 
 /// No source but the funnels' own is given the tree: a gate's window is judged and replayed from facts, and so is one

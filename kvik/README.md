@@ -27,8 +27,8 @@ contents). What is the durable backend's own is which facts are read, from the l
 log and writes the registry file (`format.md` A.16) again where it does not match; clean shutdown writes it too.
 Consumers (roadmap 5.2): routing changes are log entries (`format.md` A.6 type 5) and the routing table is rebuilt
 from the log at every start; fact funnels by ids, name pattern or all; condition funnels, with or without a rolling operator,
-evaluated as the model evaluates them (an operator's window is at most 24 hours on this backend, wider is
-`ConsumerError::NotSupportedYet`, Q-8112); bounded queues that fall back to reading the log when full; latches and the
+evaluated as the model evaluates them (an operator wider than 24 hours, up to 400 days, is served from the summary
+tree; where the tree cannot serve it, it is `ConsumerError::NotSupportedYet`, `docs/api.md` Consuming, Q-8112); bounded queues that fall back to reading the log when full; latches and the
 cursor in a cursor file per consumer (`format.md` A.15), written at most once a second, at once when a confirmation
 changes a latch or confirms a resync carrying `forget_above`, and at clean shutdown, never above the synced mark; resume after a restart with a replay and a resync carrying each
 funnel's state, pausing at every reset point (a recovery entry, a lost range) for a resync carrying `forget_above`;

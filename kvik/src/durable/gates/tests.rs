@@ -226,6 +226,50 @@ fn a_window_cadence_below_one_second_is_refused_and_one_second_is_taken() {
     assert!(w.watch("c", "w", &g(1_000)).is_ok());
 }
 
+/// Q-8112, Q-12930: exactly 24 hours is taken. A wider gate a store holds from before the cap stays in force.
+#[test]
+fn a_gate_window_over_the_cap_is_still_refused() {
+    let (w, _) = open("gates-wide");
+    let s = gauge(&w, "hall/air/humidity");
+    w.take_consumer("c", Start::Now, &Select::None).unwrap();
+    let day = Duration::from_secs(86_400);
+    let g = |width| {
+        Gate::levels(
+            Input::window(s, width, crate::read::Aggregate::Avg),
+            [Level::above(1.0)],
+        )
+    };
+    let over = g(day + Duration::from_nanos(1));
+    let before = head(&w);
+    assert!(matches!(
+        w.watch("c", "wide", &over),
+        Err(Error::NotSupportedYet(_))
+    ));
+    assert_eq!(head(&w), before, "nothing is written");
+    assert!(w.watch("c", "day", &g(day)).is_ok());
+
+    let hub = w.hub.as_ref().unwrap();
+    let change = hub.run(|d, _| Routing {
+        consumer: "c".into(),
+        op: RouteOp::Watch,
+        funnel: None,
+        selection: None,
+        operator: None,
+        emits: d.view().emits("c"),
+        condition: None,
+        gate: Some(Box::new(RouteGate {
+            id: 7,
+            spec: Some(entry_spec(&d.view().registry, "stored", &over).unwrap()),
+        })),
+    });
+    w.commit_routing(&mut lock(&w.decider), change).unwrap();
+    assert_eq!(w.watch("c", "stored", &over).unwrap(), GateId(7));
+    assert!(matches!(
+        w.watch("c", "wide", &over),
+        Err(Error::NotSupportedYet(_))
+    ));
+}
+
 /// Q-8390: a reader must never judge a watch entry with a window as a value gate.
 #[test]
 fn a_watch_entry_with_a_window_is_judged_as_a_window_never_as_a_value() {

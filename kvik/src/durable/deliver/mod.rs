@@ -19,6 +19,7 @@
 //! catch-up statistics (roadmap 5.3).
 
 mod confirm;
+mod doubt;
 mod folds;
 mod funnels;
 mod gate_history;
@@ -57,6 +58,7 @@ use kvik_log::reader::{
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::condition::{ConditionState as MState, Runner};
 
+use self::doubt::Doubted;
 use super::LogClock;
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
@@ -314,10 +316,10 @@ pub(crate) struct Deliverer {
     slow: Cell<u64>,
     /// A read of the log for facts outside the recent window met data it could not read since this was last reset.
     incomplete: Cell<bool>,
-    /// Deliveries decided without every fact they rest on (Q-750).
-    unchecked: u64,
-    /// Condition evaluations made without every fact they rest on (Q-750).
-    evaluations_unchecked: u64,
+    /// A funnel's window evaluation was deferred since this was last reset (Q-12926).
+    deferred: Cell<bool>,
+    /// Deliveries and condition evaluations decided without all they rest on.
+    doubted: Doubted,
     /// Damaged regions a consumer's read of the log met beyond those passed over at the open (Q-750).
     unread: std::cell::RefCell<Regions>,
     regions_unread: Cell<u64>,
@@ -560,8 +562,8 @@ impl Deliverer {
             closed_seen: 0,
             slow: Cell::new(0),
             incomplete: Cell::new(false),
-            unchecked: 0,
-            evaluations_unchecked: 0,
+            deferred: Cell::new(false),
+            doubted: Doubted::default(),
             unread: std::cell::RefCell::new(Regions::default()),
             regions_unread: Cell::new(0),
             items: BTreeMap::new(),
@@ -743,8 +745,9 @@ impl Deliverer {
         DeliveryStats {
             slow_path: self.slow.get(),
             window_shed: self.window_shed,
-            unchecked: self.unchecked,
-            evaluations_unchecked: self.evaluations_unchecked,
+            unchecked: self.doubted.deliveries,
+            evaluations_unchecked: self.doubted.evaluations,
+            window_deferred: self.doubted.deferred,
             regions_unread: self.regions_unread.get(),
             ..self
                 .folds
@@ -885,3 +888,5 @@ impl Deliverer {
 mod held_bound;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wide_tests;

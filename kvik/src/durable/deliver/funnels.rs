@@ -9,6 +9,7 @@ use kvik_log::facts::Value as LogValue;
 use kvik_log::writer::Position as LogPos;
 use kvik_model::condition::{ConditionState as MState, ResumeHistory, Runner};
 
+use super::doubt::Doubt;
 use super::folds::WindowValue;
 use super::{Ctx, Deliverer, Pend, next};
 use crate::consume::TriggerCause;
@@ -231,19 +232,19 @@ impl Deliverer {
                 }
                 Some(true) => {}
             }
-            self.incomplete.set(false);
+            self.take_doubt();
             let (value, window) = self.value_of(f, s, ctx.now);
             let scheduled = self.scheduled_since(c, s, ctx.now);
-            work.push((id, arrived, value, window, scheduled, self.incomplete.get()));
+            work.push((id, arrived, value, window, scheduled, self.take_doubt()));
         }
         let cause = if batch.is_some() {
             TriggerCause::Fact
         } else {
             TriggerCause::Timer
         };
-        for (id, arrived, value, window, scheduled, unchecked) in work {
+        for (id, arrived, value, window, scheduled, doubt) in work {
             // Counted whether or not it emits: one that would have fired with the missing facts emits nothing.
-            self.evaluations_unchecked += u64::from(unchecked);
+            self.doubted.evaluation(doubt);
             let Some(rt) = self.consumers.get_mut(name) else {
                 continue;
             };
@@ -264,7 +265,7 @@ impl Deliverer {
                 }
             }
             for e in events {
-                self.emit_trigger(name, id, e.state(), cause, unchecked, window);
+                self.emit_trigger(name, id, e.state(), cause, doubt, window);
             }
         }
     }
@@ -277,7 +278,7 @@ impl Deliverer {
         funnel: u32,
         state: MState,
         cause: TriggerCause,
-        unchecked: bool,
+        doubt: Doubt,
         window: Option<WindowValue>,
     ) {
         let head = self.head;
@@ -308,10 +309,10 @@ impl Deliverer {
             state: state.clone(),
             cause,
             position: head,
-            unchecked,
+            unchecked: doubt.any(),
             window,
         });
-        self.unchecked += u64::from(unchecked);
+        self.doubted.delivery(doubt);
         rt.emitted.insert(funnel, state);
         self.changed(name);
     }

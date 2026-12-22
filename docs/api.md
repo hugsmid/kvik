@@ -463,6 +463,20 @@ enum Live { Value(Fact), None, Unknown }
   A shed fold costs a read of its whole window at each evaluation (measured about 35 times the held cost on a store
   with a released log, growing as the window fills, Q-9851): watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
   of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
+- A funnel's operator may be up to 24 hours wide on any series it is allowed on, and up to 400 days wide (Q-8112) where
+  the summary tree serves it. On the durable backend a width above 24 hours is refused `NotSupportedYet`, with the
+  reason, over an interval series (Q-12759), over a series with no expected interval or one above 60 s (Q-12927), and in
+  a store opened with its tree off (Q-12931); so is any width above 400 days. A gate's window stays at 24 hours at most
+  (Q-12930).
+- The window of a wide operator is made of the tree's quarter-hours, and an evaluation reads at most 24 hours of it as
+  facts (Q-12926). While the tree cannot answer enough of the rest (the first moments after a start, a rebuild, a
+  backfill over more than a day of the window), the evaluation is **deferred**: it has no value, reads no fact and moves no
+  threshold or on-change condition, and the next evaluation tries again, so it ends by itself once the tree is back.
+  `window_deferred` and `evaluations_unchecked` count it. What is delivered meanwhile is flagged `unchecked`: a
+  stale-for trigger, which has no value, and a resync, in which a threshold or on-change condition keeps its latched
+  state (Q-12929). A crossing that begins and ends inside a deferral is not delivered. Health does not degrade for it
+  (Q-12928); a tree that stays behind is `TreeBehind`. Raising a series' expected interval above 60 s, or opening the
+  store with its tree off, leaves a wide operator in force deferred until that is undone.
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
@@ -487,8 +501,8 @@ pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySe
 ### Gates
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
 (`kvik_model::gate`); the durable backend judges them in the writer's process, one engine per consumer taken in
-the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s is
-refused `NotSupportedYet` (Q-8153, Q-1583). Its cursor file holds the gate cursor
+the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s or a
+window wider than 24 hours is refused `NotSupportedYet` (Q-8153, Q-1583, Q-12930). Its cursor file holds the gate cursor
 and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
 receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
 a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
@@ -526,7 +540,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 | Item | Rule |
 |---|---|
 | Kinds | `Gate::levels(input, levels)` (1 to 16 boundaries, rising; each `above(at)`, `.clear(c)` with `c ≤ at`, `.hold_up(d)`, `.hold_down(d)`), `Gate::set(input, values)` (1 to 64, none `Absent`, numbers finite, decimal scale at most 18, text 1 to 255 bytes; `.hold_on(d)`, `.hold_off(d)`), `Gate::change(input).deadband(x)`; on any, `.stale_after(d)` and `.each(pattern)` (a name pattern, at most 256 instances, and 12,288 across a consumer's `Each` gates, Q-1143, Q-2163); every duration at most ten years (`Duration`). |
-| Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (default 500) and `.cadence(d)` (default 1 s). A series by id or by name; a name resolves when the routing entry commits. |
+| Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (default 500) and `.cadence(d)` (default 1 s); the durable backend refuses a width above 24 hours `NotSupportedYet`, and keeps a wider gate already in force (Q-12930). A series by id or by name; a name resolves when the routing entry commits. |
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
 | Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint) nothing is replayed, counted as `transitions_not_replayed`. |
@@ -1026,7 +1040,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // DeliveryStats { refresh_errors /* reads of the log that failed, tried again */, corruptions /* invalid regions the
 //               delivery reader passed over */, slow_path /* reads of the log for facts outside the deliverer's recent
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
-//               evaluations without every fact they rest on, delivered or not */, regions_unread /* damaged regions a
+//               evaluations without every fact they rest on, delivered or not */, window_deferred /* of those, evaluations of a
+//               window wider than 24 hours put off until the tree answers, Q-12926 */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
 //               /* gate transitions judged during a catch-up and not delivered */, gates_reseeded /* starts whose gates
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,

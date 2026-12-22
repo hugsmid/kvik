@@ -12,7 +12,7 @@ use kvik_log::entries::{
 use kvik_model as km;
 
 use super::registry::Registry;
-use super::routing::View;
+use super::routing::{NARROW_MAX, View};
 use super::{Writer, lock};
 use crate::backend::gates::state_member;
 use crate::backend::{Error, convert};
@@ -414,6 +414,12 @@ impl Writer {
                 } else {
                     Err(Error::Gate(GateError::NameInUse))
                 };
+            }
+            // After the check above: a wider one stored before this cap is in force still (Q-12930).
+            if spec.window.is_some_and(|w| w.width > NARROW_MAX) {
+                return Err(Error::NotSupportedYet(
+                    "a window input to a gate wider than 24 hours on the durable backend (Q-8112)",
+                ));
             }
             let id = admit(view, consumer)?;
             Ok(Ok(Routing {

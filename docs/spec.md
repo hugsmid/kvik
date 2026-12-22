@@ -255,7 +255,9 @@ moment it is recorded: it is **outranked** when a fact of higher rank for its ke
   on the facts that can be read; ingest never stops for it. A delivery decided without such data (whether a fact was
   outranked when committed, or the facts a condition or live state is evaluated over) is flagged `unchecked` and
   counted, as is an evaluation made without such data whether or not it delivers. Either holds health degraded
-  (`local_data_unreadable`) until the next start. A damaged region the start passes over, or a consumer's read of the
+  (`local_data_unreadable`) until the next start. An evaluation put off only because the summary tree cannot answer
+  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not degrade health: it passes by itself
+  (Q-12928). A damaged region the start passes over, or a consumer's read of the
   log meets, that no lost range records also holds it degraded, at every start, until the region is repaired or
   recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule 2).
 

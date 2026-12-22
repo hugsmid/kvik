@@ -144,9 +144,10 @@ pub enum Reason {
         /// Readings recorded with a check unmade for want of local data, this run: the duplicate check, the
         /// lateness reference (Q-925), or both, each reading counted once.
         readings: u64,
-        /// Deliveries flagged unchecked, this run.
+        /// Deliveries flagged unchecked, this run, without those a deferred window alone made so (Q-12928).
         deliveries: u64,
-        /// Condition evaluations made without every fact they rest on, delivered or not, this run.
+        /// Condition evaluations made without every fact they rest on, delivered or not, this run, without those only
+        /// deferred (Q-12928).
         evaluations: u64,
         /// Damaged regions passed over that no lost range records: those the start passed over, and those met
         /// since by a consumer's read of the log that no loss this process reports stands for (Q-929).
@@ -865,6 +866,9 @@ pub struct DeliveryStats {
     pub unchecked: u64,
     /// Condition evaluations made without every fact they rest on, whether or not they delivered (Q-750).
     pub evaluations_unchecked: u64,
+    /// Of those, evaluations of a window wider than 24 hours put off, without a value, until the summary tree can answer
+    /// enough of it (Q-12926). They do not degrade health (Q-12928).
+    pub window_deferred: u64,
     /// Damaged regions a consumer's read of the log passed over that the store's start had not (Q-750).
     pub regions_unread: u64,
     /// Gate transitions judged while their consumer caught up and not delivered (spec §4 Overflow; Q-1396).
@@ -888,8 +892,8 @@ pub struct DeliveryStats {
     pub window_bytes: u64,
     /// Reads of the deliverer's facts made by funnel window evaluations; a gate fold's reads show in `slow_path` only (Q-9852).
     pub window_reopens: u64,
-    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
-    /// evaluation (live-54 §3.5).
+    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window at each evaluation, from
+    /// the facts and, for a funnel, the summary tree where it answers (live-54 §3.5).
     pub window_shed: u64,
 }
 
