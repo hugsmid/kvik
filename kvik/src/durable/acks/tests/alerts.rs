@@ -286,8 +286,10 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
     };
     let (losses, seen) = acks.acknowledging(&l);
     assert_eq!(seen, [finding]);
-    bodies.push(grown(3, 3, 7));
-    assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
+    for (first, last) in [(3, 7), (10, 11)] {
+        bodies.push(grown(3, first, last));
+        assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
+    }
     bodies.push(Body::Acknowledgement(Acknowledgement {
         losses,
         seen,
@@ -315,6 +317,70 @@ fn a_loss_recorded_before_its_segments_finding_is_a_corruption_of_its_own() {
         quarantined(&seg),
     ]);
     assert_eq!(count(&acks), Some(2));
+}
+
+#[test]
+fn a_growth_after_the_segments_finding_keeps_the_losss_own_corruption() {
+    let seg = listed(4, 1, 9);
+    let lost = Position::new(0, 3);
+    let mut bodies = vec![
+        Body::Sealed(vec![seg.clone()]),
+        log_lost(3, 3, 5),
+        quarantined(&seg),
+    ];
+    let finding = |epoch| CorruptionId::File {
+        kind: kind::LOG_SEGMENT,
+        file_id: 4,
+        epoch: Some(epoch),
+    };
+    let own = (CorruptionId::Range(lost), Some(lost));
+    assert_eq!(ids(&acks_of(&bodies)), [(finding(3), None), own]);
+    for last in [5, 7] {
+        bodies.push(grown(3, 3, last));
+        let acks = acks_of(&bodies);
+        assert_eq!(ids(&acks), [(finding(3), Some(lost)), own]);
+        assert_eq!(count(&acks), Some(2));
+        assert_eq!(acks.alerts().len(), 2);
+    }
+}
+
+#[test]
+fn a_loss_names_the_latest_finding_of_its_segment_up_to_its_last_position() {
+    let seg = listed(4, 1, 9);
+    let mut bodies = vec![
+        Body::Sealed(vec![seg.clone()]),
+        quarantined(&seg),
+        quarantined(&seg),
+        log_lost(9, 9, 9),
+    ];
+    let finding = |epoch| CorruptionId::File {
+        kind: kind::LOG_SEGMENT,
+        file_id: 4,
+        epoch: Some(epoch),
+    };
+    let lost = Some(Position::new(0, 9));
+    let want = [(finding(2), None), (finding(3), lost)];
+    assert_eq!(ids(&acks_of(&bodies)), want);
+    bodies.push(quarantined(&seg));
+    let want = [want[0], want[1], (finding(5), None)];
+    assert_eq!(ids(&acks_of(&bodies)), want, "found after the loss");
+}
+
+#[test]
+fn a_finding_two_losses_share_names_the_lowest() {
+    let seg = listed(4, 1, 9);
+    let acks = acks_of(&[
+        Body::Sealed(vec![seg.clone()]),
+        quarantined(&seg),
+        log_lost(3, 3, 4),
+        log_lost(7, 7, 8),
+    ]);
+    let id = CorruptionId::File {
+        kind: kind::LOG_SEGMENT,
+        file_id: 4,
+        epoch: Some(2),
+    };
+    assert_eq!(ids(&acks), [(id, Some(Position::new(0, 3)))]);
 }
 
 pub(super) fn fault(w: &Writer) {
