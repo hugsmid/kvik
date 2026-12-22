@@ -30,27 +30,40 @@ impl LogReader {
         listed: &std::collections::HashSet<u64>,
         generation: u32,
     ) -> bool {
-        let gone: Vec<u64> = self
-            .caches
-            .stood
-            .iter()
-            .copied()
-            .filter(|id| !listed.contains(id))
-            .collect();
-        let mut unreleased = false;
-        for file_id in gone {
-            match self.missing_or_released(file_id, generation) {
-                ReaderError::Released { .. } => {
-                    self.caches.stood.remove(&file_id);
-                }
-                // Q-11921: the caller serves part of this generation; the range hole check judges the gap.
-                _ if self.served.contains_key(&generation) => {
-                    self.caches.stood.remove(&file_id);
-                }
-                _ => unreleased = true,
+        let gone = self.caches.stood_beside(listed);
+        self.unreleased(gone, generation)
+    }
+
+    /// [`LogReader::unreleased_gone`] of the segments `gone`.
+    pub(super) fn unreleased(&mut self, gone: Vec<u64>, generation: u32) -> bool {
+        let gone = self.unrecorded(gone, generation);
+        // Q-11921: the caller serves part of this generation; the range hole check judges the gap.
+        let served = self.served.contains_key(&generation);
+        if served {
+            for file_id in &gone {
+                self.caches.stood.remove(file_id);
             }
         }
-        unreleased
+        !served && !gone.is_empty()
+    }
+
+    /// Those of the segments `gone` that the manifest does not name released; the others no longer count as segments a
+    /// fact was taken from.
+    pub(super) fn unrecorded(&mut self, mut gone: Vec<u64>, generation: u32) -> Vec<u64> {
+        gone.retain(|&file_id| {
+            // A restored store's older segments keep their generation, and a file id names one segment (A.12).
+            let released = (0..=generation).rev().any(|g| {
+                matches!(
+                    self.missing_or_released(file_id, g),
+                    ReaderError::Released { .. }
+                )
+            });
+            if released {
+                self.caches.stood.remove(&file_id);
+            }
+            !released
+        });
+        gone
     }
 
     /// `Released` when segment `n`, which a read could not read, is absent by name and the manifest names it
@@ -60,7 +73,10 @@ impl LogReader {
             return Ok(());
         }
         match self.missing_or_released(n.file_id, n.generation) {
-            e @ ReaderError::Released { .. } => Err(e),
+            e @ ReaderError::Released { .. } => {
+                self.release_slots();
+                Err(e)
+            }
             _ => Ok(()),
         }
     }

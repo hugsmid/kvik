@@ -225,7 +225,7 @@ fn times_at_the_ends_of_the_clock_do_not_wrap() {
         (greatest, rec(1, least, least)),
         (least, rec(1, greatest, greatest)),
     ] {
-        let mut s = SealedSpans::new();
+        let mut s = SealedSpans::within(SPANS_BYTES);
         take(&mut s, 1, base, &[r]);
         assert_eq!(chosen(&s, 1, r.min_t, r.min_t), [0], "{base} {r:?}");
         assert_eq!(chosen(&s, 1, r.max_t, r.max_t), [0], "{base} {r:?}");
@@ -296,7 +296,7 @@ fn the_first_known_commit_time_dates_the_segments_before_it() {
 
 #[test]
 fn an_inverted_record_makes_its_segment_always_chosen() {
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     take(&mut s, 1, 0, &[rec(1, 10, 5)]);
     take(&mut s, 2, 0, &[rec(1, 5, 10)]);
     // The walk's own test matches the inverted record for this range.
@@ -307,7 +307,7 @@ fn an_inverted_record_makes_its_segment_always_chosen() {
 
 #[test]
 fn a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments() {
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     take(&mut s, 1, 0, &[rec(1, 0, 10)]);
     assert_eq!(push(&mut s, 2, None), Pushed::Taken);
     assert_eq!(chosen(&s, 1, 10, 9), [1]);
@@ -315,7 +315,7 @@ fn a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments() {
 
 #[test]
 fn records_out_of_order_make_their_segment_always_chosen() {
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     take(&mut s, 1, 0, &[rec(2, 0, 1), rec(1, 0, 1)]);
     assert_eq!(chosen(&s, 7, 50, 60), [0]);
 }
@@ -360,7 +360,7 @@ fn a_block_outside_the_positions_wanted_is_passed_over() {
 
 #[test]
 fn file_ids_ascend_and_a_gap_or_a_generation_keeps_every_name() {
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     let given = [(1, 3), (1, 4), (1, 9), (2, 10), (2, 11)];
     for (generation, file_id) in given {
         let sealed = Sealed {
@@ -443,7 +443,7 @@ fn more_than_sixteen_wanted_series_choose_what_a_search_for_each_chooses() {
 #[test]
 fn a_summary_that_cannot_be_halved_further_is_given_up() {
     let of = |n: u32| Vec::from_iter((0..n).map(|id| rec(id, 0, 1)));
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     take(&mut s, 1, 0, &of(131_000));
     take(&mut s, 2, 0, &of(131_000));
     assert_eq!(push(&mut s, 3, Some((0, &of(132_000)))), Pushed::Full);
@@ -494,7 +494,7 @@ fn a_summary_exactly_at_its_bytes_is_not_coarsened() {
 
 #[test]
 fn the_end_is_the_last_segment_and_its_last_sequence_where_known() {
-    let mut s = SealedSpans::new();
+    let mut s = SealedSpans::within(SPANS_BYTES);
     let end = |file_id, last_sequence| {
         Some(End {
             generation: 1,
@@ -516,7 +516,7 @@ fn a_series_span_takes_32_bytes() {
 #[test]
 fn the_summary_of_a_million_segments_stays_within_its_bytes() {
     for (segments, series) in [(105_120u64, 400u32), (105_120, 2_000), (1_000_000, 400)] {
-        let mut s = SealedSpans::new();
+        let mut s = SealedSpans::within(SPANS_BYTES);
         let mut records: Vec<_> = (0..series).map(|id| rec(id, 0, 0)).collect();
         for k in 0..segments {
             let base = k as i64 * STEP;
@@ -629,6 +629,7 @@ fn each_step_asks_for_the_room_it_takes_and_changes_nothing_without_it() {
     for id in 1..200u64 {
         let of = sealed(id, Some((0, &records)));
         let (before, slots) = (s.bytes(), s.slots());
+        let opens = slots % s.block_len == 0;
         assert_eq!(s.push(&of, &mut |_| false), Pushed::Full);
         assert_eq!((s.bytes(), s.slots()), (before, slots));
         let mut asked = Vec::new();
@@ -639,8 +640,13 @@ fn each_step_asks_for_the_room_it_takes_and_changes_nothing_without_it() {
             }),
             Pushed::Taken
         );
-        // The block is held twice while it takes the records.
-        assert!(asked[0] >= before + size_of_val(&s.blocks.last().unwrap().series[..]));
+        // A new block's spans, or no copy of the one that holds each series already.
+        let spans = if opens {
+            40 * size_of::<SeriesSpan>()
+        } else {
+            0
+        };
+        assert!(asked[0] >= before + spans);
         assert!(asked.iter().all(|&b| b >= s.bytes()));
         coarsened += asked.len() - 1;
     }

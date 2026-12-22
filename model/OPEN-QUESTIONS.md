@@ -344,7 +344,14 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 | Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-12696 | §7 Readers; Q-951, Q-1066 | Which lookups fail once a segment a reader took facts from has vanished (ruled by the lead) |
+| Q-12836 | §7 Readers; `format.md` A.8 | The index of a sealed segment that is rewritten (ruled by the lead) |
+| Q-12936 | §7 Readers; Q-1066, Q-12696 | Two passes of one read, and a segment that vanished between them (lead's default, open) |
+| Q-12937 | §7 Readers; Q-9400 | A chosen segment that was released (lead's default, open) |
+| Q-12938 | §2.3 As-of time; §7 Readers | `position_at` and the summary of sealed segments (lead's default, open) |
 | Q-12939 | §7 Readers; `format.md` A.8; Q-12826 | An index the summary does not trust, elsewhere (lead's default, open) |
+| Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
+| Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -4388,6 +4395,7 @@ never took a fact from B passes over it, as Q-951's limit says. Within one read,
 its first pass listed and ends with `NotAvailable` when one is gone at a later pass, so no read yields part of a
 segment silently. For `at` the first listing holds for the whole call: every span it searches back over and the
 probe for earlier facts are checked against it (a second attempt under a new cut lists afresh).
+**Amended.** Q-12696: a lookup that provably cannot need the segment is answered.
 **Pinned by.** `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`,
 `a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it`,
 `a_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
@@ -15090,6 +15098,23 @@ place. Any other copy is left out, and the gap its name leaves is judged as for 
 `a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
 **Settle by.** The next change to how a reader lists segments.
 
+## Q-12696 — Which lookups fail once a segment a reader took facts from has vanished (lead)
+Lead, reads. Q-1066 makes every later lookup of the reader incomplete, for which each call lists the log directory. A
+lookup that chooses its segments by the summary of sealed segments lists nothing, but the summary still knows the series
+and the times the segment held.
+**Ruled (lead).** A lookup that could need the segment is incomplete, every time; one whose ranges or positions
+provably exclude it is answered. Pinned as `a_vanished_segment_fails_only_the_calls_that_could_need_it` and, against the
+walk, `a_lookup_through_the_spans_equals_the_walk`.
+**Settle by.** Settled.
+
+## Q-12836 — The index of a sealed segment that is rewritten (lead)
+Lead, durability. A reader keeps what a sealed segment's index said for as long as the mark's reset stamp and generation
+stand, and leaves the segment out of the ranges it excludes. A segment rewritten under its name with a series, or a
+time, its old index did not have would hide that fact from every reader that is open.
+**Ruled (lead).** Whatever rewrites a sealed segment under its name leaves an index that lists no series and no time
+outside the old one's, or changes the reset stamp. Nothing rewrites one today.
+**Settle by.** Settled; it binds any later repair of a sealed segment.
+
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
 series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
@@ -15105,26 +15130,64 @@ end to end, `an_untrusted_index_leaves_its_segment_read_for_every_range`.
 Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
 not read has none to give, and a placeholder of 0 joined with a real time would leave a whole block of segments
 unbounded.
-**Provisional default.** Such a segment takes the commit time of the run before it. Until a segment with a known
+**Ruled (lead).** Such a segment takes the commit time of the run before it. Until a segment with a known
 commit time is taken, the times are placeholders, all replaced by the first one known; no series is summarised before
-that, so nothing was measured from them. Pinned as `the_first_known_commit_time_dates_the_segments_before_it`.
-**Settle by.** The change that makes lookups choose their segments by the summary, which also fills in a segment whose
-index reads later.
+that, so nothing was measured from them. A lookup tries such a segment's index again each time, and one that reads then
+keeps to the same rule: its series are measured from the time its place already has, unless none was known. Pinned as
+`the_first_known_commit_time_dates_the_segments_before_it`, `an_opaque_slot_filled_later_keeps_the_placeholder_rule`
+and, end to end, `a_damaged_index_that_reads_again_gives_its_slot_back`.
+**Settle by.** Settled.
 
 ## Q-12828 — A wanted range that ends before it begins (lead)
 Lead, reads. The walk may read a segment for a range whose `from` is above its `to`, though no fact can be in it.
-**Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
+**Ruled (lead).** The summary chooses only the segments whose index does not read for such a range. Pinned as
 `a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+**Settle by.** Settled.
 
 ## Q-12829 — What is kept of a summary that cannot be made small enough (lead)
 Lead, reads. With one block and one run left, from about 130,000 series, the summary of sealed segments can still be
 over its bytes. It could be dropped whole, or keep its list of segments without their series. After such a push it is
 still whole, the last segment included, but stays over its bytes, and every later push would repeat the work and find
 it full again.
-**Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
-without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+**Ruled (lead).** `push` answers `Full`, the caller drops the whole summary, and lookups list and walk the segments as
+without one until the mark's reset stamp or generation changes. The copy a push or a halving holds while it runs counts
+against the bytes too (Q-12940). Pinned as `a_summary_that_cannot_be_halved_further_is_given_up` and, end to end,
+`a_summary_given_up_falls_back_to_the_walk`.
+**Settle by.** Settled.
+
+## Q-12936 — Two passes of one read, and a segment that vanished between them (lead)
+Lead, reads. A read made in several passes failed when a segment one pass had listed was gone from a later pass's list.
+Lookups by the summary list nothing, and a pass that needs a vanished segment fails when it opens it, but for one case:
+the lowest segment there, from which no fact was taken, is passed over as if it had been released (Q-1066). Two passes
+could then differ, and a read whose definitions lay in it could answer that there is nothing.
+**Provisional default.** `Lookup::vanished` counts the segments the reader found gone with no record of it, or may have
+passed over, since it was opened. Two lookups that answer one read must give the same count, else the read fails as it
+does today. `Lookup::listed` is still filled until its caller compares the counts instead. Pinned as
+`a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over`.
+**Settle by.** The change that has `kvik`'s reads compare the count.
+
+## Q-12937 — A chosen segment that was released (lead)
+Lead, reads. A lookup that chooses a segment the manifest names released could always fail with `Released`, as one
+released while the lookup runs does. A caller that looks up again after a release, and serves the released facts
+itself, would then fail without end where today its next lookup is complete (Q-9400).
+**Provisional default.** Found absent while the segments are chosen, before any was read, it leaves the summary with
+every released segment below it and the lookup goes on. `Lookup::released` then gives the epoch of the releasing record,
+in this lookup and every later one whose bounds admit released positions the caller has not said it serves; expiring the
+cuts below that epoch is the caller's. Found absent while the summary is built or extended, once a segment was read, or
+after planning, it is `Released` as today. Pinned as `a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`,
+`a_segment_released_once_planned_or_above_one_read_is_released`,
+`an_absent_id_at_an_extension_named_released_is_released` and `a_release_of_every_sealed_segment_is_said`.
+**Settle by.** The change that has `kvik`'s reads expire a cut by it.
+
+## Q-12938 — `position_at` and the summary (lead)
+Lead, reads. `position_at` lists the segments and walks back from the newest. Over the summary it would list nothing,
+but a reader's first read as of a time would first build it, about 2 s at 100,000 segments, and would meet the
+misnamed segments below its answer, which it passes over today.
+**Provisional default.** It lists and walks as before, and neither builds nor extends the summary. Because a lookup now
+forgets a released segment only when it would choose it, `position_at` forgets those the manifest names released itself;
+an answer that may lie among them is incomplete. Pinned as
+`position_at_passes_over_a_released_prefix_no_lookup_met`.
+**Settle by.** The item that makes `position_at` independent of the number of segments.
 
 ## Q-12939 — An index the summary does not trust, elsewhere (lead)
 Lead, reads. Q-12826 has the summary choose a segment whose index has an inverted record or records out of order for
@@ -15134,3 +15197,21 @@ the series batches (A.8a) would take its list of batches from the same writer.
 is read whole. Where a trusted index gives a series twice, every record of it is tested. The trailer beside it is still
 believed for the segment's last sequence. Pinned as `an_untrusted_index_leaves_its_segment_read_for_every_range`.
 **Settle by.** The next change to the segment index or its checks.
+
+## Q-12940 — What gives way when the summary needs room (lead)
+Lead, reads. The summary, the indexes held and the batch maps share 4 MiB. A push or a halving holds a copy of a part of
+the summary while it runs, so a cache full of indexes could leave it no room though the summary itself is small.
+**Provisional default.** The indexes and maps give way first, the least recently used ones, before the summary grows.
+The summary is given up (Q-12829) only when it, with the copy, does not fit with those gone. Pinned as
+`each_step_asks_for_the_room_it_takes_and_changes_nothing_without_it` and
+`spans_indexes_and_maps_stay_within_the_cache_bytes`.
+**Settle by.** The read figures at a year of seals on the reference machine.
+
+## Q-12941 — A segment below the mark whose seal is blocked (lead)
+Lead, reads. The summary takes sealed segments in the order of their ids, so an unsealed one below the mark holds back
+every sealed one above it. The writer leaves one only while its seal is blocked (`SealBlocked`: another program holds
+the file, or there is no space), tries it again every 10 s, and seals every segment in use at a start. A file held for
+days would leave as many days' segments to be walked at each lookup.
+**Provisional default.** They are walked, by their own indexes, as without a summary: nothing is missed, only slower,
+and health already names the blocked seal. The next lookup after the seal takes them all.
+**Settle by.** A store in use whose seal stays blocked for more than a day.

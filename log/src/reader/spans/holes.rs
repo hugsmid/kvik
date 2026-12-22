@@ -14,8 +14,8 @@ pub(in crate::reader) struct Hole {
 }
 
 impl Hole {
-    /// The gap between the segment `below` and segment `file_id` of `generation`, which begins at `base`; `None` if there
-    /// is none, or if it cannot be judged: across generations, or with an end unknown (Q-7517).
+    /// The gap between the segment `below` and segment `file_id` of `generation`, which begins at `base`; `None` if
+    /// there is none, or if it cannot be judged: across generations, or with an end unknown (Q-7517).
     pub(in crate::reader) fn between(
         below: &End,
         generation: u32,
@@ -62,8 +62,8 @@ impl SealedSpans {
         Some(e.file_id + u64::from(e.count) - 1)
     }
 
-    fn is_present(&self, slot: u32) -> bool {
-        slot >= self.live_from && !self.gone.contains(&slot)
+    pub(in crate::reader) fn is_present(&self, slot: u32) -> bool {
+        (self.live_from..self.slots()).contains(&slot) && !self.gone.contains(&slot)
     }
 
     /// The slot of a segment, if it is live and not gone.
@@ -97,6 +97,13 @@ impl SealedSpans {
         self.opaque.contains_key(&slot)
     }
 
+    /// Whether the base and the last sequence of `slot` were known when it was last read.
+    pub(in crate::reader) fn knows(&self, slot: u32) -> (bool, bool) {
+        self.opaque
+            .get(&slot)
+            .map_or((true, true), |e| (e.base, e.last))
+    }
+
     /// Whether what was read of an opaque slot since gives its base or its last sequence for the first time.
     pub(in crate::reader) fn news(&self, slot: u32, s: &Sealed<'_>) -> (bool, bool) {
         self.opaque.get(&slot).map_or((false, false), |e| {
@@ -107,9 +114,9 @@ impl SealedSpans {
         })
     }
 
-    /// Takes what was read of the opaque slot of `s` since it was pushed. Its event times are measured from the base its
-    /// run has, but for the first commit time known, which dates every slot (Q-12827). `below` is the last sequence of the
-    /// neighbour below and `above` the base of the one above, where [`SealedSpans::news`] asks for them.
+    /// Takes what was read of the opaque slot of `s` since it was pushed. Its event times are measured from the base
+    /// its run has, but for the first commit time known, which dates every slot (Q-12827). `below` is the last sequence
+    /// of the neighbour below and `above` the base of the one above, where [`SealedSpans::news`] asks for them.
     pub(in crate::reader) fn fill(
         &mut self,
         slot: u32,
@@ -119,7 +126,7 @@ impl SealedSpans {
     ) -> Pushed {
         let (base, last) = self.news(slot, s);
         let read = s.trusted().filter(|_| self.is_opaque(slot));
-        if !room(self.room_for(slot, read.map_or(0, |r| r.records.len()))) {
+        if !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
             return Pushed::Full;
         }
         let (prev, next) = self.neighbours(slot);
@@ -153,8 +160,8 @@ impl SealedSpans {
     }
 
     /// Forgets a slot whose segment is gone with no record of it. The gap is then between its neighbours: from past
-    /// `below`, the last sequence of the one below, to `above`, the base of the one above. Without one below, the segment
-    /// was the lowest and leaves none. Its block keeps its spans, which only widens them.
+    /// `below`, the last sequence of the one below, to `above`, the base of the one above. Without one below, the
+    /// segment was the lowest and leaves none. Its block keeps its spans, which only widens them.
     pub(in crate::reader) fn forget(
         &mut self,
         slot: u32,
@@ -164,7 +171,7 @@ impl SealedSpans {
         let Some(gone) = self.name(slot).filter(|_| self.is_present(slot)) else {
             return Pushed::Taken;
         };
-        if !room(self.room_for(slot, 0)) {
+        if !room(self.room_for(slot, &[])) {
             return Pushed::Full;
         }
         let (prev, next) = self.neighbours(slot);

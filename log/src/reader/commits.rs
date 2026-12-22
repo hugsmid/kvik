@@ -59,9 +59,17 @@ impl LogReader {
         }
         self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
+        let mut released = false;
         if self.caches.keep_listed(&listed) {
-            out.complete = false;
-            return Ok(out);
+            // A lookup forgets a released segment only once it would choose it.
+            let gone = self.caches.stood_beside(&listed);
+            let gone = self.unrecorded(gone, mark.generation);
+            if !gone.is_empty() {
+                self.unreleased(gone, mark.generation);
+                out.complete = false;
+                return Ok(out);
+            }
+            released = true;
         }
         let none = Budget::new(0);
         for mut name in names.into_iter().rev() {
@@ -116,6 +124,8 @@ impl LogReader {
                 return Ok(out);
             }
         }
+        // It may be in what was released.
+        out.complete = !released;
         Ok(out)
     }
 }

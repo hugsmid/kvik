@@ -2,6 +2,9 @@
 
 use std::collections::HashSet;
 
+use super::gaps::{Gaps, Left};
+use super::seal::Sealed;
+use super::slots::{Seen, Step};
 use super::*;
 use crate::mark::MarkSlot;
 use crate::reader::named::Met;
@@ -17,6 +20,12 @@ pub(super) struct Plan<'a> {
     pub(super) jobs: Vec<Listed>,
 }
 
+/// Whether a segment with the index `s` may hold a fact `w` wants.
+pub(super) fn meets(s: &Sealed, w: &Wanted) -> bool {
+    let of = of(&s.records, w.series_id).iter();
+    of.into_iter().any(|r| r.min_t <= w.to && w.from <= r.max_t)
+}
+
 impl LogReader {
     /// [`LogReader::lookup_within`] but for the sealed segments it reads through their series batches (A.8a), which
     /// are left to [`Planned::run`], which needs no access to the reader and may run without the lookups' lock;
@@ -27,45 +36,60 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
         within: Within,
     ) -> Result<(Lookup, Planned), ReaderError> {
-        let budget = Budget::new(within.budget);
         let mark = self.read_mark()?;
         self.caches.keep_maps_under(mark.stamp, mark.generation);
         // The lease's renewal is apart from the read: a failure to write it makes no range incomplete.
         let lease_kept = self.keep_alive().is_ok();
-        let mut out = Lookup {
-            facts: Vec::new(),
-            complete: vec![true; wanted.len()],
-            lease_kept,
-            durable: Position {
-                generation: mark.generation,
-                sequence: mark.last_sequence,
-            },
-            stamp: mark.stamp,
-            segments_read: 0,
-            segments_listed: 0,
-            overflowed: false,
-            listed: Vec::new(),
-        };
-        if wanted.is_empty() {
-            return Ok((out, self.planned_empty(budget)));
-        }
-        if within.expect > 0 {
-            let record = std::mem::size_of::<FoundFact>() as u64;
-            let n = within.expect.min(within.budget / record);
-            if budget.charge(n * record) {
-                out.facts.reserve_exact(usize::try_from(n).unwrap_or(0));
+        let start = || {
+            let mut p = Plan {
+                wanted,
+                lost,
+                within,
+                mark,
+                budget: Budget::new(within.budget),
+                out: Lookup {
+                    facts: Vec::new(),
+                    complete: vec![true; wanted.len()],
+                    lease_kept,
+                    durable: Position {
+                        generation: mark.generation,
+                        sequence: mark.last_sequence,
+                    },
+                    stamp: mark.stamp,
+                    segments_read: 0,
+                    segments_listed: 0,
+                    overflowed: false,
+                    listed: Vec::new(),
+                    released: None,
+                    vanished: 0,
+                },
+                jobs: Vec::new(),
+            };
+            if within.expect > 0 && !wanted.is_empty() {
+                let record = std::mem::size_of::<FoundFact>() as u64;
+                let n = within.expect.min(within.budget / record);
+                if p.budget.charge(n * record) {
+                    let n = usize::try_from(n).unwrap_or(0);
+                    p.out.facts.reserve_exact(n);
+                }
             }
-        }
-        let mut p = Plan {
-            wanted,
-            lost,
-            within,
-            mark,
-            budget,
-            out,
-            jobs: Vec::new(),
+            p
         };
-        self.plan_by_walk(&mut p)?;
+        let mut p = start();
+        if wanted.is_empty() {
+            p.out.vanished = self.caches.vanished;
+            return Ok((p.out, self.planned_empty(p.budget)));
+        }
+        let before = self.caches.listed.take();
+        let walks = self.caches.given_up;
+        #[cfg(test)]
+        let walks = walks || self.caches.spans_off;
+        if walks || !self.plan_by_slots(&mut p)? {
+            p = start();
+            self.plan_by_walk(&mut p)?;
+        }
+        self.count_vanished(before, mark.generation);
+        p.out.vanished = self.caches.vanished;
         let planned = Planned {
             jobs: p.jobs,
             fs: self.cfg.fs.clone(),
@@ -80,6 +104,197 @@ impl LogReader {
             aside: self.cfg.set_aside.clone(),
         };
         Ok((p.out, planned))
+    }
+
+    /// Counts the segments the last plan read, past the summary's, that are gone with no record of it (Q-12936).
+    fn count_vanished(&mut self, before: Option<Vec<u64>>, generation: u32) {
+        let (Some(mut gone), Some(listed)) = (before, self.caches.listed.as_ref()) else {
+            return;
+        };
+        gone.retain(|id| {
+            let slot = self.caches.spans().and_then(|s| s.slot_of(*id));
+            slot.is_none() && listed.binary_search(id).is_err()
+        });
+        if !gone.is_empty() && !self.unrecorded(gone, generation).is_empty() {
+            self.caches.vanished += 1;
+        }
+    }
+
+    /// Reads the segments the summary chooses and those past it, the summary first brought up to the mark; `false` if
+    /// there is none to have.
+    fn plan_by_slots(&mut self, p: &mut Plan<'_>) -> Result<bool, ReaderError> {
+        let mark = p.mark;
+        let mut seen = Seen::default();
+        let mut build = self.caches.slots.is_none();
+        let mut built = false;
+        loop {
+            let step = if build {
+                built = true;
+                self.build_slots(&mark, &mut seen)
+            } else {
+                self.extend_slots(&mark, &mut seen)
+            };
+            let gaps = match step {
+                Ok(Step::Stands) => self.judge_slots(p, &seen)?,
+                Ok(Step::Again) => Gaps::Again,
+                Ok(Step::GivenUp) => Gaps::GivenUp,
+                Err(ReaderError::SegmentMissing { file_id }) => {
+                    if let e @ ReaderError::Released { .. } =
+                        self.missing_or_released(file_id, mark.generation)
+                    {
+                        return Err(e);
+                    }
+                    p.out.complete.fill(false);
+                    return Ok(true);
+                }
+                Err(e) => return Err(e),
+            };
+            match gaps {
+                Gaps::Explained => break,
+                Gaps::Again if !built => build = true,
+                Gaps::Stand | Gaps::Again => {
+                    p.out.complete.fill(false);
+                    break;
+                }
+                Gaps::GivenUp => return Ok(false),
+            }
+        }
+        let adrift = self.caches.slots.as_mut();
+        let adrift = adrift.map_or(Vec::new(), |s| std::mem::take(&mut s.adrift));
+        if !adrift.is_empty() && self.unreleased(adrift.clone(), mark.generation) {
+            p.out.complete.fill(false);
+            if let Some(slots) = &mut self.caches.slots {
+                slots.adrift = adrift;
+            }
+        }
+        let Some(within) = self.plan_chosen(p, &seen)? else {
+            return Ok(false);
+        };
+        let tail = self.plan_tail(std::mem::take(&mut seen.tail), within, p)?;
+        self.judge_range(&tail, p)?;
+        let Some(spans) = self.caches.spans() else {
+            return Ok(false);
+        };
+        let slots = || {
+            let all = spans.present().filter_map(|k| spans.name(k));
+            all.filter(|n| !past_mark(n, &mark))
+        };
+        let first = slots().next().or(tail.first().copied());
+        p.out.listed = slots()
+            .chain(tail.iter().copied())
+            .map(|n| n.file_id)
+            .collect();
+        let empty = spans.slots() == 0;
+        self.note_released(first, p);
+        self.caches.listed = Some(tail.iter().map(|n| n.file_id).collect());
+        self.caches.by_slots = !empty;
+        if empty {
+            // Nothing says where to go on from by name.
+            self.caches.slots = None;
+        }
+        Ok(true)
+    }
+
+    /// Reads each segment the summary chooses, if it is still there. Whether the budget has room left; `None` if the
+    /// summary was given up.
+    fn plan_chosen(&mut self, p: &mut Plan<'_>, seen: &Seen) -> Result<Option<bool>, ReaderError> {
+        let mark = p.mark;
+        let (above, upto) = (p.within.above, p.within.upto);
+        let spans = self.caches.spans();
+        let chosen = spans.map_or(Vec::new(), |s| s.candidates(p.wanted, above, upto));
+        let mut left = false;
+        for slot in chosen {
+            let Some(spans) = self.caches.spans() else {
+                return Ok(None);
+            };
+            let Some(mut n) = spans.name(slot).filter(|_| spans.is_present(slot)) else {
+                continue;
+            };
+            if past_mark(&n, &mark) {
+                continue;
+            }
+            let there = if self.caches.index.contains_key(&n.file_id) {
+                self.slot_there(slot, seen)
+            } else {
+                match self.meet(&mut n, mark.file_id, |n| self.read_seal(n, true))? {
+                    Met::Read(None) => false,
+                    Met::Read(Some(s)) => {
+                        self.caches.put_index(n.file_id, s.index);
+                        true
+                    }
+                    Met::Unreadable | Met::Copy => {
+                        self.caches.put_index(n.file_id, None);
+                        true
+                    }
+                }
+            };
+            if there {
+                if !self.plan_segment(n, p)? {
+                    return Ok(Some(false));
+                }
+                continue;
+            }
+            match self.slot_left(slot, &mark) {
+                // What was read of a segment below it is the compacted files' too.
+                Left::Released(e) => {
+                    let live = self.caches.spans().is_none_or(|s| s.is_present(slot));
+                    if live || p.out.segments_read > 0 {
+                        return Err(e);
+                    }
+                }
+                Left::Forgotten => left = true,
+                Left::Stays => self.needs_slot(slot, n, p),
+                Left::GivenUp => return Ok(None),
+            }
+        }
+        if left {
+            match self.judge_slots(p, seen)? {
+                Gaps::Explained => {}
+                Gaps::Stand | Gaps::Again => p.out.complete.fill(false),
+                Gaps::GivenUp => return Ok(None),
+            }
+        }
+        Ok(Some(true))
+    }
+
+    /// Reads each of the segments `names` that may hold a range, up to the budget if `within` it; the ones that are not
+    /// copies.
+    fn plan_tail(
+        &mut self,
+        names: Vec<SegmentName>,
+        mut within: bool,
+        p: &mut Plan<'_>,
+    ) -> Result<Vec<SegmentName>, ReaderError> {
+        let mut all = Vec::with_capacity(names.len());
+        for mut name in names {
+            if within {
+                if !self.index_held(&mut name, &p.mark)? {
+                    continue;
+                }
+                within = self.plan_segment(name, p)?;
+            }
+            all.push(name);
+        }
+        Ok(all)
+    }
+
+    /// RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole between
+    /// two segments no recorded loss covers leaves every range incomplete.
+    fn judge_range(&mut self, all: &[SegmentName], p: &mut Plan<'_>) -> Result<(), ReaderError> {
+        match self.range_hole(all, p.lost) {
+            Ok(None) => {}
+            Ok(Some(_)) => p.out.complete.fill(false),
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                if let e @ ReaderError::Released { .. } =
+                    self.missing_or_released(file_id, p.mark.generation)
+                {
+                    return Err(e);
+                }
+                p.out.complete.fill(false);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 
     /// Lists the segments and walks every index: the plan without a summary, and the oracle of the one with it.
@@ -105,43 +320,26 @@ impl LogReader {
         self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         p.out.listed = names.iter().map(|n| n.file_id).collect();
-        self.caches.listed = Some(p.out.listed.clone());
+        self.caches.by_slots = false;
         if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.generation) {
+            self.caches.listed = Some(p.out.listed.clone());
             p.out.complete.fill(false);
             return Ok(());
         }
-        let mut all = names.clone();
-        let mut copies = HashSet::new();
-        for (k, mut name) in names.into_iter().enumerate() {
-            if !self.index_held(&mut name, &mark)? {
-                copies.insert(name.file_id);
-                continue;
-            }
-            all[k] = name;
-            if !self.plan_segment(name, p)? {
-                break;
-            }
+        let all = self.plan_tail(names, true, p)?;
+        p.out.listed = all.iter().map(|n| n.file_id).collect();
+        self.judge_range(&all, p)?;
+        let first = all.first().copied();
+        // The record of what was released below the lowest segment, for `note_released`.
+        let whole = match first {
+            Some(n) => n.generation == 0 && self.base_by_name(n)? == Some(1),
+            None => false,
+        };
+        if !whole {
+            let _ = self.take_manifest();
         }
-        if !copies.is_empty() {
-            all.retain(|n| !copies.contains(&n.file_id));
-            p.out.listed.retain(|id| !copies.contains(id));
-            self.caches.listed = Some(p.out.listed.clone());
-        }
-        // RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole
-        // between two segments no recorded loss covers leaves every range incomplete.
-        match self.range_hole(&all, p.lost) {
-            Ok(None) => {}
-            Ok(Some(_)) => p.out.complete.fill(false),
-            Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
-                p.out.complete.fill(false);
-            }
-            Err(e) => return Err(e),
-        }
+        self.note_released(first, p);
+        self.caches.listed = Some(p.out.listed.clone());
         Ok(())
     }
 
@@ -168,14 +366,7 @@ impl LogReader {
                 self.caches.tick += 1;
                 c.used = self.caches.tick;
                 (0..wanted.len())
-                    .filter(|&i| {
-                        let w = &wanted[i];
-                        c.value.as_ref().is_none_or(|s| {
-                            of(&s.records, w.series_id)
-                                .iter()
-                                .any(|r| r.min_t <= w.to && w.from <= r.max_t)
-                        })
-                    })
+                    .filter(|&i| c.value.as_ref().is_none_or(|s| meets(s, &wanted[i])))
                     .collect()
             }
             _ => (0..wanted.len()).collect(),
@@ -239,4 +430,9 @@ impl LogReader {
         }
         Ok(true)
     }
+}
+
+/// Whether a slot lies above the mark, as one does under a mark older than the last call's.
+fn past_mark(n: &SegmentName, mark: &MarkSlot) -> bool {
+    n.generation == mark.generation && n.file_id > mark.file_id
 }

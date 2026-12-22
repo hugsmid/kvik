@@ -1,9 +1,11 @@
-//! What lookups keep of the segments they have read: sealed segments' indexes and the maps of segments' batches, least
-//! recently used first to go.
+//! What lookups keep of the segments they have read: the summary of the sealed ones, and, least recently used first to
+//! go, sealed segments' indexes and the maps of segments' batches.
 
 use std::collections::{HashMap, HashSet};
 
+use super::slots::Slots;
 use super::*;
+use crate::reader::spans::{Pushed, SPANS_BYTES, Sealed as Summarised, SealedSpans};
 
 /// What lookups have read of one segment: each complete batch's place, positions and range of event times, the
 /// invalid regions met, and where a scan of what was appended since resumes. One record per batch.
@@ -64,21 +66,38 @@ pub(in crate::reader) struct Caches {
     /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
     /// this reader incomplete (Q-951, Q-1066).
     pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
-    /// The segments the last lookup listed.
+    /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
+    /// that failed.
     pub(super) listed: Option<Vec<u64>>,
-    /// The mark's reset stamp and generation the maps were taken under.
+    /// The summary, once built, and whether the last plan was made with it.
+    pub(super) slots: Option<Slots>,
+    pub(super) by_slots: bool,
+    /// The summary did not fit in its bytes: lookups walk every index until the stamp or the generation changes
+    /// (Q-12829).
+    pub(in crate::reader) given_up: bool,
+    /// How many segments vanished with no record of it, as far as this reader noticed (Q-12936).
+    pub(super) vanished: u64,
+    /// The mark's reset stamp and generation the maps and the summary were taken under.
     pub(super) under: Option<(crate::mark::ResetStamp, u32)>,
     pub(super) tick: u64,
     pub(super) bytes: usize,
-    /// [`LOOKUP_CACHE_BYTES`] and [`PIECE`]; other values in tests only.
+    /// What [`SPANS_BYTES`] leaves of [`LOOKUP_CACHE_BYTES`], [`SPANS_BYTES`] and [`PIECE`]; other values in tests
+    /// only.
     pub(super) cap: usize,
+    pub(super) spans_cap: usize,
     pub(super) piece: u64,
     /// Sealed segments are read whole, their series batches unused, as before A.8a.
     #[cfg(test)]
     pub(super) lists_off: bool,
+    /// Lookups walk every index, as before the summary.
+    #[cfg(test)]
+    pub(super) spans_off: bool,
     /// The most bytes held at any time, and the largest entry.
     #[cfg(test)]
     pub(super) peak: (usize, usize),
+    /// The most bytes held at any time, the summary and the room its changes take included.
+    #[cfg(test)]
+    pub(super) held_peak: usize,
 }
 
 impl Default for Caches {
@@ -88,20 +107,35 @@ impl Default for Caches {
             maps: HashMap::new(),
             stood: std::collections::BTreeSet::new(),
             listed: None,
+            slots: None,
+            by_slots: false,
+            given_up: false,
+            vanished: 0,
             under: None,
             tick: 0,
             bytes: 0,
-            cap: LOOKUP_CACHE_BYTES,
+            cap: LOOKUP_CACHE_BYTES - SPANS_BYTES,
+            spans_cap: SPANS_BYTES,
             piece: PIECE,
             #[cfg(test)]
             lists_off: false,
             #[cfg(test)]
+            spans_off: false,
+            #[cfg(test)]
             peak: (0, 0),
+            #[cfg(test)]
+            held_peak: 0,
         }
     }
 }
 
 impl Caches {
+    /// The segments a lookup took a fact from that are not in `listed`.
+    pub(in crate::reader) fn stood_beside(&self, listed: &HashSet<u64>) -> Vec<u64> {
+        let stood = self.stood.iter().copied();
+        stood.filter(|id| !listed.contains(id)).collect()
+    }
+
     /// Keeps the caches of listed segments only; returns whether a segment a lookup took a fact from is unlisted.
     pub(in crate::reader) fn keep_listed(&mut self, listed: &HashSet<u64>) -> bool {
         let mut freed = 0;
@@ -123,8 +157,9 @@ impl Caches {
         !self.stood.iter().all(|id| listed.contains(id))
     }
 
-    /// Drops the segment maps when the mark's reset stamp or generation differs from the last lookup's: a map taken
-    /// under a mark whose update was later lost may pass over batches that are now different (Q-250, Q-1320).
+    /// Drops the segment maps and the summary when the mark's reset stamp or generation differs from the last lookup's:
+    /// a map taken under a mark whose update was later lost may pass over batches that are now different (Q-250,
+    /// Q-1320), and a summary, segments that are.
     pub(in crate::reader) fn keep_maps_under(
         &mut self,
         stamp: crate::mark::ResetStamp,
@@ -135,6 +170,8 @@ impl Caches {
             let freed: usize = self.maps.values().map(|c| c.bytes).sum();
             self.maps.clear();
             self.bytes -= freed;
+            self.slots = None;
+            self.given_up = false;
             self.under = now;
         }
     }
@@ -150,6 +187,7 @@ impl Caches {
             + value
                 .as_ref()
                 .map_or(0, |s| s.records.len() * std::mem::size_of::<IndexRecord>());
+        self.fit(bytes);
         self.bytes += bytes;
         if let Some(old) = self.index.insert(
             file_id,
@@ -161,6 +199,7 @@ impl Caches {
         ) {
             self.bytes -= old.bytes;
         }
+        self.note_held(0);
     }
 
     pub(super) fn take_map(&mut self, file_id: u64) -> SegmentMap {
@@ -176,6 +215,7 @@ impl Caches {
     pub(super) fn put_map(&mut self, file_id: u64, value: SegmentMap) {
         self.tick += 1;
         let bytes = value.bytes();
+        self.fit(bytes);
         self.bytes += bytes;
         #[cfg(test)]
         {
@@ -189,6 +229,7 @@ impl Caches {
                 bytes,
             },
         );
+        self.note_held(0);
     }
 
     /// The last position of the mapped batches of a segment, up to the mark, whose commit time is at or before `at`;
@@ -221,9 +262,19 @@ impl Caches {
             .last()
     }
 
-    /// Drops the least recently used entries until the caches hold at most [`LOOKUP_CACHE_BYTES`].
+    /// Drops the least recently used entries once they hold more than their bytes.
     pub(in crate::reader) fn trim(&mut self) {
-        if self.bytes <= self.cap {
+        self.keep_within(self.cap);
+    }
+
+    /// Makes room for an entry of `bytes`; one longer than all the room goes at the next [`Caches::trim`].
+    fn fit(&mut self, bytes: usize) {
+        self.keep_within(self.cap.saturating_sub(bytes));
+    }
+
+    /// Past `cap`, drops the least recently used entries down to seven eighths of it: they are sorted once for many.
+    fn keep_within(&mut self, cap: usize) {
+        if self.bytes <= cap {
             return;
         }
         let mut all: Vec<(u64, bool, u64)> = self
@@ -234,7 +285,7 @@ impl Caches {
             .collect();
         all.sort_unstable();
         for (_, is_index, id) in all {
-            if self.bytes <= self.cap {
+            if self.bytes <= cap - cap / 8 {
                 break;
             }
             let freed = if is_index {
@@ -244,6 +295,71 @@ impl Caches {
             };
             self.bytes -= freed;
         }
+    }
+
+    /// Drops what is kept of one segment.
+    pub(super) fn drop_segment(&mut self, file_id: u64) {
+        let index = self.index.remove(&file_id).map_or(0, |c| c.bytes);
+        self.bytes -= index + self.maps.remove(&file_id).map_or(0, |c| c.bytes);
+    }
+
+    pub(in crate::reader) fn spans(&self) -> Option<&SealedSpans> {
+        self.slots.as_ref().map(|s| &s.spans)
+    }
+
+    /// Makes a change to the summary, which gives it the room it asks for beside `more` bytes in hand: the entries make
+    /// way first, and the summary is given up only when it does not fit alone (Q-12940, Q-12829). Whether it stands.
+    pub(super) fn change(
+        &mut self,
+        more: usize,
+        change: impl FnOnce(&mut SealedSpans, &mut dyn FnMut(usize) -> bool) -> Pushed,
+    ) -> bool {
+        let Some(mut slots) = self.slots.take() else {
+            return false;
+        };
+        let all = self.cap + self.spans_cap;
+        let done = change(&mut slots.spans, &mut |room| {
+            let Some(left) = all.checked_sub(room.saturating_add(more)) else {
+                return false;
+            };
+            self.keep_within(left);
+            self.note_held(room + more);
+            true
+        });
+        if done == Pushed::Taken {
+            self.slots = Some(slots);
+            return true;
+        }
+        self.give_up();
+        false
+    }
+
+    pub(super) fn push_slot(&mut self, s: &Summarised<'_>) -> bool {
+        let records = s.read.map_or(0, |r| size_of_val(r.records));
+        self.change(records, |spans, room| spans.push(s, room))
+    }
+
+    pub(super) fn give_up(&mut self) {
+        self.slots = None;
+        self.given_up = true;
+        self.vanished += 1;
+    }
+
+    /// Drops the summary, if there is one. A segment it held may have gone unnoticed, or one may have been missing from
+    /// it (Q-12936).
+    pub(in crate::reader) fn drop_slots(&mut self) {
+        self.vanished += u64::from(self.slots.take().is_some());
+    }
+
+    /// `room`: what the summary holds while it changes; it is out of [`Caches::slots`] then.
+    fn note_held(&mut self, room: usize) {
+        #[cfg(test)]
+        {
+            let spans = self.spans().map_or(0, SealedSpans::bytes);
+            self.held_peak = self.held_peak.max(self.bytes + spans + room);
+        }
+        #[cfg(not(test))]
+        let _ = room;
     }
 
     #[cfg(test)]
@@ -272,5 +388,21 @@ impl Caches {
     pub(in crate::reader) fn limit(&mut self, cap: usize, piece: u64) {
         self.cap = cap;
         self.piece = piece;
+    }
+    #[cfg(test)]
+    pub(in crate::reader) fn spans_off(&mut self) {
+        self.spans_off = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn limit_spans(&mut self, cap: usize) {
+        self.spans_cap = cap;
+    }
+
+    /// The bytes held, the summary's included, and the most held at any time.
+    #[cfg(test)]
+    pub(in crate::reader) fn held(&self) -> (usize, usize) {
+        let spans = self.spans().map_or(0, SealedSpans::bytes);
+        (self.bytes + spans, self.held_peak)
     }
 }

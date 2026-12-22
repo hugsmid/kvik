@@ -196,8 +196,8 @@ impl<'a> Sealed<'a> {
     }
 }
 
-/// Whether index records may rule their segment out. One that ends before it begins may still meet a range in the walk's
-/// test, and records out of order would be searched and merged wrongly (Q-12826).
+/// Whether index records may rule their segment out. One that ends before it begins may still meet a range in the
+/// walk's test, and records out of order would be searched and merged wrongly (Q-12826).
 pub(super) fn trusted(records: &[IndexRecord]) -> bool {
     records.iter().all(|r| r.min_t <= r.max_t) && records.is_sorted_by_key(|r| r.series_id)
 }
@@ -217,12 +217,16 @@ pub(super) enum Pushed {
     Taken,
     /// Its file id is not above the last slot's; nothing changed.
     Refused,
-    /// The summary does not fit in its bytes, and the caller is to drop it (Q-12829). Over them, it is still whole; with
-    /// no slot number or no room left, it is without the change.
+    /// The summary does not fit in its bytes, and the caller is to drop it (Q-12829). Over them, it is still whole;
+    /// with no slot number or no room left, it is without the change.
     Full,
 }
 
 /// Where the last facts of a series at or before a time can be.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no read jumps to the last facts yet")
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
     /// No summarised segment holds one.
@@ -234,8 +238,9 @@ pub(super) enum Reach {
 }
 
 impl SealedSpans {
-    pub(super) fn new() -> Self {
-        Self::sized(SPANS_BYTES, 1, BLOCK_LEN)
+    /// An empty summary that is to stay within `cap` bytes.
+    pub(super) fn within(cap: usize) -> Self {
+        Self::sized(cap, 1, BLOCK_LEN)
     }
 
     fn sized(cap: usize, run_len: u32, block_len: u32) -> Self {
@@ -257,7 +262,8 @@ impl SealedSpans {
         }
     }
 
-    fn slots(&self) -> u32 {
+    /// How many slots there are, those that left included.
+    pub(super) fn slots(&self) -> u32 {
         self.extents.last().map_or(0, |e| e.slot + e.count)
     }
 
@@ -282,7 +288,7 @@ impl SealedSpans {
         }
         let slot = self.slots();
         let read = s.trusted();
-        if slot == u32::MAX || !room(self.room_for(slot, read.map_or(0, |r| r.records.len()))) {
+        if slot == u32::MAX || !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
             return Pushed::Full;
         }
         self.extend(slot, s);
@@ -339,36 +345,33 @@ impl SealedSpans {
         );
     }
 
-    /// The most bytes held while `records` records join the block of `slot`: a buffer that grows is held twice, and so is
-    /// the block's.
-    fn room_for(&self, slot: u32, records: usize) -> usize {
+    /// The most bytes held while `records` join the block of `slot`: a buffer that grows is held twice, and so is the
+    /// block's.
+    fn room_for(&self, slot: u32, records: &[IndexRecord]) -> usize {
         let block = self.blocks.get((slot / self.block_len) as usize);
-        let moved = [
+        let series = block.map_or(&[][..], |b| &b.series[..]);
+        let copies = [
             size_of_val(&self.extents[..]),
             size_of_val(&self.bases[..]),
             size_of_val(&self.blocks[..]),
             size_of_val(&self.holes[..]),
-            block.map_or(0, |b| size_of_val(&b.series[..])),
+            absorbed(series, records.iter().map(|r| r.series_id)),
         ];
         self.bytes()
             + growth(&self.extents)
             + growth(&self.bases)
             + growth(&self.blocks)
             + growth(&self.holes)
-            + records * size_of::<SeriesSpan>()
             + ENTRY_BYTES
-            + moved.into_iter().max().unwrap_or(0)
+            + copies.into_iter().max().unwrap_or(0)
     }
 
     /// The most bytes held while the runs or the blocks are halved.
     fn room_to_coarsen(&self) -> usize {
         let runs = self.bases.len().div_ceil(2) * size_of::<i64>();
-        let pair = self
-            .blocks
-            .chunks(2)
-            .map(|p| p.iter().map(|b| size_of_val(&b.series[..])).sum::<usize>())
-            .max();
-        let blocks = self.blocks.len().div_ceil(2) * size_of::<Block>() + pair.unwrap_or(0);
+        let pairs = self.blocks.as_chunks().0.iter();
+        let pair = pairs.map(|[a, b]| absorbed(&a.series, b.series.iter().map(|s| s.series_id)));
+        let blocks = self.blocks.len().div_ceil(2) * size_of::<Block>() + pair.max().unwrap_or(0);
         self.bytes() + runs.max(blocks)
     }
 
@@ -481,6 +484,10 @@ impl SealedSpans {
     }
 
     /// Where the last facts of `series_id` at or before `to`, at positions at or below `upto`, can be.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no read jumps to the last facts yet")
+    )]
     pub(super) fn reach_before(&self, series_id: u32, to: i64, upto: Option<Position>) -> Reach {
         if !self.opaque.is_empty() {
             return Reach::Unknown;
@@ -625,19 +632,31 @@ fn growth<T>(v: &Vec<T>) -> usize {
     }
 }
 
-/// Joins `more`, ascending by series id, to `into`, and returns how many series that added.
-fn absorb(into: &mut Box<[SeriesSpan]>, more: impl Iterator<Item = SeriesSpan> + Clone) -> usize {
-    let (mut k, mut added, mut before) = (0, 0, None);
-    for m in more.clone() {
-        while into.get(k).is_some_and(|s| s.series_id < m.series_id) {
+/// How many series of `more`, ascending by id, `into` lacks.
+fn missing(into: &[SeriesSpan], more: impl Iterator<Item = u32>) -> usize {
+    let (mut k, mut n, mut before) = (0, 0, None);
+    for id in more {
+        while into.get(k).is_some_and(|s| s.series_id < id) {
             k += 1;
         }
-        let held = into.get(k).is_some_and(|s| s.series_id == m.series_id);
-        if !held && before != Some(m.series_id) {
-            added += 1;
-        }
-        before = Some(m.series_id);
+        let held = into.get(k).is_some_and(|s| s.series_id == id);
+        n += usize::from(!held && before != Some(id));
+        before = Some(id);
     }
+    n
+}
+
+/// The bytes [`absorb`] allocates.
+fn absorbed(into: &[SeriesSpan], more: impl Iterator<Item = u32>) -> usize {
+    match missing(into, more) {
+        0 => 0,
+        n => (into.len() + n) * size_of::<SeriesSpan>(),
+    }
+}
+
+/// Joins `more`, ascending by series id, to `into`, and returns how many series that added.
+fn absorb(into: &mut Box<[SeriesSpan]>, more: impl Iterator<Item = SeriesSpan> + Clone) -> usize {
+    let added = missing(into, more.clone().map(|m| m.series_id));
     if added == 0 {
         let mut k = 0;
         for m in more {

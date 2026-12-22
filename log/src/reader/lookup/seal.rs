@@ -2,12 +2,13 @@
 //! where the series batches block lies (A.8a).
 
 use super::*;
+use crate::header::FileHeader;
 use crate::reader::named::Refused;
-use crate::reader::spans::trusted;
+use crate::reader::spans::{Read, Sealed as Summarised, trusted};
 use crate::sealed_check::Named;
 
-/// A sealed segment's index as the lookup uses it: `None` when the segment has none that reads and may be trusted to rule
-/// it out (Q-12939).
+/// A sealed segment's index as the lookup uses it: `None` when the segment has none that reads and may be trusted to
+/// rule it out (Q-12939).
 pub(super) type SealIndex = Option<Sealed>;
 
 /// A sealed segment's index records, with where its series batches block lies (A.8a), read again when a lookup uses
@@ -27,6 +28,33 @@ pub(super) fn of(records: &[IndexRecord], series_id: u32) -> &[IndexRecord] {
     let from = records.partition_point(|r| r.series_id < series_id);
     let n = records[from..].partition_point(|r| r.series_id == series_id);
     &records[from..from + n]
+}
+
+/// What the summary takes of a sealed segment, read in one open.
+#[derive(Debug, Default)]
+pub(super) struct Seal {
+    /// 0 if its header gives none.
+    pub(super) base: u64,
+    /// `None` if its trailer does not read, and so its first commit time is not known either.
+    pub(super) last: Option<u64>,
+    pub(super) first_commit_time: i64,
+    pub(super) index: SealIndex,
+}
+
+impl Seal {
+    /// It as the summary takes it, under `n`.
+    pub(super) fn of(&self, n: SegmentName) -> Summarised<'_> {
+        Summarised {
+            generation: n.generation,
+            file_id: n.file_id,
+            base_sequence: self.base,
+            last_sequence: self.last,
+            read: self.index.as_ref().map(|s| Read {
+                first_commit_time: self.first_commit_time,
+                records: &s.records,
+            }),
+        }
+    }
 }
 
 type OpenTrailer = (Box<dyn crate::fs::FsFile>, Trailer, u64);
@@ -58,6 +86,51 @@ impl LogReader {
         self.verified
             .set_last((n.generation, n.file_id), trailer.last_sequence);
         Ok((f, trailer, trailer_offset))
+    }
+
+    /// Opens the sealed segment `n` under its sealed name only; `None` if it is absent.
+    pub(super) fn open_sealed(
+        &self,
+        n: SegmentName,
+    ) -> std::io::Result<Option<Box<dyn crate::fs::FsFile>>> {
+        let path = self.log_dir.join(n.to_string());
+        match self.cfg.fs.open(&path, crate::fs::OpenMode::Read) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What the summary takes of the sealed segment `n`, its index only if `whole`; `None` if it is absent. Nothing is
+    /// kept: a store's worth of bases and last sequences is what the summary is there to spare.
+    pub(super) fn read_seal(&self, n: SegmentName, whole: bool) -> Result<Option<Seal>, Refused> {
+        match self.open_sealed(n) {
+            Ok(Some(f)) => self.seal_of(n, &*f, whole).map(Some),
+            Ok(None) => Ok(None),
+            Err(_) => Err(Refused::Unreadable),
+        }
+    }
+
+    /// [`LogReader::read_seal`] of the open file `f`.
+    pub(super) fn seal_of(
+        &self,
+        n: SegmentName,
+        f: &dyn crate::fs::FsFile,
+        whole: bool,
+    ) -> Result<Seal, Refused> {
+        let head = self.own_head(n, f)?;
+        let mut seal = Seal {
+            base: FileHeader::decode(&head).map_or(0, |h| h.base_sequence),
+            ..Seal::default()
+        };
+        if let Some((t, offset)) = trailer_of(f) {
+            seal.last = Some(t.last_sequence);
+            seal.first_commit_time = t.first_commit_time;
+            if whole {
+                seal.index = index_at(f, t.index_offset, offset);
+            }
+        }
+        Ok(seal)
     }
 
     /// The header of the sealed segment `n`, once it agrees with its name.

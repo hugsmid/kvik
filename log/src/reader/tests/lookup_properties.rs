@@ -10,7 +10,7 @@ use crate::name::SegmentName;
 use crate::scan::{Found, ScanLimit, Scanner};
 use crate::series_batches::{BatchRef, SeriesBatches};
 use crate::store::{NewStore, StoreDir};
-use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
+use crate::writer::{Clock, Log, LogWriter, SystemClock, WriterConfig};
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -71,6 +71,21 @@ pub(super) struct World {
 
 impl World {
     pub(super) fn new() -> World {
+        World::on(Arc::new(SystemClock::default()), World::config())
+    }
+
+    pub(super) fn config() -> WriterConfig {
+        WriterConfig {
+            segment_size: 16 << 10,
+            max_batch_bytes: 4 << 10,
+            disk_critical: 0,
+            disk_low_bytes: 0,
+            relaxed_limits: true,
+            ..WriterConfig::default()
+        }
+    }
+
+    pub(super) fn on(clock: Arc<dyn Clock>, cfg: WriterConfig) -> World {
         let fs = Arc::new(MemFs::new());
         let new = NewStore {
             store_id: [1; 16],
@@ -80,16 +95,8 @@ impl World {
             software: "test".into(),
         };
         let store = StoreDir::open(fs.clone(), Path::new("s"), Some(&new)).unwrap();
-        let cfg = WriterConfig {
-            segment_size: 16 << 10,
-            max_batch_bytes: 4 << 10,
-            disk_critical: 0,
-            disk_low_bytes: 0,
-            relaxed_limits: true,
-            ..WriterConfig::default()
-        };
         let w = LogWriter::open(store, cfg, Some([2; 16]), Duration::ZERO, 0).unwrap();
-        let log = Log::start(w, Arc::new(SystemClock::default())).unwrap();
+        let log = Log::start(w, clock).unwrap();
         World {
             fs,
             log,
@@ -152,9 +159,11 @@ impl World {
     }
 
     pub(super) fn path(&self, name: SegmentName) -> std::path::PathBuf {
-        Path::new("s")
-            .join(crate::store::LOG_DIR)
-            .join(name.to_string())
+        self.path_of(&name.to_string())
+    }
+
+    pub(super) fn path_of(&self, name: &str) -> std::path::PathBuf {
+        Path::new("s").join(crate::store::LOG_DIR).join(name)
     }
 
     /// The sealed segments, by file id.

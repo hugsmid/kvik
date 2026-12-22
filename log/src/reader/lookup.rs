@@ -7,10 +7,13 @@
 //! Damage is never read as absence: a range is reported complete only if every segment that may hold it was read
 //! and every invalid region met in such a segment is one the caller knows to be lost.
 //!
-//! Memory: sealed segments' indexes and the maps of segments' batches are kept least recently used within
-//! [`LOOKUP_CACHE_BYTES`], also during one lookup; a segment is read a part of [`PIECE`] bytes at a time (more only
-//! for a batch longer than that), and each batch read again, or appended since, is read into a buffer of its own
-//! length.
+//! A summary of the sealed segments chooses which of them a lookup reads, built at the first lookup and extended by the
+//! segments sealed since, so that a later one lists and opens only those and the ones chosen.
+//!
+//! Memory: the summary, sealed segments' indexes and the maps of segments' batches, the last two least recently used
+//! first to go, are kept within [`LOOKUP_CACHE_BYTES`] together, also during one lookup; a segment is read a part of
+//! [`PIECE`] bytes at a time (more only for a batch longer than that), and each batch read again, or appended since, is
+//! read into a buffer of its own length.
 
 use std::collections::BTreeMap;
 
@@ -96,8 +99,14 @@ pub struct Lookup {
     pub lease_kept: bool,
     /// The facts found would have passed the byte budget ([`LogReader::lookup_within`]): `facts` is partial.
     pub overflowed: bool,
-    /// The file ids of the segments listed up to the mark, ascending ([`LogReader::lookup_within`] only).
+    /// The file ids of the segments up to the mark this reader knows of, ascending ([`LogReader::lookup_within`] only).
     pub listed: Vec<u64>,
+    /// The epoch of the record that released segments whose positions the lookup's bounds admit, though their facts are
+    /// not here ([`LogReader::lookup_within`] only): a cut below it is to expire (Q-12937).
+    pub released: Option<u64>,
+    /// How many segments this reader has found gone with no record of it, or may have passed over
+    /// ([`LogReader::lookup_within`] only): two lookups that answer one read must agree on it (Q-12936).
+    pub vanished: u64,
 }
 
 /// What the facts of one lookup may take: the records the facts' vector has room for and each kept text, so that
@@ -153,7 +162,8 @@ impl Budget {
     }
 }
 
-/// The most bytes a reader keeps for sealed segments' indexes and the maps of segments' batches together.
+/// The most bytes a reader keeps for the summary of sealed segments, their indexes and the maps of segments' batches
+/// together.
 pub const LOOKUP_CACHE_BYTES: usize = 8 << 20;
 /// The bytes of a segment a lookup holds at a time, unless one batch is longer.
 pub const PIECE: u64 = 4 << 20;
@@ -420,9 +430,11 @@ impl LogReader {
 mod append;
 mod caches;
 mod estimate;
+mod gaps;
 mod listed;
 mod plan;
 mod seal;
+mod slots;
 mod wanted;
 use append::{scan_new, void_above};
 pub(super) use caches::Caches;

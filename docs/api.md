@@ -604,8 +604,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
-  removal fails those calls with `NotAvailable` until it is opened again, unless the live compacted files cover
-  every position through that segment: its next call then passes over it, as over a released prefix, and reads
+  removal fails each of those calls that could need it, by the series, times and positions asked for, with
+  `NotAvailable` until it is opened again (Q-12696), unless the live compacted files cover every position through that
+  segment: its next call then passes over it, as over a released prefix, and reads
   every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
   the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment its first pass listed is gone
   (Q-951, Q-1066).
@@ -736,7 +737,7 @@ pub enum Admission { Shared, Local }
   holding the removed files, until they end (Q-8338).
 - **Scan limits.** `ReaderConfig::max_scan` bounds the facts one `facts` or `facts_of` read scans. A read whose
   estimate passes it fails with `TooLarge { facts }` before it takes its cut or reads a block; the estimate covers
-  the log segments an earlier read of the same reader listed, so a reader's first read, or one the estimate
+  every log segment an earlier read of the same reader met, however many, so a reader's first read, or one the estimate
   misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
   again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
   by it yet (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
