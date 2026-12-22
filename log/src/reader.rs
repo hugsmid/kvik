@@ -220,7 +220,7 @@ pub enum ReaderError {
         /// The sealed bytes the reader would read.
         bytes: u64,
     },
-    /// A segment the reader must read was not found, under either extension.
+    /// A segment the reader must read was not found, under either extension, and no recorded losses hold all of it.
     #[error("segment {file_id} is missing")]
     SegmentMissing {
         /// Its file id.

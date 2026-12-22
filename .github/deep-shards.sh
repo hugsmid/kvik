@@ -59,11 +59,13 @@ log-writer      log   writer
 log-recovery    log   recovery    --rest
 log-kill-long   log   recovery    --ignored kill_loop_long
 log-reader      log   reader
+log-reader-swap log   reader_swap
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
 log-pacing      log   pacing
 log-directories log   directories
+log-reread      log   directories_reread
 log-scan-differential log scan_differential
 log-body-check  log   body_check
 log-label-entry log   label_entry
