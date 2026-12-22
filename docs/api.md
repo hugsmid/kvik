@@ -382,6 +382,8 @@ store.emit_with(&readings, Intent::Revise).await?;
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
   call's decision and, once the store has a consumer, for the delivery's lock, which is held across the sync of a
   cursor file; `health()` and `stats()` wait for that lock too.
+- `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
+  waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
   the call as unacknowledged (it re-sends; the duplicate rule absorbs the repeat).
@@ -442,7 +444,8 @@ enum Live { Value(Fact), None, Unknown }
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
-  it, whatever `start`. The model backend supports only `Start::Now`.
+  it, whatever `start`. The model backend supports only `Start::Now`. A refused take changes nothing, its `emits`
+  included: the slot and the start point are checked before the change is committed (Q-13310).
 - A waiting `next` is woken only for its own consumer: a delivery queued for it, a catch-up, a transition, a resync,
   an entry in a batch, or its own confirmation freeing room; another consumer's deliveries and confirmations never
   wake it (Q-1119). The backends differ on when a consumer is woken after an `emit`: the durable backend wakes it
@@ -1025,7 +1028,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // DiskStats { free, paths: Vec<PathStats> /* empty with the model backend or no free-space source */ }
 // PathStats { kind: PathKind, free, total /* 0 unknown */, used: Option<f64>, store_bytes /* the log's bytes */,
 //             growth_per_day: Option<u64>, growth_last_24h, days_left: Option<f32>, same_device_as_hot: Option<bool> }
-// IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
+// IngestStats { queue_depth, waiting: Option<Wait>, waiting_calls, waited: Duration, waits /* by reason */, batches, syncs, commit_latency: Latency { p50, p99, max },
 //               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
 //               start_whole /* the start read the log whole into memory, Q-752 */,

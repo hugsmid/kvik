@@ -175,8 +175,7 @@ Durable backend:
 - Per-series counts of recorded, late and future facts are rebuilt at every open; duplicates,
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
   counted.
-- Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `loss_identities_rebuilt`, the `Unknown` condition state, `scale_raises`,
+- Not produced: `loss_identities_rebuilt`, the `Unknown` condition state, `scale_raises`,
   `interval_displaced`, `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
   view and returned by `export_orphaned`, but not counted yet).
 
@@ -213,7 +212,7 @@ Different from `docs/api.md`:
   `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
   `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and
-  `counter_regressions`, `IngestStats.waits`, and `Limits.consumer_queue` and `max_consumers` (keys of later
+  `counter_regressions`, and `Limits.consumer_queue` and `max_consumers` (keys of later
   sections that the backend needs).
 
 Name patterns in a funnel's selection and in `emits` have three segments, each a literal or a whole-segment `*`;

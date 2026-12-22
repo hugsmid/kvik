@@ -407,7 +407,8 @@ impl Store {
     /// [`Select::None`]; anything else is
     /// [`ConsumerError::NotSupportedYet`]. On the durable backend a change of
     /// `emits` is a routing change, refused with
-    /// [`ConsumerError::RouteCycle`] if it closes a cycle. A new consumer
+    /// [`ConsumerError::RouteCycle`] if it closes a cycle. A refused call
+    /// changes nothing. A new consumer
     /// starts after the position before `start`, with no resync; one whose
     /// cursor file was lost is first sent a resync of cause
     /// [`ResyncCause::NoCursor`](crate::ResyncCause::NoCursor) (Q-131). An
