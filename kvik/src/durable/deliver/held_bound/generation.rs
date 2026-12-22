@@ -12,6 +12,7 @@ use crate::durable::restore::open_tests::{Rig, gauge, shut};
 
 const SRC: &str = "source";
 const DST: &str = "restored";
+const AGAIN: &str = "restored-again";
 const CAP: usize = 64;
 const QUEUE: usize = 16;
 /// Facts of each series before the restore, and after it.
@@ -42,8 +43,9 @@ fn emit_both(s: &Store, ids: [SeriesId; 2], from: i64, to: i64) {
 /// A consumer routed to `a`, and to `b` from the middle of the old generation, catches up from the log's start into the
 /// generation a restore started with `new` facts of each series, past a reset point after the old generation's last
 /// batch and one in the new. It is taken again after `retake` deliveries. With `unlogged`,
-/// the route to `b` is known past the old generation's last batch, in no kept segment.
-fn catch_up(records: usize, new: i64, retake: usize, unlogged: bool) -> Run {
+/// the route to `b` is known past the old generation's last batch, in no kept segment. With `twice`, the store is
+/// restored again before any fact, so the generation between holds none.
+fn catch_up(records: usize, new: i64, retake: usize, unlogged: bool, twice: bool) -> Run {
     let r = Rig::new();
     let open = |dir: &str| {
         let mut c = r.config(dir);
@@ -65,8 +67,15 @@ fn catch_up(records: usize, new: i64, retake: usize, unlogged: bool) -> Run {
     shut(s);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
-    let end = r.restore(DST, sink).unwrap();
-    let s = open(DST);
+    let end = r.restore(DST, sink.clone()).unwrap();
+    let s = if twice {
+        shut(open(DST));
+        r.upload(DST, &sink);
+        r.restore(AGAIN, sink).unwrap();
+        open(AGAIN)
+    } else {
+        open(DST)
+    };
     emit_both(&s, [a, b], OLD, OLD + new / 2);
     block_on(s.define_series(gauge("a/b/three"))).unwrap();
     emit_both(&s, [a, b], OLD + new / 2, OLD + new);
@@ -133,10 +142,10 @@ fn catch_up(records: usize, new: i64, retake: usize, unlogged: bool) -> Run {
     run
 }
 
-fn bounded_as_unbounded(new: i64, retake: usize, causes: &[ResyncCause]) -> Run {
+fn bounded_as_unbounded(new: i64, retake: usize, twice: bool, causes: &[ResyncCause]) -> Run {
     let (bounded, whole) = std::thread::scope(|t| {
-        let b = t.spawn(|| catch_up(CAP, new, retake, false));
-        let w = t.spawn(|| catch_up(1 << 20, new, retake, false));
+        let b = t.spawn(|| catch_up(CAP, new, retake, false, twice));
+        let w = t.spawn(|| catch_up(1 << 20, new, retake, false, twice));
         (b.join().unwrap(), w.join().unwrap())
     });
     let mut at = bounded.facts.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>();
@@ -170,14 +179,14 @@ const RESETS: [ResyncCause; 3] = [
 /// The new generation's records are let go too, so its log is read in chunks after the boundary.
 #[test]
 fn a_catch_up_from_before_a_restore_holds_within_the_bound_and_delivers_as_an_unbounded_one() {
-    let run = bounded_as_unbounded(OLD, usize::MAX, &RESETS);
+    let run = bounded_as_unbounded(OLD, usize::MAX, false, &RESETS);
     assert!(run.from.generation > 0 && run.from.sequence > OLD as u64);
 }
 
 /// The first position held is a few above the consumer's by sequence alone, in another generation.
 #[test]
-fn positions_of_two_generations_give_no_count_of_the_records_between_them() {
-    let run = bounded_as_unbounded(10, usize::MAX, &RESETS);
+fn a_first_held_position_close_by_sequence_in_another_generation_is_still_caught_up_to_in_chunks() {
+    let run = bounded_as_unbounded(10, usize::MAX, false, &RESETS);
     assert!(run.from.generation > 0 && run.from.sequence < CAP as u64 / 2);
 }
 
@@ -185,15 +194,24 @@ fn positions_of_two_generations_give_no_count_of_the_records_between_them() {
 #[test]
 fn a_resume_across_a_restore_replays_within_the_bound_as_an_unbounded_one() {
     let causes = [&RESETS[..], &[ResyncCause::Resume]].concat();
-    bounded_as_unbounded(OLD, 700, &causes);
+    bounded_as_unbounded(OLD, 700, false, &causes);
+}
+
+/// The first restore's generation holds no fact: the catch-up goes from the old generation to the one after it.
+#[test]
+fn a_catch_up_across_two_restores_with_no_fact_between_holds_and_delivers_as_an_unbounded_one() {
+    let run = bounded_as_unbounded(OLD, usize::MAX, true, &RESETS);
+    let mut generations: Vec<u32> = run.facts.iter().map(|f| f.0).collect();
+    generations.dedup();
+    assert!(generations.len() == 2 && generations[1] > generations[0] + 1);
 }
 
 /// A released segment's entries are known from its compacted copy: one past the last batch kept of its generation still
 /// applies before the next generation.
 #[test]
 fn a_route_known_past_the_last_batch_kept_of_a_generation_applies_in_the_next() {
-    let bounded = catch_up(CAP, 100, usize::MAX, true);
-    let whole = catch_up(1 << 20, 100, usize::MAX, true);
+    let bounded = catch_up(CAP, 100, usize::MAX, true, false);
+    let whole = catch_up(1 << 20, 100, usize::MAX, true, false);
     let b = bounded.facts.iter().filter(|f| f.2 == SeriesId(2));
     assert_eq!(
         b.map(|f| f.3).collect::<Vec<_>>(),

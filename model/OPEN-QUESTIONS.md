@@ -14942,7 +14942,8 @@ Lead, memory. Positions of two generations give no count of the records between 
 generation restored everything up to the kept log in one read, past the bound (Q-12516).
 **Ruled (lead).** It reads the log in chunks as one within a generation does, whatever its length. The read that finds
 nothing more of its generation ends just before the first position of the generation that follows. Order, once-only
-delivery, resyncs and flags are those of an unbounded catch-up.
+delivery, resyncs and flags are those of an unbounded catch-up. A new generation whose first segments are released
+gives `CursorBehindLog` (X-7), where the single read passed over them.
 **Settle by.** Settled.
 
 ## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
