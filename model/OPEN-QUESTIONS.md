@@ -15090,3 +15090,30 @@ rebuild may stand in for several.
 `ManifestRecord { epoch }` with the identity epoch `Reason::ManifestRebuilt` gives. `acknowledge_manifest_rebuild` or
 `acknowledge_corruptions` names it seen; only the former ends `ManifestRebuilt`.
 **Settle by.** The next public API review.
+
+## Q-13106 — What a twin's compacted file holds in the self-repair matrix (lead)
+Lead, test method. The store writes a file a period, the model a file a series, so their files' ranges differ, and with
+them the range of the loss when one is recorded lost.
+**Provisional default (recommended).** The matrix pairs each compacted file with one of the model's and restates the
+model's to hold every position of the store's range. It compares losses, not which positions a file serves.
+**Settle by.** A row whose outcome turns on a position inside a file's range that the file does not hold.
+
+## Q-13107 — A quarantined compacted file in health (lead)
+Lead, test method. The model raises its fatal `Quarantined` for a damaged compacted file and keeps it once the file is
+recorded lost; the store raises `CompactedFileDamaged`, which only degrades, and drops it at `record_file_lost`.
+**Provisional default (recommended).** The matrix reads the first as the second, and as nothing once the file is lost.
+**Settle by.** The next review of the model's health reasons.
+
+## Q-13110 — When a restarted store shows a damage mark again (lead)
+Lead, test method. A start does not mark the live files its quarantine records name; the chunk job's plan does.
+**Provisional default (recommended).** The matrix takes one turn of the chunk job after a start before it compares.
+**Settle by.** A start that gives the marks back.
+
+## Q-13111 — A file's loss the engine closed while its finding is not seen (lead)
+Lead, test method. `spec.md` §8 Self-repair: closed, a loss no longer degrades health, and its alert stays. The store
+does so (Q-10425). The model, and the in-memory backend over it, still hold such a loss unacknowledged, and health
+degraded, until the finding is seen (Q-7030).
+**Provisional default (recommended).** The specification and the store are right; the matrix reads a loss the model
+closed as re-send ended or restored in full as acknowledged. The model then takes an `acknowledge_losses` naming it as
+the operator's close, which the store does not, so no case names one.
+**Settle by.** The model following Q-10425.
