@@ -119,7 +119,7 @@ fn the_lost_end_is_reported_with_two_restores() {
     let old = ends.map(|end| long(&whole, end));
     // One older generation at a time, then both.
     for hit in [&[0][..], &[1], &[0, 1]] {
-        for i in 0..2 {
+        for i in [0, 1] {
             let r = copy(&whole);
             let gone: Vec<_> = hit
                 .iter()
@@ -142,8 +142,10 @@ fn reasons(s: &Store) -> Vec<Reason> {
     }
 }
 
+type Ends = (Option<Position>, Option<Position>);
+
 /// What health says of data lost or unreadable: the ranges, then the damaged regions no range records.
-fn loss_reasons(s: &Store) -> (Vec<(Option<Position>, Option<Position>)>, u64) {
+fn loss_reasons(s: &Store) -> (Vec<Ends>, u64) {
     let (mut ranges, mut unread) = (Vec::new(), 0);
     for reason in reasons(s) {
         match reason {
