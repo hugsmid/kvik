@@ -6,9 +6,10 @@ mod support;
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::catalogue::{Catalogue, Tier};
 use kvik_files::desc::FileDescription;
-use kvik_files::image::read;
+use kvik_files::image::{ReadError, read};
 use kvik_files::rebuild::{
-    Finality, Place, encode_manifest, plan, rebuild_manifest, replace_manifest,
+    Finality, Place, RebuildManifestError, encode_manifest, plan, rebuild_manifest,
+    replace_manifest,
 };
 use kvik_files::record::{Body, Record};
 use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
@@ -398,6 +399,40 @@ fn a_replaced_manifest_survives_a_power_loss_with_no_other_directory_sync() {
         fs.power_loss_partial(seed);
         fs.restart();
         assert_eq!(fs.read(&manifest_path()).unwrap(), new, "seed {seed}");
+    }
+}
+
+/// Q-7300: such a record, read as invalid, would be the corrupt span the rebuild leaves out.
+#[test]
+fn rebuild_manifest_refuses_a_manifest_holding_an_undefined_value_and_writes_nothing() {
+    let golden = include_bytes!("golden/unknown-lost-scope.manifest");
+    let (h, _) = lost_record_history();
+    // A corrupt record before the refused one, as a second case: the manifest needs a rebuild and still gets none.
+    let mut corrupt = golden.to_vec();
+    corrupt[64 + 16 + 30] ^= 1;
+    for bytes in [golden.to_vec(), corrupt] {
+        let fs = fs_with(&bytes);
+        let paths = fs.paths();
+        let r = rebuild_manifest(
+            &fs,
+            &dir(),
+            STORE_ID,
+            state(&h),
+            &FakeVerifier::default(),
+            Finality::Final,
+            NOW,
+        );
+        assert!(
+            matches!(
+                &r,
+                Err(RebuildManifestError::Read(ReadError::Unsupported(_)))
+            ),
+            "{:?}",
+            r.err()
+        );
+        assert!(Appender::open(&fs, &dir(), STORE_ID, 0).is_err());
+        assert_eq!(fs.read(&manifest_path()).unwrap(), bytes);
+        assert_eq!(fs.paths(), paths);
     }
 }
 

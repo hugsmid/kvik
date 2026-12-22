@@ -399,7 +399,11 @@ fn an_invalid_tier_gone_record_is_refused_when_read_and_when_written() {
     }
     assert_eq!(
         Record::decode(record_type::TIER_GONE, false, &body),
-        Err(RecordError::Invalid("a gone tier other than cold"))
+        Err(RecordError::Unsupported(Element::FieldValue {
+            entry_type: record_type::TIER_GONE,
+            field: 1,
+            value: 3
+        }))
     );
     body[28] = 2;
     assert!(Record::decode(record_type::TIER_GONE, false, &body).is_ok());

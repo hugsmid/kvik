@@ -449,7 +449,7 @@ fn the_files_parser_refuses_an_undefined_critical_lost_range_field_and_a_lone_fi
     scope.iter_mut().find(|x| x.0 == 14).unwrap().1 = vec![1];
     assert!(matches!(
         decode_fields(record_type::LOST_RANGE, &scope),
-        Err(RecordError::Invalid(_))
+        Err(RecordError::Unsupported(_))
     ));
 }
 
@@ -578,12 +578,12 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
         f.sort_by_key(|x| x.0);
         both_parsers(&[crafted(record_type::LOST_RANGE, 1, &f), next.clone()])
     };
-    // A scope other than 2, or field 14 without 15: corrupt to both.
+    // A scope other than 2 is refused by both, not corrupt (Q-7300); field 14 without 15 is corrupt to both.
     for scope in [0u8, 1, 3] {
         let (log, files) = with(&|f| {
             f.iter_mut().find(|x| x.0 == 14).unwrap().1 = vec![scope];
         });
-        assert_eq!((log, files), (Err(()), Err(true)), "scope {scope}");
+        assert_eq!((log, files), (Err(()), Err(false)), "scope {scope}");
     }
     let (log, files) = with(&|f| f.retain(|x| x.0 != 15));
     assert_eq!((log, files), (Err(()), Err(true)), "no field 15");
