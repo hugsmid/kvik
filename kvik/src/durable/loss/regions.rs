@@ -166,9 +166,44 @@ mod tests {
         assert_eq!(r.segments().collect::<Vec<_>>(), vec![4]);
     }
 
+    /// The report of a find that began in segment `file_id`.
+    fn found(file_id: u64) -> LossReport {
+        use crate::health::{LossCause, LossKind, MarkState};
+        LossReport {
+            identity: crate::Position::new(1, 5),
+            kind: LossKind::DataLost,
+            cause: LossCause::Corruption,
+            first: None,
+            last: None,
+            file_id: Some(file_id),
+            bytes: 0,
+            readable_commit_blocks: 0,
+            mark_state: MarkState::Readable,
+            boot_id: None,
+            commit_time_before: None,
+            commit_time_after: None,
+            cursors_missing: Vec::new(),
+            recorded: false,
+            acknowledged: false,
+            absorbed: Vec::new(),
+            state: None,
+        }
+    }
+
     #[test]
-    fn a_region_is_recorded_only_inside_a_lost_range_of_its_segment() {
-        let range = |file_id, offset, length| kvik_log::manifest::LostRange {
+    fn a_find_stands_while_a_later_segments_region_it_may_have_taken_in_is_unrecorded() {
+        let mut r = Regions::default();
+        r.insert(3, 64, 400);
+        r.insert(4, 64, 400);
+        let finds = [found(3)];
+        let first = lost(3, 64, 336);
+        let stands = |recorded: &[_]| !r.unrecorded_finds(&finds, recorded).is_empty();
+        assert!(stands(std::slice::from_ref(&first)));
+        assert!(!stands(&[first, lost(4, 64, 336)]));
+    }
+
+    fn lost(file_id: u64, offset: u64, length: u64) -> kvik_log::manifest::LostRange {
+        kvik_log::manifest::LostRange {
             positions: None,
             identity: (0, 1),
             first: (0, 1),
@@ -183,26 +218,22 @@ mod tests {
             time_after: None,
             extends: false,
             stamp: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_region_is_recorded_only_inside_a_lost_range_of_its_segment() {
         let mut r = Regions::default();
         r.insert(3, 64, 400);
         assert_eq!(r.unrecorded(&[], &[]), 1);
-        assert_eq!(r.unrecorded(&[range(3, 64, 336)], &[]), 0);
+        assert_eq!(r.unrecorded(&[lost(3, 64, 336)], &[]), 0);
         assert_eq!(
-            r.unrecorded(&[range(3, 64, 335)], &[]),
+            r.unrecorded(&[lost(3, 64, 335)], &[]),
             1,
             "ends short of the region"
         );
-        assert_eq!(
-            r.unrecorded(&[range(3, 72, 400)], &[]),
-            1,
-            "starts after it"
-        );
-        assert_eq!(
-            r.unrecorded(&[range(4, 64, 336)], &[]),
-            1,
-            "another segment"
-        );
+        assert_eq!(r.unrecorded(&[lost(3, 72, 400)], &[]), 1, "starts after it");
+        assert_eq!(r.unrecorded(&[lost(4, 64, 336)], &[]), 1, "another segment");
         assert_eq!(
             r.unrecorded(&[], &[3]),
             0,

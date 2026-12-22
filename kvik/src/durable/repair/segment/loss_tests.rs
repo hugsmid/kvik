@@ -219,6 +219,13 @@ impl Store {
             .count()
     }
 
+    /// Cuts the file at `len`.
+    fn cut(&self, len: u64) {
+        let f = self.r.fs.open(&self.r.path(), OpenMode::ReadWrite).unwrap();
+        f.set_len(len).unwrap();
+        f.sync_all().unwrap();
+    }
+
     pub(super) fn damage(&self, batch: usize) {
         self.r
             .fs
@@ -287,6 +294,61 @@ fn a_damaged_last_batch_ends_at_the_seal_blocks_while_the_trailer_reads() {
     assert_eq!(got.len(), 1);
     assert_eq!(extent(&got[0]), (9, 12));
     assert_eq!(got[0].offset + got[0].length, s.r.seal);
+}
+
+#[test]
+fn a_segment_cut_where_a_batch_ends_loses_the_positions_after_it() {
+    for batch in 0..3 {
+        let s = Store::new(&format!("loss-cut-{batch}"));
+        s.list();
+        let at = s.r.offsets[batch];
+        s.cut(at);
+        let e = s.examined();
+        assert_eq!(e.examined(SEG).map(Examined::row), Some(3), "cut {batch}");
+        let got = s.losses();
+        assert_eq!(got.len(), 1, "cut {batch}");
+        assert_eq!(extent(&got[0]), (batch as u64 * 4 + 1, 12));
+        assert_eq!((got[0].file_id, got[0].offset, got[0].length), (SEG, at, 0));
+        assert_eq!(s.quarantines(), 1);
+        run(&mut s.examine(false));
+        assert_eq!(s.losses().len(), 1, "recorded once");
+    }
+}
+
+#[test]
+fn a_segment_cut_where_its_seal_blocks_begin_loses_no_position() {
+    let s = Store::new("loss-cut-seal");
+    s.list();
+    s.cut(s.r.seal);
+    let e = s.examined();
+    assert_eq!(e.examined(SEG).map(Examined::row), Some(2));
+    assert!(s.losses().is_empty());
+    assert_eq!(s.quarantines(), 1);
+}
+
+#[test]
+fn no_lost_position_lies_below_the_described_range() {
+    let s = Store::new("loss-below");
+    s.damage(1);
+    let bytes = s.r.bytes();
+    let report = scan(&bytes, &ID, ScanLimit::End).unwrap();
+    let got = spans(&report, bytes.len() as u64, ((1, 7), (1, 12)));
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].first, got[0].last), (7, 8));
+}
+
+#[test]
+fn positions_missing_with_no_bytes_before_a_batch_or_the_seal_blocks_are_not_lost() {
+    let s = Store::new("loss-gap");
+    let of = |range| {
+        let bytes = s.r.bytes();
+        let report = scan(&bytes, &ID, ScanLimit::End).unwrap();
+        spans(&report, bytes.len() as u64, range).len()
+    };
+    assert_eq!(of(((1, 1), (1, 13))), 0, "before the seal blocks");
+    s.cut(s.r.seal);
+    assert_eq!(of(((1, 0), (1, 12))), 0, "before a batch");
+    assert_eq!(of(((1, 1), (1, 13))), 1, "a cut");
 }
 
 #[test]
@@ -497,6 +559,25 @@ fn a_slot_driven_at_the_record_rests_the_turn_and_a_conflict_examines_the_file_a
     assert_eq!(r.cat.0.lock().unwrap().lost.len(), 3);
 }
 
+#[test]
+fn a_finding_is_read_again_after_the_record_met_a_conflict() {
+    let r = Rig::new("loss-conflict-finding");
+    r.damage_batch();
+    {
+        let mut c = r.cat.0.lock().unwrap();
+        c.findings.insert(SEG);
+        c.answers.push_back(Some(Ok(LossOutcome::Conflict)));
+    }
+    let mut e = r.examine();
+    run(&mut e);
+    assert!(e.examined(SEG).is_none());
+    let drops = r.drops();
+    r.clock.advance(DESCRIBE_RETRY_INTERVAL);
+    run(&mut e);
+    assert_eq!(r.drops(), drops + 2, "read again");
+    assert_eq!(r.cat.0.lock().unwrap().lost.len(), 2);
+}
+
 /// The middle batch's one data block with no rows, every checksum recomputed: valid blocks of invalid content.
 fn empty_the_middle_batch(s: &Store) {
     use kvik_log::crc::crc32c;
@@ -547,11 +628,17 @@ fn damage() -> impl proptest::strategy::Strategy<Value = Vec<(usize, usize, usiz
     proptest::collection::vec(one, 0..4)
 }
 
-/// A generated store after the examination: damage in the batches, the trailer and the header, over losses an
-/// earlier start recorded with or without the segment's bytes.
+/// Where the file is cut, if it is: the start of a batch, or of the seal blocks.
+fn cut() -> impl proptest::strategy::Strategy<Value = Option<usize>> {
+    proptest::option::of(0usize..4)
+}
+
+/// A generated store after the examination: damage in the batches, the trailer and the header, and a cut, over losses
+/// an earlier start recorded with or without the segment's bytes.
 fn generated(
     spots: &[(usize, usize, usize, bool)],
     (trailer, header, sealed_bad): (bool, bool, bool),
+    cut: Option<usize>,
     prior: Option<(u64, u64, bool)>,
 ) -> Store {
     let s = Store::new("loss-generated");
@@ -575,6 +662,9 @@ fn generated(
     }
     if header {
         s.r.fs.poke(&s.r.path(), 20, &[!whole[20]]);
+    }
+    if let Some(b) = cut {
+        s.cut(s.r.offsets.get(b).map_or(s.r.seal, |o| *o));
     }
     if sealed_bad {
         s.list();
@@ -602,9 +692,9 @@ proptest::proptest! {
     /// before the old seal blocks in a kept batch or that range's bytes.
     #[test]
     fn after_the_region_records_every_position_is_held_or_recorded(
-        spots in damage(), w in whole_file(), prior in prior(),
+        spots in damage(), w in whole_file(), cut in cut(), prior in prior(),
     ) {
-        let s = generated(&spots, w, prior);
+        let s = generated(&spots, w, cut, prior);
         let bytes = s.r.bytes();
         let kept = scan(&bytes, &ID, ScanLimit::End).unwrap().batches;
         let c = s.catalogue();
@@ -615,7 +705,8 @@ proptest::proptest! {
             proptest::prop_assert!(held || names_position(&c, p), "position {}", p);
         }
         let mut at = HEADER_LEN as u64;
-        for (a, z) in kept.iter().map(|b| (b.offset, b.end())).chain([(s.r.seal, s.r.seal)]) {
+        let end = s.r.seal.min(bytes.len() as u64);
+        for (a, z) in kept.iter().map(|b| (b.offset, b.end())).chain([(end, end)]) {
             if at < a {
                 proptest::prop_assert!(names_bytes(&c, at, a), "bytes {}..{}", at, a);
             }
@@ -629,9 +720,9 @@ proptest::proptest! {
     /// A2.3 item 7: the rebuilt file's regions pass the job's admission, so the rebuild ends.
     #[test]
     fn after_the_region_records_the_plan_is_admitted(
-        spots in damage(), w in whole_file(), prior in prior(),
+        spots in damage(), w in whole_file(), cut in cut(), prior in prior(),
     ) {
-        let s = generated(&spots, w, prior);
+        let s = generated(&spots, w, cut, prior);
         let old = s.r.bytes();
         let kept = scan(&old, &ID, ScanLimit::End).unwrap().batches.len();
         match plan(&old, &ID, &HashMap::new()) {

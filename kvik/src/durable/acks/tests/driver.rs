@@ -437,6 +437,36 @@ fn the_step_finishes_a_part_written_absorbing_loss_without_a_second_record() {
     }
 }
 
+/// A later lost range can void outcome 1, so the step does not leave its identity out.
+#[test]
+fn a_closing_record_stands_for_its_identity_unless_it_says_restored() {
+    use kvik_files::record::{OUTCOME_RESEND_ENDED, OUTCOME_RESTORED};
+    for (outcome, stands) in [(OUTCOME_RESEND_ENDED, true), (OUTCOME_RESTORED, false)] {
+        let (r, _) = rig_clock(&format!("standing-{outcome}"), RepairConfig::default());
+        let (w, id) = recorded_loss(&r);
+        let l = data_lost(&w).remove(0);
+        let at = |p: Position| (p.generation, p.sequence);
+        append(
+            &w,
+            Body::Acknowledgement(Acknowledgement {
+                losses: vec![AckedLoss {
+                    identity: at(id),
+                    first: at(l.first.unwrap()),
+                    last: at(l.last.unwrap()),
+                }],
+                outcome: Some(outcome),
+                restored: (outcome == OUTCOME_RESTORED).then_some(1),
+                ..Default::default()
+            }),
+        );
+        assert!(acknowledged(&w));
+        let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+        let got = driver::standing(m.wait().unwrap().appender().catalogue(), &l);
+        assert_eq!(got.contains(&id), stands, "outcome {outcome}");
+        w.shutdown().unwrap();
+    }
+}
+
 fn manual(name: &str) -> (Rig, ManualClock) {
     let repair = RepairConfig::default().acknowledge(RepairAcknowledge::Manual);
     rig_clock(name, repair)

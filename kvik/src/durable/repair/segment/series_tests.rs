@@ -104,6 +104,20 @@ fn a_loss_reaching_outside_the_segment_names_every_series() {
 }
 
 #[test]
+fn a_loss_the_segments_lost_spans_do_not_meet_names_every_series() {
+    let s = Store::new("series-other");
+    s.list();
+    s.recorded((1, 4), SEG + 1, (64, 64));
+    s.damage(2);
+    s.examined();
+    let got: Vec<_> = requests(&reports(&s), T0, &s.driver)
+        .into_iter()
+        .map(|r| (r.first.sequence, r.last.sequence, r.series))
+        .collect();
+    assert_eq!(got, [(1, 4, None), (9, 12, whole())]);
+}
+
+#[test]
 fn a_closed_loss_lost_again_names_every_series() {
     let s = Store::new("series-closed");
     s.list();

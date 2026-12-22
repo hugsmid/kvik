@@ -141,3 +141,23 @@ pub(crate) fn findings(c: &Catalogue) -> impl Iterator<Item = &FileEntry> {
         .filter(|f| f.kind == kind::LOG_SEGMENT && c.damaged_on_hot(**f))
         .filter_map(|f| listed(c, f.file_id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_covered_damaged_segment_is_named_only_on_a_store_with_a_backup() {
+        let named = |has_backup, attached| {
+            let d = DamagedSegments {
+                segments: vec![(5, Some(Vec::new()))],
+                has_backup,
+            };
+            d.reasons(attached, &Latch::default())
+        };
+        assert!(named(false, false).is_empty());
+        let reason = [Reason::SegmentDamaged { file_id: 5 }];
+        assert_eq!(named(true, false), reason, "a backup, none attached");
+        assert_eq!(named(false, true), reason, "attached");
+    }
+}

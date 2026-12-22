@@ -32,6 +32,8 @@ pub(super) struct FakeCat {
     records: Vec<u64>,
     busy: bool,
     fail: bool,
+    /// The uncleared findings it answers with.
+    pub(super) findings: BTreeSet<u64>,
     /// What each file was asked to record lost.
     pub(super) lost: Vec<(u64, Vec<LostSpan>)>,
     /// What it is answered, in order; then recorded.
@@ -81,7 +83,7 @@ impl Segments for Fake {
 
     fn findings(&mut self) -> Option<BTreeSet<u64>> {
         let c = self.0.lock().unwrap();
-        (!c.busy).then(BTreeSet::new)
+        (!c.busy).then(|| c.findings.clone())
     }
 }
 
