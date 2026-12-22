@@ -15980,3 +15980,48 @@ took the next field ids first, or a reader skipped them, a 1.x binary could take
 neither and refuses both as a version refusal, as any unknown critical field. Pinned as
 `the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
 **Settle by.** The build of partial restore, which lays them out.
+
+## Q-13588 — An open segment that ends before the mark takes no more batches (lead)
+Lead, durability. The mark names offset 728 of an open segment whose file now ends at 500: cut by hand or by a file-system
+repair, put back shorter, or copied while the store ran, and opened in the same boot. The writer never leaves such a file,
+since a segment is filled to its length and synced before use. A start could extend the file with zeros and go on at 728,
+or close the segment.
+**Provisional default.** The segment is full just past its last kept batch (`spec.md` §3 Recovery rule 2, `format.md`
+A.4): the next batch goes to the next segment, and the short one is then sealed there, or left as it is with no batch.
+A start on another boot did so already. A reader whose point in the segment, at the old mark, lies past the sealed end
+has read all of it and goes on to the next segment. The reference model has no file lengths, so it does not change.
+Pinned in `log/tests/short_segment.rs`.
+**Settle by.** The release of 1.0.
+
+## Q-13589 — The bytes of a lost range that the file ends inside (lead)
+Lead, format. With the last kept batch's end at 488, the mark at 728 and the file's end at 500, the lost range's byte
+length is 240 or 12.
+**Provisional default.** 240: from the last kept batch to the mark's offset, which counts bytes the file does not hold.
+Rule 2 defines the range by the mark, a start on another boot records the same, and the length does not then depend on
+how much was cut.
+**Settle by.** The release of 1.0.
+
+## Q-13590 — Old seal bytes past new batches after the mark's segment is lost (lead)
+Lead, durability. Segment 1 awaits its seal and segment 2 holds the mark; segment 2 is lost, or cut inside its header, after
+the seal of segment 1 wrote its seal blocks and before it cut the file. A same-boot start resumes in segment 1 and writes
+over the seal blocks. When they are longer than what is written, the next start finds bytes past the mark.
+**Provisional default.** Leave it: no reading is lost and none is wrong, but that next start reports a `possible_loss` of
+a few bytes. Zeroing the seal blocks at the first start would need the exception of `format.md` A.4 for seal blocks
+turned round for this case.
+**Settle by.** After 1.0.
+
+## Q-13591 — A reader returns a batch that lost only zero bytes until the next commit (lead)
+Lead, readers. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. The
+start finds the batch incomplete and records its positions as lost. A reader takes what the file ends before as zeros up
+to the mark, so it finds the batch complete and returns it, until the first commit after the start moves the mark to
+the next segment; it then voids the batch.
+**Provisional default.** Leave it: the readings are the ones acknowledged, and only 4 lengths of a file do this.
+**Settle by.** After 1.0.
+
+## Q-13592 — A mark whose segment is gone, on the same boot (lead)
+Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start deleted what was left,
+recorded the loss and wrote nothing else, so the mark named a missing segment until the first commit. The store's own
+reader refuses such a mark, so the store did not open until the machine started again.
+**Provisional default.** The start treats it as a reset point of rule 1: a recovery entry in a segment that is there, and
+the mark moved to it, as on another boot. Its tail is empty, so only the `data_lost` is reported.
+**Settle by.** The release of 1.0.

@@ -352,7 +352,10 @@ A.10) is treated as a different boot. The rules apply in this order:
    its mark (its `after` is K, it starts where the kept batches end and nothing after it shows a later write, as for
    Adoption under rule 3), it is adopted and written again in place, and no second entry is written. Accepted limit:
    an acknowledged unflagged batch can be truncated this way; it is reported and consumers and readers forget above
-   K. A store on media that may be remounted within a boot avoids it by syncing the mark at every commit (`api.md`
+   K. A mark whose segment is neither in use nor sealed (its file is gone, or cut inside its header) is a reset point
+   too, with an empty tail and so no `possible_loss`: the entry moves the mark to a segment that is there, and rule 2
+   reports what the segment held (Q-13592). A store on media that may be remounted within a boot avoids the truncation
+   of an acknowledged batch by syncing the mark at every commit (`api.md`
    `log.mark_sync`). That does not cover flagged batches not yet synced, which a remount removes from the page cache
    and may leave nowhere on disk (open, Q-250).
 2. **Corruption:** an invalid region that lies below a valid mark (a valid slot, `format.md` A.10) of any boot, or that is
@@ -363,8 +366,10 @@ A.10) is treated as a different boot. The rules apply in this order:
    overwritten. The byte and position range, from the last valid batch (with none, from the last sealed segment's
    end or, with no sealed segment of the current generation, its first position: 1 in generation 0, the restore
    record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
-   by step 4 below; neither makes the store read-only. Its positions are not reused. A lost range is a reset point
-   for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
+   by step 4 below; neither makes the store read-only. Its positions are not reused. A file
+   that ends before the mark's offset is a loss up to the mark's last position in the same way: a start neither extends
+   the file nor writes at that offset, and the segment takes no more batches (`format.md` A.4, Q-13588). A lost range
+   is a reset point for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
    rule of the scan bound (`format.md` A, common rules), which damage does not reach: in a crafted file, the rest of
    an 8 MiB window can be passed as damaged and lost. A region below the mark is also found while
    the store is open, by a read of the writer's process or of a reader process that has not read those bytes before, or that reads them again because

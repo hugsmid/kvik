@@ -8,6 +8,7 @@ use super::{
 };
 use crate::batch::SegmentIdentity;
 use crate::content::BatchContent;
+use crate::error::FormatError;
 use crate::header::HEADER_LEN;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -201,9 +202,18 @@ impl LogReader {
                     path: path.clone(),
                     error,
                 };
-                let mut s = Scanner::resume(bytes, &id, limit, from)
-                    .map_err(refused)?
-                    .keeping_content();
+                let mut s = match Scanner::resume(bytes, &id, limit, from) {
+                    Ok(s) => s.keeping_content(),
+                    // A start found this file ended before the mark and gave it no more batches: the point, at that
+                    // mark, lies past what it holds now, and all of that was read (`spec.md` §3 Recovery rule 2,
+                    // Q-13588). The next segment's base shows any position missing.
+                    Err(FormatError::ScanPoint { offset })
+                        if whole && resumed.is_some() && offset == from.offset =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(refused(e)),
+                };
                 view.file_id = file_id;
                 view.segment_generation = n.generation;
                 view.resume = Some(from);

@@ -467,7 +467,12 @@ fn plan(
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
+                // So is a mark whose segment is neither in use nor sealed: the entry moves the mark to a segment that
+                // is there, since a reader refuses a mark that names none (Q-13592).
+                let mark_gone = slot.file_id > sealed_last.map_or(0, |s| s.0)
+                    && !in_use.iter().any(|&i| segs[i].id.file_id == slot.file_id);
                 reset = n == 1
+                    || mark_gone
                     || !unused_dirty.is_empty()
                     || targets.iter().any(|&i| {
                         segs[i].id.file_id >= slot.file_id && segs[i].last_nonzero > from_of(i)
@@ -490,7 +495,9 @@ fn plan(
                             .iter()
                             .any(|&u| segs[u].id.file_id > segs[i].id.file_id)
                         && b.offset == from
-                        && s.last_nonzero <= b.offset + rec.tail_bytes.max(b.end - b.offset)
+                        && s.last_nonzero
+                            <= b.offset
+                                .saturating_add(rec.tail_bytes.max(b.end - b.offset))
                         && !s
                             .tail_commits
                             .iter()
@@ -698,7 +705,7 @@ fn plan(
                     // The tail it reported began where it was written; as the first batch of its segment it may have
                     // gone to a new segment, so then only its own length counts.
                     let reported = if j == 0 { 0 } else { rec.tail_bytes };
-                    let within = end <= b.offset + reported.max(b.end - b.offset);
+                    let within = end <= b.offset.saturating_add(reported.max(b.end - b.offset));
                     let later = s
                         .tail_commits
                         .iter()
@@ -1487,7 +1494,7 @@ pub(super) fn start(
             };
             let builder: BatchBuilder = content.builder().expect("a recovery entry encodes");
             let need = builder.data_len() + 64;
-            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset + need);
+            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset.saturating_add(need));
             let mut header_after: Option<FileHeader> = None;
             // In a new segment when the open one is full, or when no segment is in use.
             let (file, id, at, path): (&dyn FsFile, SegmentIdentity, u64, PathBuf) = if fits {
@@ -1766,10 +1773,12 @@ pub(super) fn start(
             if let Some((_, c, t)) = &entry_batch {
                 batches.push((c, *t, c.first_sequence));
             }
+            let kept_end = s.batches[..p.kept[i]].last().map(|b| b.end);
+            let (len, write_offset) = resume_at(s.len, write_offset, kept_end);
             open = Some(open_segment(
                 file,
                 s.id,
-                s.len,
+                len,
                 write_offset,
                 batches.into_iter(),
                 &intervals,
@@ -1842,6 +1851,17 @@ fn found(l: &LostRange, kind: LossKind, recorded: bool) -> FoundLoss {
         readable_commits: 0,
         recorded,
     }
+}
+
+/// The length and write offset the writer resumes a segment at. A file that ends before the write offset (the
+/// mark's, `spec.md` §3 Recovery rule 2) is full just past its last kept batch: it takes no more batches, and is
+/// sealed there once the next segment is in use (`format.md` A.4 Sealing, Q-13588).
+fn resume_at(len: u64, write_offset: u64, kept_end: Option<u64>) -> (u64, u64) {
+    if write_offset <= len {
+        return (len, write_offset);
+    }
+    let end = kept_end.unwrap_or(HEADER_LEN as u64);
+    (end, end)
 }
 
 /// A segment as the writer holds it, rebuilt from its kept batches.
