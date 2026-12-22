@@ -11,6 +11,7 @@
 
 pub mod cadence;
 pub mod catalogue;
+mod joins;
 pub mod logdir;
 pub mod series;
 pub mod status;

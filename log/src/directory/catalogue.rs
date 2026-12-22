@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::joins::Joins;
 use super::logdir::{GROUP_SEGMENTS, Group, Root, SegmentRecord};
 use super::{DerivedError, Family, Frame, read_latest};
 use crate::block::MAX_BLOCK_FILE;
@@ -114,6 +115,7 @@ pub fn load(
     let Some((frame, root)) = read_latest(fs, store_dir, Family::Root, decode)? else {
         return Ok(None);
     };
+    let joins = Joins::new(&root.lost, &root.restored);
     let mut groups = Vec::with_capacity(root.groups.len());
     for e in &root.groups {
         let mut found = None;
@@ -126,7 +128,7 @@ pub fn load(
                     if f.file_id == id
                         && crc == e.body_crc32c
                         && g.entry() == *e
-                        && super::logdir::contiguous(&g, &root.lost, &root.restored)
+                        && joins.contiguous(&g)
                         && cat.group_matches(f.generation, &g) =>
                 {
                     found = Some(g);
