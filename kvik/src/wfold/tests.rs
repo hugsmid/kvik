@@ -486,6 +486,22 @@ fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
 }
 
 #[test]
+fn a_wide_seed_holds_about_an_hour_node_an_hour() {
+    let mut s = Store::default();
+    let width = 100 * CAP;
+    let now = T0 + 2 * width + 7 * MINUTE + SECOND;
+    for i in 0..2_000 {
+        s.facts.insert(now - i * 71 * MINUTE, g(i as f64));
+    }
+    let mut f = Fold::new(1, gauge(), width);
+    let e = f.node(now, &mut s);
+    assert_eq!(e.node, oracle(&gauge(), &s.all(), width, now));
+    let hours = usize::try_from(width / HOUR).unwrap();
+    assert!(f.unit_peak() <= hours + 1_000, "{}", f.unit_peak());
+    assert!(f.units_held() <= hours + 100, "{}", f.units_held());
+}
+
+#[test]
 fn the_drawn_steps_withdraw_and_revise_existing_facts() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
