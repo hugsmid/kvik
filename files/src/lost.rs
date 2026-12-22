@@ -51,8 +51,9 @@ pub fn lost_range_check(
 
 /// The damaged file whose positions `first..=last` are, if the call may record them as lost. `local` is the log
 /// segments present on disk, a segment a residence record names included (H-8: the set a repair can open),
-/// `damaged` the compacted files marked damaged or quarantined. A file of the damaged file's run holds other series (Q-4548), so it does not refuse. `on_disk` is the retired compacted files still
-/// present in the data directory (Q-4581). With `abandon` and no whole-file repair source (the file's direct inputs
+/// `damaged` the compacted files marked damaged or with a finding about a local copy ([`Damaged::local`](crate::damage::Damaged::local)). A file of the
+/// damaged file's run holds other series (Q-4548), so it does not refuse. `on_disk` is the retired compacted files
+/// still present in the data directory (Q-4581). With `abandon` and no whole-file repair source (the file's direct inputs
 /// all in `local`, or all in `on_disk`), `LogHolds` and `InputsHeld` are passed over and listed (Q-7100 3.1 a).
 pub fn lost_range_check_with(
     c: &Catalogue,

@@ -9793,7 +9793,14 @@ item; no hold on step 3.
 ## Q-4580 — A quarantined file under a due merge
 Lead, durability. Decided.
 **Provisional default (recommended).** The merge planner skips any period group holding a marked or quarantined
-file; the repair is offered whenever no run or merge starts.
+file; the repair is offered whenever no run or merge starts. A file whose only open findings are about its copy in the
+bucket is no such file: its local bytes are whole, no repair is ever offered, and it would keep its period from merging
+until a new copy is recorded, for ever where the key holds other content. For the same reason it holds its positions
+when another file over them is recorded lost (`Damaged::local`, `kvik_files::lost`). Release, retirement and moves
+still take any finding as damage. Tests: `a_file_whose_bucket_copy_is_judged_lost_still_merges`
+(`kvik/src/durable/compact/job/tests/merges/repair.rs`),
+`a_file_of_another_run_with_only_a_bucket_finding_holds_the_range_too`
+(`kvik/src/durable/manifest/tests/released_start/lost_file/model_twin.rs`).
 **Settle by.** Chunks step 4 fix round (done).
 
 ## Q-4581 — The lost-range check and retired inputs on disk

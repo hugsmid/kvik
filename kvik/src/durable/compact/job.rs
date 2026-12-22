@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::release::{Backup, Evidence};
 use kvik_log::entries::Entry;
@@ -405,10 +406,10 @@ impl Compactor {
             Some(Default::default())
         };
         let mut files = live(catalogue, listed.as_ref(), self.set_aside.ends());
-        let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
+        let damaged = Damaged::local(repair::holding(&self.latch), catalogue);
         lock(&self.report).repairs_unavailable = repair::unavailable(catalogue);
-        // Q-4580: a quarantined file is never a merge input; its period, and any week or sparse block around it,
-        // waits for the repair.
+        // Q-4580: a file with a local finding is never a merge input; its period, and any week or sparse block around
+        // it, waits for the repair. One lost or damaged in the bucket alone merges as any other (Q-12777).
         for f in &mut files {
             f.held = damaged.contains(&f.description.file_ref());
         }

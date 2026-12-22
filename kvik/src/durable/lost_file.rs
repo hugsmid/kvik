@@ -378,7 +378,7 @@ fn listed(
 
 type Range = (RecordPosition, RecordPosition);
 
-/// What recording `f` over `range` would abandon, or the refusal; `marked` joins the catalogue's quarantined files.
+/// What recording `f` over `range` would abandon, or the refusal; `marked` joins the files with a local finding.
 fn abandons(
     c: &Catalogue,
     f: FileRef,
@@ -387,7 +387,7 @@ fn abandons(
     (local, on_disk): (&BTreeSet<FileRef>, &BTreeSet<FileRef>),
     abandon: bool,
 ) -> Result<Abandoned, LostRefusal> {
-    let damaged = Damaged::of(marked.into_iter().chain([f]), c);
+    let damaged = Damaged::local(marked.into_iter().chain([f]), c);
     match lost_range_check_with(c, first, last, local, &damaged, on_disk, abandon) {
         Ok(p) => Ok(Abandoned {
             segments: p.segments.iter().map(|s| s.file_id).collect(),
