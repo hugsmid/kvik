@@ -14923,3 +14923,90 @@ Q-4331, Q-4531: a store that cannot release says why).
 when an unsettled record holds the unlink. Pinned as
 `a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
 **Settle by.** Settled.
+
+## Q-12516 — A bound on the deliverer's kept log (lead)
+
+Lead, memory. The deliverer kept every record taken from the lowest cursor of a consumer taken in this run up to its
+head, and pruned only after taking every acknowledged batch: with no consumer to wake it, a quiet store's next take
+held a day of facts at once (about 200 bytes each), and a consumer that confirmed nothing held them all.
+**Ruled (lead, provisional).** `limits.delivery_memory` (default 64 MiB, at least 64 KiB) bounds the records held,
+counted at 224 bytes each (measured on a day-sized feed): three quarters for the kept log, which drops its oldest
+first and is pruned after each batch; one quarter for one read of the log by a consumer behind it, whose catch-up
+reads the log a part at a time. Pinned in `durable::deliver::held_bound`.
+**Settle by.** The bound counts records, not their bytes: an entry with large contents counts as one record. Settle
+whether to count bytes when entries grow.
+
+## Q-12517 — A catch-up across a restore's generations (lead)
+
+Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
+generation restores everything up to the kept log in one read, as before the bound (Q-12516).
+**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
+**Settle by.** Bound it when a generation's last position is known to the deliverer.
+
+
+## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
+
+Lead, memory. A catch-up past `limits.delivery_memory` read a quarter-bound chunk of the log on every poll, so a dense
+catch-up read each part of the log once per delivery.
+**Ruled (lead).** One side read is kept across polls, by the consumer that last read it, within the bound's reserve for
+one read. It is dropped when that consumer is back within the bound, on a rewrite and on a restart. A new read is made
+only while the reader's queue is at most half full, so consumers far behind together each buy half a queue per read.
+**Settle by.** Per-consumer slots if several consumers far behind at once prove common.
+
+## Q-12576 — A hidden environment hook for the delivery bound in records (lead)
+
+Lead, test method. The delivery oracles need a bound of a few records to cross it, below the 64 KiB floor of
+`limits.delivery_memory`. `Env::delivery_records` (hidden, not API) sets it in records.
+**Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
+count is ever wanted.
+**Settle by.** The next public API review.
+
+## Q-12456 — A clean shutdown after a torn-tail recovery left the next start unseeded (lead)
+Lead, durability. A start that recovers a torn tail writes a recovery entry and a new reset stamp; it keeps the series
+directory written under the old stamp because its `through` is at or below the reset (A.18 Validation). Its clean
+shutdown wrote no new directory when little was written since (A.18 Cadence) or the start's log-directory work was
+unfinished. The next start has no reset of its own, so it kept nothing and read the whole log: a clean reopen slower
+than the crash reopen before it.
+**Ruled (lead).** A start that keeps a series directory written under another stamp rewrites it under its own at
+shutdown, whatever the cadence and any backoff; a shutdown before the start's first step runs that step to read the
+kept directory; the series directory does not depend on the log directory's start work. Pinned as
+`a_clean_shutdown_after_a_torn_tail_recovery_leaves_the_next_start_seeded` and, deterministically,
+`a_shutdown_before_or_inside_the_start_work_rewrites_the_series_directory_under_the_new_stamp`. Accepted limit: a
+crash during the shutdown rewrite leaves the old-stamp directory, so the next start (no reset) reads the whole log,
+as before this rule.
+**Settle by.** Settled.
+
+## Q-12457 — A torn-tail recovery discards the whole tree (lead)
+Lead, format and durability. `TreeFiles::start` keeps a root only under the mark's reset stamp
+(`tree/src/write/mod.rs`, `valid`), and reads serve a root only under the cut's stamp (`fits`). After a kill that
+tears the log's tail, the start's recovery entry changes the stamp, so every root is refused and every part deleted,
+although each root's checkpoint is at or below the reset and so still a function of the kept log. Per-series reads
+then take facts until the tree job rebuilds the whole history: the dashboard read cliff after a crash cell. Measured
+in a unit run: parts and roots of a settled tree are all replaced after one torn kill; untouched after a clean
+reopen. The rule dates from before the earlier box runs, so a run-to-run change in whether the kill tears the tail,
+not a later commit, is the likely reason the cliff varies between runs (inferred).
+**Proposed (lead, provisional).** Apply A.18's rule to tree roots: a root of another stamp whose checkpoint is at or
+below the start's reset (`DirectoryStart::reset_after`) is kept and continued, and the start publishes it at once
+under the new stamp so `fits` serves it. Needs the tree opening to carry the reset position and a line in
+`format-tree.md`. Until then: none; reads stay correct, only slow after a torn-tail recovery.
+**Ruled (lead).** As proposed, with the root republished (written and synced) under the new stamp before the old is
+removed; no format change (`format-tree.md` T.12 Start). Narrowed by Q-12526 (decision of 21 Dec): only a root of
+the stamp the mark held before this start's recovery entry is kept, here and in A.18 `DirectoryStart::keeps`;
+`a_root_of_a_stamp_before_an_intervening_reset_is_refused`,
+`a_series_directory_of_a_stamp_before_an_intervening_reset_is_not_kept`. Pinned in `tree/src/write/reset_tests.rs` and
+`a_clean_start_after_a_torn_kill_serves_per_series_reads_from_the_tree`. Accepted limit: a crash inside the republish
+followed by the next start refuses the old-stamp root (with no reset of its own, or, Q-12526, with another), so the
+tree is rebuilt; reads stay correct. Pinned in
+`a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
+**Settle by.** Settled.
+
+## Q-12641 — A machine suspended inside a maintenance step charges the suspend as work (lead)
+Lead, scheduling. The governor (Q-1531, `log/src/writer/share.rs` `Governor::worked`) charges a step the movement of
+the log's monotonic clock and puts the next one off by a multiple of it, three times at the default share. Where that
+clock counts time suspended, as the performance counter of one supported platform is documented to, a suspend of eight
+hours inside a step would put compaction, listing and release off for a day after the resume, unless a settle steps
+them. Inferred from the code, not measured; a step lasts milliseconds, so it needs an unlucky suspend. Nothing is lost:
+the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
+which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
+**Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
+**Settle by.** The next change to the governor.

@@ -21,6 +21,7 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod clock_jump;
 mod lease_clock;
 mod release_default;
 mod release_merge;
@@ -80,8 +81,17 @@ impl Rig {
         job: Job,
         limits: crate::config::Limits,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        self.try_open_on(Arc::new(self.fs.clone()), job, limits)
+    }
+
+    fn try_open_on(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+    ) -> Result<Arc<Writer>, crate::OpenError> {
         let mut env = Env::test(self.clock.clone());
-        env.fs = Arc::new(self.fs.clone());
+        env.fs = fs;
         let log = LogConfig {
             seal_interval: SEAL,
             release_after: match job {

@@ -90,6 +90,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+extern crate self as kvik;
+#[cfg(test)]
+#[path = "../tests/common/settle.rs"]
+mod settle_retry;
+#[cfg(test)]
+mod settle_retry_tests;
+
 /// Counts the heap so the compaction run's memory is measured against its cap (`durable::compact` tests).
 #[cfg(test)]
 #[global_allocator]

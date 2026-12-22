@@ -559,6 +559,7 @@ impl Rig {
             fresh: false,
             wall: now,
             now: Duration::ZERO,
+            reset_after: None,
         };
         let (mut files, _) =
             TreeFiles::start(Arc::new(self.fs.clone()), &self.dir, id, at, |_| false).unwrap();

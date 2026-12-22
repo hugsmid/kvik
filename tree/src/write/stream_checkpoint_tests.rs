@@ -459,6 +459,7 @@ fn counted(w: &mut World) -> Gauge {
             fresh: w.log.is_empty(),
             wall: w.wall,
             now: w.now,
+            reset_after: None,
         },
         |_| false,
     )

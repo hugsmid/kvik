@@ -841,6 +841,11 @@ impl LogWriter {
                 generation: self.generation,
                 sequence: e.entry.after,
             }),
+            prior_stamp: self
+                .report
+                .entry
+                .as_ref()
+                .map_or((stamp.nonce != 0).then_some(stamp), |e| e.prior_stamp),
             segment_size: self.cfg.segment_size,
             disk_critical: self.cfg.disk_critical,
             series_bytes: crate::directory::cadence::SERIES_BYTES,

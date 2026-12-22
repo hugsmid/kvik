@@ -6,6 +6,7 @@ use super::*;
 use crate::durable::compact::{Cause, RunError};
 use crate::durable::release_executor::Did;
 use kvik_files::release::Held;
+use std::sync::atomic::AtomicBool;
 
 pub(super) fn open_segment(r: &Rig) -> PathBuf {
     let dir = r.dir.join(LOG_DIR);
@@ -19,7 +20,11 @@ pub(super) fn open_segment(r: &Rig) -> PathBuf {
 }
 
 /// A store whose writer wrote `A` and `B` durably and then stopped at a power loss.
-pub(super) fn crashed(name: &str, damage: impl FnOnce(&Rig, &Arc<Writer>, SeriesId)) -> Rig {
+pub(super) fn crashed(
+    name: &str,
+    before: impl FnOnce(&Rig, &Arc<Writer>, SeriesId),
+    power: impl FnOnce(&Rig),
+) -> Rig {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -27,8 +32,11 @@ pub(super) fn crashed(name: &str, damage: impl FnOnce(&Rig, &Arc<Writer>, Series
     let id = define(&w);
     emit(&w, id, 0, "A");
     emit(&w, id, 1, "B");
-    damage(&r, &w, id);
+    before(&r, &w, id);
+    // `MemFs` handles outlive a power loss: a writer still running would sync a mark over what the loss took.
+    r.fs.crash_after(0);
     drop(w);
+    power(&r);
     r
 }
 
@@ -100,11 +108,14 @@ pub(super) fn seal_and_release_from(
 #[test]
 fn a_power_loss_on_a_file_system_that_keeps_its_syncs_records_no_log_scoped_loss_and_releases() {
     for seed in 0..32 {
-        let r = crashed(&format!("on17-unsynced-{seed}"), |r, w, id| {
-            let c = Reading::new(id, Timestamp(2), Value::Text("C".into()));
-            let _ = w.emit(&[c], Intent::Normal, true).unwrap();
-            r.fs.power_loss_partial(seed);
-        });
+        let r = crashed(
+            &format!("on17-unsynced-{seed}"),
+            |_, w, id| {
+                let c = Reading::new(id, Timestamp(2), Value::Text("C".into()));
+                let _ = w.emit(&[c], Intent::Normal, true).unwrap();
+            },
+            |r| r.fs.power_loss_partial(seed),
+        );
         let (logged, did, d) = seal_and_release(&r, true);
         assert!(logged.is_empty(), "seed {seed}: {logged:?}");
         assert_eq!(
@@ -115,19 +126,61 @@ fn a_power_loss_on_a_file_system_that_keeps_its_syncs_records_no_log_scoped_loss
     }
 }
 
+/// The writer waits in the sync of `C` when the power goes: that sync never succeeds, so no mark names `C`.
+#[test]
+fn a_power_loss_during_a_sync_records_no_log_scoped_loss() {
+    let mut wrong = Vec::new();
+    for seed in 0..32 {
+        let (out, lost) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let r = crashed(
+            &format!("on17-in-sync-{seed}"),
+            |r, w, id| {
+                let (p, fs) = (open_segment(r), r.fs.clone());
+                let (seen, gone) = (out.clone(), lost.clone());
+                r.fs.set_sync_hook(Some(Arc::new(move |at: &Path| {
+                    if at == p && !seen.swap(true, Ordering::SeqCst) {
+                        until("the power gone", || {
+                            fs.crashed() || gone.load(Ordering::SeqCst)
+                        });
+                    }
+                })));
+                let c = Reading::new(id, Timestamp(2), Value::Text("C".into()));
+                let _ = w.emit(&[c], Intent::Normal, true).unwrap();
+                until("the sync of C", || out.load(Ordering::SeqCst));
+            },
+            |r| {
+                r.fs.power_loss_partial(seed);
+                lost.store(true, Ordering::SeqCst);
+            },
+        );
+        r.fs.set_sync_hook(None);
+        let (logged, _, _) = seal_and_release(&r, true);
+        if !logged.is_empty() {
+            wrong.push((seed, logged));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// The ON-17 crash: a loss below the mark lands inside the segment sealed after it.
 pub(super) fn on17(name: &str) -> Rig {
-    crashed(name, |r, w, _| {
-        until("the mark past B", || {
-            r.clock.advance(Duration::from_millis(100));
-            synced(w) >= (0, 2)
-        });
-        let p = open_segment(r);
-        let b = r.fs.read_durable(&p).unwrap();
-        let last = b.iter().rposition(|&x| x != 0).unwrap();
-        r.fs.poke(&p, last - 8, &[!b[last - 8]]);
-        r.fs.power_loss();
-    })
+    crashed(
+        name,
+        |r, w, _| {
+            until("the mark past B", || {
+                r.clock.advance(Duration::from_millis(100));
+                synced(w) >= (0, 3)
+            });
+            let p = open_segment(r);
+            let b = r.fs.read_durable(&p).unwrap();
+            let last = b.iter().rposition(|&x| x != 0).unwrap();
+            r.fs.poke(&p, last - 8, &[!b[last - 8]]);
+        },
+        |r| r.fs.power_loss(),
+    )
 }
 
 /// Acknowledges the store's log-scoped loss whole.
@@ -207,17 +260,20 @@ fn after_the_acknowledgement_and_the_hold_the_segment_is_released() {
 /// K-3 premise, now taken: the segment is compacted over its kept batches.
 #[test]
 fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_batches() {
-    let r = crashed("on17-premise", |r, w, _| {
-        until("the mark past B", || {
-            r.clock.advance(Duration::from_millis(100));
-            synced(w) >= (0, 2)
-        });
-        let p = open_segment(r);
-        let b = r.fs.read_durable(&p).unwrap();
-        let last = b.iter().rposition(|&x| x != 0).unwrap();
-        r.fs.poke(&p, last - 8, &[!b[last - 8]]);
-        r.fs.power_loss();
-    });
+    let r = crashed(
+        "on17-premise",
+        |r, w, _| {
+            until("the mark past B", || {
+                r.clock.advance(Duration::from_millis(100));
+                synced(w) >= (0, 3)
+            });
+            let p = open_segment(r);
+            let b = r.fs.read_durable(&p).unwrap();
+            let last = b.iter().rposition(|&x| x != 0).unwrap();
+            r.fs.poke(&p, last - 8, &[!b[last - 8]]);
+        },
+        |r| r.fs.power_loss(),
+    );
     let (_, _, d) = seal_and_release(&r, false);
     let outputs = run_over(&r, &d, 0).unwrap();
     let left: Vec<_> = outputs[0]

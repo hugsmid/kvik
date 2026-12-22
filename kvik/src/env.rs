@@ -423,6 +423,10 @@ pub struct Env {
     /// when the store is called (emits, deliveries polled, [`crate::Store::tick`]), as on the model backend, so a
     /// test on a manual clock decides when they run.
     pub background_timers: bool,
+    /// Records the deliverer may hold in place of `limits.delivery_memory`, below its 64 KiB floor: a test hook so the
+    /// delivery oracles cross the bound, not API (Q-12516).
+    #[doc(hidden)]
+    pub delivery_records: Option<usize>,
     /// What the directory's restore record set aside, read once by the open that holds this copy (restore-83 §2.1).
     pub(crate) set_aside: Arc<kvik_log::setaside::SetAside>,
 }
@@ -437,6 +441,7 @@ impl Env {
             tz: Arc::new(SystemTz::default()),
             entropy: Arc::new(SystemEntropy),
             background_timers: true,
+            delivery_records: None,
             set_aside: Arc::default(),
         }
     }
@@ -452,6 +457,7 @@ impl Env {
             tz: Arc::new(FixedTz::new("test")),
             entropy: Arc::new(FixedEntropy::new(1)),
             background_timers: true,
+            delivery_records: None,
             set_aside: Arc::default(),
         }
     }

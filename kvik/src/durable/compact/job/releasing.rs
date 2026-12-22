@@ -1,5 +1,5 @@
-//! The release executor's turn in the chunk job (chunk track design §6.2 C3f2): it runs while the job waits, one
-//! governed step at a time, under the manifest slot.
+//! The release executor's turn in the chunk job (chunk track design §6.2 C3f2): it runs while the job waits and once as
+//! each wait ends, one governed step at a time, under the manifest slot.
 
 use std::time::Duration;
 
@@ -46,6 +46,7 @@ impl Compactor {
     }
 
     pub(super) fn release_step(&mut self) {
+        self.release_owed = false;
         let Some(ctx) = self.ctx.get() else {
             return;
         };

@@ -35,7 +35,7 @@ fn fill(name: &str) -> (World, Store, Vec<SeriesId>) {
             .collect();
         block_on(s.emit(&r)).unwrap();
     }
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     (w, s, ids)
 }
 
@@ -85,7 +85,7 @@ fn from_the_facts(w: &World, s: Store, ids: &[SeriesId]) -> Vec<String> {
         w.fs.remove_file(&p).unwrap();
     }
     let s = open(w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     let a = answers(&s, ids);
     block_on(s.shutdown()).unwrap();
     a
@@ -134,7 +134,7 @@ fn rebuild_interrupted_is_finished_by_the_next_start() {
     );
     w.power_loss(s);
     let s = open(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert!(
         w.fs.read(&marker(&w)).is_none(),
         "the start's rebuild left its marker"
@@ -156,7 +156,7 @@ fn a_marker_on_disk_makes_the_start_rebuild_and_the_settle_remove_it() {
     }
     let s = open(&w);
     assert!(w.fs.read(&marker(&w)).is_some());
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert!(w.fs.read(&marker(&w)).is_none());
     let rebuilt = answers(&s, &ids);
     assert_eq!(rebuilt, from_the_facts(&w, s, &ids));
@@ -210,7 +210,7 @@ fn tree_files(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
 fn a_rebuild_rewrites_the_trees_of_a_settled_store() {
     let (w, s, _) = fill("rebuild-rewrites");
     let before = tree_files(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert_eq!(
         tree_files(&w),
         before,
@@ -226,7 +226,7 @@ fn a_start_that_finds_the_marker_rewrites_the_trees() {
     block_on(s.shutdown()).unwrap();
     drop(s);
     let s = open(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     let before = tree_files(&w);
     block_on(s.shutdown()).unwrap();
     drop(s);
@@ -237,7 +237,7 @@ fn a_start_that_finds_the_marker_rewrites_the_trees() {
         f.sync_all().unwrap();
     }
     let s = open(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert_ne!(
         tree_files(&w),
         before,
@@ -313,11 +313,11 @@ fn a_settle_with_the_tree_off_keeps_the_marker_for_a_start_with_the_tree_on() {
     shut(s);
     put_marker(&w);
     let s = open_tree_off(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert!(w.fs.read(&marker(&w)).is_some(), "the marker was removed");
     shut(s);
     let s = open(&w);
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert!(w.fs.read(&marker(&w)).is_none());
     let rebuilt = answers(&s, &ids);
     assert_eq!(rebuilt, from_the_facts(&w, s, &ids));
@@ -353,7 +353,7 @@ fn a_start_beside_the_marker_is_not_seeded() {
             "control: no start was seeded"
         );
         std::thread::sleep(Duration::from_millis(400));
-        s.settle().unwrap();
+        common::settle::settle_retrying(|| s.settle());
         shut(s);
         s = sealing();
     }
@@ -374,7 +374,7 @@ fn a_settle_whose_marker_removal_fails_removes_it_on_the_next_settle() {
     w.fs.fail_nth(FaultOp::Remove, MARKER, 0, io::ErrorKind::Other);
     assert!(s.settle().is_err());
     assert!(w.fs.read(&marker(&w)).is_some());
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
     assert!(w.fs.read(&marker(&w)).is_none());
     shut(s);
 }

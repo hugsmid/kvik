@@ -5,6 +5,7 @@
 
 pub mod crash_bridge;
 pub mod durable;
+pub mod settle;
 pub mod world;
 
 use std::future::Future;

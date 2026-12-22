@@ -38,9 +38,15 @@ pub struct Told {
 
 impl Pair {
     pub fn new(name: &str) -> Pair {
+        Pair::with_records(name, None)
+    }
+
+    /// A pair whose durable side holds `records` for delivery (`World::delivery_records`).
+    pub fn with_records(name: &str, records: Option<usize>) -> Pair {
         // Q-10551: the mark is synced only where it must be on both sides, so a power loss can take batches.
         let mut w = World::quiet(&format!("bridge-{name}"));
         w.mark_sync = MarkSync::Interval(DAY);
+        w.delivery_records = records;
         let m_clock = ManualClock::new(start());
         let mut env = Env::test(m_clock.clone());
         env.background_timers = false;

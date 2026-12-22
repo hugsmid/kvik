@@ -25,6 +25,8 @@ pub struct World {
     pub mark_sync: MarkSync,
     /// `limits.window_memory`, if not the default.
     pub window_memory: Option<u64>,
+    /// Records the deliverer may hold (`Env::delivery_records`), if not set by `limits.delivery_memory`.
+    pub delivery_records: Option<usize>,
     /// `conditions.*`, if not the default.
     pub conditions: Option<kvik::ConditionsConfig>,
 }
@@ -40,6 +42,7 @@ impl World {
             background_timers: true,
             mark_sync: LogConfig::default().mark_sync,
             window_memory: None,
+            delivery_records: None,
             conditions: None,
         }
     }
@@ -56,6 +59,7 @@ impl World {
         env.fs = self.fs.clone();
         env.boot = self.boot.clone();
         env.background_timers = self.background_timers;
+        env.delivery_records = self.delivery_records;
         let mut log = LogConfig::default();
         log.segment_size = 16 << 20;
         log.min_sync_interval = Duration::ZERO;

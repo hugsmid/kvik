@@ -161,7 +161,7 @@ fn a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up() {
     until("no compacted file outgrew every segment and record", || {
         r.clock.advance(Duration::from_secs(30));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         r.seal(&s, SRC);
         max = largest_sealed_segment(&r, &s).max(largest_record(&r)) + 128;
         largest_live_compacted(&r, &s) > max

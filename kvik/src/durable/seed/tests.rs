@@ -7,6 +7,7 @@ mod cursors;
 mod damage;
 mod gives_way;
 mod losses;
+mod reopen;
 mod world;
 
 use std::cell::RefCell;

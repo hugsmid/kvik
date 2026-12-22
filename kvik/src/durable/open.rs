@@ -313,6 +313,10 @@ impl Writer {
                     restored,
                 );
                 let d = d.map(|mut d| {
+                    d.set_delivery_memory(
+                        config.limits.delivery_memory,
+                        config.env.delivery_records,
+                    );
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }
@@ -360,6 +364,10 @@ impl Writer {
                     reset: ds.stamp.unwrap_or_default(),
                     store_id: descriptor.store_id,
                 },
+                reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
+                    prior: ds.prior_stamp.unwrap_or_default(),
+                    after,
+                }),
                 fresh: writer.stats().max_series_id == 0,
                 dirty: dirty.clone(),
                 disk_critical: config.limits.disk_critical,
@@ -378,6 +386,17 @@ impl Writer {
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
+        // The governor charges a step the log clock's movement, so on a manual clock a test's advance inside a step
+        // would put the job off for a multiple of it; a full share charges nothing.
+        #[cfg(test)]
+        let share = kvik_log::writer::share::ShareConfig {
+            cpu_share: if super::LOG_ON_ENV_CLOCK.get() {
+                config.maintenance.cpu_share.unwrap_or(1.0)
+            } else {
+                share.cpu_share
+            },
+            ..share
+        };
         let job = listing.clone().map(|h| {
             compact::job::Compactor::new(compact::job::Parts {
                 lister: manifest::listing::Lister::new(
