@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kvik_log::fs::Fs;
+use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
 use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
@@ -338,7 +339,7 @@ struct Input<'a> {
     at: usize,
 }
 
-/// A reader's tree state across cuts.
+/// A reader's tree state across cuts, all of it read under the held root's reset stamp.
 #[derive(Debug)]
 pub(crate) struct Cache {
     /// The last root used, as on disk.
@@ -382,6 +383,17 @@ impl Cache {
     #[cfg(not(test))]
     fn pinned(&self) -> Option<Root> {
         None
+    }
+
+    /// Drops what was read under another reset stamp than `stamp`: a start republishes a root at the same K, and
+    /// positions, root numbers and part ids can be given again (Q-13698). A tree handed out keeps its own parts.
+    fn keep_under(&mut self, stamp: ResetStamp) {
+        if self.root.as_ref().is_some_and(|r| r.reset != stamp) {
+            self.root = None;
+            self.stretch = None;
+            let cap = lock(&self.parts).blocks.cap();
+            self.parts = Arc::new(Mutex::new(Parts::new(cap)));
+        }
     }
 
     /// Lists the directory at the next cut, whatever the held root.
@@ -443,6 +455,7 @@ pub(crate) fn at_cut(
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
+    c.keep_under(cut.stamp);
     let root = match c.pinned() {
         Some(r) => r,
         None => {
@@ -500,8 +513,6 @@ pub(crate) fn at_cut(
 
 #[cfg(test)]
 mod tests {
-    use kvik_log::mark::ResetStamp;
-
     use super::*;
 
     #[test]

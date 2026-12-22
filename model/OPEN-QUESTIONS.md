@@ -16080,6 +16080,22 @@ and the record the file may be retired or rebuilt in place, and then no finding 
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
 
+## Q-13698 — A reader's tree stretch kept across a reset (lead)
+An engine fault, wrong answers, found with Q-12961.
+**Scenario.** A reader process holds the stretch (K, P] of quarter-hours with facts above the root's K, by positions
+alone. A reset voids positions after X, below P. The start publishes the same root again at the same K under the new
+stamp (Q-12457), and new facts take the voided positions. The reader finds K unchanged and P reached or passed, keeps
+the old stretch and extends it from P: the quarter-hours of the new facts up to P are not in it, so windows and charts
+take their stored nodes without those facts, until K moves. The held root and the open parts have the same shape: a
+root number or part id a power loss took back can be given again, and the held one stood for the new file.
+**Decided.** What a reader holds of the tree belongs to the reset stamp of its root: at a cut of another stamp the
+root, the stretch and the parts are dropped and read again, once a reset. A tree already handed out keeps its parts.
+Tests, in `kvik/src/durable/tree/reads/roots.rs`:
+`a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty`,
+`a_root_given_the_number_of_a_held_one_of_another_stamp_is_read_from_disk`,
+`parts_opened_under_another_stamp_are_read_from_disk_again`.
+**Settle by.** Settled.
+
 ## Q-13699 — The mark poll reads a mark file that a start has replaced (lead)
 Bounded delay; read from the code, no test.
 **Scenario.** `MARK` is deleted by hand while a reader process runs, and the next start creates it again. The reader's

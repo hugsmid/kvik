@@ -168,3 +168,22 @@ fn a_root_given_the_number_of_a_held_one_of_another_stamp_is_read_from_disk() {
     r.hold_tree_root(held);
     assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
 }
+
+#[test]
+fn parts_opened_under_another_stamp_are_read_from_disk_again() {
+    let mut rig = Rig::new_hand("root-parts-again");
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    for k in 0..rig.newest_root().parts.len() {
+        rig.damage(k);
+    }
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().damaged, 0, "read through the open parts");
+    let mut held = rig.newest_root();
+    held.reset.nonce ^= 1;
+    r.hold_tree_root(held);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert!(r.tree_counts().damaged > 0);
+}
