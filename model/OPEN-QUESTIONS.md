@@ -15096,6 +15096,8 @@ Lead, test method. The store writes a file a period, the model a file a series, 
 them the range of the loss when one is recorded lost.
 **Provisional default (recommended).** The matrix pairs each compacted file with one of the model's and restates the
 model's to hold every position of the store's range. It compares losses, not which positions a file serves.
+Where two such files overlap, the model gives a loss the latest finding of either, so no generated case writes the
+lower file a finding after the upper one's.
 **Settle by.** A row whose outcome turns on a position inside a file's range that the file does not hold.
 
 ## Q-13107 — A quarantined compacted file in health (lead)
@@ -15103,6 +15105,29 @@ Lead, test method. The model raises its fatal `Quarantined` for a damaged compac
 recorded lost; the store raises `CompactedFileDamaged`, which only degrades, and drops it at `record_file_lost`.
 **Provisional default (recommended).** The matrix reads the first as the second, and as nothing once the file is lost.
 **Settle by.** The next review of the model's health reasons.
+
+## Q-13108 — A damaged batch of the open segment that only a read has found (lead)
+Lead, durability. In a store with no backup only such a batch gives a loss in `Found`: a reader of the store's process
+meets it, and the next start records it. By `spec.md` §8 Attention it is no corruption until then; the model lists it at
+once, undated. `acknowledge_losses` may name it (§8 Acknowledging a loss). The model then also names its corruption
+seen; the store has no record to name, so the start that records the loss, by then closed by the operator, raises an
+alert nobody has seen.
+**Provisional default (recommended).** The matrix damages the batch while the store runs, between two whole ones, and
+leaves the model's undated corruption out of the compare. It pins the late alert. An operator's close should cover the
+corruption the loss is recorded with later.
+**Settle by.** Before self-repair is announced.
+
+## Q-13109 — A loss that grows by a second lost file (lead)
+Lead, durability. Two files of one run have overlapping ranges. The second one's lost-range record takes the file's own
+first position as its identity, not that of the loss it meets (the model's rule, and that of `spec.md` §3 Order of a
+start, step 4), and the reports fold the two under the lower. So: (a) if the first loss starts lower, `record_file_lost`
+records and retires the second file and still answers `OutcomeUnknown`, at every later call too; (b) if it starts
+higher, the loss the application knows changes its identity: `repair_done` under the old one does nothing, and one made
+before is forgotten; (c) the second finding's `loss` names an identity no report has.
+**Provisional default (recommended).** The matrix pins each and compares the two losses as one. The record should
+take the lowest identity its range meets. A loss of the log that grows after it closed is made by one record on each
+side, since no call writes one.
+**Settle by.** Before self-repair is announced.
 
 ## Q-13110 — When a restarted store shows a damage mark again (lead)
 Lead, test method. A start does not mark the live files its quarantine records name; the chunk job's plan does.

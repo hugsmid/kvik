@@ -1,6 +1,8 @@
 //! The rows of the matrix a store with no backup reaches with no damage to a sealed segment.
 
 use super::base::{LOWER, ONE, TWO, UPPER};
+use super::restarts::{FIRST, ROW_3, SECOND, row_12};
+use super::seen::Raised;
 use super::*;
 use crate::durable::reader::facts::facts;
 use crate::error::{QueryError, WriteError};
@@ -137,23 +139,19 @@ fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss(
 #[test]
 fn row_3_a_file_with_no_source_is_degraded_then_recorded_lost_and_closes_at_the_wait() {
     let mut p = Pair::new(Base::Released, quiet());
-    p.damage(ONE);
-    p.check(ONE);
+    p.steps(&ROW_3[..2]);
     assert_eq!(p.seen().reasons, BTreeSet::from([Raised::Damaged(ONE)]));
     assert!(p.w.losses().is_empty());
-    p.record_lost(ONE);
+    p.step(ROW_3[2]);
     let until = Timestamp(p.clock.wall().0 + DAY.as_nanos() as i64);
     assert_eq!(p.state(), LossState::AwaitingResend { until });
-    p.advance(DAY - TICK);
-    p.repair_turn();
-    p.tick();
+    p.steps(&ROW_3[3..6]);
     assert_eq!(p.state(), LossState::AwaitingResend { until });
-    p.advance(TICK);
-    p.repair_turn();
+    p.steps(&ROW_3[6..8]);
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
     assert!(matches!(p.w.health(), Health::Ok));
     assert_eq!(p.alerting(), 1);
-    p.acknowledge_corruptions(ONE);
+    p.steps(&ROW_3[8..]);
     assert_eq!(p.alerting(), 0);
 }
 
@@ -240,28 +238,42 @@ fn row_10_a_damaged_batch_of_the_open_tail_is_recorded_by_the_start_and_closes_a
     assert_eq!(p.alerting(), 1);
 }
 
+/// The operator's close of a loss only found names no corruption, so the start that records the loss raises one
+/// (Q-13108).
+#[test]
+fn a_found_loss_closed_by_the_operator_alerts_once_a_start_records_it() {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.tail(&["TAIL-BELOW", "TAIL-DAMAGED", "TAIL-ABOVE"]);
+    p.damage_tail_read(1);
+    assert_eq!((p.state(), p.alerting()), (LossState::Found, 0));
+    p.w.acknowledge_losses(&[p.notes[1].1]).unwrap();
+    let closed = LossState::Closed(Closed::Operator);
+    assert_eq!((p.state(), p.alerting()), (closed, 0));
+    p.w.shutdown().unwrap();
+    p.w = base::open(&p.config);
+    let recorded = |l: &LossReport| l.recorded && l.state == Some(closed);
+    assert!(p.w.losses().iter().any(recorded));
+    assert_eq!((p.state(), p.alerting()), (closed, 1));
+}
+
 #[test]
 fn row_12_two_corruptions_in_the_window_make_the_storage_suspect_until_one_ages_out() {
     for seen in [false, true] {
+        let steps = row_12(seen);
         let mut p = Pair::new(Base::Released, RepairConfig::default());
-        p.lose(ONE);
+        p.steps(&steps[..FIRST]);
         assert_eq!(p.suspect(), None);
-        p.advance(5 * DAY);
-        p.repair_turn();
-        p.lose(TWO);
+        p.steps(&steps[FIRST..SECOND]);
         assert_eq!(p.suspect(), Some(2));
-        if seen {
-            p.acknowledge_corruptions(ONE);
-            p.acknowledge_corruptions(TWO);
-            assert_eq!((p.alerting(), p.suspect()), (0, Some(2)));
+        let (last, rest) = steps[SECOND..].split_last().unwrap();
+        for s in rest {
+            p.step(*s);
+            assert_eq!(p.suspect(), Some(2));
         }
-        // 30 days after the first, a corruption still counts. A `tick` closes the second loss (Q-13115).
-        p.advance(25 * DAY);
-        p.tick();
-        assert_eq!(p.suspect(), Some(2));
+        assert_eq!(p.alerting(), if seen { 0 } else { 2 });
         p.restart_after(RepairConfig::default(), |_| ());
         assert_eq!(p.suspect(), Some(2));
-        p.advance(TICK);
+        p.step(*last);
         assert_eq!(p.suspect(), None);
         assert!(matches!(p.w.health(), Health::Ok));
     }
@@ -311,15 +323,7 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     assert!(read_only(&p.w.repair_done(lost).unwrap_err()));
     assert!(read_only(&p.w.acknowledge_losses(&[lost]).unwrap_err()));
     assert!(read_only(&p.w.acknowledge_corruptions(&ids).unwrap_err()));
-    let f = p.file(TWO);
-    let call = RecordLost {
-        file: CompactedFile {
-            generation: f.generation,
-            file_id: f.file_id,
-        },
-        accept_unreadable: false,
-        abandon_sources: false,
-    };
+    let call = p.call(TWO);
     let refused = p.w.record_file_lost(call).unwrap_err();
     assert!(
         matches!(&refused, RecordLostError::Write(e) if read_only(e)),

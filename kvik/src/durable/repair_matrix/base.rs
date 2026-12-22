@@ -24,11 +24,14 @@ use crate::durable::manifest::listing::LISTS;
 use crate::durable::read::chunk_rig::{ChunkRig, SEAL, T0};
 use crate::durable::{Emitted, LOG_ON_ENV_CLOCK, Writer, acks};
 use crate::env::{Env, ManualClock, MemFs};
+use crate::error::OpenError;
 use crate::series::{Kind, SeriesSpec};
 use crate::types::{Intent, Outcome, Position, Reading, SeriesId, Value};
 use crate::{Timestamp, ValueType};
 
 pub(super) const DIR: &str = "durable-unit/chunks/repair-matrix";
+/// The least there is: every case copies the open one.
+const SEGMENT: u64 = 16 << 20;
 const DAY: i64 = 86_400_000_000_000;
 
 /// The files of runs 1 to 3, one a segment.
@@ -37,6 +40,8 @@ pub(super) const TWO: usize = 1;
 /// The two files of run 4: `LOWER`'s range starts and ends one position below `UPPER`'s.
 pub(super) const LOWER: usize = 3;
 pub(super) const UPPER: usize = 4;
+/// How many files have a role.
+pub(super) const FILES: usize = 5;
 
 /// Whether the compacted segments are on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +80,7 @@ pub(super) fn config(fs: &MemFs, clock: &ManualClock, repair: RepairConfig) -> S
     env.fs = Arc::new(fs.clone());
     let log = LogConfig {
         seal_interval: SEAL,
+        segment_size: SEGMENT,
         ..LogConfig::default()
     };
     let mut c = StoreConfig::new(DIR, "Etc/UTC")
@@ -89,11 +95,16 @@ pub(super) fn config(fs: &MemFs, clock: &ManualClock, repair: RepairConfig) -> S
 
 /// Opens the store with its log on real time, so that a jump of days seals nothing.
 pub(super) fn open(config: &StoreConfig) -> Arc<Writer> {
+    try_open(config).unwrap()
+}
+
+/// [`open`], for a store that may be stopped on the way.
+pub(super) fn try_open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
     LOG_ON_ENV_CLOCK.set(false);
     LISTS.set(false);
     let w = Writer::open(config);
     LISTS.set(true);
-    w.unwrap()
+    w
 }
 
 /// One batch; `clock` moves while it waits, for a log that runs on it.
@@ -196,6 +207,7 @@ impl Builder {
 
 fn build() -> Built {
     let rig = ChunkRig::with_config("repair-matrix", 0, |c| {
+        c.log.segment_size = SEGMENT;
         c.tree.enabled = false;
         c.scrub.period = None;
     });

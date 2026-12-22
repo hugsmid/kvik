@@ -25,6 +25,11 @@ pub(super) struct Twin {
     /// The model's position of each of the store's, from the acknowledgements.
     positions: BTreeMap<Position, P>,
     pub(super) files: Vec<Twinned>,
+    /// The identities under which the store recorded a file whose range meets a recorded loss's, each with the
+    /// identity of the model's loss, which takes the file in (Q-13109).
+    pub(super) taken_in: BTreeMap<P, P>,
+    /// Losses whose range the last start read in a live file and found damaged (Q-11334).
+    pub(super) unread: u64,
 }
 
 /// The day of run 4 the model keeps in its second series.
@@ -52,6 +57,8 @@ impl Twin {
             note,
             positions: BTreeMap::new(),
             files: Vec::new(),
+            taken_in: BTreeMap::new(),
+            unread: 0,
         }
     }
 
@@ -82,6 +89,12 @@ impl Twin {
             .positions
             .get(&p)
             .unwrap_or_else(|| panic!("no fact was acknowledged at {p:?}"))
+    }
+
+    /// The model's identity of the store's loss `identity`.
+    pub(super) fn loss(&self, identity: Position) -> P {
+        let p = self.of(identity);
+        self.taken_in.get(&p).copied().unwrap_or(p)
     }
 
     /// Pairs one run's files in the order of their ranges and restates each of the model's to hold every position of
@@ -148,6 +161,18 @@ impl Twin {
             .iter()
             .position(|b| b.iter().any(|e| e.position == p))
             .unwrap()
+    }
+
+    /// Damages a batch of the open segment while the model runs: `corrupt_open_batch` takes a stopped one only.
+    pub(super) fn damage_open(&mut self, batch: usize) {
+        let d = &mut self.model.disk;
+        let active = d.active.unwrap();
+        let lost = std::mem::take(&mut d.files.get_mut(&active).unwrap().batches[batch]);
+        let range = (
+            lost.first().unwrap().position,
+            lost.last().unwrap().position,
+        );
+        d.damaged.insert((active, batch), range);
     }
 
     /// The role of the model's file `f`.
