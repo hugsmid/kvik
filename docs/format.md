@@ -830,7 +830,16 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   same record again changes nothing. A record a rebuild carried, or one read among a damaged image's valid records, is
   taken without its listing and its losses, which may be lost (Q-13089), but never under another description; and a
   carried record naming a withdrawn segment is accepted and leaves it withdrawn. A binary that predates it refuses a
-  manifest holding one as an unknown critical record type.
+  manifest holding one as an unknown critical record type. This version reads and folds the record; nothing writes it
+  yet.
+  A rebuild carries a valid `0x2B`. A lost range over a withdrawn segment whose own record was corrupt is recorded
+  again from its valid acknowledgement, as for a released segment, and any position of the segment that no recorded
+  loss then holds is recorded lost with cause 5, unacknowledged. An output no valid record names that has a withdrawn
+  segment among its inputs, or an output of such a run, is held, not published. Where the `0x2B` itself was corrupt
+  the segment is listed again, with no local file, and is accounted for if recorded losses hold its whole range
+  (Q-13009): it may be withdrawn again, and until then compaction's prefix rule passes it (Q-13092) while a release
+  still waits for it; where they do not, a start refuses the manifest. A rebuild also refuses a `0x2B` that describes
+  a segment as an outcome 6 restated it whose own record is corrupt (Q-13091).
   `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
   laid out below. A rebuild never reconstructs `0x26` or `0x27`: a
   quarantine is shown by the file's place under `quarantine/`, a tier by where the file is found, and "verified in

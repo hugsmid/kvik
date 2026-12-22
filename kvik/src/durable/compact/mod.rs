@@ -27,6 +27,8 @@ use kvik_log::facts::{FactRow, Value};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
+pub(crate) use plan::{Plan, next_run};
+#[cfg(test)]
 pub(crate) use publish::record;
 pub(crate) use publish::{
     PublishError, clean_data, describe, final_path, layout, publish, retiring,

@@ -1,5 +1,7 @@
 //! The fold of `0x2B`, a log segment withdrawn (`format.md` A.14 `0x2B`; Q-11576).
 
+use kvik_log::manifest::{LostRange, RecordPosition};
+
 use super::loss::{inside, union};
 use super::{Catalogue, CatalogueError, entry};
 use crate::desc::{FileDescription, FileRef, kind};
@@ -64,14 +66,45 @@ impl Catalogue {
     /// Whether recorded log-scoped losses, each record's own range and all taken as a union, hold every position of
     /// `d`'s range. [`super::Loss::log`] is no measure of it: it spans the gap between two records of one identity.
     pub fn losses_hold(&self, d: &FileDescription) -> bool {
-        d.range.is_some_and(|(first, last)| {
-            let ranges = self
-                .losses
+        d.range
+            .is_some_and(|(first, last)| self.not_recorded_lost(first, last, &[]).is_empty())
+    }
+
+    /// The runs of `first..=last`, positions of one generation, that neither a recorded log-scoped loss nor a range of
+    /// `more` holds.
+    pub(crate) fn not_recorded_lost(
+        &self,
+        first: RecordPosition,
+        last: RecordPosition,
+        more: &[LostRange],
+    ) -> Vec<(RecordPosition, RecordPosition)> {
+        let held = union(
+            self.losses
                 .values()
                 .flat_map(super::Loss::log_records)
-                .collect();
-            inside(&union(ranges), first, last)
-        })
+                .chain(more.iter().map(|l| (l.first, l.last)))
+                .collect(),
+        );
+        if inside(&held, first, last) {
+            return Vec::new();
+        }
+        let g = first.0;
+        let mut out = Vec::new();
+        let mut next = first;
+        for (a, b) in held {
+            if b < next || a > last {
+                continue;
+            }
+            if a > next {
+                out.push((next, (g, a.1 - 1)));
+            }
+            if b >= last {
+                return out;
+            }
+            next = (g, b.1 + 1);
+        }
+        out.push((next, last));
+        out
     }
 
     /// A withdrawn file ref stays taken: no fresh record lists the file, says more of it or counts it.

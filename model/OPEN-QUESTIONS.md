@@ -15227,7 +15227,7 @@ take its positions out of the count of listed segments, while the files that hol
 ## Q-13087 — A publish that names a withdrawn segment as an input (lead)
 Lead, format. A compaction planned before a segment was withdrawn publishes after it, with the segment as an input.
 **Provisional default (recommended).** The fresh publish is refused, as is one that names positions left out of that
-segment: the run is planned again without it.
+segment: the run is planned again without it. A rebuild that finds such an output, named by no record, holds it.
 **Settle by.** The step that writes the record.
 
 ## Q-13088 — A withdrawn segment directly above a released prefix, to a reader (lead)
@@ -15254,3 +15254,21 @@ whatever reads the manifest without the log's parser.
 start reads the manifest through the log's parser first. Malformed content of a `0x26` (a missing or repeated field)
 stays readable as a field list, as before.
 **Settle by.** The 1.0 format freeze.
+
+## Q-13091 — A withdrawal of a segment rebuilt in place whose outcome 6 record is corrupt (lead)
+Lead, durability. A segment was rebuilt in place, then damaged again, recorded lost and withdrawn. The corrupt record
+is the outcome 6 that restated it: the valid listing and the valid `0x2b` give the segment two hashes, and no local
+file is left to say which is the later.
+**Provisional default (recommended).** The rebuild refuses, as it does today for two descriptions of one file, and the
+way out is a copy of the record. Taking the `0x2b`'s description would open the store, but nothing local proves it.
+**Settle by.** The step that writes the record.
+
+## Q-13092 — Compaction over a segment only recorded lost after its withdrawal is corrupt (lead)
+Lead, durability. Segments around a withdrawn one were compacted and released, then the record that withdrew it is
+corrupt. The rebuild lists it again (Q-13009), no compacted file names it, and the rule that compaction takes the log
+from its lowest segment up is broken: every position then counts as the log's, and rows whose segments were released
+would vanish in silence.
+**Provisional default (recommended).** The prefix passes a listed segment no compacted file names if recorded losses
+hold its whole range: it has no row to give. The planner and the count a release checks do not pass it, so both wait
+until it is withdrawn again. The other way is to refuse the start, which closes a store that has lost nothing more.
+**Settle by.** The step that writes the record.

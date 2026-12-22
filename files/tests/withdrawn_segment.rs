@@ -66,14 +66,6 @@ fn loss(first: u64, last: u64) -> Body {
     Body::LostRange(l)
 }
 
-fn withdraw(d: FileDescription) -> Body {
-    SegmentWithdrawn {
-        file: d,
-        finding: None,
-    }
-    .to_body()
-}
-
 fn finding() -> Corruption {
     Corruption::File {
         file: seg_ref(2),
