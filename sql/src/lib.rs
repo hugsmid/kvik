@@ -420,7 +420,8 @@ mod tests {
     #[test]
     fn a_stop_is_found_in_an_error_another_holds_and_any_other_error_stays_the_engines() {
         let of = |e: SqlError| {
-            let shared = Arc::new(DataFusionError::External(Box::new(e)));
+            let side = DataFusionError::External(Box::new(e)).context("a side");
+            let shared = Arc::new(side);
             let e = DataFusionError::Shared(shared.clone()).context("a join");
             (SqlError::from(e), shared).0
         };
