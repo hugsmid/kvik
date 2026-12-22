@@ -18,10 +18,10 @@ impl Directories {
     /// Copies the kept series directory under this start's stamp, once; the wait until it is tried again if that
     /// failed. The hook is asked for no entries, since a reset at or above `through` changes none of them.
     pub(super) fn copy_kept(&mut self, now: Duration) -> Option<Duration> {
-        if self.kept.is_none() || self.opts.hook.is_none() {
+        if self.kept.is_none() {
             return None;
         }
-        // Q-952: a void directory is not brought back under a stamp that readers take.
+        // Q-952: a void directory is not brought back under a stamp that readers take; without a hook none is written.
         if self.series_removed || self.call(|h| Some(h.series_void())) != Some(false) {
             return None;
         }

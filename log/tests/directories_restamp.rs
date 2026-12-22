@@ -207,3 +207,12 @@ fn a_store_killed_at_any_step_of_the_copy_keeps_a_directory_with_the_kept_conten
     }
     assert!(copied > 0);
 }
+
+#[test]
+fn the_first_step_run_ahead_of_the_others_is_not_run_again() {
+    let (r, start, synced) = before_the_reset();
+    let mut d = directories(&r.fs, &start, Some(Arc::new(Silent::default())));
+    assert_eq!(d.series_due_at(), None);
+    d.finish(synced, r.clock.monotonic(), r.clock.wall());
+    assert!(!d.started() && d.series_due_at().is_some());
+}
