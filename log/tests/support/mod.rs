@@ -274,6 +274,19 @@ pub fn raw_batch_reserved(
     out
 }
 
+/// Sets the flags of the commit block that ends `batch` (A.7 offset 44), its checksums made to hold; `batch_crc32c`
+/// does not cover them.
+pub fn set_commit_flags(batch: &mut [u8], flags: u32) {
+    use kvik_log::crc::crc32c;
+    let at = batch.len() - 64;
+    assert_eq!(batch[at], 0x0F, "a commit block ends the batch");
+    batch[at + 60..].copy_from_slice(&flags.to_le_bytes());
+    let body = crc32c(&batch[at + 16..]);
+    batch[at + 8..at + 12].copy_from_slice(&body.to_le_bytes());
+    let header = crc32c(&batch[at..at + 12]);
+    batch[at + 12..at + 16].copy_from_slice(&header.to_le_bytes());
+}
+
 /// Writes `bytes` into `image` at `offset`.
 pub fn put(image: &mut [u8], offset: u64, bytes: &[u8]) {
     image[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);

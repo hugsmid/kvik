@@ -4,7 +4,7 @@
 //! their sequences and computes the commit block, and on reading decides whether a batch is complete.
 
 use crate::block::{BLOCK_HEADER_LEN, BlockFault, BlockHeader, RawBlock, block_type, encode_block};
-use crate::body::{COMMIT_LEN, Commit, DataPrefix};
+use crate::body::{COMMIT_LEN, Commit, DataPrefix, undefined_commit_flags};
 use crate::content::{DataBody, decode_block};
 use crate::content_error::BodyError;
 use crate::crc::Crc32c;
@@ -89,7 +89,7 @@ pub(crate) enum BatchRead<'a> {
     Refused(FormatError),
 }
 
-/// How an unknown critical block is treated while reading a batch.
+/// How an unknown critical block, or a commit block with undefined flags (A.7), is treated while reading a batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// At a block boundary reached from a valid position: refused at once (`format.md` A, common rules).
@@ -367,6 +367,16 @@ fn read_blocks<'a>(
     let Ok(commit) = Commit::decode(commit_block.body) else {
         return incomplete(BatchFault::Content);
     };
+    if let Some(flags) = undefined_commit_flags(commit_block.body) {
+        let refused = FormatError::Unsupported {
+            offset: base + commit_block.offset,
+            element: Element::CommitFlags(flags),
+        };
+        if refusal == Refusal::AtOnce {
+            return BatchRead::Refused(refused);
+        }
+        unknown_critical.get_or_insert(refused);
+    }
     let framing_holds = !blocks.is_empty()
         && commit.block_count as usize == blocks.len()
         && commit.batch_bytes == commit_block.offset - rel

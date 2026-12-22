@@ -581,6 +581,13 @@ pub(super) fn diagnose_log_fault(bytes: &[u8], offset: u64) -> (&'static str, St
                         ),
                     );
                 }
+                if let Some(flags) = undefined_commit_flags(body) {
+                    let element = Element::CommitFlags(flags);
+                    return (
+                        "A.3",
+                        format!("unsupported critical element: {element} at offset {off}"),
+                    );
+                }
                 if blocks.is_empty() {
                     return (
                         "A.7",
@@ -721,7 +728,8 @@ pub(super) fn map_format_error(e: FormatError, default: &'static str) -> (&'stat
             | Element::FactFlags(_)
             | Element::EntryType(_)
             | Element::Field { .. }
-            | Element::FieldValue { .. } => ("A.3", format!("{e}")),
+            | Element::FieldValue { .. }
+            | Element::CommitFlags(_) => ("A.3", format!("{e}")),
         },
         FormatError::WrongKind { .. }
         | FormatError::StoreIdMismatch

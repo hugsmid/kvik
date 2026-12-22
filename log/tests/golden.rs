@@ -253,6 +253,17 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
         )]),
     ));
 
+    // The second batch's commit block with a flag this version does not read (A.7): undefined bit 5, and `written`.
+    for (name, flags) in [
+        ("unknown-critical-commit-flag.open", 1 << 5),
+        ("unknown-critical-written-batch.open", 1),
+    ] {
+        let (mut s, offsets) = segment(ID, LEN, 1, &three_batches());
+        let (from, to) = (offsets[1] as usize, offsets[2] as usize);
+        set_commit_flags(&mut s.bytes_mut()[from..to], flags);
+        files.push((name, s.into_bytes()));
+    }
+
     // A mark with one torn slot: slot 0 (counter 7) names the end of the second batch of `in-use.open`; slot 1
     // (counter 8, the third batch) was torn while being written.
     let e = ends_of(&files[1].1);
@@ -496,6 +507,14 @@ fn golden_files_decode_to_what_they_show() {
                 entry_type: 3,
                 field: 0x0100,
             },
+        ),
+        (
+            "unknown-critical-commit-flag.open",
+            Element::CommitFlags(1 << 5),
+        ),
+        (
+            "unknown-critical-written-batch.open",
+            Element::CommitFlags(1),
         ),
     ] {
         let b = read(name);

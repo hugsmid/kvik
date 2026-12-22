@@ -35,6 +35,8 @@ pub enum Element {
     },
     /// Layout flag bits not defined in A.14 (a publish record's field 3).
     LayoutFlags(u8),
+    /// Commit block flag bits this version does not read (A.7), `written` included.
+    CommitFlags(u32),
 }
 
 impl fmt::Display for Element {
@@ -66,6 +68,7 @@ impl fmt::Display for Element {
                 "value {value} of field {field} of entry type {entry_type}"
             ),
             Self::LayoutFlags(v) => write!(f, "layout flag bits {v:#04x}"),
+            Self::CommitFlags(v) => write!(f, "commit flag bits {v:#010x}"),
         }
     }
 }
