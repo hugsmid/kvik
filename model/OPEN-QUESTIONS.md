@@ -1396,6 +1396,15 @@ count the positions again.
 restored in full with that file's count, before any re-send request is offered. It must also tell "restored in full"
 from "lost again": a lost-range record written after the closing record opens the loss again (§8 Self-repair), so a
 torn closing record must not be given again over a later re-loss.
+**Rule.** From the records alone: an open loss of files is closed as restored in full when every file it names is
+listed again above the latest record naming it lost and none has an uncleared finding of its hot copy, with the sum of
+their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
+included, under `Manual` too; until then the loss is `Copying`, so nothing requests, waits for or acknowledges it. A
+lost-range record after the listing makes the file lost again, so a torn closing record is not given over a re-loss.
+Pinned as `a_torn_restored_closing_is_given_again_with_the_same_count`,
+`a_torn_restored_closing_is_not_given_again_over_a_later_loss` and
+`a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward`.
+**Settle by.** Settled.
 
 ## Q-250 — Unsynced faster-level batches that a remount within the boot removes
 Recorded by roadmap 5.5a. **Needs the owner's ruling** (it changes what the faster level promises).
@@ -8721,7 +8730,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-321 | 8.1 | Tiers and eviction: the log start needs another anchor than position 1 before the last sealed segment leaves the log directory, or a start reports a false `data_lost` from 1; settled otherwise after the review of Q-320 |
 | Q-322 | 5.6 | Gate; recorded from the kill loop's sweep at the review of Q-320; the kill loop fails on it rarely until settled |
 | Q-243 | 8.5c | Self-repair wired; recorded by roadmap 8.5a |
-| Q-249 | 8.5d | The fault matrix with a kill loop; recorded by roadmap 8.5a |
+| Q-249 | 8.5d | Settled: told from the records alone, by the swap of a recorded lost file |
 | Q-250 | 5.5b | Unsynced faster-level batches lost to a remount; recorded by roadmap 5.5a; owner decision pending |
 | Q-251 | 5.5b | `possible_loss` for the faster level; recorded by roadmap 5.5a; decided provisionally, the clean-shutdown refinement open; owner confirmation pending |
 | Q-252 | 5.5c | A per-call sync and the `max_unsynced` default; recorded by roadmap 5.5a; owner decision pending |
@@ -12547,6 +12556,8 @@ Lead, durability. Nothing in the store yet brings a quarantined file's copy back
 **Provisional default (recommended).** No loss is reported `Copying` until the swap for a recorded loss exists; the
 stage function takes the fact as an input, false for now.
 **Ruled (lead).** The default; `copy_pending` gets its source with the swap.
+**Built** with the swap of a recorded lost file: the writer reports it by Q-12877, and Q-249's rule sets it between the
+listing and the closing record.
 
 ## Q-11588 — The repair keys a reader process reads
 Lead, API. `AwaitingOperator` and `until` depend on `repair.acknowledge` and `repair.resend_wait`, which are the
@@ -15023,6 +15034,16 @@ and the listing does not see it. The model's `FileBack` is that record; before i
 A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
 **Settle by.** The store's swap of a recorded lost file, with its crash tests.
 
+## Q-12877 — When a loss whose copy may answer is `Copying` (lead)
+Lead, API. `acknowledge_losses` leaves a loss that is `Copying` open (Q-248). Were every lost file with a recorded copy
+`Copying`, an operator could never close its loss while the bucket stays away.
+**Provisional default (recommended).** A loss is `Copying` once the bucket has answered the last try for a file still
+lost under it in this run, whatever it said, until the swap or until the copy is judged lost. While the bucket is
+silent it is guarded: requested, never closed by the wait, and closed by an operator who asks. The answers are the
+writer's memory, so a reader process shows the recorded state. The model says `Copying` while the bucket holds the
+object, reachable or not, so states are compared with it reachable only.
+**Settle by.** The bucket check that tells the store what became of a copy.
+
 ## Q-12878 — What stays listed of a loss restored from its copies (lead)
 Lead, API. After a file's copy is swapped in, its loss is closed but live files serve the whole range the loss reports.
 **Provisional default (recommended).** The loss stays in `losses()` with its full range, closed as restored in full,
@@ -15057,3 +15078,14 @@ model hides every position of a loss until the loss is closed as restored in ful
 file's sake. The model keeps its simpler rule, so reads are compared with it only once every file of a loss is back
 or none is.
 **Settle by.** The store's comparison with the model over losses of files.
+
+## Q-12881 — Derived structures over rows that came back with a copy (lead)
+Lead, durability. `spec.md` §8 Self-repair says derived structures are recomputed over the positions a copy brings back,
+as for late data. The swap of a live file recomputes nothing: its rows were never left out, only refused. The swap of a
+recorded lost file matches it, but there the rows were left out from the lost-range record to the listing, so an
+aggregate tree or series directory rebuilt in that time lacks them after the file is back (inferred from the code, not
+measured). Reads of facts and the closing count are right either way.
+**Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
+rebuild after the listing reads them. Proposed: the listing marks the file's `t` range dirty for the tree and voids a
+series directory written between the two records.
+**Settle by.** Before the swap of a recorded lost file runs on a store with the tree on.
