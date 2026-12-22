@@ -5,7 +5,8 @@ Parquet export of a kvik store's facts (roadmap 6.4). The schema, export version
 [`model/OPEN-QUESTIONS.md`](../model/OPEN-QUESTIONS.md)).
 
 - `export_series(&reader, id, &options, writer)` streams one series' facts from `Reader::facts` into one Parquet
-  file; the exporter holds at most one row group and one batch of rows (end to end once `Reader::facts` streams).
+  file; the exporter holds at most one row group and one batch of rows (end to end on the durable backend, whose
+  `Reader::facts` streams; the model backend gathers the range first).
 - `export_partitioned(&reader, id, &options, open)` writes one file per UTC month with a fact, at
   `site=<site>/area=<s1>/device=<s2>/metric=<s3>/month=<YYYY-MM>/<view>.parquet`, the series name split into its
   three segments, each escaped on its own (a month cut by the range gets a `.partial-` name); `options.site` is
