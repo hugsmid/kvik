@@ -151,6 +151,29 @@ impl Writer {
             .unwrap_or_default()
     }
 
+    fn unlisted(&self) -> Arc<super::manifest::unlisted::Unlisted> {
+        self.job
+            .as_ref()
+            .map(|j| lock(j).unlisted.clone())
+            .unwrap_or_default()
+    }
+
+    /// The sealed segments no record lists.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> super::manifest::unlisted::Waiting {
+        let log = self.log().as_ref().map(Log::reasons).unwrap_or_default();
+        self.unlisted().waiting(&log, |ids| self.sealed_bytes(ids))
+    }
+
+    /// The bytes of the sealed segments `ids`.
+    fn sealed_bytes(&self, ids: &std::collections::BTreeSet<u64>) -> u64 {
+        let lens = super::manifest::listing::sealed_lens(
+            &*self.env.fs,
+            &self.dir.join(kvik_log::store::LOG_DIR),
+        );
+        ids.iter().filter_map(|id| lens.get(id)).sum()
+    }
+
     pub(crate) fn health(&self) -> Health {
         if self.closed.load(Ordering::SeqCst) {
             return Health::Closed;
@@ -159,9 +182,10 @@ impl Writer {
         if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
             reasons.push(Reason::ManifestRebuilt { epoch, provisional });
         }
-        if let Some(log) = self.log().as_ref() {
-            reasons.extend(log.reasons().into_iter().map(health_reason));
-        }
+        let log_reasons = self.log().as_ref().map(Log::reasons).unwrap_or_default();
+        let unlisted = self.unlisted();
+        reasons.extend(log_reasons.iter().cloned().map(health_reason));
+        reasons.extend(unlisted.blocked(&log_reasons));
         for &file_id in &lock(&self.counters).start_unreadable {
             if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
                 reasons.push(Reason::SegmentUnreadable { file_id });
@@ -233,7 +257,9 @@ impl Writer {
                     .collect::<Vec<_>>(),
             );
         }
-        reasons.extend(self.backup.reason(&*self.env.clock));
+        // No length is read: the reason carries the files only.
+        let waiting = unlisted.waiting(&log_reasons, |_| 0);
+        reasons.extend(self.backup.reason(&*self.env.clock, waiting));
         match (self.fault().map(|f| self.fault_of(&f)), reasons.is_empty()) {
             (Some(cause), _) => Health::ReadOnly { cause, reasons },
             (None, true) => Health::Ok,
@@ -244,11 +270,10 @@ impl Writer {
     pub(crate) fn stats(&self) -> Stats {
         let log = self.log();
         let ls = log.as_ref().map(Log::stats);
-        let waiting = log.as_ref().and_then(|l| {
-            l.reasons().into_iter().find_map(|r| match r {
-                LogReason::IngestWaiting(w) => Some(wait_out(w)),
-                _ => None,
-            })
+        let log_reasons = log.as_ref().map(Log::reasons).unwrap_or_default();
+        let waiting = log_reasons.iter().find_map(|r| match r {
+            LogReason::IngestWaiting(w) => Some(wait_out(*w)),
+            _ => None,
         });
         let queue_depth = log.as_ref().map_or(0, Log::queue_depth);
         let waits = log.as_ref().map(Log::maint_wait_totals);
@@ -319,7 +344,10 @@ impl Writer {
                 .as_ref()
                 .map(|s| s.stats(self.env.clock.wall()))
                 .unwrap_or_default(),
-            backup: self.backup.stats(),
+            backup: self.backup.stats(|| {
+                self.unlisted()
+                    .waiting(&log_reasons, |ids| self.sealed_bytes(ids))
+            }),
         }
     }
 

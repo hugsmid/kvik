@@ -15098,3 +15098,23 @@ waited; and a sealed segment no manifest record lists was in no queue.
 wait a manifest record written since counts the queue again; the wait is not shortened and nothing else is published.
 `queued_records` is as of the last step, whose read of the manifest it needs.
 **Settle by.** Settled: pinned in `backup/tests/upload.rs` and the backup's unit tests.
+
+## Q-13026 — A sealed segment that fails its checks before any record lists it (lead)
+Lead, durability. The listed segments of a generation are a prefix of its sealed ones, so such a segment stops the
+listing for good: nothing behind it is backed up, compacted or released, and only the damaged one was named.
+**Ruled (22 December), first half.** `Reason::ListingBlocked` names the segment and counts what waits behind it, and
+the backup's queue counts it all (Q-13029). Whether the listing may go on past it is designed apart.
+**Settle by.** The design that lets the listing go on past a damaged segment.
+
+## Q-13229 — When `ListingBlocked` is raised (lead)
+Lead, API. A segment still being described also holds back those behind it, for a moment. A damaged segment with
+nothing behind it has its own reason.
+**Provisional default (recommended).** While the first segment of a generation without a description is one the log
+reports damaged or unreadable and at least one sealed segment lies behind it; one reason per generation.
+**Settle by.** With Q-13026.
+
+## Q-13230 — Do queued bytes count unlisted segments, the damaged one included? (lead)
+Lead, statistics. A damaged segment cannot be uploaded as it is.
+**Provisional default (recommended).** Yes, both: `queued_files` and `queued_bytes` speak of the same files, those with
+no copy. The release rule does not read them.
+**Settle by.** With Q-13026.

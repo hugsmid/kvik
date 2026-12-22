@@ -982,6 +982,7 @@ mod quarantine;
 mod runs;
 mod stall;
 mod superseded;
+mod wiring;
 
 #[test]
 fn an_attached_backup_with_no_upload_session_yet_reads_as_holding_release() {

@@ -23,6 +23,7 @@ use kvik_log::store::LOG_DIR;
 use kvik_sink_api::{BackupSink, SinkError, VerifyError};
 
 use super::manifest::Bell;
+use super::manifest::unlisted::Waiting;
 use super::{Writer, lock};
 use crate::env::Clock;
 use crate::error::BackupError;
@@ -177,6 +178,14 @@ fn stalled(s: &Shared, now: Duration, stall_after: Duration) -> Option<(Duration
         .then(|| (since, s.progress.last_error.clone().unwrap_or_default()))
 }
 
+/// The queue health and stats report: the driver's, and the sealed segments no record lists (Q-13029).
+fn queued(p: &Progress, unlisted: Waiting) -> Waiting {
+    Waiting {
+        files: p.queued_files.saturating_add(unlisted.files),
+        bytes: p.queued_bytes.saturating_add(unlisted.bytes),
+    }
+}
+
 /// A failure that a retry cannot mend stalls at once (3.1 Health).
 fn unmendable(e: &UploadError) -> bool {
     matches!(
@@ -267,21 +276,22 @@ impl Backup {
         self.superseded.clone()
     }
 
-    /// `BackupStats` (3.2): default until an attach passes.
-    pub(crate) fn stats(&self) -> BackupStats {
+    /// `BackupStats` (3.2): default until an attach passes. `unlisted` is what the driver cannot see yet.
+    pub(crate) fn stats(&self, unlisted: impl FnOnce() -> Waiting) -> BackupStats {
         let st = lock(&self.state);
         let State::Attached(h) = &*st else {
             return BackupStats::default();
         };
         let p = lock(&h.shared).progress.clone();
+        let queued = queued(&p, unlisted());
         BackupStats {
             attached: true,
             backed_up_through: p.backed_up_through.map(|(generation, sequence)| Position {
                 generation,
                 sequence,
             }),
-            queued_files: p.queued_files,
-            queued_bytes: p.queued_bytes,
+            queued_files: queued.files,
+            queued_bytes: queued.bytes,
             queued_records: p.queued_records,
             uploaded_files: p.uploaded_files,
             uploaded_bytes: p.uploaded_bytes,
@@ -290,7 +300,7 @@ impl Backup {
     }
 
     /// `Superseded`, `BackupStalled` or `BackupRefused`, the first that holds now.
-    pub(crate) fn reason(&self, clock: &dyn Clock) -> Option<Reason> {
+    pub(crate) fn reason(&self, clock: &dyn Clock, unlisted: Waiting) -> Option<Reason> {
         if let Some(generation) = self.superseded() {
             return Some(Reason::Superseded { generation });
         }
@@ -302,7 +312,7 @@ impl Backup {
                 let (since, error) = self.stalled_since(&s, clock)?;
                 Some(Reason::BackupStalled {
                     since,
-                    queued_files: s.progress.queued_files,
+                    queued_files: queued(&s.progress, unlisted).files,
                     error,
                 })
             }

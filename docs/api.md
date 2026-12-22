@@ -909,6 +909,10 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
                   used: Option<f64>, free: u64, days_left: Option<f32> },
         // spec §3 Disk space ladder: a report only; not listed while the low or critical mark holds on that file system
     SealBlocked { file_id: u64 }, SegmentDamaged { file_id: u64 }, SegmentUnreadable { file_id: u64 },
+    ListingBlocked { file_id: u64, waiting: u64 },
+        // a damaged or unreadable sealed segment that no manifest record lists, with `waiting` ≥ 1 sealed segments of
+        // its generation behind it: none of them is listed, so none is backed up, compacted or released (Q-13026).
+        // One per generation; a segment still being described raises nothing (Q-13229)
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
@@ -1061,6 +1065,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
 //               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+// queued_files and queued_bytes count every file with no copy: those the manifest lists and the sealed log segments it
+// does not list yet, a damaged one included, also while the sink fails (Q-13029, Q-13230). BackupStalled gives the same
+// count. queued_records is as of the last upload step
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range

@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::record::Body;
 use kvik_log::fs::Fs;
@@ -16,7 +17,10 @@ use kvik_log::segment::SealedFile;
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{Clock, Watch};
 
+use super::super::lock;
+use super::unlisted::Unlisted;
 use super::{Busy, DriveError, Slot};
+use crate::durable::compact::job::Reports;
 
 /// Descriptions in one record at most: a record stays far below the block limit during a catch-up (Q-3641).
 pub(crate) const PER_RECORD: usize = 1024;
@@ -171,6 +175,28 @@ pub(crate) fn appendable(
     out
 }
 
+fn is_listed(catalogue: &Catalogue, file_id: u64) -> bool {
+    catalogue
+        .file(FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id,
+        })
+        .is_some()
+}
+
+/// The length of each sealed segment in the log directory `log`, by `file_id`; empty when it cannot be read.
+pub(crate) fn sealed_lens(fs: &dyn Fs, log: &Path) -> BTreeMap<u64, u64> {
+    fs.read_dir(log)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            SegmentName::parse(&e.name)
+                .filter(|n| n.sealed)
+                .map(|n| (n.file_id, e.len))
+        })
+        .collect()
+}
+
 /// Consecutive failed reads of the log's state, with nothing listed between, after which a settle gives up (Q-4282).
 pub(crate) const READ_FAILURES: u32 = 64;
 
@@ -190,6 +216,10 @@ pub(crate) struct Lister {
     log_dir: PathBuf,
     clock: Arc<dyn Clock>,
     pending: BTreeMap<u64, FileDescription>,
+    /// Lengths of the sealed segments not listed yet, by `file_id`.
+    lens: BTreeMap<u64, u64>,
+    /// Where each look publishes what it left unlisted.
+    report: Option<Reports>,
     wait: Option<Wait>,
     /// A refused or failed append other than M-2's: nothing more is listed in this process; the next start lists.
     stopped: bool,
@@ -216,6 +246,8 @@ impl Lister {
             log_dir,
             clock,
             pending: BTreeMap::new(),
+            lens: BTreeMap::new(),
+            report: None,
             wait: None,
             stopped: false,
             appended: 0,
@@ -223,6 +255,34 @@ impl Lister {
             en_route: false,
             failures: (0, None),
         }
+    }
+
+    /// Publishes what each look left unlisted in `report` from now on.
+    pub(crate) fn report_to(&mut self, report: Reports) {
+        self.report = Some(report);
+    }
+
+    /// Publishes the sealed segments `catalogue` does not list; called while the slot is held, so that a copy made of
+    /// a segment just listed never meets it still counted here.
+    fn publish(&mut self, sealed: &BTreeSet<(u32, u64)>, catalogue: &Catalogue) {
+        let Some(report) = self.report.clone() else {
+            return;
+        };
+        let listed = |id| is_listed(catalogue, id);
+        self.lens.retain(|id, _| !listed(*id));
+        if sealed
+            .iter()
+            .any(|(_, id)| !listed(*id) && !self.lens.contains_key(id))
+        {
+            self.lens.extend(sealed_lens(&*self.fs, &self.log_dir));
+        }
+        let u = Unlisted::of(
+            sealed,
+            listed,
+            |g, id| self.pending.get(&id).is_some_and(|d| d.generation == g),
+            |_, id| self.lens.get(&id).copied().unwrap_or(0),
+        );
+        lock(&report).unlisted = Arc::new(u);
     }
 
     /// Records appended in this process: a change means a segment newly listed.
@@ -278,20 +338,15 @@ impl Lister {
             }
         };
         let catalogue = d.appender().catalogue();
-        let listed = |id| {
-            catalogue
-                .file(FileRef {
-                    kind: kind::LOG_SEGMENT,
-                    file_id: id,
-                })
-                .is_some()
-        };
-        let batch = appendable(&self.pending, &sealed, listed);
+        let batch = appendable(&self.pending, &sealed, |id| is_listed(catalogue, id));
         if batch.is_empty() {
+            self.publish(&sealed, catalogue);
             return Some(Wait::Description);
         }
         let ids: Vec<u64> = batch.iter().map(|d| d.file_id).collect();
-        match d.append(Body::Sealed(batch), self.clock.wall()) {
+        let r = d.append(Body::Sealed(batch), self.clock.wall());
+        self.publish(&sealed, d.appender().catalogue());
+        match r {
             Ok(_) => {
                 for id in ids {
                     self.pending.remove(&id);
@@ -318,6 +373,7 @@ impl Background for Lister {
         if !new.is_empty() {
             self.wait = None;
         }
+        self.lens.extend(new.iter().map(|f| (f.id.file_id, f.len)));
         self.pending
             .extend(new.iter().map(|f| (f.id.file_id, description(f))));
         if self.pending.is_empty() {

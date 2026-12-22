@@ -96,6 +96,14 @@ pub enum Reason {
         /// The segment.
         file_id: u64,
     },
+    /// A damaged or unreadable sealed segment that no manifest record lists stops the listing of every later one of
+    /// its generation: none of those is backed up, compacted or released (Q-13026). One per generation.
+    ListingBlocked {
+        /// The segment.
+        file_id: u64,
+        /// How many sealed segments wait behind it.
+        waiting: u64,
+    },
     /// A reason from the log that this version does not name, in its debug form; degraded (Q-221 (d)).
     Other {
         /// The log's reason.
@@ -119,7 +127,7 @@ pub enum Reason {
     BackupStalled {
         /// When the failures began.
         since: Timestamp,
-        /// Files queued.
+        /// Files queued, as [`BackupStats::queued_files`].
         queued_files: u64,
         /// The last error.
         error: String,
@@ -296,6 +304,11 @@ impl fmt::Display for Reason {
             Reason::SegmentUnreadable { file_id } => {
                 write!(f, "sealed segment {file_id} cannot be read")
             }
+            Reason::ListingBlocked { file_id, waiting } => write!(
+                f,
+                "segment {file_id} stops the listing; {waiting} sealed segments behind it are not backed up, compacted \
+                 or released"
+            ),
             Reason::Other { reason } => write!(f, "log reason {reason}"),
             Reason::ManifestRebuilt { epoch, provisional } => {
                 let how = if *provisional { " provisionally" } else { "" };
@@ -405,11 +418,12 @@ pub struct BackupStats {
     pub attached: bool,
     /// The last position whose files and records are all uploaded.
     pub backed_up_through: Option<Position>,
-    /// Files queued.
+    /// Files queued: every file with no copy, sealed log segments no manifest record lists yet included, counted while
+    /// the sink fails too.
     pub queued_files: u64,
-    /// Bytes queued.
+    /// Bytes of those files.
     pub queued_bytes: u64,
-    /// Records queued.
+    /// Manifest records queued, as of the last upload step.
     pub queued_records: u64,
     /// Files uploaded.
     pub uploaded_files: u64,

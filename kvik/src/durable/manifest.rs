@@ -612,6 +612,7 @@ mod corrupt_start;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
+pub(crate) mod unlisted;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 
 #[cfg(test)]

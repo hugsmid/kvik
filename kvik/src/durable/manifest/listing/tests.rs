@@ -18,6 +18,7 @@ use crate::health::{Health, Reason};
 use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
+use kvik_log::writer::Reason as LogReason;
 
 /// On the log's own clock: a segment holding a batch is sealed this long after it came into use.
 const SEAL: Duration = Duration::from_millis(200);
@@ -582,6 +583,77 @@ fn a_lister_is_stuck_only_when_stopped_unset_empty_or_waiting_for_a_description(
     );
     unset.pending = pending;
     assert!(unset.stuck());
+    w.shutdown().unwrap();
+}
+
+fn blocked(w: &Writer) -> Vec<(u64, u64)> {
+    match w.health() {
+        Health::Degraded { reasons } => reasons
+            .iter()
+            .filter_map(|r| match r {
+                Reason::ListingBlocked { file_id, waiting } => Some((*file_id, *waiting)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_segment_still_to_be_described_holds_back_others_but_is_not_named_as_stopping_the_listing() {
+    let sealed = BTreeSet::from([(0, 1), (0, 2), (0, 3), (0, 4)]);
+    let u = Unlisted::of(&sealed, |id| id == 1, |_, id| id != 2, |_, id| id * 10);
+    assert_eq!(u.first, BTreeMap::from([(0, (2, 2))]));
+    assert_eq!(u.blocked(&[]), []);
+    let other = LogReason::SealBlocked { file_id: 2 };
+    assert_eq!(u.blocked(&[other]), []);
+    let waiting = u.waiting(&[], |_| panic!("every length is known"));
+    assert_eq!((waiting.files, waiting.bytes), (3, 90));
+    for r in [
+        LogReason::SegmentDamaged { file_id: 2 },
+        LogReason::SegmentUnreadable { file_id: 2 },
+    ] {
+        let named = Reason::ListingBlocked {
+            file_id: 2,
+            waiting: 2,
+        };
+        assert_eq!(u.blocked(std::slice::from_ref(&r)), [named]);
+        assert_eq!(u.waiting(&[r], |_| 0).files, 3, "counted once");
+    }
+}
+
+#[test]
+fn two_generations_that_stop_give_a_reason_each() {
+    let sealed = BTreeSet::from([(0, 1), (0, 2), (1, 3), (1, 4), (1, 5)]);
+    let u = Unlisted::of(&sealed, |_| false, |_, id| id != 1 && id != 4, |_, _| 1);
+    let log = [1, 4].map(|file_id| LogReason::SegmentDamaged { file_id });
+    let named = [1, 4].map(|file_id| Reason::ListingBlocked {
+        file_id,
+        waiting: 1,
+    });
+    assert_eq!(u.blocked(&log), named);
+}
+
+#[test]
+fn a_damaged_last_segment_is_counted_as_waiting_and_not_named_as_stopping_the_listing() {
+    let r = rig("damaged-last");
+    let w = r.open(false);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    w.shutdown().unwrap();
+    drop(w);
+    let (g, last) = *r.sealed_files().last().unwrap();
+    damage(&r, g, last);
+    let len = r.fs.read(&r.segment_path(g, last)).unwrap().len() as u64;
+    let w = r.open_with(true, ScrubConfig { period: None });
+    r.until("the start's description fails", || damaged(&w, last));
+    r.until("the segments below never listed", || {
+        r.listed(&w.store_id).len() + 1 == r.sealed_files().len()
+    });
+    assert_eq!(blocked(&w), []);
+    let waiting = w.waiting();
+    assert_eq!((waiting.files, waiting.bytes), (1, len));
     w.shutdown().unwrap();
 }
 
