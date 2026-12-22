@@ -108,6 +108,9 @@ impl Catalogue {
                 }
             }
         }
+        for d in &p.retired {
+            self.relisted.unproven.remove(&d.file_ref());
+        }
     }
 
     /// Applies the clearing of a finding of `f` from its copy: the swap of a lost file writes it after the listing, so

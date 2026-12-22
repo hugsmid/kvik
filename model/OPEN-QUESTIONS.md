@@ -1424,8 +1424,8 @@ restored in full with that file's count, before any re-send request is offered. 
 from "lost again": a lost-range record written after the closing record opens the loss again (§8 Self-repair), so a
 torn closing record must not be given again over a later re-loss.
 **Rule.** From the records alone: an open loss of files is closed as restored in full when every file it names is
-listed again above the latest record naming it lost and none has an uncleared finding of its hot copy, with the sum of
-their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
+listed again above the latest record naming it lost and each has a finding of its hot copy, all of them cleared
+(Q-13684), with the sum of their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
 included, under `Manual` too; until then the loss is `Copying`, so nothing requests, waits for or acknowledges it. A
 lost-range record after the listing makes the file lost again, so a torn closing record is not given over a re-loss.
 Pinned as `a_torn_restored_closing_is_given_again_with_the_same_count`,
@@ -16036,10 +16036,12 @@ Durability. A rebuild restates a lost file as a publish and then a retirement (Q
 the next rebuild read the publish as the listing of Q-12876: the file was live again, and with no quarantine record left
 its loss was offered for closing as restored in full, though no copy had been swapped in.
 **Settled.** A publish that retires nothing lists a lost file again only when an earlier record describes the file. Where
-none does, it counts once a later record shows the swap: the clearing of a finding of the file from its copy (outcome 5),
-or in a rebuild a closing record of outcome 1 over the loss. A loss is offered for closing as restored only when each of
-its files has a quarantine record that says its hot copy was damaged, and every such finding is cleared.
-Tests: `files/tests/relist.rs` `a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
+none does, it counts once a later record shows the swap: the clearing of a finding of the file from its copy (outcome 5)
+with no retirement of the file between, or in a rebuild a closing record of outcome 1 over the loss. A loss is offered
+for closing as restored only when each of its files has a quarantine record that says its hot copy was damaged, and
+every such finding is cleared.
+Tests: `files/tests/relist.rs` `a_clearing_after_a_retirement_proves_no_publish_from_before_it`,
+`a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
 `a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored`; kvik
 `a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice`.
 
