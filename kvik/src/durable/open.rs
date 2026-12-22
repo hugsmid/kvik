@@ -217,6 +217,10 @@ impl Writer {
             series: series_counters,
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
+            positions_above_seed: seeded.as_ref().map_or(0, |(_, _, through, _)| {
+                let durable = writer.stats().durable.sequence;
+                durable.saturating_sub(through.sequence)
+            }),
             start_regions: passed.unrecorded(&recorded, &standing)
                 + scanned_regions
                 + served_unread,

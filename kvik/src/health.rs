@@ -660,6 +660,8 @@ pub struct IngestStats {
     /// A seeded start's scan of the log below its seed for damage is still running: a loss there may still be
     /// reported (Q-1115; false with the model backend).
     pub start_scanning: bool,
+    /// The positions the last start replayed above its seed (Q-12716; 0 with no seed or nothing above it).
+    pub positions_above_seed: u64,
 }
 
 /// How the mark is synced.
