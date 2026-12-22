@@ -667,10 +667,21 @@ fn differential(
     Ok(())
 }
 
+/// One fact more than the queue holds for the first consumer, which takes what it is given and confirms up to the
+/// delivery at `confirm`, if any: random histories alone seldom leave more than one delivery unconfirmed.
+fn overflowing(queue: usize, confirm: usize) -> Vec<Step> {
+    let mut steps = vec![Step::Route(0, FunnelKind::All)];
+    for v in 0..=queue {
+        steps.extend([Step::Advance(1), Step::Emit(0, v as u8)]);
+    }
+    steps.push(Step::Drain(0, confirm));
+    steps
+}
+
 /// Timers run only when the store is called, on both backends, so that both see the same evaluations; condition
 /// sequences start at 1 at every start on both (spec §4 Order).
 /// Half the histories, chosen with each history, run with windows of a few dozen facts (Q-751), and half with a
-/// queue of a few deliveries, which consumers overflow and whose bound on unconfirmed deliveries they meet.
+/// queue of a few deliveries, which they start by overflowing.
 #[test]
 fn deliveries_follow_the_model_over_restarts() {
     let smalls = AtomicU64::new(0);
@@ -679,9 +690,14 @@ fn deliveries_follow_the_model_over_restarts() {
             &(
                 steps(false),
                 prop::bool::weighted(0.5),
-                prop::option::of(1usize..=8),
+                prop::option::of((1usize..=8, 0usize..8)),
             ),
-            |(history, small, queue)| differential(&history, small, &smalls, queue),
+            |(mut history, small, queue)| {
+                if let Some((q, confirm)) = queue {
+                    history.splice(0..0, overflowing(q, confirm));
+                }
+                differential(&history, small, &smalls, queue.map(|(q, _)| q))
+            },
         )
         .unwrap();
     assert!(
