@@ -285,9 +285,9 @@ fn grouping_sets_at_the_limit_run_and_one_above_are_refused_before_planning() {
 #[test]
 fn a_sort_above_the_pool_fails_and_writes_no_file() {
     let f = fixture_with(Backend::Model, "limits-pool", 4);
-    let sql = runner(|o| o.memory_pool = 8 << 20);
+    let sql = runner(|o| o.memory_pool = 32 << 20);
     for q in [
-        "SELECT value FROM generate_series(1, 4000000) ORDER BY value % 1000003",
+        "SELECT value FROM generate_series(1, 6000000) ORDER BY value % 1000003",
         "SELECT value * 7919 % 4000037, count(*) FROM generate_series(1, 4000000) GROUP BY 1",
     ] {
         let got = sql.run(&f.store.reader(), q, |_| Ok(()));
