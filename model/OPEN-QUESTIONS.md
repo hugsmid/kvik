@@ -13477,9 +13477,11 @@ written (full disk).
 Lead, durability. Settled by the builder.
 **Scenario.** The sync after S4 or S5 fails. The swap's names are judged by identity at the next step and the next
 start, and no record depends on them until S6.
-**Ruling.** The step waits with the error as its reason and the store stays writable; the next step finds the file
-still quarantined and starts again (S4 then finds the kept name present), or the next start rolls forward. Pinned by
-`a_failed_directory_sync_after_the_link_waits_leaves_the_file_as_it_was_and_the_next_swap_succeeds`.
+**Ruling.** Changed when a running store came to drive the swap: a sync after a failed one proves nothing (`spec.md`
+§3 Write or sync failure), so it is not repeated in the run. The store stays writable, the finding stays, and the next
+start settles the names by identity. After the link the copy is removed; after the rename health says that a restart
+finishes the repair. Pinned by
+`a_failed_directory_sync_is_not_repeated_and_the_next_start_finishes_the_repair`.
 
 Q-11117 to Q-11119 unused.
 
@@ -13502,11 +13504,14 @@ serves `data/` now and the segment rebuild's `log/` later, which adds Q-10939's 
 per ending in `compact/job/tests/merges/kept.rs`.
 
 ## Q-11302 — A local failure in phase 2 has no back-off
-Lead, durability. Open, given a default.
+Lead, durability. Settled with the driver of the repair (Q-12784).
 **Scenario.** A full disk or a read error in phase 2 fetches the whole file again at every step.
-**Provisional default (recommended).** The local failure paces the next try like a transient fault, and attach's
-driver runs steps at the repair pass's interval.
-**Settle by.** Backup attach's brief.
+**Ruling.** Each local failure has its own times, kept per file, and none stops the lookups. No room for the copy above
+`limits.disk_critical`: a lookup every 5 minutes and no download; free space that is unknown counts as room. The copy
+could not be written, synced or read: a download after 1 minute, doubling to 1 hour, and a lookup at least every
+5 minutes. The link or the rename failed: the copy is kept and the swap alone is tried after 1 second, doubling to
+5 minutes. A directory sync failed: Q-11116. The lookup comes before the space check, so a full disk hides no copy
+that is gone.
 
 ## Q-11303 — `record_file_lost` on a file this run has not marked damaged
 Lead, API. Open, given a default.
@@ -15114,13 +15119,15 @@ is evicted before the cold tier, so only hand-built catalogues reach this.
 **Settle by.** The first step that evicts a compacted file.
 
 ## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
-Durability. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
+Durability. Settled, but for a log segment's swap. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
 called by tests alone, so no attach gives the repair its source and no thread steps it; the file is compacted again
 from its inputs, or stays damaged. A damaged log segment has no swap at all: the repair takes compacted files only, so
 a segment with a recorded copy answers `MayCome` with nothing to end it.
-**Proposed (lead, provisional).** Not wired by the check of the bucket. A step of its own sets the source at attach and
-steps the repair on the upload thread, before the repair matrix's rows with a backup are run.
-**Settle by.** The brief of those rows.
+**Ruling.** Attach sets the source after the probe has passed, and the `kvik-backup` thread takes at most one step of a
+repair in each of its turns, whatever the uploads do and never while the manifest is held. Uploads, repairs, the files
+asked for (Q-12781) and the check each keep their own times. The thread clears the source on every way out, and a
+panic in a repair hands back the file it was at and leaves the uploads running. A file marked damaged wakes the
+thread. It does not wake the chunk job, whose wait ends at a new listing, its timer or a release.
 
 ## Q-12785 — The key that turns the sampled download off (lead)
 Defaults, cost. The ruling on Q-10257 asks for the check to be configurable and off with the scrub. The download is the
@@ -15195,8 +15202,67 @@ as for late data. The swap of a live file recomputes nothing: its rows were neve
 recorded lost file matches it, but there the rows were left out from the lost-range record to the listing, so an
 aggregate tree or series directory rebuilt in that time lacks them after the file is back (inferred from the code, not
 measured). Reads of facts and the closing count are right either way.
-**Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
-rebuild after the listing reads them. Proposed: the listing marks the file's `t` range dirty for the tree and voids a
-series directory written between the two records.
-**Settle by.** The attachment of a backup, the first step to give a store a source of copies; until then no store
-outside the tests swaps a file.
+**Ruling.** Both are, by the swap and by the listing a start makes (`spec.md` §8 Self-repair). Before the listing, the
+series directory's fold is broken for the rest of the run and `derived/series.void` is made durable; the file is not
+listed while that fails. The files the marker voids are removed by the maintenance thread or the next start. After the
+listing, the tree owes the days from the file's least `t` to its greatest reach, of every series its name range may
+hold. A checkpoint clears them only if its cut reads the listing, so one opened before it does not.
+
+## Q-13256 — How the tree's marks of a file that is back outlast a stop (lead)
+Lead, cost. The marks of Q-12881 are kept in memory. A store is killed after the listing and before the next
+checkpoint: the tree on disk lacks the rows, and its position is past all of them. Which start marks them again?
+**Provisional default.** Every open marks the ranges of each file the catalogue shows recorded lost and listed again,
+retired or not. The cost is one more write of those days at each open, for as long as the loss is listed. Alternatives:
+a marker file cleared by the checkpoint, or a rebuild of the tree.
+**Settle by.** A store with many restored losses, or the next change of the tree's root.
+
+## Q-13257 — The latest values and claims of a run that began while the file was lost (lead)
+Lead, correctness. A store is opened while file 9 is recorded lost, so its latest values and its record of which keys
+exist are built without the file's rows. Hours later the file is listed again. Does this run learn of the rows?
+**Provisional default.** No: queries of facts read them at once, while a latest value, or the duplicate check of a key
+only the file holds, may miss them until the next open, which reads no series directory from that time (Q-12881). No
+test pins it. Alternative: the listing hands the file's rows to the running index as late data.
+**Settle by.** The API freeze.
+
+## Q-13258 — Aggregates between the listing and the next checkpoint (lead)
+Lead, correctness. A file is listed again. Until the next checkpoint the tree still serves its days without the file's
+rows, while a query of facts returns them. Is an aggregate allowed to lag a restored file?
+**Provisional default.** Yes: the listing makes a checkpoint due at once, and the lag is that checkpoint's. Alternative:
+the days owed are read from the files until it is written.
+**Settle by.** The API freeze.
+
+## Q-11994 — A read that held the old file marks the repaired one (lead)
+Lead, cost. A reader opened a damaged file before its copy was swapped in and meets the mismatch after it. Its mark
+names the repaired file, which is then fetched and swapped a second time. No fact is lost. The other half of the
+question, a candidate with neither a mark of this run nor a finding on the hot copy, is settled: there is none.
+**Provisional default.** Each file has a count of its repairs, taken before an open and given with the mark; a mark from
+an earlier count is ignored. Not built yet.
+**Settle by.** The next change of the repair from a copy.
+
+## Q-13022 — When `repair.copy_wait` starts (lead)
+Lead, API. The bucket answers for a damaged file and then falls silent, or never answers at all. From when does the
+wait run after which the loss may be recorded?
+**Provisional default.** From the file's mark or the attach, whichever is later, and again from each answer (Q-10860).
+Today it runs from this run's first unanswered try.
+**Settle by.** The rule of `record_file_lost` with a backup.
+
+## Q-13023 — A store that cannot swap beside a whole copy (lead)
+Lead, durability. The file system makes no second names, so the swap is refused, while the bucket holds the copy
+whole. Is recording the file lost refused too?
+**Provisional default.** Yes, for `repair.copy_wait` from the last answer, while the chunk job may compact the file
+again at once. Today the refusal of the swap ends it.
+**Settle by.** As Q-13022.
+
+## Q-13024 — A backup that cannot be attached (lead)
+Lead, durability. The bucket is gone, its key is lost, or the store was restored and runs without one. The records name
+a copy, so recording a file lost is refused. May an operator ever do it?
+**Provisional default.** Yes, `repair.copy_wait` after the first attach tried in the run; with none tried the refusal has
+no end. The loss stays open while a copy may come, so a later attach still restores the file.
+**Settle by.** As Q-13022.
+
+## Q-13025 — Compacting a damaged file again before its copy is given up (lead)
+Lead, durability. The bucket is silent and the damaged file's inputs are still on the disk. `spec.md` §8 puts the copy
+first, with no end to the wait. May the chunk job compact it again?
+**Provisional default.** Yes, from the first try the bucket leaves unanswered: nothing is lost by it. `repair.copy_wait`
+bounds the recording of a loss alone. Today the job waits for the copy.
+**Settle by.** As Q-13022.

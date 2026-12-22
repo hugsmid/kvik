@@ -1364,9 +1364,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   lost goes up again from the local file; one with other content does not, and alerts until the object is removed by
   hand (Q-12777). Either is an `Alert::Corruption` until it is seen, also once repaired, and holds the file's release
   until a new copy is recorded. A damaged local file with no recorded copy is asked for by its key at once, not at the
-  next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. With `scrub.period` `None`
-  nobody asks, and it keeps waiting. A local file that fails its hash at an upload is read next by the local check
-  (Q-10247).
+  next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. It is asked for
+  beside the uploads, and with `scrub.period` `None` too. A local file that fails its hash at an upload is read next
+  by the local check (Q-10247).
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:
 `export_series(&reader, id, &ExportOptions, writer)` for one file, `export_partitioned(&reader, id, &ExportOptions,
