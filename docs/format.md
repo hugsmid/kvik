@@ -423,7 +423,7 @@ Series definition fields, all critical:
 | 25 | excess precision | u8: 0 round, 1 refuse, 2 auto-raise | value type 2 |
 | 26 | maximum scale | u8, 0–18, at least field 5 | field 25 = 2 |
 | 27 | staleness limit set | u8: 1 S was set by the caller, 0 S follows the expected interval | always; also in a parameter change carrying 8 |
-| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
+| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | after 1.0: written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
 | 29 | reserved | | never in 1.0: critical, refused as unsupported (Q-13058) |
 
 **Checks** (a failure makes the block invalid, A.2; the presence and recovery checks are invalid content): `length`
@@ -450,7 +450,7 @@ first, so a log entries block never reaches the 16 MiB body limit of A.2 (Q-111)
 | 24 | 8 | `commit_time` | non-decreasing within a generation by construction: `received_at` and the commit time are the wall clock when the batch is formed, raised to the previous batch's commit time; a reader does not test it |
 | 32 | 8 | `batch_bytes` | from the first byte of the batch's first block header up to, not including, this block's header, padding included; so this header is at `o + batch_bytes`, where `o` is the batch's offset |
 | 40 | 4 | `batch_crc32c` | CRC32C over `store_id` (16 bytes), `file_id` (u64), `o` (u64), then bytes 0..12 of the header of every block before the commit block, in order: each header without its `header_crc32c`, so that the bodies are reached through their `body_crc32c` (a header followed by its own CRC32C would cancel out of the sum, Q-119) |
-| 44 | 4 | `flags` | bit 0 `written`: a flagged batch, acknowledged once written (`spec.md` §3 Commit), holding only facts of series at the `written` level; other bits zero, and a set bit not defined here is critical (common rules) |
+| 44 | 4 | `flags` | bit 0 `written`: a flagged batch, acknowledged once written (`spec.md` §3 Commit), holding only facts of series at the `written` level (after 1.0, roadmap 5.5b: 1.0 writes zero); other bits zero, and a set bit not defined here is critical (common rules) |
 
 `flags` was reserved before roadmap 5.5a, and every batch written before then holds zero there: unflagged. A writer
 that sets bit 0 cannot be read correctly by a build that predates it, which reads reserved bytes as nothing (common
@@ -700,7 +700,8 @@ while it exists; a new file is created only when none exists.
   `STORE` is a single local copy until it is uploaded, repaired by an operator from the bucket's copy (`spec.md` §8
   Deep, roadmap 8.2). Every other file's
   `store_id` must equal `STORE`'s.
-- **`file_id`** is unique per store and kind across all generations and never reused. The next id of a kind is 1 +
+- **`file_id`** is unique per store and kind across all generations and never reused. The next id of a kind (kind 18
+  excepted: A.19) is 1 +
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
@@ -878,7 +879,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   of kind and id. Checks: the length is 80 + 12 × the input count; a log segment has class 0 and no inputs; a
   compacted segment has class 1 or 2, positions and at least one input; an input is a log segment or compacted
   segment other than the file itself; first is at or below last. This is everything a self-describing file's header
-  and trailer say about it (below), so a record that names a file repeats its kind, position range and hash.
+  and trailer say about it (below), so a record that names a file repeats its kind, position range and hash. No record
+  of any type names a file of kind 18 (A.19), in a description or by a bare kind: a reader takes a description of an
+  unknown kind as an invalid record, not as a version refusal, so an older binary would find the manifest corrupt
+  (Q-13177, Q-13396).
 - Publish and retire (`0x21`): repeated field 1, a file published; repeated field 2, a file retired; each a file
   description, each list in strictly ascending order of kind and id, at least one file in all, no file in both.
   One record publishes and retires atomically: a compaction of log segments publishes its outputs and retires
@@ -940,7 +944,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   restatement `u32`, at least 1; 8 `file_id` `u64`; in strictly ascending order of generation then `file_id`, each
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
-  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). In every range
+  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
+  18 are reserved for a partial restore (`roadmap.md`): 1.0 writes neither and refuses both as unsupported. In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
@@ -1132,11 +1137,11 @@ its own prefix, which the engine never sees.
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
 <sid>/probe                                          the conditional-write probe
 <sid>/files/<kind:2 hex>/<generation:8 hex>-<file_id:16 hex>   a file of any other kind (A.1)
-<sid>/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>   a label part (A.19)
+<sid>/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>   reserved, unused in 1.0: no label part is uploaded (A.19)
 <sid>/probe/<nonce:32 hex>                           a checksum probe; stored only by a bucket that is refused (Q-213)
 ```
-  A log segment (kind 1) is only under `log/` and a label part (kind 18) only under `labels/`; `files/01/` and
-  `files/12/` name nothing. A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
+  A log segment (kind 1) is only under `log/`; `files/01/` and `files/12/` name nothing, and neither does `labels/` in
+  1.0, whose prefix stays reserved (kind 18, A.19). A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
   restatement; a restatement of `00000000` in the second form names nothing. Both forms share the prefix
   `<sid>/log/<generation>-<file_id>`. A store puts to a key only content it has not put there before or the same
   bytes again, so an object under an earlier restatement of a file is never replaced, never removed by the engine,
@@ -1448,58 +1453,36 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 ## A.19 Label part (`kind = 18`)
-Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a
-version refusal, so this section may change until then (Q-11536). Until they arrive, nothing writes or reads a part
-but `kvik verify`, and the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7 Release).
+Not in the 1.0 freeze: this section may change until label parts are built, after 1.0 (`roadmap.md`). A label part is
+a local file derived from the sealed log. No manifest record names one, and none is ever uploaded or on cold (Q-13177).
+A 1.0 binary writes none and leaves those it finds alone; only `kvik verify` reads one. A part carries its own
+`format_major`. Until parts are built, the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7
+Release).
 
 The label changes (A.6 type 10) of the kept log of one generation with a sequence in `(after, through]`, each with its
 position, in an immutable file on the hot tier: `registry/labels/<generation>-<after>-<through>-<file_id>.lab`
-(`spec.md` §2.1 Labels, Q-892). Never on cold.
+(`spec.md` §2.1 Labels, Q-892).
 
 - **Layout.** An A.1 header (kind 18; `generation` that of its positions; `base_sequence` 0), then zero or more
   entries blocks (type `0x02`, the A.6 body, type 10 entries only), then one **summary** block (type `0x40`, 24
   bytes): 0 `after: u64`; 8 `through: u64`; 16 `entry_count: u32`; 20 `block_count: u32`, the entries blocks before
   it. Entries come in position order, positions rising strictly, each above `after` and at most `through`. Canonical
   writing as A.16.
-- **Name and id.** `file_id` is the next of kind 18 by A.12's rule: 1 + the highest of kind 18 among local names,
-  ids named by any manifest record (each upload is recorded there) and any rebuild record's floor. It is in the
-  header and the name and breaks a tie between two parts of one range. **A part is removed locally**, for whatever
-  reason (invalid, merged, set aside), only once a part with a higher `file_id` is durable (synced, its directory
-  synced), so the highest local id never falls: no name, and with a backup no bucket key, is ever used twice
-  (Q-1042). When nothing replaces a removed part, a part with no entries is written first to carry the higher id. A header whose
+- **Range.** `through` is the last sequence of a sealed segment, never above the last synced mark; `after` is 0 or the
+  `through` of the part before.
+- **Name and id.** `file_id` is 1 + the highest of kind 18 among local names; no manifest record counts, since none
+  names a part. It is in the header and the name. A part, valid or not, is removed only once one whose range holds its
+  own, with a higher `file_id`, is durable (synced, its directory synced); that one may hold no entries. A header whose
   generation or `file_id` differs from the name, or a summary whose `after` or `through` does, is invalid.
-- **Writing.** Written to a temporary name, synced, renamed, and the directory synced (on the first write
-  `registry/labels/` is created and `registry/` synced); never changed. A part never names a position above the last
-  synced mark. The writer writes one after a seal whose segment carries `has_labels` (A.8), covering the label
-  changes above the last part, and at a clean stop for label changes not yet sealed. A crash between a seal and its
-  part leaves a flagged segment with no part.
-- **Chains.** The first part of a generation has `after` 0; each later one starts where one in force ends. The label
-  state is the fold over the generations in order, each up to the position its successor was restored from.
-- **The parts in force** are the valid covering set of a generation with the fewest parts, the higher `file_id`
-  winning a tie; a part wholly covered by a valid merged part is ignored. Parts are merged when more than a threshold
-  exist (provisionally 64, 16 on the minimal class; the writer's choice, which no reader depends on): one new part
-  replaces them, and the inputs are removed after the grace hour (`spec.md` §7 Retired files). A merge exists only once renamed after its sync; leftover temporary files are removed at a start.
-- **Reading.** Every sealed segment above the last part in force whose index carries `has_labels` is read for its
-  entries blocks, then the tail above the sealed segments. A segment without the flag holds no label change. The
-  writer's start lists `registry/labels/` once and opens no part; parts are loaded and checked when labels are first
-  needed. A reader lists the directory when it first needs labels, and again only when its cut passes a flagged
-  sealed segment above the parts it holds or a part it holds can no longer be opened.
-- **At a start.** Whether a part's `through` is a source of F, as the registry file's is (A.16), is open (Q-1043);
-  a `through` read from a name alone is not checked and is never evidence by itself.
-- **Checks.** As A.16, with kind 18, only type 10 entries, positions inside `(after, through]` and the name matching.
-  A part that fails a check, is missing, overlaps a recorded lost range, holds positions set aside by a restore, or
-  differs from the local log of its range is invalid and rebuilt from the kept log (compacted files' entries and
-  flagged segments); a newer `format_major` or an unknown critical element is a version refusal.
-- **Restore to P.** Parts wholly at or below P stay; the entries at or below P of a part spanning P are written as a
-  new part ending at P; parts above P go with the positions set aside.
-- **Backup.** Each part is uploaded once under `labels/` (A.17) and recorded like any uploaded file; a restore lists
-  the part objects and takes the covering set up to its position, and one that finds none rebuilds labels from the
-  uploaded files, or fails. The engine never deletes from the bucket (`spec.md` §8 Bucket): an input part's object is
-  retired only in the backup record, which stops a restore from taking it, and only after the merged part covering
-  it is uploaded and verified and the grace hour has passed; the object stays.
-- **Release.** A log segment that carries `has_labels` is removed locally only once a part covering its label
-  changes has been written and read back, and, on a store with a backup, uploaded and verified (`spec.md` §8
-  Eviction, Q-745).
+- **Final name.** A file gets its `.lab` name only once it has been read back from the device and compared, change by
+  change, with what it was made from. It is never changed afterwards.
+- **Validity.** A part is valid when it passes its own checks (as A.16, with kind 18, only type 10 entries, positions
+  inside `(after, through]` and the name matching), its `through` is at or below the mark, and its `through` is the end
+  of a segment of its generation that the catalogue lists, live or released. A newer `format_major` or an unknown
+  critical element is a version refusal. An overlap with a recorded lost range is not a fault: the part may be the last
+  holder of a change whose segment was lost afterwards. `kvik verify` reports one as a note (Q-13178).
+
+When parts are written, merged and read, and how a release uses one, is settled when they are built.
 
 ## B. Outline of the remaining files (not yet normative)
 

@@ -131,5 +131,5 @@ Moved out of 1.0; not counted above. The format keeps room for each.
 - The local cold-tier mover: moving files to the cold path, the hot path's ladder with a cold path, and the cold tier
   with release (the tier records and their catalogue fold are in 1.0)
 - Hourly export by position
-- Label parts (`format.md` A.19): writing, merging and rebuilding them, release and compaction over them, and label
-  parts on a store with a backup (Q-9986, Q-9995); until then a sealed segment holding label changes is not released
+- Label parts (`format.md` A.19): writing, merging and rebuilding them, and release and compaction over them (Q-9986,
+  Q-13177); until then a sealed segment holding label changes is not released

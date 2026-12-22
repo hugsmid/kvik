@@ -379,8 +379,9 @@ store.emit_with(&readings, Intent::Revise).await?;
   resolve after the batch's sync and the mark update, and, for a batch holding an entry that is not a fact or the
   first batch in a segment (Q-630), after the mark sync, which the writer forces at once. Batches resolve in commit
   order, so a batch committed after such a batch also waits for that one mark sync (spec §3 Commit).
-- **An acknowledgement means durable at its level**, for every outcome: after the sync for `Synced`, in the
-  operating system's cache for `Written` (`LogStats.durable` says how far the sync has reached). A call none of whose readings is recorded writes no
+- **An acknowledgement means durable at its level**, for every outcome: after the sync for `Synced`, the only level in
+  1.0; in the operating system's cache for `Written`, which comes later (Series; `LogStats.durable` says how far the
+  sync has reached). A call none of whose readings is recorded writes no
   batch; if one of them is a duplicate of a reading queued by an earlier call that is not yet acknowledged, the call
   resolves only when that earlier call does, with its result: its outcomes if that call is acknowledged, its error
   (`OutcomeUnknown`, `ReadOnly` or `Closed`) if not. A call with readings to record resolves with its own batch,
@@ -907,7 +908,7 @@ pub enum Withdrawal { OutcomeUnknown, NotStored }                               
 - `seq` is per open of the store: after a restart a stream starts afresh, and anything kept from a provisional
   reading that no watermark covered was withdrawn by the stop (Q-1109).
 - A waiting stream is woken by a call accepted or settled that holds a series it selects, or by a shutdown. It reads
-  the durable position every 5 ms while it holds a call acknowledged ahead of its sync (`Durability::Written`) and
+  the durable position every 5 ms while it holds a call acknowledged ahead of its sync (`Durability::Written`, which comes later) and
   while the store is closing and its writer has not yet stopped.
 - A stream takes at most 4,096 calls from the ring per hold of the ring's lock, which the writer also takes to
   publish a call: a stream catching up holds the writer up by at most that much (`docs/measurements/fast-path.md`).
@@ -1037,7 +1038,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               start_whole /* the start read the log whole into memory, Q-752 */,
 //               start_seeded /* the start continued from the registry file and the series directory, spec §3 Order of a start */,
 //               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */ }
-// LogStats { acknowledged: Position, durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
+// LogStats { /* comes later: acknowledged: Position, */ durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
 //            open_file_id, sealed_segments, bytes, sync_interval: Duration, sync_time: Option<Duration>,
 //            manifest_rebuilds, loss_identities_rebuilt, orphaned_label_entries /* spec §2.1 Labels */ }   ClockStats { jumps, last: Option<ClockJump> }
 // DeliveryStats { refresh_errors /* reads of the log that failed, tried again */, corruptions /* invalid regions the
@@ -1151,8 +1152,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
   names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
-  `acknowledged` is the last position acknowledged at either level and `durable` the last synced one ("durable up
-  to"); they differ only while flagged batches wait for their sync (spec §3 Commit). A recovery entry written while
+  `durable` is the last synced position ("durable up to"). `acknowledged`, the last position acknowledged at either
+  level, comes later with the `written` level (roadmap 5.5b), and no such field exists yet; they differ only while flagged batches wait for their sync (spec §3 Commit). A recovery entry written while
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
