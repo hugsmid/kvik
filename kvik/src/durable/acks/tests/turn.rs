@@ -152,6 +152,27 @@ fn the_turn_is_idle_once_the_store_is_faulted_closed_or_dropped() {
 }
 
 #[test]
+fn the_turn_is_idle_once_the_log_itself_faults() {
+    let (r, clock) = on_clock("turn-log-fault", RepairConfig::default());
+    let (w, _) = recorded_loss(&r);
+    let mut t = turn(&w);
+    clock.advance(DAY);
+    assert_eq!(t.next(), DUE);
+    r.fs.fail_syncs(true);
+    let reading = Reading::new(SeriesId(1), Timestamp(9), Value::Text("x".into()));
+    let _ = w.emit(&[reading], Intent::Normal, true);
+    let start = Instant::now();
+    while w.reports.log.fault().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no fault");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(lock(&w.own_fault).is_none());
+    assert_eq!(t.next(), Next::Idle);
+    r.fs.fail_syncs(false);
+    let _ = w.shutdown();
+}
+
+#[test]
 fn a_guarded_loss_backs_the_turn_off() {
     let (r, clock) = on_clock("turn-guarded", RepairConfig::default());
     let (w, _) = recorded_loss(&r);

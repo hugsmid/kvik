@@ -482,6 +482,30 @@ fn a_restart_or_growth_counts_a_corruption_once() {
     assert!(p.store.attention().is_empty());
 }
 
+#[test]
+fn a_loss_grown_after_its_segment_s_finding_keeps_its_own_corruption() {
+    let mut p = Pair::new(RepairConfig::default());
+    let (f, at) = p.segment();
+    p.upload();
+    lost(&mut p, at[0], at[0], at[1]);
+    p.damage(f);
+    let own = CorruptionId::Range(pos(at[0]));
+    let shown = |p: &Pair| -> Vec<_> { p.alerting().iter().map(|c| (c.id, c.loss)).collect() };
+    let before = shown(&p);
+    assert_eq!(before.len(), 2);
+    assert!(before.contains(&(own, Some(pos(at[0])))), "{before:?}");
+    for to in [at[1], at[2]] {
+        lost(&mut p, at[0], at[0], to);
+        p.restart();
+        let after = shown(&p);
+        assert!(after.iter().map(|c| c.0).eq(before.iter().map(|c| c.0)));
+        assert!(after.iter().all(|c| c.1 == Some(pos(at[0]))), "{after:?}");
+        assert_eq!(p.suspect(), Some(2));
+    }
+    p.acknowledge_losses(&[at[0]]);
+    assert!(p.alerting().is_empty());
+}
+
 fn at(n: u64) -> P {
     P::new(0, n)
 }
