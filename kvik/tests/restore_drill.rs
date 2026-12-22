@@ -620,6 +620,7 @@ fn health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_
     let r = Rig::new("watch-released");
     let a = r.open("a");
     let id = block_on(a.define_series(gauge("site/a/power"))).unwrap();
+    let mut watched = BTreeSet::new();
     for i in 0..4 {
         let p = block_on(a.emit(&[num(id, i, 1.0)]))
             .unwrap()
@@ -628,10 +629,11 @@ fn health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_
         r.wait_sealed("a", &a, p);
         if i == 1 {
             assert!(healthy(&a), "{}", state(&a));
+            watched.extend(r.sealed("a").last().copied());
         }
     }
-    let sealed = r.sealed("a");
-    r.wait_released("a", &a, &sealed);
+    assert_eq!(watched.len(), 1);
+    r.wait_released("a", &a, &watched);
     for _ in 0..2 {
         let Health::Degraded { reasons } = a.health() else {
             panic!("{}", state(&a));

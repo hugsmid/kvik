@@ -257,6 +257,8 @@ pub fn at_rest(s: &Store, p: Position) {
         &format!("rest, backed up through {p}"),
         || state(s),
         || {
+            // Q-12792: keeps the loss watch out of a segment released meanwhile.
+            let _ = s.health();
             let st = s.stats();
             let now = (
                 st.backup.uploaded_files,
