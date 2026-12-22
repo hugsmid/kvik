@@ -21,6 +21,7 @@ use kvik_log::writer::{
 };
 
 mod first_start;
+mod regions;
 mod rig;
 
 use rig::*;

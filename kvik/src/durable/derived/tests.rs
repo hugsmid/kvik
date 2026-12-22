@@ -514,6 +514,7 @@ fn found(h: &[ReadBatch], lost: usize, start: u64) -> Vec<crate::durable::loss::
     use kvik_log::scan::{InvalidRegion, LossCause as ScanCause};
     let region = ReadEvent::Corruption {
         file_id: 1,
+        generation: h[lost].first.generation,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -521,6 +522,7 @@ fn found(h: &[ReadBatch], lost: usize, start: u64) -> Vec<crate::durable::loss::
             first_sequence_after: Some(h[lost + 1].first.sequence),
             cause: ScanCause::Corruption,
         },
+        through: None,
     };
     let events = [
         ReadEvent::Batch(h[lost - 1].clone()),

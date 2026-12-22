@@ -335,8 +335,13 @@ pub enum ReadEvent {
     Corruption {
         /// The segment.
         file_id: u64,
+        /// The segment's generation, which every position lost in the region is of.
+        generation: u32,
         /// The region.
         region: InvalidRegion,
+        /// In a segment of a generation before the mark's, the last sequence it can hold that is in force: its last
+        /// or, if lower, the restored end's (`spec.md` §8 Restore). `None` where neither is known, and in the mark's.
+        through: Option<u64>,
     },
     /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
     Hole {

@@ -455,7 +455,7 @@ fn a_recovery_entry_mapped_before_its_batch_was_damaged_keeps_voiding_for_that_r
     let events = w.reader().refresh().unwrap().events;
     assert!(events.iter().any(|e| matches!(
         e,
-        ReadEvent::Corruption { file_id: f, region } if *f == file_id
+        ReadEvent::Corruption { file_id: f, region, .. } if *f == file_id
             && region.start as usize <= start && end <= region.end as usize
     )));
     assert!(!events.iter().any(|e| matches!(e, ReadEvent::Void { .. })));

@@ -235,6 +235,13 @@ impl LogReader {
             .or_else(|| self.read_trailer(n).map(|(_, t, _)| t.last_sequence))
     }
 
+    /// The last sequence in force that segment `n` of an earlier generation can hold: its own last or, if lower, the
+    /// end restored of its generation; `None` where neither is known.
+    pub(super) fn in_force_through(&self, n: SegmentName) -> Option<u64> {
+        let restored = self.cfg.set_aside.through_of(n.generation);
+        self.sealed_last(n).into_iter().chain(restored).min()
+    }
+
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
     /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
     /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).

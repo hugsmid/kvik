@@ -41,6 +41,7 @@ const MARK: LogPos = LogPos {
 fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
+        generation: 0,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -48,6 +49,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
             first_sequence_after: after,
             cause: ScanCause::Corruption,
         },
+        through: None,
     }
 }
 

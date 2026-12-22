@@ -213,7 +213,14 @@ impl LogReader {
                     match found.map_err(refused)? {
                         Found::Region(region) => {
                             if view.regions.insert((file_id, region.start, region.end)) {
-                                events.push(ReadEvent::Corruption { file_id, region });
+                                events.push(ReadEvent::Corruption {
+                                    file_id,
+                                    generation: n.generation,
+                                    region,
+                                    through: (n.generation < mark.generation)
+                                        .then(|| self.in_force_through(n))
+                                        .flatten(),
+                                });
                             }
                         }
                         // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.

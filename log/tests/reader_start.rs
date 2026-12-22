@@ -313,7 +313,9 @@ fn corruptions(events: &[ReadEvent]) -> Vec<(u64, u64)> {
     events
         .iter()
         .filter_map(|e| match e {
-            ReadEvent::Corruption { file_id, region } => Some((*file_id, region.start)),
+            ReadEvent::Corruption {
+                file_id, region, ..
+            } => Some((*file_id, region.start)),
             _ => None,
         })
         .collect()
