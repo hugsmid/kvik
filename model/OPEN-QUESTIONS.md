@@ -15079,3 +15079,38 @@ way the start gives the same answers. The loss is still reported as recorded, so
 not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
 voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+
+## Q-12826 — An index record that ends before it begins (lead)
+Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
+series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
+start, matches an inverted record for a range around both; the summary of sealed segments (`log/src/reader/spans.rs`)
+clips the range to the record first and would pass over it.
+**Provisional default.** A segment with such a record, or with records given out of order, is chosen for every range,
+as one whose index does not read. Two records of one series are joined. Pinned as
+`an_inverted_record_makes_its_segment_always_chosen` and `records_out_of_order_make_their_segment_always_chosen`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12827 — The commit time of a segment whose index does not read (lead)
+Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
+not read has none to give, and a placeholder of 0 joined with a real time would leave a whole block of segments
+unbounded.
+**Provisional default.** Such a segment takes the commit time of the run before it. Until a segment with a known
+commit time is taken, the times are placeholders, all replaced by the first one known; no series is summarised before
+that, so nothing was measured from them. Pinned as `the_first_known_commit_time_dates_the_segments_before_it`.
+**Settle by.** The change that makes lookups choose their segments by the summary, which also fills in a segment whose
+index reads later.
+
+## Q-12828 — A wanted range that ends before it begins (lead)
+Lead, reads. The walk may read a segment for a range whose `from` is above its `to`, though no fact can be in it.
+**Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
+`a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12829 — What is kept of a summary that cannot be made small enough (lead)
+Lead, reads. With one block and one run left, from about 130,000 series, the summary of sealed segments can still be
+over its bytes. It could be dropped whole, or keep its list of segments without their series. After such a push it is
+still whole, the last segment included, but stays over its bytes, and every later push would repeat the work and find
+it full again.
+**Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
+without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
+**Settle by.** The change that makes lookups choose their segments by the summary.
