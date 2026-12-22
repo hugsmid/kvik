@@ -97,15 +97,23 @@ impl Funnel {
         s
     }
 
-    /// The states the readings allow at an instant within `from..=to`, over the first `k` readings.
-    fn states(&self, l: &[Sent], k: usize, latch: bool, from: i64, to: i64) -> BTreeSet<bool> {
+    /// The states the readings allow at an instant within `from..=to`, over the first `k` readings. A hold is timed
+    /// from its reading's timestamp at a resume, `live` from its arrival (spec §4 Timers).
+    fn states(
+        &self,
+        l: &[Sent],
+        k: usize,
+        latch: bool,
+        (from, to): (i64, i64),
+        live: bool,
+    ) -> BTreeSet<bool> {
         let Some(last) = k.checked_sub(1).map(|i| l[i]) else {
             return BTreeSet::from([latch]);
         };
         // A state that became true at some time within the bounds may be seen either way.
         let since = |earliest: i64, latest: i64, n: i64| {
             let mut s = BTreeSet::new();
-            if to + SLACK - earliest >= n {
+            if to.saturating_add(SLACK) - earliest >= n {
                 s.insert(true);
             }
             if from - SLACK - latest < n {
@@ -121,11 +129,24 @@ impl Funnel {
                     return BTreeSet::from([false]);
                 }
                 let first = l[k - run];
-                since(first.key.1, first.key.1, n)
+                let latest = if live { first.acked } else { first.key.1 };
+                since(first.key.1, latest, n)
             }
             Rule::Stale { after } => since(last.sent, last.acked, after),
             Rule::Level { .. } => unreachable!("gates are scored by their ids"),
         }
+    }
+
+    /// The states a timed funnel may be in between the `k`th reading and the next one's evaluation, which runs the
+    /// timers first; from just before that evaluation if `due`.
+    fn timed(&self, l: &[Sent], k: usize, due: bool) -> BTreeSet<bool> {
+        let next = l.get(k);
+        let to = next.map_or(i64::MAX, |s| s.acked);
+        let from = match next.filter(|_| due) {
+            Some(s) => s.sent,
+            None => k.checked_sub(1).map_or(0, |i| l[i].sent),
+        };
+        self.states(l, k, false, (from, to), true)
     }
 
     /// Whether the condition was certainly true at some time and false again, within the readings `from..to`.
@@ -371,15 +392,27 @@ impl Run<'_> {
         let l = self.truth.of(series);
         let mut problems = Vec::new();
         for (id, f) in &mut self.funnels {
-            let (Rule::Threshold { on, clear }, Some(told)) = (f.rule, f.told) else {
-                if f.series == series && f.told.is_some() {
-                    f.settled = f.settled.max(j);
-                }
+            let Some(told) = f.told.filter(|_| f.series == series) else {
                 continue;
             };
-            if f.series != series {
+            let Rule::Threshold { on, clear } = f.rule else {
+                if f.zone.is_none_or(|(_, end)| j >= end) {
+                    f.zone = None;
+                    let allowed = f.timed(l, j, true);
+                    if !allowed.contains(&told) {
+                        problems.push((
+                            !told,
+                            format!(
+                                "funnel {id} ({:?}): told {told} live, though the readings before {place:?} give {}",
+                                f.rule, !told
+                            ),
+                        ));
+                        f.told = Some(!told);
+                    }
+                }
+                f.settled = f.settled.max(j);
                 continue;
-            }
+            };
             let mut state = told;
             if let Some((from, end)) = f.zone {
                 if j < end {
@@ -462,6 +495,12 @@ impl Run<'_> {
                 f.settled = f.settled.max(j);
                 f.zone = None;
             }
+        } else {
+            let k = l.partition_point(|s| s.place <= place);
+            if !f.timed(l, k, false).contains(&on) {
+                self.out.wrong += 1;
+                bad.push("is not what the readings give");
+            }
         }
         for b in bad {
             self.problem(format!(
@@ -489,7 +528,7 @@ impl Run<'_> {
             let latches = f.latches();
             let allowed: BTreeSet<bool> = (least..=most)
                 .flat_map(|k| latches.iter().map(move |x| (k, *x)))
-                .flat_map(|(k, x)| f.states(l, k, x, from, wall))
+                .flat_map(|(k, x)| f.states(l, k, x, (from, wall), false))
                 .collect();
             let sure = f.pending.is_empty();
             let latch = f.latch.unwrap_or(false);
@@ -573,7 +612,7 @@ impl Run<'_> {
             let l = self.truth.of(f.series);
             let Some(told) = f.told else { continue };
             let sent = l.partition_point(|s| s.intent < i);
-            let allowed = f.states(l, sent, told, wall, wall);
+            let allowed = f.states(l, sent, told, (wall, wall), true);
             if !allowed.contains(&told) {
                 problems.push((
                     !told,

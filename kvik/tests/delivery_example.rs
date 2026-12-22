@@ -383,6 +383,84 @@ fn the_scorer_counts_a_rise_missed_live_and_one_reported_false_at_the_resume_as_
     assert_eq!((score.lost, score.failures()), (2, 2));
 }
 
+/// A resumed consumer of one timed funnel with a limit of 100 ms: readings at the given times in ms, each delivered
+/// live, with the funnel's triggers `(after reading, on)`.
+fn timed(rule: Rule, readings: &[(i64, f64)], triggers: &[(usize, bool)]) -> score::Score {
+    let mut s = Script {
+        events: vec![Event::Watch {
+            rule,
+            id: 1,
+            series: SERIES,
+        }],
+        t: 0,
+    };
+    s.take();
+    let low = s.send(0.0);
+    s.fact(low, false);
+    s.take();
+    s.resume(low, false, false);
+    for (i, (at, value)) in readings.iter().enumerate() {
+        s.t = at * 1_000_000;
+        let p = s.send(*value);
+        s.fact(p, false);
+        for (_, on) in triggers.iter().filter(|t| t.0 == i) {
+            s.trigger(p, *on);
+        }
+    }
+    s.score()
+}
+
+#[test]
+fn the_scorer_judges_held_and_stale_funnels_while_the_consumer_is_live() {
+    let n = 100_000_000;
+    let held = Rule::Held { above: 60.0, n };
+    let stale = Rule::Stale { after: n };
+    // True from 110 ms, before the reading at 300 ms ends it.
+    let hold = [(10, 90.0), (300, 0.0), (310, 0.0), (320, 0.0)];
+    let gap = [(10, 0.0), (300, 0.0), (310, 0.0), (320, 0.0)];
+    for (rule, readings) in [(held, hold), (stale, gap)] {
+        let figures = |t: &[(usize, bool)]| {
+            let s = timed(rule, &readings, t);
+            (s.lost, s.wrong, s.failures())
+        };
+        assert_eq!(figures(&[(0, true), (1, false)]), (0, 0, 0), "{rule:?}");
+        // The rise, then the fall that never came either, as for a threshold.
+        assert_eq!(figures(&[]), (1, 1, 2), "{rule:?}: never told");
+        assert_eq!(figures(&[(0, true)]), (0, 1, 1), "{rule:?}: no fall");
+        // When it is told, and still true at the next reading.
+        let extra = [(0, true), (1, false), (2, true)];
+        assert_eq!(figures(&extra), (0, 2, 2), "{rule:?}: a rise not given");
+    }
+    // Come and gone before the first live delivery, so during the catch-up: not promised (Q-12813).
+    for (rule, first) in [(held, 90.0), (stale, 0.0)] {
+        let mut s = Script {
+            events: vec![Event::Watch {
+                rule,
+                id: 1,
+                series: SERIES,
+            }],
+            t: 0,
+        };
+        let low = s.send(0.0);
+        s.fact(low, false);
+        s.take();
+        s.resume(low, false, false);
+        let places = [(10, first), (300, 0.0), (310, 0.0)].map(|(at, value)| {
+            s.t = at * 1_000_000;
+            s.send(value)
+        });
+        for p in places {
+            s.fact(p, false);
+        }
+        assert_eq!(s.score().failures(), 0, "{rule:?}: in the catch-up");
+    }
+    // Within the slack of the limit either answer stands.
+    let close = [(10, 90.0), (112, 0.0), (120, 0.0)];
+    for told in [&[][..], &[(0, true), (1, false)]] {
+        assert_eq!(timed(held, &close, told).failures(), 0);
+    }
+}
+
 /// Sends one reading and notes it as the alarm run's child does.
 fn send(s: &Store, id: SeriesId, value: f64, journal: &mut Vec<Event>) {
     let wall = wall_ns();

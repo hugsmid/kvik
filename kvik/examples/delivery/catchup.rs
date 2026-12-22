@@ -196,6 +196,7 @@ pub fn run(dir: &Path, cell: &Cell) -> Caught {
     if cell.from != From::Stopped {
         block_on(store.shutdown()).unwrap();
         drop(store);
+        // The cursor file: `docs/format.md` A.15.
         std::fs::remove_file(scratch.0.join("cursors").join(format!("{name}.cur"))).unwrap();
         if cell.from == From::SavedPointCold {
             assert!(drop_page_cache(), "the page cache cannot be dropped here");
