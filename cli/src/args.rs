@@ -277,13 +277,6 @@ fn count(name: &str, s: &str) -> Result<u64, Error> {
         .map_err(|_| usage(format!("{name} {s:?} is not a whole number")))
 }
 
-fn filled(name: &str, s: String) -> Result<String, Error> {
-    if s.is_empty() {
-        return Err(usage(format!("{name} needs a value")));
-    }
-    Ok(s)
-}
-
 impl Args {
     /// Parses `args` (without the program name); `store` is the directory used when `--store` is not given.
     pub fn parse(args: &[String], store: Option<PathBuf>) -> Result<Args, Error> {
@@ -347,8 +340,11 @@ impl Args {
         let mut shapes = 0;
         let mut store = store;
         while let Some(arg) = it.next() {
+            // An option left without its value, as by an unset shell variable, must not swallow the next one: a drill
+            // that loses `--drill` is a full restore.
             let mut value = |name: &str| {
                 it.next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
                     .cloned()
                     .ok_or_else(|| usage(format!("{name} needs a value")))
             };
@@ -416,9 +412,9 @@ impl Args {
                     };
                     match arg.as_str() {
                         "--bucket" => *bucket = value("--bucket")?,
-                        "--region" => *region = Some(filled("--region", value("--region")?)?),
+                        "--region" => *region = Some(value("--region")?),
                         "--endpoint" => {
-                            *endpoint = Some(filled("--endpoint", value("--endpoint")?)?);
+                            *endpoint = Some(value("--endpoint")?);
                         }
                         "--key-file" => *key_file = PathBuf::from(value("--key-file")?),
                         _ => *drill = true,

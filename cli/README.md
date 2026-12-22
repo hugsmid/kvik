@@ -21,13 +21,14 @@ kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
 kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
 ```
 
-Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
-in for `--store`. A pattern has three `/`-separated segments, each a literal or `*`. A tail opens at the newest
-durable position, or with `--since` at the facts committed at or after a time or that long ago, and `--once` stops it
-once they are sent. `rebuild` recomputes the summary trees from the facts. `verify` checks every file against the
-format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that cannot list the store or
-write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
-and `--no-lease` makes no writes so it works on a read-only store.
+Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands in
+for `--store`. An option's value is the next word; an empty one, or one that starts with `--`, is refused, so a
+directory named that way is written `./--name`. A pattern has three `/`-separated segments, each a literal or `*`. A
+tail opens at the newest durable position, or with `--since` at the facts committed at or after a time or that long
+ago, and `--once` stops it once they are sent. `rebuild` recomputes the summary trees from the facts. `verify` checks
+every file against the format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that
+cannot list the store or write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file
+checks, and `--no-lease` makes no writes so it works on a read-only store.
 
 An invalid region or an interior sequence gap inside a sealed segment, such as a start leaves when it seals over a
 recorded loss, passes when the log-scoped recorded losses (`0x23` without a file) of its generation cover all its
