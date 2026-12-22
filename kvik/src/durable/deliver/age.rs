@@ -1,5 +1,5 @@
-//! The age of a consumer's cursor (`docs/api.md` `ConsumerStats`): now less the commit time of the batch at it, or no
-//! answer, never the time of a later batch (Q-13233).
+//! The age of a consumer's cursor (`docs/api.md` `ConsumerStats`): the time since the commit of the first batch above
+//! it, or no answer, never the time of a later batch (Q-13033, Q-13233, Q-13679).
 
 use super::*;
 
@@ -12,21 +12,27 @@ impl Deliverer {
         if rt.dormant {
             return None;
         }
-        let untaken = self.stamps.range(next(self.head)..).next().is_some();
-        if rt.cursor >= self.head && !untaken {
-            return Some(Duration::ZERO);
-        }
-        let committed = match self.seeded {
-            Some(through) if rt.cursor <= through => self.committed_below_seed(rt, through, ctx),
-            _ => self.index.commit_time_at(rt.cursor),
-        }?;
+        let committed = if rt.cursor >= self.head {
+            // Not taken yet, so the index lacks it: its acknowledgement stands for its commit.
+            let Some((_, untaken)) = self.stamps.range(next(self.head)..).next() else {
+                return Some(Duration::ZERO);
+            };
+            untaken.now
+        } else {
+            match self.seeded {
+                Some(through) if rt.cursor < through => {
+                    self.committed_below_seed(rt, through, ctx)?
+                }
+                _ => self.index.commit_time_after(rt.cursor)?,
+            }
+        };
         // A clock behind the commit clock gives zero.
         let age = ctx.now.saturating_sub(committed);
         Some(Duration::from_nanos(u64::try_from(age).unwrap_or(0)))
     }
 
-    /// The commit time of the batch that holds a cursor at or below a seeded start's seed, read from the log once for
-    /// each value of the cursor.
+    /// The commit time of the first batch above a cursor below a seeded start's seed, read from the log once for each
+    /// value of the cursor.
     fn committed_below_seed(&self, rt: &Rt, through: LogPos, ctx: &Ctx<'_>) -> Option<i64> {
         if let Some((p, t)) = rt.age_read.get()
             && p == rt.cursor
@@ -39,28 +45,26 @@ impl Deliverer {
     }
 
     fn read_commit_time(&self, p: LogPos, through: LogPos, ctx: &Ctx<'_>) -> Option<i64> {
-        if p == LogPos::default() {
-            return None;
-        }
         self.slow.set(self.slow.get() + 1);
         let to = through.min(LogPos {
             generation: p.generation,
             sequence: p.sequence.saturating_add(AROUND),
         });
-        let mut found = None;
+        // Its last position, and its time where it follows the cursor directly.
+        let mut found: Option<(LogPos, Option<i64>)> = None;
         let span = AROUND.saturating_add(to.sequence.saturating_sub(p.sequence));
         seeded::read_window((ctx.dir, ctx.env), to, span, |events| {
             for e in events {
                 match e {
-                    ReadEvent::Batch(b) if b.first <= p && p <= b.last => {
-                        found = Some(b.commit_time);
+                    ReadEvent::Batch(b) if found.is_none() && b.last > p => {
+                        found = Some((b.last, (b.first <= next(p)).then_some(b.commit_time)));
                     }
-                    ReadEvent::Void { above, .. } if *above < p => found = None,
+                    ReadEvent::Void { above, .. } => found = found.filter(|(l, _)| l <= above),
                     _ => {}
                 }
             }
         })?;
-        found
+        found?.1
     }
 }
 

@@ -10,7 +10,7 @@ use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::types::{Intent, Reading, Value};
 
 #[test]
-fn a_cursor_at_the_head_has_an_age_once_a_batch_is_committed_and_not_yet_taken() {
+fn a_batch_acknowledged_and_not_yet_taken_counts_from_its_commit() {
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(kvik_log::fs::MemFs::new());
@@ -46,7 +46,10 @@ fn a_cursor_at_the_head_has_an_age_once_a_batch_is_committed_and_not_yet_taken()
     clock.advance(Duration::from_secs(5));
     assert_eq!(age(), Some(Duration::ZERO));
     emit(2.0);
-    assert_eq!(age(), Some(Duration::from_secs(5)));
+    assert_eq!(age(), Some(Duration::ZERO), "committed now");
+    clock.advance(Duration::from_secs(3));
+    emit(3.0);
+    assert_eq!(age(), Some(Duration::from_secs(3)), "the first of the two");
     gate.release();
     drain();
     assert_eq!(age(), Some(Duration::ZERO));

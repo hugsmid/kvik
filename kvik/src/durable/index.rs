@@ -528,17 +528,22 @@ impl Index {
         self.commit_at(at).unwrap_or_default()
     }
 
-    /// The commit time of the batch that holds `p`, or `None` where no batch taken does (released, lost or below a
-    /// seed).
-    pub(crate) fn commit_time_at(&self, p: LogPos) -> Option<i64> {
+    /// The commit time of the first batch that ends above `p`; `None` where the first one taken does not follow `p`
+    /// directly, as one between is lost, released or below a seed (Q-13233).
+    pub(crate) fn commit_time_after(&self, p: LogPos) -> Option<i64> {
         let (last, t) = self
             .commits
-            .range(Bound::Included(&p), Bound::Unbounded)
+            .range(Bound::Excluded(&p), Bound::Unbounded)
             .next()?;
-        self.after_gap
-            .get(last)
-            .is_none_or(|first| *first <= p)
-            .then_some(*t)
+        let follows = self.after_gap.get(last).is_none_or(|first| {
+            let ends_there = || {
+                let mut before = self.commits.range(Bound::Unbounded, Bound::Included(&p));
+                before.next_back().is_some_and(|(q, _)| *q == p)
+            };
+            (first.generation, first.sequence) <= (p.generation, p.sequence + 1)
+                || (first.generation > p.generation && first.sequence == 1 && ends_there())
+        });
+        follows.then_some(*t)
     }
 
     /// The commit time of the first batch kept that ends at or after `p`.

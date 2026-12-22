@@ -1090,10 +1090,12 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
                                                                    // model backend's only */ (Q-13234)
 pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
 // ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels }
-// cursor_age: now less the commit time of the batch at the cursor; zero with nothing committed after it; None when that
-// batch cannot be found in the local log (released, lost, or a cursor before the first batch). A consumer whose funnels
-// match little has an old cursor without being behind: `catching_up` tells the two apart. No health reason names a
-// consumer that is behind (Q-13033, Q-13233)
+// cursor_age: the time since the commit of the first batch above the cursor, the one it is inside included; zero with
+// none, so idle time before a batch does not count, and a consumer that never confirmed counts from the first batch it
+// has not confirmed; None while the consumer has no cursor, and when that batch cannot be found in the local log
+// (released or lost). A batch counts whether the consumer's funnels match it or not, so one whose funnels
+// match little has an age without being behind: `catching_up` tells the two apart. No health reason names a consumer
+// that is behind (Q-13033, Q-13233, Q-13679)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against

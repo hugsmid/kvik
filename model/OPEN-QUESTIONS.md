@@ -15207,18 +15207,20 @@ and only the model backend raises `Reason::ClockSkew`.
 
 ## Q-13033 — Time behind for a consumer (lead)
 Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
-**Ruled (22 December).** `ConsumerStats.cursor_age`: now less the commit time of the batch at the cursor, zero with
-nothing committed after it. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may match
-little.
+**Ruled (22 December).** `ConsumerStats.cursor_age`: the time since the commit of the first batch above the cursor, zero
+with none. It was first ruled as the age of the batch at the cursor, by which one new batch after an idle hour put a
+consumer an hour behind at once. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may
+match little (Q-13679).
 **Settle by.** A health reason for a consumer, after 1.0.
 
-## Q-13233 — The age of a cursor whose batch is not in memory (lead)
+## Q-13233 — The age of a cursor whose next batch is not in memory (lead)
 Lead, statistics. A seeded start holds no commit time at or below its seed. The first one it holds is of a later
-batch, so the age taken from it is too small, and most so for a consumer that is stuck. A lost range or a released
-prefix does the same.
+batch, so for a cursor below the seed an age taken from it is too small, and most so for a consumer that is stuck. A
+lost range or a released prefix does the same.
 **Provisional default (recommended).** Below the seed the commit time is read from the log once for each value of the
-cursor, an answer of none kept too. Where no batch found holds the cursor the age is `None`, as it is before the first
-batch and for a consumer known and not yet started.
+cursor, an answer of none kept too. Where the first batch found does not follow the cursor directly the age is `None`,
+as it is while the consumer has no cursor. The origin has an answer while the log's first batch is kept, and the last
+position of a generation where the next generation's first batch follows it, except below a seed.
 **Settle by.** The next public API review.
 
 ## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
@@ -15289,3 +15291,15 @@ clean shutdown leaves, and exits 0. Until then the file says what the store last
 the last file of a shutdown: a file out of date without it, and no lock held, would then fail too. It costs a file at
 each shutdown, and a store killed on purpose, or on a machine that lost power, fails until its next start.
 **Settle by.** The next public interface review.
+
+## Q-13679 — Which batches count as unconfirmed (lead)
+Lead, API. A cursor moves only when a delivery is confirmed, so it stays below batches that hold nothing for the
+consumer: facts its funnels do not match, definitions, and its own route. Such a consumer has confirmed all it was sent
+and still has an age, which grows until its next delivery is confirmed.
+**Provisional default (recommended).** Every batch above the cursor counts, matching or not, as `catching_up` tells a
+consumer that is behind from one that is not. To count only what the consumer was or will be sent, each call would match
+the batches above the cursor against its funnels, which below a seed reads the log. The alternative is zero for a
+consumer that is not catching up and has no delivery queued or unconfirmed: it costs nothing, and it is the better
+answer if a health reason for a consumer is ever built on this figure. A batch acknowledged and not yet taken by the
+deliverer counts from its acknowledgement, which is later than its commit by its wait for the sync.
+**Settle by.** A health reason for a consumer, after 1.0, or the next public API review.

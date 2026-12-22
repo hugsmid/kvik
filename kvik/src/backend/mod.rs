@@ -1824,20 +1824,31 @@ impl Slot {
         })
     }
 
-    /// Now less the commit time of the batch that holds `p`; zero at the head.
+    /// Now less the commit time of the first batch that ends above `p`, where it follows `p` directly; zero with none.
     fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
-        if pos(p) >= self.head() {
+        let p = pos(p);
+        if p >= self.head() {
             return Some(std::time::Duration::ZERO);
         }
         let batches = self.model.disk.files.values().flat_map(|f| &f.batches);
-        let committed = batches
-            .filter(|b| b.last().is_some_and(|e| e.position >= p))
-            .find_map(|b| b.first().filter(|e| e.position <= p))?
-            .received_at;
+        let ends = batches.filter_map(|b| {
+            let (first, last) = (b.first()?, b.last()?);
+            Some((pos(last.position), pos(first.position), first.received_at))
+        });
+        let (mut before, mut above) = (None, None);
+        for b in ends {
+            if b.0 <= p {
+                before = before.max(Some(b.0));
+            } else if above.is_none_or(|a| b < a) {
+                above = Some(b);
+            }
+        }
+        let (_, first, committed) = above?;
+        let follows = first <= Position::new(p.generation, p.sequence + 1)
+            || (first.sequence == 1 && before == Some(p));
         let age = now.0.saturating_sub(committed);
-        Some(std::time::Duration::from_nanos(
-            u64::try_from(age).unwrap_or(0),
-        ))
+        let age = std::time::Duration::from_nanos(u64::try_from(age).unwrap_or(0));
+        follows.then_some(age)
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.

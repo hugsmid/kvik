@@ -340,26 +340,68 @@ fn no_index_map_or_registry_file_holds_a_label_change() {
     );
 }
 
-/// Q-13233: a position between two batches taken is in neither, whatever the time of the later one.
+/// Q-13233: the first batch taken above a position answers for it only where nothing between the two is missing.
 #[test]
-fn a_position_in_a_gap_between_batches_has_no_commit_time() {
+fn the_next_batch_has_a_commit_time_only_where_it_follows_the_position() {
+    let at = |generation, sequence| LogPos {
+        generation,
+        sequence,
+    };
+    let p = |sequence| at(0, sequence);
+    let two = |first| batch(first, vec![fact(0, 1.0), fact(1, 1.0)]);
+    let mut i = Index::without_facts();
+    i.apply(&[two(5), two(7), two(20)], MARK);
+    let after = |i: &Index| {
+        (3..=22)
+            .map(|s| i.commit_time_after(p(s)))
+            .collect::<Vec<_>>()
+    };
+    let mut want = vec![None; 20];
+    want[1..5].copy_from_slice(&[Some(5), Some(5), Some(7), Some(7)]);
+    want[16..18].copy_from_slice(&[Some(20); 2]);
+    assert_eq!(after(&i), want);
+    let void = |above| ReadEvent::Void {
+        above,
+        cause: VoidCause::Rewritten,
+    };
+    i.apply(&[void(p(8)), batch(9, vec![fact(2, 1.0); 13])], MARK);
+    assert_eq!(i.commit_time_after(p(8)), Some(9));
+    assert_eq!(i.commit_time_after(p(20)), Some(9));
+    i.apply(&[void(p(8))], MARK);
+    assert_eq!(i.commit_time_after(p(8)), None);
+    assert_eq!(i.commit_time_after(p(6)), Some(7));
+}
+
+#[test]
+fn the_origin_is_followed_by_the_first_batch_of_the_log_and_by_no_later_one() {
+    let mut i = Index::without_facts();
+    assert_eq!(i.commit_time_after(LogPos::default()), None);
+    i.apply(&[batch(1, vec![fact(0, 1.0)])], MARK);
+    assert_eq!(i.commit_time_after(LogPos::default()), Some(1));
+    let mut released = Index::without_facts();
+    released.apply(&[batch(2, vec![fact(0, 1.0)])], MARK);
+    assert_eq!(released.commit_time_after(LogPos::default()), None);
+}
+
+/// Every generation starts at sequence 1 (`spec.md` §2.3), so only its first batch follows the end of the one before.
+#[test]
+fn the_last_batch_of_a_generation_is_followed_by_the_first_of_the_next() {
+    let g1 = |first: u64| {
+        let ReadEvent::Batch(mut b) = batch(first, vec![fact(0, 1.0)]) else {
+            unreachable!()
+        };
+        (b.first.generation, b.last.generation) = (1, 1);
+        b.commit_time = 100;
+        ReadEvent::Batch(b)
+    };
     let p = |sequence| LogPos {
         generation: 0,
         sequence,
     };
-    let two = |first| batch(first, vec![fact(0, 1.0), fact(1, 1.0)]);
-    let mut i = Index::without_facts();
-    i.apply(&[two(5), two(7), two(20)], MARK);
-    let at = |i: &Index| (3..=22).map(|s| i.commit_time_at(p(s))).collect::<Vec<_>>();
-    let mut want = vec![None; 20];
-    want[2..6].copy_from_slice(&[Some(5), Some(5), Some(7), Some(7)]);
-    want[17..19].copy_from_slice(&[Some(20); 2]);
-    assert_eq!(at(&i), want);
-    let void = ReadEvent::Void {
-        above: p(8),
-        cause: VoidCause::Rewritten,
-    };
-    i.apply(&[void, batch(9, vec![fact(2, 1.0); 13])], MARK);
-    assert_eq!(i.commit_time_at(p(9)), Some(9));
-    assert_eq!(i.commit_time_at(p(21)), Some(9));
+    for (first, want) in [(1, Some(100)), (2, None)] {
+        let mut i = Index::without_facts();
+        i.apply(&[batch(5, vec![fact(0, 1.0)]), g1(first)], MARK);
+        assert_eq!(i.commit_time_after(p(5)), want, "{first}");
+        assert_eq!(i.commit_time_after(p(6)), None, "{first}: 6 is missing");
+    }
 }
