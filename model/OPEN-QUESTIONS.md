@@ -15207,19 +15207,29 @@ compacted files hold it. A consumer above the released part gets every kept fact
 **Settle by.** The gate of delivery (roadmap 5.6).
 
 ## Q-13337 — Damage at the end of a segment from before a restore whose last position is not known (lead)
-Lead, durability. Open, given a default. A region with no batch after it, in a segment of a generation before the
-mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is lower
-(`spec.md` §3 Recovery rule 2).
+Lead, durability. (a) Open, given a default; (b) ruled. A region with no batch after it, in a segment of a generation
+before the mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is
+lower (`spec.md` §3 Recovery rule 2).
 **Scenario.** (a) The trailer reads for the scan and not when it is asked for, and no restore record bounds the
-generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader takes what
-follows the last batch of such a segment for a torn tail and reports no region, so the loss is not reported. A segment
-of the same generation after it shows the gap as a hole; after the generation's last segment nothing does.
-**Provisional default (recommended).** (a) The loss is reported and ends before the next batch of that generation, or
-is the region's first position alone when none follows. Pinned as
+generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader took what
+follows the last batch of such a segment for a torn tail and reported no region. After the generation's last segment
+nothing showed the gap. Before a later segment of the same generation the reader gave a hole, which every user of its
+events passes over, so that loss was silent too.
+**Provisional default (recommended) for (a).** The loss is reported and ends before the next batch of that generation,
+or is the region's first position alone when none follows. Pinned as
 `an_open_ended_region_of_an_older_generation_with_no_known_end_is_closed_at_the_next_batch_of_it` and
-`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. (b) As it is. The
-restored end gives the generation's last position, so a reader could report the positions from the last batch it read
-to there.
+`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. The region says
+itself that its generation is before the mark's, so a part of a read that ends in that generation judges it alike:
+`a_part_of_a_read_that_ends_in_the_older_generation_reports_an_open_ended_region_as_one_of_an_older_generation`.
+**Ruling for (b).** A loss is never silent. A sealed segment of an earlier generation has no torn tail: what lies
+between the last batch read and the segment's known end is one region, from there to the file's end, reported once, in
+its own generation, and no hole is given over the same positions. The known end is the lowest of the position before
+the next segment of the generation, the one before a recorded loss of a later file (Q-13628) and the restored end. If
+the next segment's header does not read, its first valid batch gives its first position, and a later segment does if
+it has none: a loss at its head is then part of the one before it. Where no end is known, (a) holds, but for Q-13629.
+A lookup over such a segment is incomplete until the region is taken as lost. In the mark's generation nothing
+changes. Pinned in `log/tests/generation/lost_tail.rs`, over any damage to the end by
+`every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13338 — A loss in the log from before a restore is never recorded (lead)
@@ -15266,4 +15276,25 @@ had read all there was, so the segments released above its position were written
 told, as Q-7836 has it, and told again at every refresh until it is started again. Pinned as
 `a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does` and
 `a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_released`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13628 — The end of a damaged segment before a file a restore could not fetch (lead)
+Lead, durability. Open, given a default.
+**Scenario.** A restore could not fetch the last segment of the old generation and recorded its positions as lost. The
+segment before it is later damaged to its end, trailer included. No segment of the generation follows it, and the
+restored end lies past the recorded range: up to there the recorded positions would be reported a second time.
+**Provisional default (recommended).** The damaged segment ends below the lowest recorded lost range of its generation
+that names a later file and starts above the last batch read. Pinned as
+`a_damaged_end_below_a_recorded_range_of_a_later_file_stops_below_it`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13629 — A damaged trailer with no known end behind whole seal blocks (lead)
+Lead, durability. Open, given a default.
+**Scenario.** The trailer of the last segment of an earlier generation is damaged alone and no restore record bounds
+the generation. The segment index before the trailer still reads. Nothing gives the segment's last position, so (a) of
+Q-13337 would report the position after the last batch as lost.
+**Provisional default (recommended).** What follows the last batch begins with a valid seal block, and a seal is
+written only after the last batch: nothing is lost and nothing is reported. If the first of those blocks is damaged
+too, the loss is reported as (a) has it. Pinned as `seal_blocks_with_no_trailer_and_no_known_end_are_no_loss` and
+`a_damaged_end_with_no_known_end_is_reported_open_ended`.
 **Settle by.** The gate of restore (roadmap 8.4).

@@ -2,6 +2,7 @@
 //! one followed to the mark's, below the mark only.
 
 use super::files::{HeldSegment, read_part};
+use super::lost_tail::{Unsealed, sealed_before};
 use super::{
     Fingerprint, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent, ReaderError, Scratch,
     View, VoidCause, fingerprint, io_err,
@@ -331,6 +332,13 @@ impl LogReader {
                 }
                 fingerprint(&mut view.recent, bytes);
                 flush(&mut pending, n, events);
+                if whole
+                    && sealed_before(n, mark.generation)
+                    && let Some(tail) = Unsealed::of(&s, bytes)
+                {
+                    let names = self.listed(&mut listing, mark)?;
+                    self.take_tail(view, events, n, &tail, names)?;
+                }
             }
             break 'pass;
         }

@@ -348,7 +348,11 @@ A.10) is treated as a different boot. The rules apply in this order:
    record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
    by step 4 below; neither makes the store read-only. In the log from before a restore (§8) the positions are of the
    segment's own generation and end, at the tail, at that segment's last position or the restored end, whichever is
-   lower; that loss is reported and not recorded (Q-13338). Its positions are not reused. A lost range is a reset point
+   lower; that loss is reported and not recorded (Q-13338). A sealed segment there has no torn tail: when its trailer
+   does not read, what lies between the last batch read and the segment's known end is lost in the same way, once. The
+   end is then the position before the first of the next segment of its generation (its header's or, if that does not
+   read, its first valid batch's), before a recorded loss of a later file (Q-13628), or the restored end, whichever is
+   lowest (Q-13337; with none known, Q-13629). A trailer damaged alone loses no position. Its positions are not reused. A lost range is a reset point
    for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
    rule of the scan bound (`format.md` A, common rules), which damage does not reach: in a crafted file, the rest of
    an 8 MiB window can be passed as damaged and lost. A region below the mark is also found while

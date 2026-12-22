@@ -44,7 +44,7 @@ impl Verified {
             .insert(key, base);
     }
 
-    fn last(&self, key: (u32, u64)) -> Option<u64> {
+    pub(super) fn last(&self, key: (u32, u64)) -> Option<u64> {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -339,13 +339,16 @@ pub enum ReadEvent {
         generation: u32,
         /// The segment is of a generation before the mark's.
         earlier: bool,
-        /// The region.
+        /// The region. In a segment of an earlier generation whose seal does not read, it runs from the last batch to
+        /// the file's end.
         region: InvalidRegion,
         /// In a segment of a generation before the mark's, the last sequence it can hold that is in force: its last
-        /// or, if lower, the restored end's (`spec.md` §8 Restore). `None` where neither is known, and in the mark's.
+        /// (from its trailer, else from what follows it in its generation) or, if lower, the restored end's (`spec.md`
+        /// §8 Restore). `None` where neither is known (Q-13337), and in the mark's.
         through: Option<u64>,
     },
-    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
+    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8). Never those a
+    /// [`ReadEvent::Corruption`] at the end of an earlier generation's segment reports.
     Hole {
         /// The segment after the hole.
         file_id: u64,
@@ -931,6 +934,7 @@ mod files;
 mod lease;
 mod lookup;
 mod lookup_at;
+mod lost_tail;
 mod manifest;
 mod pass;
 mod released;
