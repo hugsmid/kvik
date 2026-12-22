@@ -10,6 +10,7 @@
 mod base;
 mod crashes;
 mod grown;
+mod histories;
 mod restarts;
 mod rows;
 mod seen;
