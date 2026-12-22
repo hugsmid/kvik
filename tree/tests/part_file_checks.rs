@@ -327,3 +327,27 @@ fn a_directory_longer_than_a_block_is_refused_before_it_is_read() {
         assert!(longest < 1 << 20, "{t:#x}: read {longest} bytes at once");
     }
 }
+
+#[test]
+fn a_part_file_longer_or_shorter_than_its_record_is_refused_read_whole() {
+    use kvik_log::fs::{Fs, MemFs, OpenMode};
+    use kvik_tree::read::{PartError, read_part};
+    let p = day_part();
+    let bytes = p.encode().unwrap();
+    let mut root = sample_root();
+    root.parts = vec![part_ref(&p, &bytes)];
+    let id = root.parts[0].file_id;
+    let store = std::path::Path::new("s");
+    let path = store
+        .join(kvik_tree::write::DIR)
+        .join(kvik_tree::write::part_name(root.header.generation, id));
+    let fs = MemFs::new();
+    let f = fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(&bytes, 0).unwrap();
+    assert_eq!(read_part(&fs, store, &root, id).unwrap(), p);
+    for len in [bytes.len() as u64 + 8, bytes.len() as u64 - 8] {
+        f.set_len(len).unwrap();
+        let got = read_part(&fs, store, &root, id);
+        assert!(matches!(got, Err(PartError::Mismatch)), "{len}: {got:?}");
+    }
+}

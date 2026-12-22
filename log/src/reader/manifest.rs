@@ -272,6 +272,17 @@ mod tests {
     }
 
     #[test]
+    fn a_span_ending_at_the_manifests_limit_is_read_and_one_past_it_refused() {
+        let (fs, bytes, _) = witnessed();
+        let f = fs.open(Path::new(M), OpenMode::Read).unwrap();
+        assert_eq!(span(&*f, 0, bytes.len() as u64).unwrap(), bytes);
+        let last = MAX_MANIFEST_FILE - 1;
+        assert!(span(&*f, last, MAX_MANIFEST_FILE).unwrap().is_empty());
+        let e = span(&*f, last, MAX_MANIFEST_FILE + 1).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+    }
+
+    #[test]
     fn a_gone_manifest_has_moved() {
         let (fs, _, w) = witnessed();
         assert!(!moved(&fs, &w).unwrap());

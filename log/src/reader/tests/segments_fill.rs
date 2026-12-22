@@ -476,6 +476,23 @@ fn a_wide_step_between_generations_counts_towards_the_limit() {
 }
 
 #[test]
+fn an_id_below_a_lower_generation_counts_as_the_two_names_looked_for() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let near = reader(&fs, 65).read_mark().unwrap();
+    for (limit, fits) in [(2, true), (1, false)] {
+        let (mut listed, h, mut r) = lacking(&fs, &[all[1]], &near);
+        listed[0].generation = all[0].generation + 1;
+        r.probe_limit = limit;
+        let got = r.fill(&mut listed, &near);
+        assert_eq!(got.is_ok(), fits, "{got:?}");
+        assert_eq!(h.opens.load(Ordering::SeqCst) > 0, fits);
+        assert_eq!(listed.contains(&all[1]), fits);
+    }
+    log.shutdown().unwrap();
+}
+
+#[test]
 fn the_refusal_is_the_same_on_a_second_call() {
     let (fs, log) = store(200);
     let all = names(&fs);

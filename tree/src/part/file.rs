@@ -459,3 +459,30 @@ fn read_block(file: &dyn FsFile, at: u64, end: u64) -> Result<Vec<u8>, PartError
     }
     Ok(read_exact(file, at, len)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvik_log::fs::{Fs, MemFs, OpenMode};
+
+    #[test]
+    fn a_span_of_the_longest_block_is_read_and_one_byte_more_refused() {
+        let fs = MemFs::new();
+        let f = fs.open("f".as_ref(), OpenMode::CreateNew).unwrap();
+        let longest = (BLOCK_HEADER_LEN + MAX_BODY) as u64;
+        f.set_len(longest + 1).unwrap();
+        assert_eq!(read_block(&*f, 0, longest).unwrap().len() as u64, longest);
+        let got = read_block(&*f, 0, longest + 1);
+        assert!(
+            matches!(
+                got,
+                Err(PartError::Decode(FileError {
+                    at: 4,
+                    refusal: Refusal::BodyLength
+                }))
+            ),
+            "{:?}",
+            got.err()
+        );
+    }
+}
