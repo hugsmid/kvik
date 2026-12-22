@@ -15185,3 +15185,14 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13278 — The versions a refusal reports when the major versions are equal (lead)
+Lead, API. A file of major version 1 holds an element added to version 1 later, such as an unknown critical block
+type. `UnsupportedFormat` has two fields for versions, `found` and `supported`, and no version differs. The refusal of
+`log/MARK` had real versions to give (4 and 3), but reported the major version for both.
+**Provisional default.** `found` and `supported` are the file's major versions, or the mark's own versions for
+`log/MARK`. For an addition within the major version they are equal, and the text says that a newer version of kvik
+wrote the file and names the element. No new public field. Pinned as
+`an_unknown_critical_element_says_a_newer_version_wrote_the_file` and
+`a_mark_of_a_newer_version_is_refused_with_its_own_versions`.
+**Settle by.** The release of 1.0, which fixes the fields of the public errors.

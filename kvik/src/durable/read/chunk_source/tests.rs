@@ -640,8 +640,9 @@ fn an_unsupported_compacted_file_fails_the_read_as_unsupported_and_is_not_marked
                 found,
                 supported,
                 offset: at,
-                ..
+                detail: text,
             } => {
+                assert_eq!(text, format!("{} ({detail})", kvik_log::NEWER_VERSION));
                 assert_eq!(file, PathBuf::from("f.kvc"));
                 assert_eq!(found, major, "{detail}");
                 assert_eq!(supported, u32::from(kvik_log::FORMAT_MAJOR));

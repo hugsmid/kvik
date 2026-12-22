@@ -270,7 +270,10 @@ impl Writer {
                     found: u32::from(kvik_log::FORMAT_MAJOR),
                     supported: u32::from(kvik_log::FORMAT_MAJOR),
                     offset: None,
-                    detail: "a manifest record the log's start accepted".into(),
+                    detail: format!(
+                        "{} (a manifest record the log's start accepted)",
+                        kvik_log::NEWER_VERSION
+                    ),
                 });
             }
             None => None,

@@ -2,4 +2,4 @@
 source: cli/tests/unsupported_format.rs
 expression: "lines.join(\"\\n\")"
 ---
-status            unsupported                       unsupported format at offset 0: format major version 2 (supported: 1)
+status            unsupported                       written by a newer version of kvik; open it with that version or a later one (format major version 2 (supported: 1), at offset 0)

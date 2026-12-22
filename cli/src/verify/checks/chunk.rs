@@ -186,17 +186,16 @@ pub(super) fn map_chunk_file_error(
         ChunkFileError::Unsupported {
             element: ChunkElement::FormatMajor(_),
             ..
-        } => ("A.1", format!("{e}")),
-        ChunkFileError::Unsupported { .. } => ("A.3", format!("{e}")),
+        } => ("A.1", format!("{NEWER_VERSION} ({e})")),
+        ChunkFileError::Unsupported { .. } => ("A.3", format!("{NEWER_VERSION} ({e})")),
         ChunkFileError::Invalid {
             fault: ChunkFault::Data(de),
             ..
         } => {
-            let clause = match de {
-                ChunkDecodeError::Unsupported(_) => "A.3",
-                _ => "C.11",
-            };
-            (clause, format!("{de}"))
+            if let ChunkDecodeError::Unsupported(_) = de {
+                return ("A.3", format!("{NEWER_VERSION} ({de})"));
+            }
+            ("C.11", format!("{de}"))
         }
         ChunkFileError::Invalid {
             fault: ChunkFault::Entries(_),
