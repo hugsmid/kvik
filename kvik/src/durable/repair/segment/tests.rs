@@ -16,22 +16,26 @@ use crate::durable::scrub::{Item, Key};
 use crate::env::{ManualClock, MemFs};
 use crate::time::Timestamp;
 
-const STORE: [u8; 16] = [9; 16];
-const T0: i64 = 1_767_614_400_000_000_000;
-const SEG: u64 = 5;
+pub(super) const STORE: [u8; 16] = [9; 16];
+pub(super) const T0: i64 = 1_767_614_400_000_000_000;
+pub(super) const SEG: u64 = 5;
 
 /// The catalogue as a test sets it.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<FakeCat>>);
+pub(super) struct Fake(pub(super) Arc<Mutex<FakeCat>>);
 
 #[derive(Default)]
-struct FakeCat {
+pub(super) struct FakeCat {
     listed: BTreeMap<u64, Listed>,
     quarantined: Vec<u64>,
     /// Appended `0x26` records, by segment.
     records: Vec<u64>,
     busy: bool,
     fail: bool,
+    /// What each file was asked to record lost.
+    pub(super) lost: Vec<(u64, Vec<LostSpan>)>,
+    /// What it is answered, in order; then recorded.
+    pub(super) answers: std::collections::VecDeque<Option<Result<LossOutcome, String>>>,
 }
 
 impl Segments for Fake {
@@ -61,18 +65,36 @@ impl Segments for Fake {
         c.records.push(file_id);
         Some(Ok(true))
     }
+
+    fn record_loss(
+        &mut self,
+        l: &SegmentLoss<'_>,
+        _ask_copy: bool,
+        _now: i64,
+    ) -> Option<Result<LossOutcome, String>> {
+        let mut c = self.0.lock().unwrap();
+        c.lost.push((l.file_id, l.spans.to_vec()));
+        c.answers
+            .pop_front()
+            .unwrap_or(Some(Ok(LossOutcome::Recorded(l.spans.len()))))
+    }
+
+    fn findings(&mut self) -> Option<BTreeSet<u64>> {
+        let c = self.0.lock().unwrap();
+        (!c.busy).then(BTreeSet::new)
+    }
 }
 
-struct Rig {
-    fs: MemFs,
-    clock: ManualClock,
-    dir: PathBuf,
-    cat: Fake,
-    latch: Arc<Latch>,
-    check: Arc<Handle>,
+pub(super) struct Rig {
+    pub(super) fs: MemFs,
+    pub(super) clock: ManualClock,
+    pub(super) dir: PathBuf,
+    pub(super) cat: Fake,
+    pub(super) latch: Arc<Latch>,
+    pub(super) check: Arc<Handle>,
     /// The sealed segment's batch offsets and where its seal blocks begin.
-    offsets: Vec<u64>,
-    seal: u64,
+    pub(super) offsets: Vec<u64>,
+    pub(super) seal: u64,
 }
 
 fn fact(series_id: u32, t: i64) -> LogItem {
@@ -125,12 +147,12 @@ fn sealed(file_id: u64) -> (Vec<u8>, Vec<u64>, u64) {
     (bytes, offsets, seal)
 }
 
-fn sha(b: &[u8]) -> [u8; 32] {
+pub(super) fn sha(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
 }
 
 impl Rig {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let (bytes, offsets, seal) = sealed(SEG);
         let r = Self {
             fs: MemFs::new(),
@@ -151,48 +173,48 @@ impl Rig {
         r
     }
 
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         crate::durable::release_executor::segment_path(&self.dir, 1, SEG)
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         self.fs.read(&self.path()).unwrap()
     }
 
-    fn list(&self, hash: [u8; 32]) {
+    pub(super) fn list(&self, hash: [u8; 32]) {
         self.cat.0.lock().unwrap().listed.insert(
             SEG,
             Listed {
                 generation: 1,
+                range: Some(((1, 1), (1, 12))),
                 hash,
-                copy: CopyAnswer::NoBackup,
             },
         );
     }
 
-    fn hash(&self) -> [u8; 32] {
+    pub(super) fn hash(&self) -> [u8; 32] {
         self.cat.0.lock().unwrap().listed[&SEG].hash
     }
 
     /// Zero-fills the middle batch's first bytes.
-    fn damage_batch(&self) {
+    pub(super) fn damage_batch(&self) {
         self.fs
             .poke(&self.path(), self.offsets[1] as usize, &[0; 16]);
     }
 
     /// Damages the last byte of the seal blocks, where no batch is.
-    fn damage_seal(&self) {
+    pub(super) fn damage_seal(&self) {
         let bytes = self.bytes();
         let at = bytes.len() - 1;
         self.fs.poke(&self.path(), at, &[bytes[at] ^ 0xff]);
     }
 
-    fn restore(&self, bytes: &[u8]) {
+    pub(super) fn restore(&self, bytes: &[u8]) {
         self.fs.poke(&self.path(), 0, bytes);
     }
 
     /// Puts the segment in the check's set, as two mismatching reads do.
-    fn by_check(&self) {
+    pub(super) fn by_check(&self) {
         self.check.hold_damaged(Item {
             key: Key {
                 kind: kind::LOG_SEGMENT,
@@ -204,7 +226,7 @@ impl Rig {
     }
 
     /// A reader's find of the middle batch's region.
-    fn by_reader(&self) {
+    pub(super) fn by_reader(&self) {
         let region = InvalidRegion {
             start: self.offsets[1],
             end: self.offsets[2],
@@ -225,33 +247,37 @@ impl Rig {
         self.latch.note(&found);
     }
 
-    fn examine(&self) -> Examine {
+    pub(super) fn examine(&self) -> Examine {
+        self.examine_over(Box::new(self.cat.clone()))
+    }
+
+    pub(super) fn examine_over(&self, segments: Box<dyn Segments>) -> Examine {
         Examine::new(Parts {
             fs: Arc::new(self.fs.clone()),
             dir: self.dir.clone(),
             store_id: STORE,
             clock: Arc::new(self.clock.clone()),
-            segments: Box::new(self.cat.clone()),
+            segments,
             latch: self.latch.clone(),
             check: Some(self.check.clone()),
         })
     }
 
-    fn drops(&self) -> u64 {
+    pub(super) fn drops(&self) -> u64 {
         self.fs.cache_drops(&self.path())
     }
 
-    fn records(&self) -> Vec<u64> {
+    pub(super) fn records(&self) -> Vec<u64> {
         self.cat.0.lock().unwrap().records.clone()
     }
 
-    fn transient(&self) -> u64 {
+    pub(super) fn transient(&self) -> u64 {
         self.check.stats(Timestamp(T0)).transient
     }
 }
 
 /// Steps until idle; the steps taken.
-fn run(e: &mut Examine) -> usize {
+pub(super) fn run(e: &mut Examine) -> usize {
     let mut n = 0;
     while e.next() != Next::Idle {
         e.step();
@@ -317,6 +343,7 @@ fn a_segment_that_reads_back_clean_records_nothing() {
     run(&mut e);
     assert_eq!(r.drops(), 1, "one device read decides a clean file");
     assert!(r.records().is_empty());
+    assert!(r.cat.0.lock().unwrap().lost.is_empty(), "no 0x23");
     assert!(r.latch.found().is_empty());
     assert_eq!(r.transient(), 1);
 }
@@ -453,8 +480,10 @@ fn without_a_drop_one_mismatch_after_a_clean_read_decides_nothing() {
     let whole = r.bytes();
     r.damage_batch();
     r.list(sha(&r.bytes()));
-    r.by_reader();
     let mut e = r.examine();
+    // The catalogue's findings are asked for once, before there is anything to read.
+    run(&mut e);
+    r.by_reader();
     e.step();
     e.step();
     assert!(e.reading.is_some());
@@ -475,8 +504,10 @@ fn with_a_drop_one_mismatch_after_a_clean_read_decides_nothing() {
     let whole = r.bytes();
     r.damage_batch();
     r.list(sha(&r.bytes()));
-    r.by_reader();
     let mut e = r.examine();
+    // The catalogue's findings are asked for once, before there is anything to read.
+    run(&mut e);
+    r.by_reader();
     e.step();
     e.step();
     assert!(e.reading.is_some());
@@ -632,8 +663,11 @@ proptest::proptest! {
         }
         let id = SegmentIdentity { store_id: STORE, file_id: SEG, generation: 1 };
         let bytes = r.bytes();
-        let regions = scan(&bytes, &id, ScanLimit::End).map(|s| s.regions).unwrap_or_default();
-        let want = match (sha(&bytes) == r.hash(), regions.is_empty()) {
+        let s = scan(&bytes, &id, ScanLimit::End);
+        // A batch missing from the scan is damage where a batch is, though the scan calls the last one its tail.
+        let whole = s.as_ref().map_or(true, |s| s.regions.is_empty() && s.batches.len() == 3);
+        let regions = s.map(|s| s.regions).unwrap_or_default();
+        let want = match (sha(&bytes) == r.hash(), whole) {
             (true, true) => 1,
             (false, true) => 2,
             (false, false) => 3,
@@ -645,6 +679,10 @@ proptest::proptest! {
         proptest::prop_assert_eq!(ex.row(), want);
         proptest::prop_assert_eq!(&ex.regions, &regions);
         proptest::prop_assert_eq!(r.records().len(), usize::from(want == 2 || want == 3));
+        // I-17: a loss only from rows 3 and 4, and never from bytes that may be the page cache's (Q-10378).
+        let lost = r.cat.0.lock().unwrap().lost.len();
+        proptest::prop_assert_eq!(lost, usize::from(dropped && !ex.lost.is_empty()));
+        proptest::prop_assert!(want >= 3 || ex.lost.is_empty());
         proptest::prop_assert_eq!(r.latch.found_segments().is_empty(), !reader || want == 1);
         proptest::prop_assert!(!r.check.holds_damaged(SEG));
     }

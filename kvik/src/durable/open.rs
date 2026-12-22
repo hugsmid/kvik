@@ -443,6 +443,13 @@ impl Writer {
                 segments: Box::new(super::repair::segment::SlotSegments {
                     slot: slot_cell.clone(),
                     attached: gauge.clone(),
+                    latch: latch.clone(),
+                    by: super::repair::segment::loss::Recorder {
+                        boot_id: env.boot.current().unwrap_or_default(),
+                        // A mark of no reset carries the zero stamp, as a start's own record does; absent would count
+                        // as later than every reset (Q-124 (c)).
+                        stamp: Some(writer.directory_start().stamp.unwrap_or_default()),
+                    },
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),

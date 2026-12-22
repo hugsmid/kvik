@@ -1141,7 +1141,11 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
-  decides (spec §8 Corrupt block: a quarantine record, or a device read that finds it whole), and
+  decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
+  `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced or released; one
+  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls, and is
+  otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
+  whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades

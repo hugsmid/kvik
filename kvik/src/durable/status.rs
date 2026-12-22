@@ -306,6 +306,16 @@ impl Writer {
                 .into_iter()
                 .map(|r| self.copy.annotate(r, now)),
         );
+        if let Some(m) = &self.manifest {
+            let attached = self.backup.gauge.attached.load(Ordering::SeqCst);
+            let damaged = lock(&m.damaged).reasons(attached, &self.latch);
+            reasons.extend(
+                damaged
+                    .into_iter()
+                    .filter(|r| !reasons.contains(r))
+                    .collect::<Vec<_>>(),
+            );
+        }
         if let Some(s) = &self.scrub {
             reasons.extend(
                 s.reasons()

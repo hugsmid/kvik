@@ -12821,8 +12821,9 @@ review.
 ## Q-10421 — An invalid region in a segment whose hash is the record's
 Lead, durability. A segment sealed with a batch that never verified has the recorded hash, so a copy holds the same
 bytes. **Provisional default (recommended).** No quarantine record; the region stands as found for the loss record
-that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine`.
-**Settle by.** The loss record's build.
+that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine` and
+`a_segment_sealed_with_a_bad_batch_is_recorded_without_a_quarantine`. **Settle by.** Settled with the loss record's
+build, as recommended.
 
 ## Q-11565 — What makes a store one that has a backup, before attach exists
 Lead, durability. The copy answer's first row needs "never had a backup" and no attach state exists yet.
@@ -15010,3 +15011,61 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12736 — Health of a quarantined segment whose loss is closed
+Lead, API. The model's health is `Ok` once a loss is closed; the store still holds a damaged file that the chunk job
+does not take and that keeps the segments after it on disk. **Provisional default (recommended).** `SegmentDamaged`
+stands, read from the catalogue and so across restarts, until the segment is replaced or released. A segment that live
+undamaged compacted files hold in full raises it only on a store with a backup, where the upload is stalled on it;
+with none it leaves by the release, and only the alert names it. Pinned by
+`an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart` and
+`a_damaged_segment_under_a_compacted_run_records_no_loss`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12737 — The stamp and id floor of a loss recorded while the store runs
+Lead, format. A start writes the stamp of the mark it read and an id floor. **Provisional default (recommended).** The
+running store writes the stamp its own start left in the mark, the zero stamp where there was no reset yet (absent
+would count as later than every reset, Q-124 (c)), its boot id, and id floor 0, as a file recorded lost and a manifest
+rebuild do. Pinned by `the_store_records_the_loss_of_a_segment_an_earlier_run_only_quarantined`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12738 — What resumes a loss not recorded before a restart
+Lead, durability. A crash after the quarantine record and before the lost-range record leaves no examination.
+**Provisional default (recommended).** Each uncleared finding of damage on a live hot segment is read again once per
+run, by the two-read rule of a reader's span; records that hold the region already make it write nothing. A clean read
+there records nothing, clears no finding and counts nothing in `ScrubStats.transient`. Price: two reads of each such
+segment per run until it is replaced. Alternative: a marker record that ends the resume, which changes the format.
+Pinned by `a_finding_left_by_an_earlier_run_is_read_once_and_its_loss_recorded` and
+`a_finding_whose_file_reads_clean_records_nothing_and_stands`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12739 — Which positions a damaged sealed segment lost
+Lead, durability. With the trailer unreadable, a damaged last batch is the scan's torn tail and no invalid region, and
+the trailer cannot bound the positions. **Provisional default (recommended).** The lost positions are those of the
+recorded range between the batches the scan kept, and count as a region in the examination's table; the last region's
+bytes run to the seal blocks where the trailer reads, else to the end of the file. Bytes that leave no position out,
+and positions missing with no bytes between their neighbours (a recovery entry's gap), record nothing. A scan that
+refuses the file (another store, a newer version) records no loss: the file is quarantined on its hash and waits.
+Pinned by `after_the_region_records_every_position_is_held_or_recorded` and
+`a_damaged_last_batch_beside_an_unreadable_trailer_is_recorded_to_the_descriptions_last_position`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12740 — A closed loss whose record is extended by bytes alone
+Lead, API. A start may record positions with no bytes of the segment, and the loss may be closed since. The compaction
+of the rebuilt segment needs the bytes recorded too, so a record that extends the same identity over them follows it;
+what closed the loss by an outcome the later record voids (`format.md` A.14) is open again. **Provisional default
+(recommended).** Accepted: the loss is reported again, never hidden. Pinned (the record) by
+`a_position_recorded_without_the_segments_bytes_is_recorded_again_with_them`. **Settle by.** The rebuild of a damaged
+segment in place.
+
+## Q-12741 — A damaged segment under a compacted file recorded lost
+Lead, durability. The release lets a retired lost file stand for a holder (Q-7636), so a segment under one is
+"compacted" although no live file holds its rows. **Provisional default (recommended).** Such a file covers nothing:
+damage to the segment is recorded lost, since its bytes may have been the last of those rows. The two reports are one
+loss where their ranges meet (Q-1102). **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12742 — A damaged last batch found by the start's scan
+Lead, reads. The background scan of a seeded start stops at the seed. When the segment's last batch is damaged and no
+later batch is read, the lost range is closed at the mark's last position, not at the segment's end: sound facts above
+it are reported lost and leave queries of that run until the loss is recorded and the store opened again. Older than
+the recording of lost ranges, which names only the described positions. **Provisional default (recommended).** The scan
+stays as it is here; the range should be closed at the segment's described end, or at the next segment's base, in a
+change of its own with a test that damages the last batch. **Settle by.** The next change to the start's scan.
