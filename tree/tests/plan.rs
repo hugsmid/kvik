@@ -1,6 +1,8 @@
 //! The merge planner rule by rule (design 7.1b section 5 Merges), and the merge's refusals.
 
 mod files;
+#[path = "plan/overlaid.rs"]
+mod overlaid;
 
 use files::{DAY, T0, node, part_header, pos};
 use kvik_log::header::FileHeader;

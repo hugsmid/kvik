@@ -409,9 +409,15 @@ fn a_level_table_with_a_roll_up_below_its_child_is_merged_whole() {
     assert!(f.load(&r).is_some());
 }
 
-/// Three series every ten minutes over `n` days of the 52-week period from day 4, checkpointed, then each day
-/// rebuilt into a part of that settled period retiring its delta, as a backfill a day a walk leaves it (Q-3071).
+/// [`partial_parts_of_walks`] with a walk a day.
 fn partial_parts_of_a_year(n: i64) -> World {
+    partial_parts_of_walks(&vec![1; usize::try_from(n).unwrap()])
+}
+
+/// Three series every ten minutes over days of the 52-week period from day 4, checkpointed, then each walk of
+/// `walks` days rebuilt into a part of that settled period retiring its deltas, as a backfill leaves it (Q-3071).
+pub(super) fn partial_parts_of_walks(walks: &[i64]) -> World {
+    let n: i64 = walks.iter().sum();
     let mut w = World::new();
     let facts: Vec<(u64, i64, Option<f64>)> = (10 * 144..(10 + n) * 144)
         .map(|i| (i as u64 % 3, i * 600 * S, Some(i as f64)))
@@ -421,13 +427,16 @@ fn partial_parts_of_a_year(n: i64) -> World {
     w.checkpoint().unwrap();
     w.wall = 400 * DAY;
     let year = (4 * DAY, (364 * DAY) as u64);
-    for d in 10..10 + n {
+    let mut d = 10;
+    for &days in walks {
         let f = w.files.as_ref().unwrap();
         let root = f.root().clone();
         let retire: Vec<u64> = root
             .parts
             .iter()
-            .filter(|r| r.period_start == d * DAY && r.period_len == DAY as u64)
+            .filter(|r| {
+                (d * DAY..(d + days) * DAY).contains(&r.period_start) && r.period_len == DAY as u64
+            })
             .map(|r| r.file_id)
             .collect();
         let cur = w.current(root.checkpoint);
@@ -436,7 +445,7 @@ fn partial_parts_of_a_year(n: i64) -> World {
             ..Rebuild::default()
         };
         for s in 0..3 {
-            let facts = World::facts_in(&cur, s, d * DAY, (d + 1) * DAY);
+            let facts = World::facts_in(&cur, s, d * DAY, (d + days) * DAY);
             let levels = folded_levels(&root.levels);
             for (l, e) in series_entries(&root.levels, &levels, &params(), &facts, |l, a, b| {
                 crate::set::covered(&root, l, a, b)
@@ -450,6 +459,7 @@ fn partial_parts_of_a_year(n: i64) -> World {
             .unwrap()
             .rebuild(root.checkpoint, r, wall, now)
             .unwrap();
+        d += days;
     }
     w
 }
@@ -533,7 +543,7 @@ fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result(
     merges_in_capped_batches_to_the_uncapped_result(100);
 }
 
-/// Q-3145: a first batch of the cap would leave two to five parts, overlaid by too few to merge again.
+/// Q-3145: a first batch of the cap would leave a few small parts, too few to merge the period again.
 #[test]
 fn parts_just_over_the_cap_merge_in_batches_to_the_uncapped_result() {
     for n in [65, 66, 68] {
@@ -541,7 +551,7 @@ fn parts_just_over_the_cap_merge_in_batches_to_the_uncapped_result() {
     }
 }
 
-/// Q-3145: two full batches would leave four parts.
+/// Q-3145: two full batches would leave as few.
 #[test]
 fn parts_just_over_twice_the_cap_merge_in_batches_to_the_uncapped_result() {
     merges_in_capped_batches_to_the_uncapped_result(130);

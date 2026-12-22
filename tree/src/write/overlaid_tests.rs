@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::merge_tests::partial_parts_of_walks;
 use super::tests::{Current, S, World, params};
 use super::*;
 use crate::level::{Level, MINUTE};
@@ -203,4 +204,33 @@ fn measure_bytes_rewritten_per_late_day() {
             }
         }
     }
+}
+
+/// Q-12769: a long backfill walk and five short ones, together under an eighth of it, rest unmerged: their roll-ups
+/// stay uncovered, so reads take the quarter-hours, which T1 checks.
+#[test]
+fn partial_parts_under_an_eighth_of_the_largest_rest_with_their_roll_ups_uncovered() {
+    let mut w = partial_parts_of_walks(&[60, 1, 1, 1, 1, 1]);
+    let root = w.files.as_ref().unwrap().root();
+    assert_eq!(root.parts.len(), 6);
+    assert_eq!(crate::set::plan(root, w.wall, &POLICY), []);
+    let (from, to) = (10 * DAY, 75 * DAY);
+    assert!(crate::set::covered(root, 2, from, to));
+    for d in 10..75 {
+        for level in [3, 4] {
+            assert!(!crate::set::covered(root, level, d * DAY, (d + 1) * DAY));
+        }
+    }
+    w.check();
+    let mut w = partial_parts_of_walks(&[30, 1, 1, 1, 1, 1]);
+    let (wall, now) = (w.wall, w.now);
+    let f = w.files.as_mut().unwrap();
+    assert_eq!(
+        f.merge_due(wall, &POLICY, |_| Some(params()), 64, wall, now)
+            .unwrap(),
+        1,
+        "five days are over an eighth of thirty"
+    );
+    assert!(crate::set::covered(f.root(), 4, from, 45 * DAY));
+    w.check();
 }
