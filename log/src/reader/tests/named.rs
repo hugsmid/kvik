@@ -404,3 +404,14 @@ fn an_agreeing_store_is_looked_up_with_no_manifest_read_and_one_header_read_a_se
         "the refresh's own"
     );
 }
+
+#[test]
+fn a_listed_misnamed_segment_near_the_mark_passes_the_open_check() {
+    let w = world(3);
+    let all = w.sealed();
+    edit_header(&w, all[1], |h| h.file_id += 100);
+    let check = || crate::sealed_check::check_near(&*w.fs, Path::new("s"));
+    assert!(matches!(check(), Err(StoreError::SegmentMisnamed { .. })));
+    list_sealed(&w.fs, &all[1..2]);
+    check().unwrap();
+}
