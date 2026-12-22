@@ -15060,10 +15060,37 @@ the compacted files, as the registry is given theirs (Q-4401). Pinned by
 `a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss` and
 `a_seed_from_compacted_files_lists_the_possible_loss_of_a_recovery_entry_they_hold`.
 
+## Q-12811 — delivery health figures the benchmark could not read (lead)
+`ConsumerStats` does not give since when a consumer is behind, how often it caught up, its queue length or the records
+held for it. The delivery benchmark measures from outside instead: the time until live, and the count of log reads.
+**Provisional default (recommended).** No public API is added for a benchmark; the fields are decided with the health
+report.
+**Settle by.** The next change to `ConsumerStats`.
+
 ## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
 Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
 3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
 **Provisional default (recommended).** A follow-up item takes the four; roadmap 5.5 is not ticked before it.
+**Settle by.** Roadmap 5.5.
+
+## Q-12813 — what the alarm benchmark counts as lost (lead)
+Metric L6 says "lost" without a definition, and the specification lets a funnel stay silent in cases a reader may call
+a miss.
+**Provisional default (recommended).** Lost is: a condition true by the acknowledged readings at the resume and not
+reported as a transition; one that became true live and was not reported; or any gate transition or fact not delivered.
+Counted in rows of their own: a condition true and cleared before the resume or during its catch-up, one between its
+levels at the resume (spec §6), and a gate level seeded again at a reset point (Q-2170). The process is killed 200
+times a run; power losses are left to the crash differential and the power-cut runs.
+**Settle by.** Preview 2 of `docs/benchmarks.md`.
+
+## Q-12814 — the funnel budget is missed with many funnels, and what it covers (lead)
+Spec §13 and `docs/design.md` ask for ≤ 1 µs a reading for routing and conditions, without the number of funnels or
+which threads count. Measured in `docs/measurements/5.5-delivery.md` as CPU time added over the whole process: met at 16
+funnels of any shape; at 1,024, 8 µs for ids, about 100 µs for name patterns and 8–12 µs for thresholds. Each fact tries
+the funnels in turn, and each `emit` call looks at every condition funnel for a due timer, under the delivery lock.
+**Provisional default (recommended).** The budget covers all threads and holds up to 100 funnels in a store. A follow-up
+indexes plain funnels by series and keeps the next due time of the condition funnels, so that a call with none due looks
+at none; not done here, as it changes delivery and this item measures it.
 **Settle by.** Roadmap 5.5.
 
 ## Q-12815 — A transition judged while its consumer was away in the same run came without `replayed` (lead)
