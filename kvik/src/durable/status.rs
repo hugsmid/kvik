@@ -176,13 +176,19 @@ impl Writer {
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
-        // Before the counters are taken: each may wait or read, and the status file's hook takes the counters.
+        // Before the counters are taken: each may wait, read or write, and the status file's hook takes the counters.
         let delivery = self
             .hub
             .as_ref()
             .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
             .unwrap_or_default();
         let backup = self.backup.stats(|| self.sources.waiting());
+        let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
+        let paths = self
+            .sources
+            .disk_look(true)
+            .map(|(_, p)| vec![p])
+            .unwrap_or_default();
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -192,12 +198,6 @@ impl Writer {
                 .copied()
                 .unwrap_or_default()
         };
-        let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
-        let paths = self
-            .sources
-            .disk_look(true)
-            .map(|(_, p)| vec![p])
-            .unwrap_or_default();
         Stats {
             ingest: IngestStats {
                 queue_depth,
