@@ -426,7 +426,7 @@ impl Deliverer {
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Result<(Vec<(Stored, bool, bool)>, Option<u32>), Unread> {
+    ) -> Result<(Vec<ReadFact>, Option<u32>), Unread> {
         self.slow.set(self.slow.get() + 1);
         let mut reader =
             crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
@@ -492,6 +492,9 @@ impl Deliverer {
 fn starts_above(first: LogPos, at: LogPos) -> bool {
     first.generation == at.generation && first.sequence > at.sequence.max(1)
 }
+
+/// A fact read back, whether it was outranked when committed, and whether that is unchecked.
+pub(super) type ReadFact = (Stored, bool, bool);
 
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
