@@ -732,7 +732,7 @@ pub(super) fn map_format_error(e: FormatError, default: &'static str) -> (&'stat
 
 pub(super) fn map_body_error(e: BodyError, default: &'static str) -> (&'static str, String) {
     match e {
-        BodyError::Unsupported(_) => ("A.3", format!("{NEWER_VERSION} ({e:?})")),
+        BodyError::Unsupported(element) => ("A.3", format!("{NEWER_VERSION} ({element})")),
         BodyError::Invalid(ContentError::RecoveryNotAlone) => {
             ("A.4", "recovery entry not alone in batch".to_owned())
         }

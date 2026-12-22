@@ -191,12 +191,7 @@ pub(super) fn map_chunk_file_error(
         ChunkFileError::Invalid {
             fault: ChunkFault::Data(de),
             ..
-        } => {
-            if let ChunkDecodeError::Unsupported(_) = de {
-                return ("A.3", format!("{NEWER_VERSION} ({de})"));
-            }
-            ("C.11", format!("{de}"))
-        }
+        } => ("C.11", format!("{de}")),
         ChunkFileError::Invalid {
             fault: ChunkFault::Entries(_),
             ..

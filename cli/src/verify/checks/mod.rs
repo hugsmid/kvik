@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kvik_chunk::DecodeError as ChunkDecodeError;
 use kvik_chunk::file::{
     CompactedFile, Fault as ChunkFault, FileElement as ChunkElement, FileError as ChunkFileError,
     Identity, IndexObject, KIND_COMPACTED, KIND_INDEX,
