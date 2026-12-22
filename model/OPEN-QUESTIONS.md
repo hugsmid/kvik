@@ -14075,7 +14075,9 @@ maintenance thread, which cannot yet reach the writer's loss reports.
 `repair_done`. A loss past its wait in a store that is never ticked closes at its next open or tick; health reports
 it `AwaitingResend` with `until` passed until then, as for a store that cannot write. Moving the step to the thread
 changes when, never whether, a record is written.
-**Settle by.** L3, or when `tick` is removed.
+**Ruled (lead).** Changed by Q-12045: the maintenance thread also takes the step. The calls at the open, in `tick` and
+in `repair_done` stay.
+**Settle by.** Settled.
 
 ## Q-11892 — A closing record for a loss that absorbed others
 Lead, format. A loss folded from several identities needs each identity's range closed; one record names exactly one
@@ -15010,3 +15012,79 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12045 — Self-repair's step without a call of the store (lead)
+Lead, durability. A store that is never ticked kept a loss past its wait open, with its release hold and its degraded
+health, until its next open (Q-11891).
+**Ruled (lead).** The maintenance thread takes the step. Its look, about once a second, reads the acknowledgement state
+and `repair_done`'s notes only; the step then reads the losses and closes what is due as at an open, in the same order
+and under the same guard, and never waits for the manifest: held by another driver, it is tried at the next look. The
+thread holds no writer, so a store dropped during a step releases its lock.
+Pinned in `kvik/src/durable/acks/tests/turn.rs`.
+**Settle by.** Settled.
+
+## Q-12746 — `since` of a refused backup (lead)
+Lead, API. `Alert::BackupFailed` carries `since`; a refusal had no time, and an application may attach again and again.
+**Provisional default (recommended).** The wall time of the first refusal in this process, whatever its reason, kept
+through later refusals and attaches that fail otherwise, until an attach passes.
+**Settle by.** The next public API review.
+
+## Q-12747 — `BackupFailed` on the in-memory backend (lead)
+Lead, API. The model alerts a stalled backup while sealed files wait and its bucket is unreachable, which is its state
+in an ordinary in-memory store; the backend has no attach.
+**Provisional default (recommended).** The in-memory backend never reports `BackupFailed`.
+**Settle by.** When the in-memory backend gains `attach_backup`.
+
+## Q-12748 — When the in-memory backend takes the repair step (lead)
+Lead, API. It has no thread to take the step of Q-12045.
+**Provisional default (recommended).** At its open and at each `tick`, as its timers.
+**Settle by.** When `tick` is removed.
+
+## Q-12749 — A lost range inside a quarantined segment is one corruption (lead)
+Lead, durability. A listed segment found damaged gets a quarantine record, then a lost range for the positions its
+damage took. Counted apart they are two corruptions, so one damaged segment made the storage suspect by itself.
+**Provisional default (recommended).** As the model: a log-scoped loss with a record written after a finding of the
+segment holding that record's first position is the latest such finding's corruption. The finding names the loss, no
+range is listed, and acknowledging the loss names the finding seen. A range recorded before the finding stays a
+corruption of its own.
+**Settle by.** The step that records a segment's lost range.
+
+## Q-12750 — The order and presence of the repair turn (lead)
+Lead, scheduling. The maintenance thread steps one task at a time, and the chunk job can have work for hours.
+**Provisional default (recommended).** The repair turn is asked first, as its look is cheap and a step is rare, and it
+exists on every start that opens the manifest, with compaction and the scheduled check both off too.
+**Settle by.** The next change to the maintenance thread's order.
+
+## Q-12751 — A repair step may read more than one block (lead)
+Lead, scheduling. A step of a background task reads at most one block. The repair step catches the loss watch up over
+what was written since the last call of `losses` or `health`; with no such call that can be much of the log, and seals
+wait meanwhile.
+**Provisional default (recommended).** Accept it: it happens only when a loss is due. Split the catch-up into parts if
+a measured seal wait shows it.
+**Settle by.** A measurement of seal waits with a due loss.
+
+## Q-12752 — The back-off of a repair step that closes nothing (lead)
+Lead, scheduling. A guarded loss, or one compacted files serve, stays past its wait in the records, so each look would
+start a step that reads the losses and closes nothing.
+**Provisional default (recommended).** After such a step, or one whose record was refused, the turn waits one minute of
+monotonic time, doubling to one hour, and starts afresh when the set of due identities changes. A guard that ends is
+thus seen within an hour, or at the next `tick`, `repair_done` or open.
+**Settle by.** When a copy's judgement can wake the turn.
+
+## Q-12753 — `possible_loss` in the in-memory backend's losses (lead)
+Lead, API. The model lists a `possible_loss`; the backend did not pass it on.
+**Provisional default (recommended).** It lists them, with no state, as the durable store does.
+**Settle by.** The step that wires the in-memory backend to the model's repair.
+
+## Q-12754 — The self-repair histories replayed through a store (lead)
+Lead, test method. The model's histories live in its own tests, which another crate cannot import.
+**Provisional default (recommended).** The replay restates their operations instead of sharing the file.
+**Settle by.** When the two drift.
+
+## Q-12755 — How a corrupt manifest record is named among the corruptions (lead)
+Lead, API. `spec.md` §8 Attention names and dates it by the rebuild record; its own epoch is only presumed, and a
+rebuild may stand in for several.
+**Provisional default (recommended).** One corruption per rebuild record that met a corrupt record, as
+`ManifestRecord { epoch }` with the identity epoch `Reason::ManifestRebuilt` gives. `acknowledge_manifest_rebuild` or
+`acknowledge_corruptions` names it seen; only the former ends `ManifestRebuilt`.
+**Settle by.** The next public API review.
