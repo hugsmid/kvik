@@ -16,7 +16,7 @@ use crate::scan::{FailedReads, ScanStats};
 mod released;
 mod values;
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
-pub use values::{LAYOUT_FLAGS, LAYOUT_MAX_LEVEL, undefined_value};
+pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 
 /// An empty record.
 pub const RECORD_EMPTY: u8 = 0x20;

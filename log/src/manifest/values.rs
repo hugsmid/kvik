@@ -9,7 +9,7 @@ use super::{
 use crate::error::Element;
 
 /// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
-pub const LAYOUT_FLAGS: u8 = 0x0f;
+const LAYOUT_FLAGS: u8 = 0x0f;
 /// The layout flag bit that adds a name range to its end.
 const LAYOUT_NAME_RANGE: u8 = 0x08;
 /// The greatest layout level A.14 defines (`format-compacted.md` B.1: sparse).

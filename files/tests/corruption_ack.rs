@@ -5,7 +5,7 @@ mod support;
 use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileClass, FileDescription, FileRef};
+use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
     AckedLoss, Acknowledgement, Body, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN, Publish, Record,
@@ -93,6 +93,21 @@ fn replay(extra: Vec<Record>) -> Catalogue {
 fn decode_block(b: &[u8]) -> Result<Record, RecordError> {
     let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
     Record::decode(b[0], b[1] & FLAG_SKIPPABLE != 0, &b[16..16 + len])
+}
+
+/// Q-12977: both parsers refuse such a record by version, so none is written.
+#[test]
+fn an_acknowledgement_seeing_a_file_of_an_undefined_kind_does_not_encode() {
+    let seeing = |kind| {
+        let file = FileRef { kind, file_id: 100 };
+        ack(3, vec![], vec![Corruption::File { file, epoch: 2 }]).encode()
+    };
+    for defined in [kind::LOG_SEGMENT, kind::COMPACTED] {
+        assert!(seeing(defined).is_ok());
+    }
+    for undefined in [0, 3, 255] {
+        assert!(seeing(undefined).is_err(), "{undefined}");
+    }
 }
 
 #[test]
