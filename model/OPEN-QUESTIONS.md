@@ -15029,3 +15029,26 @@ in it.
 **Provisional default.** One shard for the whole file, `kvik-restore-drill`: it gives the end-to-end drill a run in
 release mode, whose timing differs from the test profile's, and nothing more.
 **Settle by.** The next rebalance of the deep shards.
+
+## Q-12788 — A read as of a time finds nothing in a restored store before its first commit (lead)
+Lead, reads. A restore's first mark names segment 0: its generation has no segment yet. `LogReader::position_at`
+(`log/src/reader/commits.rs`) keeps only the segments at or below the mark's, so it keeps none, and a
+`View::AsOfTime` read answers with no fact and no error, whatever the time. When the same reader has looked in a segment
+before, the answer is `NotAvailable` instead (measured, both). A full restore is right again from its first commit,
+which moves the mark; a drill commits nothing, so every such read of a drill is wrong. The other views are right. Found
+by `kvik/tests/restore_drill.rs`; pinned as
+`a_read_as_of_a_time_finds_nothing_in_a_restored_store_before_its_first_commit`.
+**Provisional default (recommended).** A fault to fix before restores are released: `position_at` keeps the segments of
+earlier generations whatever their file id, as the other lookups do (`log/src/reader/segments.rs`). The pin then asserts the fact is found, and the drill test
+reads as of a time as well.
+**Settle by.** Gate 8.4.
+
+## Q-12789 — A read as of a time fails in a reader that looked in a segment since released (lead)
+Lead, reads. A reader remembers the segments its lookups took facts from. Its other lookups forget one the manifest
+names as released (`unreleased_gone`, `log/src/reader/released.rs`); `LogReader::position_at` does not, takes it for
+missing and answers `NotAvailable`. The store's own reader is one, so on a running store each release can end
+`View::AsOfTime` reads, commits since included (measured); a reader opened afterwards answers rightly. No wrong fact
+is returned. Found by `kvik/tests/restore_drill.rs`; pinned as
+`a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released`.
+**Provisional default (recommended).** A fault to fix: `position_at` uses the check the other lookups use.
+**Settle by.** Gate 8.4.

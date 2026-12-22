@@ -1,8 +1,6 @@
 //! The rig of the restore drill tests: stores on real files under one temporary directory, an in-memory bucket behind
 //! the S3 sink, and what a store must read the same after a restore.
 
-#![allow(dead_code)]
-
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
@@ -17,11 +15,10 @@ use std::time::{Duration, Instant};
 use kvik::env::{Env, FixedEntropy, ManualClock, StdFs};
 use kvik::{
     Ack, Aggregate, Backend, BackupConfig, BackupError, ChangedAtKind, CompactionConfig,
-    Encryption, Fact, Health, LogConfig, LossReport, MaintenanceConfig, Outcome, Position, Reader,
-    Reading, RestoreMode, ScrubConfig, SeriesId, SeriesInfo, SeriesSpec, Store, StoreConfig,
-    Timestamp, View, Window, WindowResult,
+    Encryption, Fact, Health, LogConfig, LossReport, MaintenanceConfig, Outcome, Position,
+    QueryError, Reader, Reading, Reason, RestoreMode, ScrubConfig, SeriesId, SeriesInfo,
+    SeriesSpec, Store, StoreConfig, View, Window, WindowResult,
 };
-use kvik_files::desc::kind;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, read_descriptor};
@@ -219,6 +216,34 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// Moves the clock past the release hold and the grace hour, and returns those of `before` the store has removed:
+    /// none where the platform releases nothing.
+    pub fn wait_released(
+        &self,
+        name: &str,
+        s: &Store,
+        before: &BTreeSet<(u32, u64)>,
+    ) -> BTreeSet<(u32, u64)> {
+        self.clock
+            .advance(RELEASE_AFTER + Duration::from_secs(3_600 + 60));
+        if !RELEASES {
+            return BTreeSet::new();
+        }
+        wait(
+            "a released segment",
+            || state(s),
+            || {
+                // The hour after which an idle lease expires starts at the release's first look at it (Q-9971), so the
+                // clock goes on: more than an hour between two tries of the release.
+                self.clock.advance(Duration::from_secs(2));
+                let gone: BTreeSet<_> = before.difference(&self.sealed(name)).copied().collect();
+                (s.stats().maintenance.released_segments > 0 && !gone.is_empty()).then_some(gone)
+            },
+        )
+    }
+}
+
 pub fn attach(s: &Store, sink: &Arc<S3Sink>) -> Result<(), BackupError> {
     block_on(s.attach_backup(sink.clone(), Encryption::Key(KEY)))
 }
@@ -280,12 +305,13 @@ pub fn copies(b: &FakeBucket, store_id: [u8; 16], of: u8) -> BTreeSet<(u32, u64)
         .collect()
 }
 
-pub fn segments_in(b: &FakeBucket, store_id: [u8; 16]) -> BTreeSet<(u32, u64)> {
-    copies(b, store_id, kind::LOG_SEGMENT)
+/// Every fact of a series in a view.
+pub fn read(r: &Reader, id: SeriesId, view: View) -> Result<Vec<Fact>, QueryError> {
+    r.facts(id, at(-1_000_000)..at(1_000_000), view)?.collect()
 }
 
 /// What a store reads up to a position.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reads {
     registry: Vec<SeriesInfo>,
     facts: Vec<(SeriesId, &'static str, Vec<Fact>)>,
@@ -294,32 +320,19 @@ pub struct Reads {
 }
 
 impl Reads {
-    /// Reads `ids` in each view, as of `cut` and as of `time` among them. Nothing of `ids` may lie above `up_to`.
-    pub fn of(
-        r: &Reader,
-        ids: &[SeriesId],
-        up_to: Position,
-        cut: Position,
-        time: Timestamp,
-    ) -> Self {
+    /// Reads `ids` in each view but as of a time (Q-12788, Q-12789), as of `cut` among them. Nothing of `ids` may lie
+    /// above `up_to`.
+    pub fn of(r: &Reader, ids: &[SeriesId], up_to: Position, cut: Position) -> Self {
         let mut facts = Vec::new();
         for &id in ids {
             for (label, view) in [
                 ("current", View::Current),
                 ("history", View::History),
                 ("as of", View::AsOf(cut)),
-                ("as of time", View::AsOfTime(time)),
             ] {
-                let got: Vec<Fact> = r
-                    .facts(id, at(-1_000_000)..at(1_000_000), view)
-                    .unwrap()
-                    .collect::<Result<_, _>>()
-                    .unwrap();
+                let got = read(r, id, view).unwrap();
                 assert!(got.iter().all(|f| f.position <= up_to), "{id:?} {label}");
-                assert!(
-                    !got.is_empty() || label.starts_with("as of"),
-                    "{id:?} {label}"
-                );
+                assert!(!got.is_empty() || label == "as of", "{id:?} {label}");
                 facts.push((id, label, got));
             }
         }
@@ -378,6 +391,8 @@ pub struct Fed<'a> {
 
 impl Fed<'_> {
     pub fn define(&mut self, s: &Store, spec: SeriesSpec) -> SeriesId {
+        // Named, because the model reports a default bound as none and the durable store as its value.
+        let spec = spec.lateness_bound(Duration::from_secs(300));
         let id = block_on(s.define_series(spec.clone())).unwrap();
         assert_eq!(block_on(self.model.define_series(spec)).unwrap(), id);
         self.ids.push(id);
@@ -430,6 +445,14 @@ pub fn price(name: &str) -> SeriesSpec {
     gauge(name).versioned(ChangedAtKind::Version)
 }
 
+/// Whether health holds nothing against the store. The tree job's cut can expire under a clock that passes hours in a
+/// second, which slows reads and says nothing of the backup.
 pub fn healthy(s: &Store) -> bool {
-    matches!(s.health(), Health::Ok)
+    match s.health() {
+        Health::Ok => true,
+        Health::Degraded { reasons } => reasons
+            .iter()
+            .all(|r| matches!(r, Reason::TreeBehind { .. })),
+        _ => false,
+    }
 }
