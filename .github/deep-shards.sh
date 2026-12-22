@@ -51,6 +51,7 @@ cli-verify-loss cli   verify_loss
 cuts            model cuts
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs
+log-generation  log   generation
 log-batches     log   batches
 log-batch-assembly log batch_assembly
 log-model       log   model_differential
@@ -228,7 +229,8 @@ matrix)
             { echo "model/tests/$file.rs has no deep shard" >&2; exit 1; }
     done
     for name in $(rows | awk '$3 != "lib" { print $1 }'); do
-        [[ -f "$(crate_of "$name")/tests/$(file_of "$name").rs" ]] ||
+        test="$(crate_of "$name")/tests/$(file_of "$name")"
+        [[ -f $test.rs || -f $test/main.rs ]] ||
             { echo "shard $name names a missing test file" >&2; exit 1; }
     done
     rows | awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 } END { print "]" }'
