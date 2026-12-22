@@ -244,7 +244,7 @@ fn too_large() -> QueryError {
 }
 
 /// `TooLarge` when the estimate of a read of `series` from `from` to `to` passes `max_scan`, before its cut is taken
-/// or any pass reads (I3). An estimate the log cannot give yet (no lookup of this reader has listed the segments) is
+/// or any pass reads (I3). An estimate the log cannot give yet (no lookup of this reader has met the segments) is
 /// no refusal: the count as the read goes still bounds it (Q-11170).
 pub(crate) fn within_max_scan(
     r: &DurableReader,

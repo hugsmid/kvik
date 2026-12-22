@@ -123,7 +123,7 @@ impl DurableReader {
     }
 
     /// About how many facts a lookup of `wanted` would find ([`LogReader::estimate`]); `None` before the lookups' log
-    /// reader has listed the segments.
+    /// reader has met the segments.
     pub(crate) fn estimate(&self, wanted: &[Wanted]) -> Option<u64> {
         let g = self.lookups.lock().unwrap_or_else(PoisonError::into_inner);
         g.as_ref()?.estimate(wanted)
