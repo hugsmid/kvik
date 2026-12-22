@@ -15736,7 +15736,7 @@ Tests: `fixed_histories_reach_every_case_the_crash_property_counts`, `deliveries
 **Settle by.** Settled.
 
 ## Q-12961 — A reader's mark poll can miss a reset whose mark lands on the counter last read
-Open; an engine fault of bounded delay, with `log/src/reader.rs`.
+Settled; an engine fault of bounded delay, in `log/src/reader.rs`.
 **Scenario.** `LogReader::mark_moved` compares the mark's counter alone. A power loss takes an unsynced mark back to an
 older counter, and the next start counts up from there. When a reader process's poll meets the counter it read last,
 under a new reset stamp, it takes the mark as unchanged. The session then learns of the reset at its next full refresh,
@@ -15747,9 +15747,15 @@ clock, fails now and then under load: its `Tail` holds sequence 9, which the log
 **Finding.** With 7 facts committed after the start instead of 3 the counters meet: 6 of 60 injection points fail in
 every run. The next full refresh then sends `Reset`, `Opened` and the facts anew, and what is held equals the log, so no
 fact is delivered twice for good and none is lost.
-**Proposed (provisional).** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12
-counts of facts committed, 60 each); without, 714. Pin it at the reader (same counter, new stamp) and with that history.
-**Settle by.** The next change to the reader's mark poll; the test stays as it is until then.
+**Decided.** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12 counts of facts
+committed, 60 each); without, 714. The stamp is enough: the counter falls back only by a power loss, after which a
+start writes a new recovery entry, so a new stamp, or adopts the last one, with nothing after it. A poll reads what it
+did: the mark, once.
+Tests: `a_mark_at_the_counter_last_read_under_another_reset_stamp_has_moved` (`log/src/reader/tests/mark_slots.rs`);
+`a_tail_sees_a_reset_whose_mark_lands_on_the_counter_last_read_at_its_next_poll`,
+`a_poll_of_an_idle_tail_within_a_second_of_its_refresh_reads_the_mark_once_and_opens_nothing`
+(`kvik/src/durable/read/live/discards.rs`).
+**Settle by.** Settled.
 
 ## Q-12966 — The order of ignorable manifest fields read out of id order
 Lead, format. Fuzzing found that a manifest record whose ignorable fields are not in ascending id order decoded to a
@@ -16073,3 +16079,12 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13699 — The mark poll reads a mark file that a start has replaced (lead)
+Bounded delay; read from the code, no test.
+**Scenario.** `MARK` is deleted by hand while a reader process runs, and the next start creates it again. The reader's
+mark poll reads through the handle it keeps, of the deleted file, and finds nothing moved. The next full refresh, at
+most a second later, sees that the handle's file has no name and opens the new one.
+**Provisional default (recommended).** Leave it. The poll would have to ask the file system for the handle's link count
+each time, for a file nothing in the store deletes, to save at most a second.
+**Settle by.** The next change to the reader's mark poll.
