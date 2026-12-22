@@ -1277,7 +1277,8 @@ only, boxed `Send` futures):
   (Q-13171). `claims_passed_over` counts the generations between the two that are claimed and hold no
   records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
   checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
-  left out (Q-613).
+  left out (Q-613). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
+  nothing in the bucket to tell, so compare `last_commit` with the time expected (`SECURITY.md`).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
   go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
   `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
