@@ -69,9 +69,14 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
         BackupError::SeveralStores { .. } | BackupError::Refused(BackupRefusal::OtherStore) => {
             "a bucket must hold one store: check --bucket"
         }
-        BackupError::Refused(_) => {
+        BackupError::Refused(BackupRefusal::NoConditionalWrites | BackupRefusal::NoChecksums) => {
             "the bucket lacks what a full restore needs, conditional writes and SHA-256 checksums; a drill (--drill) \
              does not probe for them"
+        }
+        // Past its record a restore keeps its generation, so running it again there is superseded again.
+        BackupError::Superseded { .. } => {
+            "another restore of this store is newer: keep that one, or retire it by running this again with an \
+             empty --store directory"
         }
         BackupError::Locked => {
             "another process holds the directory: stop it, then run the same command again"
@@ -98,6 +103,12 @@ fn refused(reason: &str) -> Option<&'static str> {
     if reason.starts_with("bucket ") && reason.ends_with(" not found") {
         return Some(BUCKET);
     }
+    if reason.starts_with("the bucket reported no whole-object SHA-256") {
+        return Some(
+            "running it again gives the same answer: the service at the endpoint must return the SHA-256 checksum of \
+             each object (x-amz-checksum-sha256)",
+        );
+    }
     let mut words = reason.strip_prefix("status ")?.split(' ');
     Some(match (words.next()?, words.next().unwrap_or_default()) {
         (_, "InvalidAccessKeyId" | "SignatureDoesNotMatch") => {
@@ -109,9 +120,13 @@ fn refused(reason: &str) -> Option<&'static str> {
         }
         (_, "NoSuchBucket") => BUCKET,
         (_, "AuthorizationHeaderMalformed") | ("301" | "307", _) => REGION,
-        // The reply to a HEAD has no body, so no code.
-        (_, "AccessDenied") | ("403", "") => {
+        (_, "AccessDenied") => {
             "the credentials lack a permission this needs on the bucket: see `Restore drill` in cli/README.md"
+        }
+        // The reply to a HEAD has no body, so no code.
+        ("403", "") => {
+            "the credentials lack a permission this needs on the bucket (see `Restore drill` in cli/README.md), or \
+             the key pair is wrong: check AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
         }
         _ => return None,
     })

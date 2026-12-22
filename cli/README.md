@@ -116,7 +116,8 @@ same commands without `--drill` bring the store back.
   encryption key of your own also need the use of that key.
 - A fault while the restore is being prepared ends it with exit `75` after a few attempts. One while files are being
   fetched is retried for as long as it lasts, and nothing is printed meanwhile (Q-12990); stop the command and run it
-  again to resume.
+  again to resume. Each object must arrive within ten minutes, or it is fetched again without end: that takes about
+  110 kB/s for a log segment of the default 64 MiB and about 1.8 MB/s for one of the largest, 1 GiB (Q-12988).
 - A drill of a store that is still uploading can meet a record newer than its listing, which also exits `75`: run it
   again (`docs/api.md` A drill's store).
 

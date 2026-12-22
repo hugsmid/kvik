@@ -477,9 +477,13 @@ impl Args {
                     _ => return Err(usage("--once is an option of tail")),
                 },
                 s if s.starts_with("--") => {
-                    // The value may be a secret.
-                    let name = s.split('=').next().unwrap_or_default();
-                    return Err(usage(format!("unknown option {name:?}")));
+                    return Err(usage(match s.split_once('=') {
+                        // The value may be a secret.
+                        Some((name, _)) => format!(
+                            "option {name:?} is written with \"=\": give an option's value as the next word"
+                        ),
+                        None => format!("unknown option {s:?}"),
+                    }));
                 }
                 p => a.patterns.push(p.to_owned()),
             }
