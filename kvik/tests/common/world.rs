@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use kvik::env::{Env, FixedBootId, ManualClock, MemFs};
 use kvik::{
-    Consumer, Delivery, DeliveryKind, LogConfig, MarkSync, Reading, ResyncPart, SeriesId,
-    SeriesSpec, Store, StoreConfig, Value, ValueType,
+    CompactionConfig, Consumer, Delivery, DeliveryKind, LogConfig, MarkSync, Reading, ResyncPart,
+    SeriesId, SeriesSpec, Store, StoreConfig, Value, ValueType,
 };
 
 use super::{at, block_on, start};
@@ -29,7 +29,13 @@ pub struct World {
     pub delivery_records: Option<usize>,
     /// `conditions.*`, if not the default.
     pub conditions: Option<kvik::ConditionsConfig>,
+    /// Whether a store opened from here on seals after [`SEAL_INTERVAL`] of real time, runs the chunk job and
+    /// releases segments [`RELEASE_AFTER`] old.
+    pub release: bool,
 }
+
+pub const RELEASE_AFTER: Duration = Duration::from_secs(3_600);
+const SEAL_INTERVAL: Duration = Duration::from_millis(20);
 
 impl World {
     pub fn new(name: &str) -> Self {
@@ -44,6 +50,7 @@ impl World {
             window_memory: None,
             delivery_records: None,
             conditions: None,
+            release: false,
         }
     }
 
@@ -64,10 +71,15 @@ impl World {
         log.segment_size = 16 << 20;
         log.min_sync_interval = Duration::ZERO;
         log.mark_sync = self.mark_sync;
+        if self.release {
+            log.seal_interval = SEAL_INTERVAL;
+            log.release_after = Some(RELEASE_AFTER);
+        }
         let mut config = StoreConfig::new(&self.dir, "Europe/London")
             .create_if_missing(true)
             .env(env)
-            .log(log);
+            .log(log)
+            .compaction(CompactionConfig::default().enabled(self.release));
         if let Some(m) = self.window_memory {
             config.limits.window_memory = m;
         }

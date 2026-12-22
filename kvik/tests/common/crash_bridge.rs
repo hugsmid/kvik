@@ -2,6 +2,8 @@
 //! lost, as `log/tests/model_histories.rs` (`World::stop`) tells the log's model, so that what each delivers after
 //! the restart can be compared.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kvik::env::{Env, ManualClock};
@@ -9,9 +11,13 @@ use kvik::{
     Backend, Consumer, LogConfig, MarkSync, ModelFault, Position, Reading, SeriesId, Store,
     StoreConfig, Value, View,
 };
+use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::{FaultOp, MemOp};
+use kvik_log::name::SegmentName;
+use kvik_log::writer::describe_sealed;
 
-use super::world::World;
+use super::settle::settle_retrying;
+use super::world::{RELEASE_AFTER, World};
 use super::{at, block_on, start};
 
 const DAY: Duration = Duration::from_secs(86_400);
@@ -23,6 +29,15 @@ pub struct Pair {
     m_clock: ManualClock,
     pub d: Option<Store>,
     pub m: Option<Store>,
+    /// The last position of every segment sealed so far, by file id.
+    sealed: BTreeMap<u64, Position>,
+}
+
+/// What a release freed on both backends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Released {
+    pub segments: usize,
+    pub facts: usize,
 }
 
 /// What a crash did, as the bridge read it from the durable store after its restart.
@@ -67,6 +82,7 @@ impl Pair {
             m_clock,
             d: Some(d),
             m: Some(m),
+            sealed: BTreeMap::new(),
         }
     }
 
@@ -164,6 +180,149 @@ impl Pair {
         }
         self.d = Some(self.w.open());
         self.m = Some(block_on(Store::open(self.m_config.clone())).unwrap());
+    }
+
+    /// Both stores stop cleanly; the durable one seals what it holds, compacts it and releases every segment it may
+    /// (never the highest sealed), over as many starts as that takes; the model is given a release of as many. Both
+    /// open again. The chunk job and the short seal interval run only in here, so a crash countdown never meets them.
+    pub fn release(&mut self, consumers: Vec<Consumer>, ids: &[SeriesId]) -> Released {
+        drop(consumers);
+        let before = self.freed(ids);
+        self.stop_durable();
+        self.w.release = true;
+        let s = self.w.open();
+        self.await_sealed(&s);
+        settle_retrying(|| s.settle());
+        self.d = Some(s);
+        let mut last = None;
+        for _ in 0..RELEASE_STARTS {
+            if sealed_names(&self.w).len() < 2 {
+                break;
+            }
+            self.stop_durable();
+            self.d = Some(self.w.open());
+            // Before the job's first turn, if it can be: a turn held waits a minute of real time.
+            self.advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
+            let held = self.await_release();
+            let state = (sealed_names(&self.w).len(), held);
+            if last.as_ref() == Some(&state) {
+                break;
+            }
+            last = Some(state);
+        }
+        self.stop_durable();
+        self.w.release = false;
+        self.d = Some(self.w.open());
+        block_on(self.m.take().unwrap().shutdown()).unwrap();
+        self.fault_model(ModelFault::Release(self.released_segments()));
+        let after = self.freed(ids);
+        Released {
+            segments: after.segments - before.segments,
+            facts: after.facts - before.facts,
+        }
+    }
+
+    /// Segments released since the stores were made.
+    pub fn released_segments(&self) -> usize {
+        self.sealed.len() - sealed_names(&self.w).len()
+    }
+
+    fn stop_durable(&mut self) {
+        block_on(self.d.take().unwrap().shutdown()).unwrap();
+    }
+
+    /// What both stores have released since they were made.
+    fn freed(&self, ids: &[SeriesId]) -> Released {
+        let kept = sealed_names(&self.w);
+        let gone: Vec<Position> = self
+            .sealed
+            .iter()
+            .filter(|(id, _)| !kept.iter().any(|n| n.file_id == **id))
+            .map(|(_, last)| *last)
+            .collect();
+        let facts = |s: &Store, last: Option<Position>| {
+            last.map_or(0, |l| positions(s, ids).partition_point(|p| *p <= l))
+        };
+        let durable = Released {
+            segments: gone.len(),
+            facts: facts(self.d(), gone.into_iter().max()),
+        };
+        let told = kvik::model_released(&self.m_config.dir);
+        let model = Released {
+            segments: told.map_or(0, |t| t.1),
+            facts: facts(self.m(), told.map(|t| t.0)),
+        };
+        assert_eq!(
+            durable, model,
+            "the model was told what the release freed, in segments sealed at the same places"
+        );
+        durable
+    }
+
+    /// Waits until every position is in a sealed segment, and notes the segments.
+    fn await_sealed(&mut self, s: &Store) {
+        let head = s.stats().log.durable;
+        let store_id = s.reader().store_id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            for n in sealed_names(&self.w) {
+                self.sealed
+                    .entry(n.file_id)
+                    .or_insert_with(|| last_position(&self.w, store_id, &n));
+            }
+            if self.sealed.values().max().is_some_and(|p| *p >= head) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the segment in use is never sealed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits until only the highest sealed segment is left or the job has named one reason for a while; that reason.
+    fn await_release(&self) -> Option<String> {
+        let (mut last, mut same) = (None, 0);
+        while sealed_names(&self.w).len() > 1 && same < 40 {
+            std::thread::sleep(Duration::from_millis(5));
+            let m = self.d().stats().maintenance;
+            let now = Some((sealed_names(&self.w).len(), m.awaiting_release));
+            same = if now == last { same + 1 } else { 0 };
+            last = now;
+        }
+        last.and_then(|l| l.1)
+    }
+}
+
+/// The chunk job's grace hour after a start (chunk track design 6.1 item 5).
+const GRACE: Duration = Duration::from_secs(3_600);
+
+/// A segment's release record and its unlink take a start each, as the store's own readers lease the epoch they
+/// opened at (chunk track design 6.4 row 3).
+const RELEASE_STARTS: usize = 12;
+
+/// The sealed segments in the log directory.
+fn sealed_names(w: &World) -> Vec<SegmentName> {
+    let log = Path::new(&w.dir).join("log");
+    w.fs.paths()
+        .into_iter()
+        .filter(|p| p.starts_with(&log))
+        .filter_map(|p| SegmentName::parse(p.file_name()?.to_str()?))
+        .filter(|n| n.sealed)
+        .collect()
+}
+
+fn last_position(w: &World, store_id: [u8; 16], n: &SegmentName) -> Position {
+    let id = SegmentIdentity {
+        store_id,
+        generation: n.generation,
+        file_id: n.file_id,
+    };
+    let file = describe_sealed(&*w.fs, &Path::new(&w.dir).join("log"), &id).unwrap();
+    Position {
+        generation: n.generation,
+        sequence: file.sequences.unwrap().1,
     }
 }
 

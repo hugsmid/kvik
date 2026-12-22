@@ -144,7 +144,7 @@ struct RepositoryReadme;
 pub mod env;
 
 #[doc(hidden)]
-pub use backend::{ModelFault, model_fault};
+pub use backend::{ModelFault, model_fault, model_released};
 
 /// Parts of static `facts` reads read again after their shelf was emptied, over the process; a measurement hook for
 /// the read-shape rig, not API (Q-9970).
