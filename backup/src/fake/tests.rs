@@ -296,6 +296,7 @@ fn scripted_restore_replays_then_is_done() {
         store_id: ID,
         record: record(),
         resumed: false,
+        findings: kvik_files::restore::RestoreFindings::default(),
         unnamed: Vec::new(),
         marker_fallback: None,
         earlier_state: None,

@@ -103,7 +103,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 | `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
-| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
+| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version, a record in the bucket that does not open, which the error names: Q-13168) reports it at once (Q-10245). Durable backend only |
 | `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
@@ -930,7 +930,8 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
-pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
+pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing,
+    ForeignClaim { generation: u32 } }   // non-exhaustive
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
 pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost | PossibleLoss */,
@@ -1065,7 +1066,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
 //               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
 //               step failed; it never counts as a stalled backup */ }
-// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left,
+//               report: Option<RestoreReport> /* as Store::restore returned it, Q-13038 */ }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
@@ -1196,10 +1198,16 @@ pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, Inv
                      TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
-let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
-let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+let report: RestoreReport = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
+let report = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+// Both take `impl Into<RestoreOptions>`: a mode alone, or with a store id for a bucket that holds several stores
+let report = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new(RestoreMode::Drill).store_id(id)).await?;
+pub struct RestoreOptions { pub mode: RestoreMode, pub store_id: Option<[u8; 16]> }   // non-exhaustive; new(mode), From<RestoreMode>
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
+pub struct RestoreReport { pub store_id: [u8; 16], pub drill: bool, pub generation: u32, pub source_generation: u32, pub restored_end: Position,
+    pub last_commit: Option<Timestamp>, pub claims_passed_over: u32, pub marker_fallback: Option<MarkerFallback>, pub unnamed_files: u64 }   // non-exhaustive
+pub struct MarkerFallback { pub generation: u32, pub used: u64, pub passed_over: u64 }   // non-exhaustive
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
@@ -1247,7 +1255,15 @@ only, boxed `Send` futures):
   sink's queue is full) may be retried; a `put` that failed this way may have stored the object, and repeating it
   is safe. `BackupError::Sink` carries a `SinkError`.
 - **Restore.** A restore finds the store id by listing the bucket (keys start at the store id; there is no key
-  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one. A full restore probes the bucket
+  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one, whose text gives the ids in
+  hexadecimal, at most 8, and the count of the rest. With `RestoreOptions::store_id` it restores that store and does
+  not list the bucket for others; `NoStore` then means that the bucket holds no `STORE` under that id, and an unfinished
+  restore of another store id in the directory is `RestoreFailed`. `attach_backup` refuses such a bucket all the same
+  (Q-13175). An object that does not open or decode fails the restore with its
+  key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, and
+  `Object { key, source }` for one larger than the sink reads, reported as
+  `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
+  lost. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
   `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
   (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
@@ -1258,6 +1274,16 @@ only, boxed `Send` futures):
   `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store.
+- **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
+  same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
+  drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
+  commit time of the last fact restored. That is read from the last sealed log segment up to the restored end which is
+  in the directory, so a segment recorded lost gives way to the one before it, and it is `None` when none is there or that one cannot be read
+  (Q-13171). `claims_passed_over` counts the generations between the two that are taken and hold no
+  records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
+  checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
+  left out (Q-613). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
+  nothing in the bucket to tell, so compare `last_commit` with the time expected (`SECURITY.md`).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
   go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
   `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
@@ -1285,27 +1311,31 @@ only, boxed `Send` futures):
   the bucket holds and names the missing records in `Prepared::earlier_state`; `MarkerMismatch { generation,
   sequence, marked, read }`, records read that end before those it names although both ends are listed;
   `MarkerUnreadable { generation, sequence, reason }`, no marker that opens, decodes and matches its key, or a latest
-  readable one of a later version (a marker that cannot be read is passed over for the one before it, reported in
-  `Prepared::marker_fallback`); `MarkerMissing { generation }`, a generation with records and no marker, unless
+  readable one of a later version (a marker that cannot be read is passed over for the one before it, at one read each
+  wherever its sequence lies (Q-13037), reported in `Prepared::marker_fallback`); `MarkerMissing { generation }`, a
+  generation with records and no marker, unless
   `RestoreConfig::accept_unmarked` (off by default) restores it without the check. A record the marker names that
   the listing does not show and `stat` reports is `ListingIncomplete`, retried; on the tenth consecutive `prepare`
   of one driver that finds it so (`MARKER_LISTING_TRIES`), `MarkerNotListed { generation, epoch, tries }`. The
   bound counts calls, so the caller paces its retries. Each is reported by `Store::restore` as the additive
-  `BackupError::Marker { generation, reason }`, and the switches reach it, with roadmap 8.3d (Q-961). The upload
+  `BackupError::Marker { generation, reason }`; the switches do not reach it yet (Q-961). The upload
   driver starts from the latest marker that can be read, passing over those that cannot as a restore does, and stops
   with `UploadError::MarkerVersion { sequence, version }` on a marker of a version it does not read met on the way.
   A full restore whose `prepare` fails after its claim, retried on the same driver, runs in the generation it claimed
   while no higher one is claimed; a new driver, or a new process, claims the next (Q-266).
-- **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
-  restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
-  the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
+- **Superseded writer.** The upload driver asks for the claim above its generation before each record upload, and
+  reads one that is there; once a restore has claimed one, every step fails with `UploadError::Superseded { by }` and
+  nothing more is uploaded, and the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
   reasons }` with `Reason::Superseded { generation }` among the reasons, `emit`, `define_series`, consumer writes and `shutdown` are refused with that fault,
   the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
   as after a disk fault. The state is not written down: after a restart the store takes ingest until
   `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
   in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
   restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
-  backup with a drill.
+  backup with a drill. Only a claim that opens under the store's key does this (Q-13036). With no such claim above, an
+  object under a claim's key that is none fails each step with `UploadError::ForeignClaim { generation, key }`: health
+  is `BackupStalled` at once with the key in its error, the store goes on taking ingest, and the uploads go on once the
+  object is gone. The engine never removes it; a store restored by an earlier build put its claim unsealed (Q-13172).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1329,8 +1359,10 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
 - **Refused buckets.** `attach_backup` probes the bucket (A.17) before its first upload, and a restore before it
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
-  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
-  bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
+  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing, ForeignClaim
+  { generation } }` (`BackupMissing`: the bucket holds no `STORE` while the manifest records a copy in it or a restore
+  from it; `ForeignClaim`: the object under the claim key of a generation above the store's is not a claim of this
+  store, Q-13173); a bucket holding a claim
   above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
   format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.

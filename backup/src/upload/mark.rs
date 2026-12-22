@@ -1,13 +1,11 @@
 //! The upload driver's last-uploaded markers (`format.md` A.17; Q-614): read at the first step, put after each record.
 
-use std::io;
-
 use kvik_sink_api::{BackupSink, SinkError};
 
 use super::UploadError;
-use super::driver::{Out, Stop, Uploader, io_stop, put_stop, sink_stop};
+use super::driver::{Out, Stop, Uploader, put_stop, sink_stop};
 use crate::envelope::Envelope;
-use crate::marker::{self, PutError, ReadError, Summary};
+use crate::marker::{self, LatestError, PutError, Summary};
 use crate::plan::after_last;
 use crate::port::ManifestPort;
 use crate::uploaded::{UploadedRecord, opens_manifest};
@@ -38,12 +36,18 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     /// record put just before a restart that the listing hides is still counted. Their uploaded forms must chain from
     /// the marker's epoch; a break whose predecessor `stat` reports is a lagging listing, retried (Q-614). The marker
     /// counted is the latest readable one, as at a restore; with none readable, or none at all (a bucket written before
-    /// markers), the next marker is made from every record found.
+    /// markers), the next marker is made from every record found. One of a version this build does not read stops uploads
+    /// (Q-960).
     pub(super) async fn open_marks(&mut self, g: u32, mut listed: Vec<u64>) -> Out<Marks> {
-        let latest = marker::latest(&self.sink, &self.keys, g)
+        let latest = marker::latest(&self.sink, &self.envelope, &self.keys, g)
             .await
-            .map_err(sink_stop)?;
-        let marked = self.latest_readable(g, latest).await?;
+            .map_err(|e| match e {
+                LatestError::Sink(e) => sink_stop(e),
+                LatestError::Version { sequence, version } => {
+                    Stop::Fail(UploadError::MarkerVersion { sequence, version })
+                }
+            })?;
+        let marked = latest.readable.map(|m| m.summary).unwrap_or_default();
         listed.sort_unstable();
         listed.dedup();
         let mut found = Vec::new();
@@ -84,26 +88,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(Marks {
             marked,
             summary,
-            next_marker: latest.saturating_add(1),
+            next_marker: latest.next,
             found,
         })
-    }
-
-    /// What the latest readable marker of `g` at or below `latest` names, scanning down past those that do not open,
-    /// decode or match their key, or that the bucket no longer holds (Q-614 (c)); one of a version this build does not
-    /// read stops uploads (Q-960). The scan has no bound (Q-1030).
-    async fn latest_readable(&mut self, g: u32, latest: u64) -> Out<Summary> {
-        for sequence in (1..=latest).rev() {
-            match marker::read(&self.sink, &self.envelope, &self.keys, g, sequence).await {
-                Ok(m) => return Ok(m.summary),
-                Err(ReadError::Unreadable(_) | ReadError::Sink(SinkError::NotFound { .. })) => {}
-                Err(ReadError::Version(version)) => {
-                    return Err(Stop::Fail(UploadError::MarkerVersion { sequence, version }));
-                }
-                Err(ReadError::Sink(e)) => return Err(sink_stop(e)),
-            }
-        }
-        Ok(Summary::default())
     }
 
     async fn record_reported(&mut self, g: u32, epoch: u64) -> Out<bool> {
@@ -117,13 +104,17 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     pub(super) async fn fetch_record(&mut self, g: u32, epoch: u64) -> Out<UploadedRecord> {
         let key = self.keys.record(g, epoch);
-        let bytes = self.sink.get(&key, None).await.map_err(sink_stop)?;
-        let plain = self
-            .envelope
-            .open(&key, &bytes)
-            .map_err(|e| Stop::Fail(e.into()))?;
-        UploadedRecord::decode(&plain)
-            .map_err(|e| io_stop(io::Error::new(io::ErrorKind::InvalidData, e)))
+        let bytes = match self.sink.get(&key, None).await {
+            Err(e @ SinkError::TooLarge { .. }) => {
+                let reason = e.to_string();
+                return Err(Stop::Fail(UploadError::Object { key, reason }));
+            }
+            r => r.map_err(sink_stop)?,
+        };
+        let plain = self.envelope.open(&key, &bytes).map_err(|e| e.to_string());
+        plain
+            .and_then(|p| UploadedRecord::decode(&p).map_err(|e| e.to_string()))
+            .map_err(|reason| Stop::Fail(UploadError::Object { key, reason }))
     }
 
     /// Puts the marker that is due, at the next free sequence (Q-614).

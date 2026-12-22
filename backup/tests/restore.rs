@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kvik_backup::envelope::Envelope;
+use kvik_backup::envelope::{Envelope, EnvelopeError};
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::{ClaimMarker, Keys, ObjectName};
 use kvik_backup::marker::Marker;
@@ -49,7 +49,7 @@ fn a_full_restore_claims_generation_one_uploads_its_record_and_installs_every_fi
     assert_installed(&fs, &src, &[]);
     let after = sink.objects();
     let keys = Keys::new(ID);
-    let marker = ClaimMarker::decode(&after[&keys.claim(1)]).unwrap();
+    let marker = claim_in(&after, ID, KEY, 1);
     assert_eq!(
         marker,
         ClaimMarker {
@@ -119,11 +119,7 @@ fn a_claim_taken_by_another_restore_moves_to_the_next_generation() {
     let objects = bucket(&mut src);
     let sink = Arc::new(mem_with(&objects));
     let keys = Keys::new(ID);
-    let theirs = ClaimMarker {
-        generation: 1,
-        nonce: 1,
-    }
-    .encode();
+    let theirs = sealed_claim(ID, KEY, 1, 1);
     block_on(sink.put(&keys.claim(1), theirs.clone().into(), sha256(&theirs))).unwrap();
     let fs = MemFs::new();
     let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
@@ -139,11 +135,7 @@ fn a_higher_claim_after_the_record_supersedes_the_restore() {
     let fs = MemFs::new();
     block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(1)).unwrap();
     let keys = Keys::new(ID);
-    let later = ClaimMarker {
-        generation: 2,
-        nonce: 9,
-    }
-    .encode();
+    let later = sealed_claim(ID, KEY, 2, 9);
     block_on(sink.put(&keys.claim(2), later.clone().into(), sha256(&later))).unwrap();
     let r = block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(2));
     assert!(
@@ -183,6 +175,23 @@ fn a_wrong_key_fails_before_any_file_is_judged_and_records_nothing() {
         assert_eq!(sink.objects(), objects);
         assert!(fs.paths().is_empty());
     }
+}
+
+/// Q-13039: `WrongKey` is about the bucket, so it is told only of `STORE`.
+#[test]
+fn a_record_sealed_with_another_key_is_named_once_the_key_of_the_store_has_passed() {
+    let mut src = source(ID, 2, false);
+    let sink = Arc::new(mem_with(&bucket(&mut src)));
+    let key = Keys::new(ID).record(0, 1);
+    sink.set(
+        &key,
+        &TestEnvelope::new(OTHER_KEY).seal(&key, b"x").unwrap(),
+    );
+    let r = block_on(restorer(sink, &MemFs::new(), PlanMode::Drill, KEY).prepare(1));
+    assert!(
+        matches!(&r, Err(RestoreError::Envelope { key: k, source: EnvelopeError::WrongKey }) if *k == key),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -445,7 +454,11 @@ fn each_object_lost_damaged_or_delayed_in_turn() {
                 }
                 (None, Fault::Damage, _) => {
                     let e = prepared.expect_err(&ctx);
-                    assert!(matches!(e, RestoreError::Envelope(_)), "{ctx}: {e:?}");
+                    assert!(
+                        matches!(&e, RestoreError::Envelope { key: k, .. } if k == key),
+                        "{ctx}: {e:?}"
+                    );
+                    assert!(e.to_string().starts_with(&format!("{key}: ")), "{e}");
                     assert!(fs.paths().is_empty(), "{ctx}");
                 }
                 other => unreachable!("{other:?}"),
@@ -473,11 +486,7 @@ fn a_drill_leaves_the_bucket_byte_identical_and_makes_no_put() {
     let mut src = source(ID, 3, true);
     let bucket = fake_bucket(&mut src);
     let keys = Keys::new(ID);
-    let claim = ClaimMarker {
-        generation: 1,
-        nonce: 4,
-    }
-    .encode();
+    let claim = sealed_claim(ID, KEY, 1, 4);
     block_on(
         bucket
             .sink()
@@ -679,7 +688,7 @@ fn check_finished(
             )
             .unwrap();
         assert_eq!(up, support::uploaded(0, &restores[0]));
-        let mine = ClaimMarker::decode(&after[&keys.claim(got.generation)]).unwrap();
+        let mine = claim_in(after, ID, KEY, got.generation);
         assert_eq!(mine.nonce, got.stamp.nonce);
     }
 }

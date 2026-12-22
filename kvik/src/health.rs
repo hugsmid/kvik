@@ -105,9 +105,9 @@ pub enum Reason {
     /// A series' source clock appears skewed (spec §9 row 5; an addition of
     /// the model backend).
     ClockSkew(SeriesId),
-    /// Uploads have failed for longer than the stall limit.
+    /// Uploads have failed, or one step has gone without an answer, for the stall limit.
     BackupStalled {
-        /// When the failures began.
+        /// When the failures, or the step, began.
         since: Timestamp,
         /// Files queued.
         queued_files: u64,
@@ -361,6 +361,14 @@ pub enum BackupRefusal {
     /// The bucket holds no store while the manifest records a backup in it or a restore from it.
     #[error("the bucket holds no store, but the manifest records a backup in it")]
     BackupMissing,
+    /// The object under the claim key of a generation above the store's is not a claim of this store (Q-13173).
+    #[error(
+        "the object under the claim key of generation {generation} is not a claim of this store"
+    )]
+    ForeignClaim {
+        /// The generation.
+        generation: u32,
+    },
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).
@@ -448,6 +456,9 @@ pub struct RestoreStats {
     pub files_left: u64,
     /// Bytes left.
     pub bytes_left: u64,
+    /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
+    /// of the directory at the open.
+    pub report: Option<crate::RestoreReport>,
 }
 
 /// Whether a loss is certain.

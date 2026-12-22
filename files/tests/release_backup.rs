@@ -3,9 +3,11 @@
 
 mod support;
 
-use kvik_files::catalogue::Tier;
+use kvik_files::catalogue::{Catalogue, Tier};
 use kvik_files::desc::{FileClass, FileDescription};
-use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Record};
+use kvik_files::record::{
+    AckedLoss, Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, Publish, Rebuild, Record, Restated,
+};
 use kvik_files::release::{Backup, Evidence, Held};
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::manifest::LossCause;
@@ -304,6 +306,47 @@ fn a_rebuild_clears_the_copy_until_a_fresh_record_copies_it_again() {
         Err(Held::HolderNotCopied(holder().file_ref()))
     );
     add(&mut k, 7, Some(COPY_AT), copy_body(&holder()));
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+/// Q-11452: the copy recorded before a restatement is of the file as it was, so neither it nor its epoch counts.
+#[test]
+fn a_segment_rebuilt_in_place_is_not_released_until_its_new_object_is_copied() {
+    let mut k = case();
+    let segs = vec![seg1(), segment(2, 11, 20), segment(3, 21, 30)];
+    let mut rebuilt = seg1();
+    rebuilt.hash = [9; 32];
+    k.c = Catalogue::default();
+    k.written_at.clear();
+    add(&mut k, 1, Some(DAY), Body::Sealed(segs));
+    add(&mut k, 2, Some(DAY), copy_body(&seg1()));
+    let six = Acknowledgement {
+        outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+        restated: Some(Restated {
+            restatement: 1,
+            description: rebuilt.clone(),
+        }),
+        ..Acknowledgement::default()
+    };
+    add(&mut k, 3, Some(DAY), Body::Acknowledgement(six));
+    let publish = publish_body(vec![holder()], vec![]);
+    add(&mut k, 4, Some(PUBLISHED_AT), publish);
+    add(&mut k, 5, Some(COPY_AT), copy_body(&holder()));
+    k.backup = at(9);
+    assert_eq!(check(&k, 1), Err(Held::NotCopied(seg_ref(1))));
+    let copy = CopyVerified {
+        file: rebuilt,
+        tier: Tier::Deep,
+        copy: DeepCopy {
+            size: 1,
+            sha256: [8; 32],
+            restatement: 1,
+        },
+    };
+    add(&mut k, 6, Some(COPY_AT), copy.to_body());
+    k.backup = at(5);
+    assert_eq!(check(&k, 1), Err(Held::NotUploaded));
+    k.backup = at(6);
     assert_eq!(check(&k, 1), Ok((0, 1)));
 }
 

@@ -7,23 +7,24 @@ use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{Body, Record};
-use kvik_files::restore::{RestoreRecord, RestoredFile};
+use kvik_files::restore::{self, RestoreFindings, RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_log::mark::ResetStamp;
-use kvik_log::store::StoreDescriptor;
-use kvik_sink_api::{BackupSink, SinkError};
+use kvik_sink_api::BackupSink;
 use sha2::{Digest, Sha256};
 
 use super::local::{self, Found, invalid};
 use super::source::{Accept, SourceError, Sourced, source_records};
+use super::store::{check_key, fetch_store, find_store, list_all, object};
 use super::{
     LocalRestore, MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError,
     RestoreProgress, RestoreStep, probe,
 };
-use crate::envelope::{Envelope, EnvelopeError};
+use crate::claim;
+use crate::envelope::Envelope;
 use crate::fetch::{FetchState, Tried, fetch};
-use crate::keys::{ClaimMarker, Keys, ObjectName};
+use crate::keys::{Keys, ObjectName};
 use crate::marker::{self, PutError, Summary};
 use crate::plan::{self, PlanError, PlanFn, PlanInput, PlanMode, RestorePlan, fetch_set};
 use crate::uploaded::UploadedRecord;
@@ -72,135 +73,16 @@ struct Run<E> {
     carried: Vec<LostRange>,
 }
 
-pub(super) fn open<E: Envelope>(env: &E, key: &str, bytes: &[u8]) -> Result<Vec<u8>, RestoreError> {
-    env.open(key, bytes).map_err(|e| match e {
-        EnvelopeError::WrongKey => RestoreError::WrongKey,
-        e => RestoreError::Envelope(e),
-    })
-}
-
-pub(super) async fn list_all<S: BackupSink>(
-    sink: &S,
-    prefix: &str,
-) -> Result<Vec<String>, RestoreError> {
-    let mut out: Vec<String> = Vec::new();
-    loop {
-        let after = out.last().cloned();
-        let page = sink.list(prefix, after.as_deref()).await?;
-        if page.more && page.keys.is_empty() {
-            return Err(SinkError::Failed {
-                reason: format!("a listing of {prefix:?} made no progress"),
-            }
-            .into());
-        }
-        out.extend(page.keys);
-        if !page.more {
-            return Ok(out);
-        }
-    }
-}
-
-async fn find_store<S: BackupSink>(sink: &S) -> Result<[u8; 16], RestoreError> {
-    let ids: BTreeSet<[u8; 16]> = list_all(sink, "")
-        .await?
-        .iter()
-        .filter_map(|k| Keys::store_id_of(k))
-        .collect();
-    let mut it = ids.iter();
-    match (it.next(), it.next()) {
-        (None, _) => Err(RestoreError::NoStore),
-        (Some(id), None) => Ok(*id),
-        _ => Err(RestoreError::SeveralStores(ids.into_iter().collect())),
-    }
-}
-
-/// Q-82: the key is judged by `STORE`'s header before any file.
-async fn check_key<S: BackupSink, E: Envelope>(
+/// Only a claim that opens supersedes the restore of `g`; another object above it is passed over (Q-13174).
+async fn not_superseded<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,
     keys: &Keys,
+    g: u32,
 ) -> Result<(), RestoreError> {
-    let header = match sink.get(&keys.store(), Some(0..env.header_len())).await {
-        Err(SinkError::InvalidRange { .. }) => return Err(EnvelopeError::Truncated.into()),
-        r => r?,
-    };
-    env.check_header(&header).map_err(|e| match e {
-        EnvelopeError::WrongKey => RestoreError::WrongKey,
-        e => RestoreError::Envelope(e),
-    })
-}
-
-/// `STORE`'s plaintext, which a restore copies unchanged.
-async fn fetch_store<S: BackupSink, E: Envelope>(
-    sink: &S,
-    env: &E,
-    keys: &Keys,
-) -> Result<Vec<u8>, RestoreError> {
-    let key = keys.store();
-    let plain = open(env, &key, &sink.get(&key, None).await?)?;
-    let d = StoreDescriptor::decode(&plain).map_err(|e| invalid(format!("{key}: {e}")))?;
-    if d.store_id != keys.store_id() {
-        return Err(invalid(format!("{key} names another store id")));
-    }
-    Ok(plain)
-}
-
-/// The highest generation claimed at or above `from`, read by `stat` in ascending order (Q-163).
-async fn highest_claimed<S: BackupSink>(
-    sink: &S,
-    keys: &Keys,
-    from: u32,
-) -> Result<u32, RestoreError> {
-    let mut g = from;
-    while let Some(next) = g.checked_add(1) {
-        if sink.stat(&keys.claim(next)).await?.is_none() {
-            break;
-        }
-        g = next;
-    }
-    Ok(g)
-}
-
-/// Tries of one generation's claim that fail with `HashMismatch` while no marker is stored, before the restore fails.
-const CLAIM_TRIES: u32 = 3;
-
-/// Claims the first free generation above `highest` (`spec.md` §8 Generations; Q-161: another marker's content
-/// takes the next). A `HashMismatch` takes the next only if `stat` then reports a marker; with none stored the same
-/// generation is tried again, so no unclaimed gap is left below the claim (Q-305).
-async fn claim<S: BackupSink>(
-    sink: &S,
-    keys: &Keys,
-    highest: u32,
-    nonce: u64,
-) -> Result<u32, RestoreError> {
-    let mut g = highest
-        .checked_add(1)
-        .ok_or(PlanError::GenerationsExhausted)?;
-    let mut tries = 0;
-    loop {
-        let marker = ClaimMarker {
-            generation: g,
-            nonce,
-        }
-        .encode();
-        let sha = sha256(&marker);
-        let taken = match sink.put(&keys.claim(g), marker.into(), sha).await {
-            Ok(_) => return Ok(g),
-            Err(SinkError::Exists { .. }) => true,
-            Err(e @ SinkError::HashMismatch { .. }) => {
-                let stored = sink.stat(&keys.claim(g)).await?.is_some();
-                tries += 1;
-                if !stored && tries >= CLAIM_TRIES {
-                    return Err(e.into());
-                }
-                stored
-            }
-            Err(e) => return Err(e.into()),
-        };
-        if taken {
-            g = g.checked_add(1).ok_or(PlanError::GenerationsExhausted)?;
-            tries = 0;
-        }
+    match claim::above(sink, env, keys, g).await?.claimed {
+        Some(by) => Err(RestoreError::Superseded { by }),
+        None => Ok(()),
     }
 }
 
@@ -265,10 +147,10 @@ fn settled(
 pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, RestoreError> {
     let Found::Resume {
         store_id,
+        written,
         record,
         lost,
         next_file_id,
-        ..
     } = local::inspect(local)?
     else {
         return Ok(None);
@@ -285,6 +167,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
     Ok(Some(LocalRestore {
         store_id,
         next_file_id,
+        findings: RestoreFindings::of(&written.body),
         record: *record,
         unfinished,
     }))
@@ -402,6 +285,9 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 lost,
                 ..
             } => {
+                if self.cfg.store_id.is_some_and(|id| id != store_id) {
+                    return Err(invalid("the directory holds a restore of another store id"));
+                }
                 if record.drill != self.drill() {
                     return Err(invalid("the directory holds a restore of the other mode"));
                 }
@@ -428,7 +314,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
     }
 
     async fn fresh(&mut self, wall: i64) -> Result<Prepared, RestoreError> {
-        let store_id = find_store(&self.sink).await?;
+        let store_id = find_store(&self.sink, self.cfg.store_id).await?;
         let keys = Keys::new(store_id);
         let env = (self.envelope)(store_id);
         check_key(&self.sink, &env, &keys).await?;
@@ -436,24 +322,24 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         if !self.drill() {
             probe::probe(&self.sink, &env, &keys, &mut *self.nonce).await?;
         }
-        let highest = highest_claimed(&self.sink, &keys, 0).await?;
         let mine = self
             .claimed
             .filter(|c| !self.drill() && c.store_id == store_id);
         let (generation, nonce) = match mine {
             // Q-266: a retry after a failure past the claim runs in the generation claimed, unless superseded.
-            Some(c) if highest > c.generation => {
-                return Err(RestoreError::Superseded { by: highest });
+            Some(c) => {
+                not_superseded(&self.sink, &env, &keys, c.generation).await?;
+                (c.generation, c.nonce)
             }
-            Some(c) => (c.generation, c.nonce),
             None => {
+                let highest = claim::highest_taken(&self.sink, &keys, 0).await?;
                 let nonce = (self.nonce)();
                 let generation = if self.drill() {
                     highest
                         .checked_add(1)
                         .ok_or(PlanError::GenerationsExhausted)?
                 } else {
-                    let generation = claim(&self.sink, &keys, highest, nonce).await?;
+                    let generation = claim::claim(&self.sink, &env, &keys, highest, nonce).await?;
                     self.claimed = Some(Claimed {
                         store_id,
                         generation,
@@ -515,7 +401,18 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             reported: &reported,
         })?;
         check_plan(&plan, generation, nonce, source_generation, self.drill())?;
-        let written = Record::new(1, generation, wall, plan.record.to_body());
+        let mut body = plan.record.to_body();
+        // Before the record is first written: a repeated upload sends the same bytes (Q-13170).
+        RestoreFindings {
+            unnamed: unnamed.len() as u64,
+            marker_fallback: fallback.as_ref().map(|f| restore::MarkerFallback {
+                generation: f.generation,
+                used: f.used,
+                passed_over: f.unreadable.len() as u64,
+            }),
+        }
+        .push(&mut body);
+        let written = Record::new(1, generation, wall, body);
         local::write_manifest(&self.local, store_id, &written, wall)?;
         let appender = local::open_appender(&self.local, store_id)?;
         let mut p = self
@@ -566,7 +463,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             }
             .encode()
             .map_err(|e| RestoreError::Append(e.into()))?;
-            let sealed = env.seal(&key, &plain)?;
+            let sealed = env.seal(&key, &plain).map_err(object(&key))?;
             let sha = sha256(&sealed);
             self.sink.put(&key, sealed.into(), sha).await?;
             // Q-614: the generation's first marker, after its first record.
@@ -574,12 +471,9 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 .await
                 .map_err(|e| match e {
                     PutError::Sink(e) => RestoreError::Sink(e),
-                    PutError::Envelope(e) => RestoreError::Envelope(e),
+                    PutError::Envelope(e) => object(&keys.markers_prefix(g))(e),
                 })?;
-            let top = highest_claimed(&self.sink, &keys, g).await?;
-            if top > g {
-                return Err(RestoreError::Superseded { by: top });
-            }
+            not_superseded(&self.sink, &env, &keys, g).await?;
         }
         local::write_store(&self.local, store)?;
         let names = local::installed(&self.local)?;
@@ -604,6 +498,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             store_id: keys.store_id(),
             record,
             resumed,
+            findings: RestoreFindings::of(&written.body),
             unnamed,
             marker_fallback: None,
             earlier_state: None,

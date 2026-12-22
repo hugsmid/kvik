@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use kvik_files::record::{Record, RecordError};
 use kvik_sink_api::{BackupSink, SinkError};
 
-use super::driver::{list_all, open};
+use super::store::{get, list_all, open};
 use super::{EarlierState, MarkerFallback, RestoreError};
 use crate::envelope::Envelope;
 use crate::keys::{Keys, ObjectName};
-use crate::marker::{self, Marker, ReadError};
+use crate::marker::{self, LatestError, Marker};
 use crate::plan::{ChainBreak, PlanError, after_last, check_chain, read_tail, records_to_read};
 use crate::uploaded::UploadedRecord;
 
@@ -134,12 +134,15 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
         listed.sort();
         let mut uploaded: Vec<UploadedRecord> = Vec::with_capacity(listed.len());
         for (epoch, key) in listed {
-            let plain = open(env, &key, &sink.get(&key, None).await?)?;
-            let u = UploadedRecord::decode(&plain)?;
+            let plain = open(env, &key, &get(sink, &key).await?)?;
+            let invalid = |source| RestoreError::Record {
+                key: key.clone(),
+                source,
+            };
+            let u = UploadedRecord::decode(&plain).map_err(invalid)?;
             if u.record.epoch != epoch || u.record.generation != g {
-                return Err(
-                    RecordError::Invalid("an uploaded record under another record's key").into(),
-                );
+                let why = "an uploaded record under another record's key";
+                return Err(invalid(RecordError::Invalid(why)).into());
             }
             uploaded.push(u);
         }
@@ -204,45 +207,36 @@ async fn latest_marker<S: BackupSink, E: Envelope>(
     keys: &Keys,
     g: u32,
 ) -> Result<Option<(Marker, Option<MarkerFallback>)>, SourceError> {
-    let latest = marker::latest(sink, keys, g).await?;
-    let mut unreadable = Vec::new();
-    let mut first_reason = None;
-    for sequence in (1..=latest).rev() {
-        let reason = match marker::read(sink, env, keys, g, sequence).await {
-            Ok(m) => {
-                let fallback = (!unreadable.is_empty()).then(|| MarkerFallback {
-                    generation: g,
-                    unreadable: unreadable.clone(),
-                    used: sequence,
-                });
-                return Ok(Some((m, fallback)));
+    let unreadable = |sequence, reason| RestoreError::MarkerUnreadable {
+        generation: g,
+        sequence,
+        reason,
+    };
+    let latest = marker::latest(sink, env, keys, g)
+        .await
+        .map_err(|e| match e {
+            LatestError::Sink(e) => e.into(),
+            LatestError::Version { sequence, version } => unreadable(
+                sequence,
+                format!("a marker of version {version}, written by a later build"),
+            ),
+        })?;
+    let mut over = latest.passed_over;
+    let Some(m) = latest.readable else {
+        return match over.is_empty() {
+            true => Ok(None),
+            false => {
+                let (sequence, reason) = over.swap_remove(0);
+                Err(unreadable(sequence, reason).into())
             }
-            Err(ReadError::Version(v)) => {
-                return Err(RestoreError::MarkerUnreadable {
-                    generation: g,
-                    sequence,
-                    reason: format!("a marker of version {v}, written by a later build"),
-                }
-                .into());
-            }
-            Err(ReadError::Sink(SinkError::NotFound { .. })) => {
-                "the bucket no longer holds it".to_owned()
-            }
-            Err(ReadError::Sink(e)) => return Err(e.into()),
-            Err(ReadError::Unreadable(reason)) => reason,
         };
-        first_reason.get_or_insert(reason);
-        unreadable.push(sequence);
-    }
-    match first_reason {
-        None => Ok(None),
-        Some(reason) => Err(RestoreError::MarkerUnreadable {
-            generation: g,
-            sequence: latest,
-            reason,
-        }
-        .into()),
-    }
+    };
+    let fallback = (!over.is_empty()).then(|| MarkerFallback {
+        generation: g,
+        unreadable: over.iter().map(|(s, _)| *s).collect(),
+        used: m.sequence,
+    });
+    Ok(Some((m, fallback)))
 }
 
 impl Check<'_> {

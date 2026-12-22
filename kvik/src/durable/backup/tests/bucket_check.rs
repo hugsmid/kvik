@@ -442,7 +442,8 @@ fn a_diverged_or_superseded_backup_judges_no_object() {
             let a = block_on(s.define_series(gauge("site/c/power"))).unwrap();
             emit(&s, a, 1_000, 1.0);
             r.seal(&s, SRC);
-            sink.mem.set(&keys.claim(1), b"claim");
+            sink.mem
+                .set(&keys.claim(1), &superseded::sealed_claim(&s, 1));
             sink.free();
             until("never superseded", || w(&s).backup.superseded().is_some());
         } else {
@@ -592,7 +593,7 @@ fn release_holds_from_the_finding_until_the_new_copy_is_uploaded() {
                 .lost_over(Duration::ZERO),
         );
         c.log.release_after = Some(40 * DAY);
-        c
+        c.backup(never_stalled())
     });
     crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let sink = Arc::new(Watch::default());
@@ -763,4 +764,5 @@ fn an_object_is_never_judged_lost_on_no_lookup() {
 
 mod copy_answers;
 mod local_files;
+mod long_step;
 mod steps;

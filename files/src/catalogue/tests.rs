@@ -1,6 +1,6 @@
 use super::*;
 use crate::desc::FileClass;
-use crate::record::AckedLoss;
+use crate::record::{AckedLoss, Acknowledgement};
 use kvik_log::manifest::LostRange;
 
 fn segment(file_id: u64) -> FileDescription {
@@ -101,6 +101,40 @@ fn a_rebuild_record_clears_verified_but_keeps_the_copy() {
         c.file(segment(1).file_ref()).unwrap().deep_verified_at,
         Some(5)
     );
+}
+
+#[test]
+fn a_restatement_ends_the_copys_epoch_and_the_next_copy_sets_its_own() {
+    let mut c = Catalogue::replay(&[
+        Record::new(2, 0, 0, Body::Sealed(vec![segment(1)])),
+        copy(1, false, 3),
+    ])
+    .unwrap();
+    let mut description = segment(1);
+    description.hash = [9; 32];
+    let f = description.file_ref();
+    let six = Acknowledgement {
+        outcome: Some(crate::record::OUTCOME_REBUILT_IN_PLACE),
+        restated: Some(crate::record::Restated {
+            restatement: 1,
+            description: description.clone(),
+        }),
+        ..Acknowledgement::default()
+    };
+    c.apply(&Record::new(4, 0, 0, Body::Acknowledgement(six)))
+        .unwrap();
+    assert_eq!(c.file(f).unwrap().deep_verified_at, None);
+    let again = CopyVerified {
+        file: description,
+        tier: Tier::Deep,
+        copy: DeepCopy {
+            size: 11,
+            sha256: [5; 32],
+            restatement: 1,
+        },
+    };
+    c.apply(&Record::new(5, 0, 0, again.to_body())).unwrap();
+    assert_eq!(c.file(f).unwrap().deep_verified_at, Some(5));
 }
 
 #[test]

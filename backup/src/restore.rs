@@ -7,7 +7,7 @@ use std::time::Duration;
 use kvik_files::appender::AppendError;
 use kvik_files::desc::FileRef;
 use kvik_files::record::RecordError;
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::{RestoreFindings, RestoreRecord};
 use kvik_log::manifest::LostRange;
 use kvik_sink_api::SinkError;
 
@@ -20,6 +20,7 @@ mod driver;
 mod local;
 pub(crate) mod probe;
 mod source;
+mod store;
 
 pub use driver::{Restorer, local_restore};
 
@@ -30,6 +31,8 @@ pub struct LocalRestore {
     pub store_id: [u8; 16],
     /// The record.
     pub record: RestoreRecord,
+    /// What the restore found, as the record holds it.
+    pub findings: RestoreFindings,
     /// Files of its fetch set neither installed nor named by a lost-range record.
     pub unfinished: Vec<FileRef>,
     /// Above every log segment id its `MANIFEST` lists: the restored generation's first file id (Q-8961, Q-11441).
@@ -39,7 +42,7 @@ pub struct LocalRestore {
 /// Drives a restore one file at a time.
 pub trait RestoreDriver: Send {
     /// Finds the store id, checks the key (`WrongKey` before any file is judged), fetches `STORE`, probes the bucket
-    /// (Full; format A.17 Probe, Q-214), reads the claims by `stat` (Q-163), claims (Full), reads the source records, plans, syncs the record in `MANIFEST`, uploads it
+    /// (Full; format A.17 Probe, Q-214), finds the first generation not taken by `stat` (Q-163), claims it (Full), reads the source records, plans, syncs the record in `MANIFEST`, uploads it
     /// and reads the claims again (Full). A directory with a restore record resumes; files and no record:
     /// [`RestoreError::NotEmpty`].
     fn prepare<'a>(&'a mut self, wall: i64) -> DriverFuture<'a, Result<Prepared, RestoreError>>;
@@ -58,6 +61,8 @@ pub struct Prepared {
     pub record: RestoreRecord,
     /// The directory already held this record.
     pub resumed: bool,
+    /// What the restore found, as the record holds it: also on a resume, unlike the lists below (Q-13170).
+    pub findings: RestoreFindings,
     /// Files of the source generation in the bucket that no record read names, which the restore leaves out (Q-613);
     /// empty on a resume.
     pub unnamed: Vec<FileRef>,
@@ -254,12 +259,30 @@ pub enum RestoreError {
     /// A local file operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Opening an object failed.
-    #[error(transparent)]
-    Envelope(#[from] EnvelopeError),
-    /// A downloaded record is invalid.
-    #[error(transparent)]
-    Record(#[from] RecordError),
+    /// An object is larger than the sink reads (Q-13039).
+    #[error("{key}: {source}")]
+    Object {
+        /// Its key.
+        key: String,
+        /// The sink's refusal.
+        source: SinkError,
+    },
+    /// Opening an object, or sealing one, failed (Q-13039).
+    #[error("{key}: {source}")]
+    Envelope {
+        /// Its key.
+        key: String,
+        /// Why; `WrongKey` once `STORE` has passed the check of the key is about this object alone.
+        source: EnvelopeError,
+    },
+    /// A downloaded record, or the restore record in the directory's `MANIFEST`, is invalid (Q-13039).
+    #[error("{key}: {source}")]
+    Record {
+        /// Its key, or `MANIFEST`.
+        key: String,
+        /// Why.
+        source: RecordError,
+    },
     /// Appending to the new manifest failed.
     #[error(transparent)]
     Append(#[from] AppendError),
@@ -270,6 +293,8 @@ pub enum RestoreError {
 pub struct RestoreConfig {
     /// Full or drill.
     pub mode: PlanMode,
+    /// The store to restore, for a bucket that holds several; `None`: the only one there (Q-13039).
+    pub store_id: Option<[u8; 16]>,
     /// Failed fetches of one file before it is lost (Q-82).
     pub lost_tries: u32,
     /// How long one file's fetches fail before it is lost (Q-82).

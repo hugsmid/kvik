@@ -10,7 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crate::backend::{self, Shared};
-use crate::backup::{BackupSink, Encryption, Rebuild, RestoreMode};
+use crate::backup::{BackupSink, Encryption, Rebuild, RestoreOptions, RestoreReport};
 use crate::config::Backend;
 use crate::config::{ReaderConfig, StoreConfig};
 use crate::consume::{Delivery, DeliveryId, Funnel, FunnelId, Select, Start};
@@ -625,16 +625,17 @@ impl Store {
     }
 
     /// Restores a store onto an empty directory from a sink (spec §8
-    /// Restore) and returns the restored end once every file is installed or
+    /// Restore) and returns what it restored once every file is installed or
     /// recorded lost and the generation's first mark is written. Holds the
-    /// directory's lock for the whole call. `Partial` is not supported yet.
+    /// directory's lock for the whole call. `options` is a [`RestoreMode`](crate::RestoreMode), or names the store
+    /// too. `Partial` is not supported yet.
     pub async fn restore<S: BackupSink + 'static>(
         dir: impl Into<PathBuf>,
         sink: S,
         key: Encryption,
-        mode: RestoreMode,
-    ) -> Result<Position, BackupError> {
-        Self::restore_in(dir, sink, key, mode, crate::env::Env::system()).await
+        options: impl Into<RestoreOptions>,
+    ) -> Result<RestoreReport, BackupError> {
+        Self::restore_in(dir, sink, key, options, crate::env::Env::system()).await
     }
 
     /// [`Store::restore`] on `env`'s file system, clock and entropy (`docs/api.md` Environment seams).
@@ -642,14 +643,14 @@ impl Store {
         dir: impl Into<PathBuf>,
         sink: S,
         key: Encryption,
-        mode: RestoreMode,
+        options: impl Into<RestoreOptions>,
         env: crate::env::Env,
-    ) -> Result<Position, BackupError> {
+    ) -> Result<RestoreReport, BackupError> {
         durable::restore::restore(
             dir.into(),
             sink,
             &key,
-            &mode,
+            &options.into(),
             &env,
             &durable::restore::ThreadPause,
         )

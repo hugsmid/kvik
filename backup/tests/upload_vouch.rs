@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{DirectPort, TestEnvelope, block_on};
-use kvik_backup::keys::{ClaimMarker, Keys, ObjectName};
+use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::marker::Marker;
 use kvik_backup::plan::PlanMode;
 use kvik_backup::upload::{BackupDriver, Step, UploadError, Uploader};
@@ -50,12 +50,8 @@ impl Spy {
     fn before(&self) {
         let n = lock(&self.ops).len();
         if self.claim_at == Some(n) {
-            let marker = ClaimMarker {
-                generation: 1,
-                nonce: 5,
-            }
-            .encode();
-            self.inner.mem.set(&Keys::new(ID).claim(1), &marker);
+            let claim = support::sealed_claim(ID, KEY, 1, 5);
+            self.inner.mem.set(&Keys::new(ID).claim(1), &claim);
         }
     }
 
@@ -583,8 +579,8 @@ fn a_directory_put_back_and_rewritten_above_an_unmarked_record_is_diverged_at_th
 }
 
 #[test]
-fn a_restored_store_finds_its_own_claim_and_without_it_is_diverged() {
-    for with_claim in [true, false] {
+fn a_restored_store_finds_its_own_claim_also_an_unsealed_one_and_without_it_is_diverged() {
+    for (with_claim, sealed) in [(true, true), (true, false), (false, true)] {
         let mut src = support::source(support::ID, 2, false);
         let sink = Arc::new(support::FaultSink::new(support::mem_with(
             &support::bucket(&mut src),
@@ -602,6 +598,10 @@ fn a_restored_store_finds_its_own_claim_and_without_it_is_diverged() {
         let keys = Keys::new(support::ID);
         if !with_claim {
             sink.inner.remove(&keys.claim(g));
+        } else if !sealed {
+            // As a restore put it before claims were sealed.
+            let claim = support::claim_in(&sink.inner.objects(), support::ID, support::KEY, g);
+            sink.inner.set(&keys.claim(g), &claim.encode());
         }
         let Opened::Ready(mut app) =
             Appender::open(&fs, Path::new(support::DIR), support::ID, 0).unwrap()

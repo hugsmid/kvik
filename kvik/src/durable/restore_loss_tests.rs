@@ -33,11 +33,12 @@ fn restore_paused(r: &Rig, dir: &str, sink: Arc<MemSink>) -> Position {
         dir.into(),
         sink,
         &Encryption::Key(KEY),
-        &RestoreMode::Full,
+        &RestoreMode::Full.into(),
         &r.env(),
         &ClockPause(r.clock.clone()),
     ))
     .unwrap()
+    .restored_end
 }
 
 fn store_id(r: &Rig, dir: &str) -> [u8; 16] {

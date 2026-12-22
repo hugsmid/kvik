@@ -1,7 +1,6 @@
 # Security policy
 
-kvik is at the design stage and has no released versions; the repository holds a specification and a reference
-model.
+kvik is in development and has no released version. What follows is what the code in this repository does.
 
 ## Crafted files
 Every file of a store is read as untrusted input, and a reader's work on a file is bounded whatever its bytes
@@ -21,6 +20,30 @@ reaches the store directory or a bucket the store reads from, is that measured f
 is given a bucket, since a crafted file in a bucket others can write then costs a start that many times more. The fuzz
 targets of the log segment and the manifest check these counts. Working memory, beyond the file and the read's results,
 is bounded by about two windows. Write access to the store directory can still destroy or alter data.
+
+## The store directory
+The files of a store are not encrypted, and they are created with the permissions the process gives new files. Give
+the directory permissions that let in only the accounts meant to read or write the store.
+
+SQL (`kvik-sql`) is for callers you trust: a statement cannot write, but nothing limits how long it runs.
+
+## The backup bucket
+The bucket is not trusted with the data, and is trusted to keep it.
+
+- **Contents are encrypted and authenticated** under the application's key (`docs/format.md` A.17). Without the key an
+  object cannot be read, and one that was altered, cut short or put under another key does not open: a restore refuses
+  it, records the file as lost, or passes over a last-uploaded marker, and says so.
+- **What stays visible** to whoever can list the bucket: the names of the objects, and so the store id, generations and
+  record numbers; their sizes, times and count.
+- **Freshness is not authenticated.** Each object proves that the store wrote it, not that it is the latest. A bucket
+  put back to an earlier state is a whole and valid backup of that state, and a restore restores it. Only versioning
+  or object lock on the bucket keeps the later objects. A restore reports the time of the last fact it restored
+  (`RestoreReport::last_commit`, printed by `kvik restore`): compare it with the time you expect.
+- **Credentials.** The engine never deletes an object. Give the store a credential that may list, read and create
+  objects and may not delete them or change the bucket's settings, and keep a separate one for administration.
+- **Other objects in the bucket.** kvik never overwrites or removes an object. One it did not write, under a key it
+  uses or under another store id, can stop uploads, or have an attach or a restore refused. The reason is in the
+  store's health or in the error, and the way out is to remove that object with the administration credential.
 
 ## Reporting a vulnerability
 Please report suspected vulnerabilities privately through GitHub's private vulnerability reporting: open the
