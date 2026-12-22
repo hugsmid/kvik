@@ -182,7 +182,7 @@ impl Rig {
             RestoreMode::Drill => {
                 block_on(Store::restore_in(dir, NoPuts(sink.clone()), key, mode, env))
             }
-            RestoreMode::Full => block_on(Store::restore_in(dir, sink.clone(), key, mode, env)),
+            _ => block_on(Store::restore_in(dir, sink.clone(), key, mode, env)),
         }
     }
 
