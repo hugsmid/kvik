@@ -12833,7 +12833,11 @@ the first attach. **Settle by.** The attach step, which sets `attached` and may 
 ## Q-11566 — The copy answer's last three rows
 Lead, durability. `NoCopy` needs the attached handle and the bucket's judge. **Provisional default (recommended).**
 Shipped as the type and the first three rows; an attached store answers `MayCome` until the fetch from a copy is
-built, so no loss is recorded for a file whose copy may come. **Settle by.** The fetch-from-copy step.
+built, so no loss is recorded for a file whose copy may come.
+**Settled.** By the check of the bucket: a copy judged lost or damaged, by record or in this run, and a file with no
+recorded copy whose key the bucket reports absent under Q-82's thresholds, answer `NoCopy`; a missing copy record alone
+never does (`kvik/src/durable/repair/copy.rs` `Answers`; Q-12781). Segments and compacted files are asked for apart, as
+each kind has ids of its own.
 
 ## Q-11567 — The examination's memory
 Lead, defaults. One device read feeds the hash and the log scan the same bytes, and the scan reads a whole segment.
@@ -15064,6 +15068,18 @@ count for nothing, and the upload stalls (Q-10414, Q-12412). The tension is that
 descriptor would be filled again without a question; every judged file alerts.
 **Settle by.** The review of the bucket check.
 
+## Q-12781 — An object found for a damaged file no copy record names (lead)
+Durability. Segment 5 was put, the process stopped before its `0x27`, and the local file is then damaged. The bucket
+holds the only good copy and no record says so.
+**Proposed (lead, provisional).** The check asks by the key the file's next upload would use, at once and outside the
+passes. Absent under Q-82's thresholds is `NoCopy` for this run, held in memory (Q-10422). An object there is
+downloaded; if its plaintext has the file's hash a `0x27` is written with the size and hash the bucket reports, which
+makes it an ordinary recorded copy and ends the upload's stall; three downloads that do not verify are `NoCopy`. A file
+already recorded lost, with its loss open, is asked for too: absent, the loss may close; present, it gets no record,
+as what brings such a file back judges the object itself. With `scrub.period` off nobody asks and the answer stays
+`MayCome`. Pinned in `kvik/src/durable/backup/tests/bucket_check/copy_answers.rs`.
+**Settle by.** The review of the bucket check.
+
 ## Q-12782 — Objects of a restated or retired file, and of a restatement no record gives (lead)
 Observability. The check's design counts superseded objects with their bytes (Q-10998), and names the ahead ones.
 **Proposed (lead, provisional).** Counts only, in `Listing`: a page gives no sizes (Q-12776), and a `stat` for each
@@ -15081,3 +15097,19 @@ hold; the price is that positions only the lost file held, inside a range a file
 the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
 is evicted before the cold tier, so only hand-built catalogues reach this.
 **Settle by.** The first step that evicts a compacted file.
+
+## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
+Durability. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
+called by tests alone, so no attach gives the repair its source and no thread steps it; the file is compacted again
+from its inputs, or stays damaged. A damaged log segment has no swap at all: the repair takes compacted files only, so
+a segment with a recorded copy answers `MayCome` with nothing to end it.
+**Proposed (lead, provisional).** Not wired by the check of the bucket. A step of its own sets the source at attach and
+steps the repair on the upload thread, before the repair matrix's rows with a backup are run.
+**Settle by.** The brief of those rows.
+
+## Q-12785 — The key that turns the sampled download off (lead)
+Defaults, cost. The ruling on Q-10257 asks for the check to be configurable and off with the scrub. The download is the
+part of it a user pays for by the byte.
+**Proposed (lead, provisional).** `backup.sample_download`, default on. Off, the check still lists and looks up; an
+object damaged in the bucket is then found only by a restore. Alternative: a period of its own for the download.
+**Settle by.** The API freeze.

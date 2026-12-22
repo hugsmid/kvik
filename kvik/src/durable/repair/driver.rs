@@ -10,7 +10,7 @@ use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED}
 
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
-use super::copy::{Attachment, CopyAnswer, CopyOracle};
+use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
 use crate::health::{LossKind, LossReport, LossState, ResendRequest};
 use crate::{Position, Timestamp};
 
@@ -40,13 +40,17 @@ impl RepairDriver {
 
     /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
-        let a = Attachment {
-            attached: self.attached.attached.load(Ordering::SeqCst),
-            has_backup: self.has_backup.load(Ordering::SeqCst),
+        let answers = &self.attached.answers;
+        let a = Oracle {
+            attachment: Attachment {
+                attached: self.attached.attached.load(Ordering::SeqCst),
+                has_backup: self.has_backup.load(Ordering::SeqCst),
+            },
+            answers,
         };
         let guarded = l
             .file_id
-            .is_some_and(|f| a.answer(f, 0) == CopyAnswer::MayCome);
+            .is_some_and(|f| a.answer(answers.file_of(l.identity, f), 0) == CopyAnswer::MayCome);
         (guarded, lock(&self.done).contains(&l.identity))
     }
 

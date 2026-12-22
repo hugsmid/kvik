@@ -130,6 +130,13 @@ impl Shared {
         !waited
     }
 
+    /// The files whose copy this run judged lost or damaged (`NoCopy`).
+    pub(crate) fn no_copies(&self) -> Vec<FileRef> {
+        let s = self.lock();
+        let judged = s.files.iter().filter(|(_, t)| t.out == Some(None));
+        judged.map(|(f, _)| *f).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn hand_back_for_test(&self, f: FileRef) {
         self.lock().files.entry(f).or_default().out = Some(None);

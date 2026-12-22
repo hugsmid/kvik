@@ -22,15 +22,18 @@ use kvik_log::name::SegmentName;
 use kvik_log::store::LOG_DIR;
 use kvik_sink_api::{BackupSink, SinkError, VerifyError};
 
+use self::check::Checker;
 use super::manifest::Bell;
+use super::repair::copy::Answers;
 use super::{Writer, lock};
 use crate::env::Clock;
 use crate::error::BackupError;
-use crate::health::{BackupRefusal, BackupStats, Reason};
+use crate::health::{BackupRefusal, BackupStats, BucketCheckStats, Reason};
 use crate::time::Timestamp;
 use crate::types::Position;
 use crate::{BackupConfig, Encryption};
 
+mod check;
 pub(crate) mod port;
 
 /// The driver's limits and the thread's waits (Q-10245).
@@ -64,6 +67,8 @@ pub(crate) struct Backup {
     /// What the release step reads of this backup (3.3).
     pub(crate) gauge: Arc<Gauge>,
     config: BackupConfig,
+    /// `scrub.period`, the schedule of the check of the bucket too.
+    period: Option<Duration>,
     pub(crate) tuning: Mutex<Tuning>,
     /// The generation a restore claimed above this store's, once seen: for the rest of the process (3.4; Q-10243).
     superseded: Arc<Mutex<Option<u32>>>,
@@ -75,6 +80,8 @@ pub(crate) struct Gauge {
     /// Set under the manifest slot by a passed attach, for the rest of the process; read by the release step under
     /// the same slot (Q-9562).
     pub(crate) attached: AtomicBool,
+    /// What the bucket has said of single files.
+    pub(crate) answers: Answers,
     shared: Mutex<Option<Arc<Mutex<Shared>>>>,
     superseded: Arc<Mutex<Option<u32>>>,
     stall_after: Duration,
@@ -157,6 +164,8 @@ pub(crate) struct Shared {
     pub(crate) steps: u64,
     /// The thread has returned or panicked: nothing more is uploaded in this process.
     pub(crate) ended: bool,
+    /// The check of the bucket; its failures never stall the uploads.
+    check: BucketCheckStats,
 }
 
 /// Why uploads count as stalled now, if they do: since when (monotonic) and the error (3.1 Health).
@@ -241,12 +250,13 @@ impl Drop for Undo<'_> {
 }
 
 impl Backup {
-    pub(crate) fn new(config: BackupConfig, gauge: Arc<Gauge>) -> Self {
+    pub(crate) fn new(config: BackupConfig, period: Option<Duration>, gauge: Arc<Gauge>) -> Self {
         Self {
             state: Mutex::new(State::Detached),
             superseded: gauge.superseded.clone(),
             gauge,
             config,
+            period,
             tuning: Mutex::new(Tuning::default()),
         }
     }
@@ -266,7 +276,10 @@ impl Backup {
         let State::Attached(h) = &*st else {
             return BackupStats::default();
         };
-        let p = lock(&h.shared).progress.clone();
+        let (p, check) = {
+            let s = lock(&h.shared);
+            (s.progress.clone(), s.check.clone())
+        };
         BackupStats {
             attached: true,
             backed_up_through: p.backed_up_through.map(|(generation, sequence)| Position {
@@ -279,6 +292,7 @@ impl Backup {
             uploaded_files: p.uploaded_files,
             uploaded_bytes: p.uploaded_bytes,
             retries: p.retries,
+            check,
         }
     }
 
@@ -399,9 +413,17 @@ pub(crate) async fn attach(
         fs: w.env.fs.clone(),
         dir: w.dir.clone(),
     };
+    let envelope = ChunkedXChaCha::new(key, w.store_id);
+    let checker = Checker::new(
+        w,
+        port::StorePort::new(slot.clone(), w, m.rebuilds.clone()),
+        sink.clone(),
+        envelope.clone(),
+        &tuning,
+    );
     let mut driver: Box<dyn BackupDriver> = Box::new(Uploader::new(
         sink,
-        ChunkedXChaCha::new(key, w.store_id),
+        envelope,
         Keys::new(w.store_id),
         local,
         port::StorePort::new(slot.clone(), w, m.rebuilds.clone()),
@@ -431,6 +453,7 @@ pub(crate) async fn attach(
             undo.before = Some(State::Refused(BackupRefusal::ReleasedLog));
             return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
         }
+        b.gauge.answers.refresh(d.appender().catalogue(), []);
         b.gauge.attached.store(true, Ordering::SeqCst);
     }
     let shared = Arc::new(Mutex::new(Shared::default()));
@@ -444,6 +467,7 @@ pub(crate) async fn attach(
         bell: bell.clone(),
         clock: w.env.clock.clone(),
         tuning,
+        checker: Some(checker),
     };
     let thread = std::thread::Builder::new()
         .name("kvik-backup".into())
@@ -488,11 +512,15 @@ struct Run {
     bell: Arc<Bell>,
     clock: Arc<dyn Clock>,
     tuning: Tuning,
+    checker: Option<Checker>,
 }
 
 impl Run {
-    fn go(self, mut driver: Box<dyn BackupDriver>) {
-        let r = std::panic::catch_unwind(AssertUnwindSafe(|| self.steps(&mut *driver)));
+    fn go(mut self, mut driver: Box<dyn BackupDriver>) {
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut checker = self.checker.take();
+            self.steps(&mut *driver, checker.as_mut());
+        }));
         if let Err(p) = r {
             let text = p
                 .downcast_ref::<&str>()
@@ -533,7 +561,19 @@ impl Run {
         }
     }
 
-    fn steps(&self, driver: &mut dyn BackupDriver) {
+    /// One step of the check, which only a step that is idle or stopped at one file allows: the bucket is then known
+    /// to be this store's. `None` once stopped.
+    fn check(&self, checker: Option<&mut Checker>, idle: bool) -> Option<Duration> {
+        let max = self.tuning.idle_poll;
+        let Some(c) = checker else {
+            return Some(max);
+        };
+        let wait = c.step(&*self.clock, idle, &self.stop)?;
+        lock(&self.shared).check = c.stats();
+        Some(wait.map_or(max, |w| w.min(max)))
+    }
+
+    fn steps(&self, driver: &mut dyn BackupDriver, mut checker: Option<&mut Checker>) {
         loop {
             // The count before the flag, as in `sleep`.
             let seen = self.bell.seen();
@@ -544,13 +584,19 @@ impl Run {
             let Some(step) = block_on_until(driver.step(now), &self.stop) else {
                 break;
             };
+            if let Some(c) = checker.as_deref_mut() {
+                c.refresh();
+            }
             match step {
                 Step::Progress => self.publish(driver, |s| s.idle = false),
                 Step::Idle => {
                     // An unmendable file in the queue never lets a step be idle (Q-11552).
                     lock(&self.shared).stuck = None;
                     self.publish(driver, |s| s.idle = true);
-                    self.bell.wait(seen, self.tuning.idle_poll);
+                    let Some(wait) = self.check(checker.as_deref_mut(), true) else {
+                        break;
+                    };
+                    self.bell.wait(seen, wait);
                 }
                 Step::Held => {
                     self.publish(driver, |s| s.idle = false);
@@ -567,12 +613,23 @@ impl Run {
                 }
                 Step::Failed(e) => {
                     let stuck = unmendable(&e).then(|| (now, e.to_string()));
+                    let one_file = matches!(
+                        e,
+                        UploadError::LocalHash { .. } | UploadError::TooLarge { .. }
+                    );
+                    if let (UploadError::LocalHash { file }, Some(c)) = (&e, checker.as_deref()) {
+                        c.suspect(*file);
+                    }
                     self.publish(driver, |s| {
                         s.idle = false;
                         if s.stuck.is_none() {
                             s.stuck = stuck;
                         }
                     });
+                    // A file that stalls the uploads does not stop the check.
+                    if one_file && self.check(checker.as_deref_mut(), false).is_none() {
+                        break;
+                    }
                     self.sleep(self.tuning.fail_retry);
                 }
                 _ => {
