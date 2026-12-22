@@ -39,7 +39,11 @@ fn only_leases_written(f: &Fixture, writer_running: bool) {
         let mut env = f.env.clone();
         env.fs = Arc::new(rec.clone());
         let before = f.files();
-        f.run_in(cmd, env).unwrap();
+        match f.run_in(cmd, env) {
+            // What it says of the store is not this test's (`Fixture::health`).
+            Err(kvik_cli::Error::Unhealthy { .. }) => {}
+            done => drop(done.unwrap()),
+        }
         let after = f.files();
         let log = rec.log.lock().unwrap().clone();
         assert!(
@@ -82,7 +86,7 @@ fn the_tool_writes_only_under_leases_with_the_writer_running_and_shut() {
 fn the_tool_holds_a_lease_while_it_runs() {
     let f = Fixture::new();
     let before = leases_of(&f, &f.files()).len();
-    let out = f.run("health").unwrap();
+    let out = f.health();
     let held = out
         .lines()
         .find(|l| l.starts_with("leases"))

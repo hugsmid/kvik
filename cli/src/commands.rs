@@ -4,6 +4,7 @@ use std::io::Write;
 
 use kvik::env::Env;
 use kvik::{Health, Live, Reader, Select, Selection, SeriesId, Snapshot};
+use kvik_log::directory::status::{flag, health};
 
 use crate::Error;
 use crate::args::Args;
@@ -121,11 +122,19 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     let st = c.reader.refresh()?;
     let now = c.env.clock.wall();
     let mut t = Table::new(SECTIONED);
-    match c.reader.health() {
+    let mut attention: Vec<String> = Vec::new();
+    let seen = c.reader.health();
+    if seen.needs_attention() {
+        attention.push(format!("reader {}", variant(&seen)));
+    }
+    match seen {
         Health::Ok => add(&mut t, "reader", "health", "ok"),
         Health::Degraded { reasons } => {
             add(&mut t, "reader", "health", "degraded");
             for r in reasons {
+                if r.needs_attention() {
+                    attention.push(variant(&r));
+                }
                 add(&mut t, "reader", "reason", variant(r));
             }
         }
@@ -224,6 +233,10 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
                     add(&mut t, "status", "health", "unknown (stale)");
                     add(&mut t, "status", "pressure", "unknown (stale)");
                 } else {
+                    if s.health != health::OK {
+                        attention.push(format!("status {}", files::health_name(s.health)));
+                        attention.extend(s.reasons.iter().map(|r| files::reason_name(*r)));
+                    }
                     add(&mut t, "status", "health", files::health_name(s.health));
                     add(
                         &mut t,
@@ -231,6 +244,9 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
                         "pressure",
                         s.pressure_in_force(frame.written_at, now.0).to_string(),
                     );
+                }
+                if s.flags & flag::PARTIAL != 0 {
+                    add(&mut t, "status", "partial", "true");
                 }
                 for r in &s.reasons {
                     add(&mut t, "status", "reason", files::reason_name(*r));
@@ -242,7 +258,12 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
             Ok(None) => add(&mut t, "status", "state", "none or invalid"),
         }
     }
-    c.table(&t, out)
+    c.table(&t, out)?;
+    if attention.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Unhealthy { reasons: attention })
+    }
 }
 
 pub fn info(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {

@@ -2822,7 +2822,8 @@ only the reasons it carries. A store that turns read-only writes no file more (`
 a file older than twice its interval says nothing about the writer, which A.18 tells a reader. The interval is the design's 60 s as a constant: no `status_interval`
 configuration key is added before 9.0e, so no user promise changes here. The pressure flag is written clear and the
 slot count 0; their fields are reserved in A.18.
-**Open.** The configuration key (`api.md`), and losses in the status file.
+**Settled (22 December), by Q-13027.** The file carries every reason the store lists, losses included, and the flag is
+clear. The configuration key stays open: the interval is a constant.
 
 ## Q-779 — Group numbers once compacted log segments are removed locally
 Recorded by roadmap 9.0a; settled at its review (technical), before roadmap 9.0b1 reads groups.
@@ -8756,7 +8757,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-774 | 9.0c | The derived files' layout, names and generations; decided by the lead with roadmap 9.0a; read as laid out by 9.0c's reader (Q-1003); for review |
 | Q-775 | 6.3b | The log directory checked by trailers until the manifest lists sealed segments; recorded by roadmap 9.0a |
 | Q-776 | 9.0c | The writer's subset of the saved-point rule for a series directory across a reset; recorded by roadmap 9.0a; 9.0c's reader continues only a file of the current stamp, and checks the lost positions (Q-1003); for review |
-| Q-778 | 9.0g | The status file's health, interval and reserved pressure fields; recorded by roadmap 9.0a |
+| Q-778 | 9.0g | The status file's health, interval and reserved pressure fields; recorded by roadmap 9.0a; its reasons settled by Q-13027 |
 | Q-779 | 6.3e | Group numbers once compacted log segments are removed locally; settled at 9.0a's review ("not local" bit); 6.3e writes the bit |
 | Q-780 | 8.3 | The log directory across a generation change: restored ends in the root; recorded by roadmap 9.0a |
 | Q-754 | 9.0f | The lookup's batch maps across a reset stamp or generation, for reader processes; recorded by roadmap 11.0 |
@@ -15130,3 +15131,30 @@ Lead, API. With compaction on, `CompactionBehind` says "held" an hour later. An 
 rebuild, which `ManifestRebuilt` already reports.
 **Provisional default (recommended).** With compaction on as well; nothing for an undecided one.
 **Settle by.** The next public API review.
+
+## Q-13027 — The status file carries the store's own reasons before 1.0 (lead)
+Lead, API and format. The file held the log's reasons only, so another process, `kvik health` included, saw a store
+with a stalled backup or a lost range as well.
+**Ruled (22 December).** One place builds the reasons for `Store::health` and the file; the file gets a code for each
+and clears the partial flag. The codes are ignorable, so an older reader takes the file. Settles Q-778.
+**Settle by.** Settled: pinned in `kvik/src/durable/reasons/tests.rs`, `cli/tests/health_stalled.rs` and
+`log/tests/directory_golden.rs`.
+
+## Q-13226 — Which reasons raise the status file's level (lead)
+Lead, format. Two reasons are information only: a restore's set-aside positions, and a disk filling below its warning.
+**Provisional default (recommended).** Those that need attention (`Reason::needs_attention`); the others are codes and
+leave the level `ok`.
+**Settle by.** The format freeze.
+
+## Q-13227 — The exit status of `kvik health` (lead)
+Lead, command line. It was 0 whatever the table said.
+**Provisional default (recommended).** 1, after the table, while the tool's own reader needs attention or a status file
+in force has a level other than `ok`; 0 for a stale, absent or partial file, since a store that is shut down is well.
+A wait of ingest in force when the file was written counts too, until the writer writes it again a second later.
+**Settle by.** The next public interface review.
+
+## Q-13228 — How fresh the losses in the status file are (lead)
+Lead, format. The losses come from the log, which the maintenance thread must not read at each look.
+**Provisional default (recommended).** As of the last change the process saw (a loss found, recorded, acknowledged or
+closed), and read again every 60 s while a loss is open or a read failed. With none known the hook reads nothing.
+**Settle by.** A measurement of the look's cost on a store with an open loss.

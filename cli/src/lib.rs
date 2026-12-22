@@ -42,6 +42,11 @@ pub enum Error {
     Output(std::io::Error),
     /// The answer was written, but the reader knows of lost data it may lack (the query design's section 6).
     Losses(Vec<String>),
+    /// `health` wrote its table, and the store needs attention.
+    Unhealthy {
+        /// The level the reader or the status file gives, then its reasons.
+        reasons: Vec<String>,
+    },
     /// A live read was closed; its row was written.
     Closed(String),
     /// `rebuild` could not open the store as its writer, or the rebuild failed.
@@ -112,6 +117,9 @@ impl std::fmt::Display for Error {
                 if l.len() == 1 { "" } else { "es" },
                 l.join(", ")
             ),
+            Error::Unhealthy { reasons } => {
+                write!(f, "the store needs attention: {}", reasons.join(", "))
+            }
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
