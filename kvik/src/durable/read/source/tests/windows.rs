@@ -295,6 +295,26 @@ fn many_equal(
     Ok(())
 }
 
+/// The rig with every series, five minutes before London's clocks go forward. The fact index reads the log alone: a
+/// damaged batch's compacted copy outlives it (Q-10445).
+fn before_summer_time() -> Rig {
+    let log = LogConfig {
+        seal_interval: Duration::from_millis(20),
+        ..LogConfig::default()
+    };
+    let mut rig = Rig::log_only("windows", log);
+    for spec in extra_specs() {
+        let store = rig.store.as_ref().expect("an open store");
+        let id = block_on(store.define_series(spec.clone())).unwrap();
+        assert_eq!(block_on(rig.model.define_series(spec)).unwrap(), id);
+        rig.ids.push(id);
+    }
+    assert_eq!(rig.ids.len(), SERIES);
+    assert_eq!(rig.ids[COUNTER].0 + 1, rig.ids[FORECAST].0);
+    rig.clock.advance(Duration::from_secs(TO_SUMMER_TIME));
+    rig
+}
+
 #[test]
 fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_every_cap() {
     // Each case runs some thousands of queries on four readers and the model: a thirty-second of the configured
@@ -304,10 +324,6 @@ fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_ev
         failure_persistence: None,
         ..ProptestConfig::default()
     });
-    let log = LogConfig {
-        seal_interval: Duration::from_millis(20),
-        ..LogConfig::default()
-    };
     let compared = std::cell::Cell::new(0);
     runner
         .run(
@@ -318,17 +334,7 @@ fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_ev
             ),
             |(history, small, chunk)| {
                 let _chunks = ChunkOverride::set(chunk);
-                // The fact index reads the log alone: a damaged batch's compacted copy outlives it (Q-10445).
-                let mut rig = Rig::log_only("windows", log.clone());
-                for spec in extra_specs() {
-                    let store = rig.store.as_ref().expect("an open store");
-                    let id = block_on(store.define_series(spec.clone())).unwrap();
-                    assert_eq!(block_on(rig.model.define_series(spec)).unwrap(), id);
-                    rig.ids.push(id);
-                }
-                assert_eq!(rig.ids.len(), SERIES);
-                assert_eq!(rig.ids[COUNTER].0 + 1, rig.ids[FORECAST].0);
-                rig.clock.advance(Duration::from_secs(TO_SUMMER_TIME));
+                let mut rig = before_summer_time();
                 for (k, a) in history.iter().enumerate() {
                     match a {
                         Act::Emit(rs, revise) => emit(&mut rig, rs, *revise),
@@ -345,4 +351,35 @@ fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_ev
         )
         .unwrap();
     assert!(compared.get() > 0);
+}
+
+/// The history of Q-12906, whose record names the series, times and steps; the value codes are chosen here. The tree's
+/// start races the queries, so one run seldom meets the fault: `tree/loss_tests.rs` pins it.
+#[test]
+fn the_history_that_answered_a_day_from_a_lost_fact_equals_the_fact_index() {
+    let _chunks = ChunkOverride::set(2);
+    let mut rig = before_summer_time();
+    let first = [
+        (3, -195, 0, 0, 1),
+        (4, -60, 1, 0, 0),
+        (5, -30, 0, 0, 0),
+        (8, -4, 0, 0, 1),
+        (7, -30, 0, 0, 0),
+        (7, 0, 1, 0, 0),
+    ];
+    emit(&mut rig, &first, false);
+    rig.step(&Step::Advance(41)).unwrap();
+    let damaged = [(2, -30, 0, 0, 0), (7, 0, 1, 0, 0), (8, 4, 1, 0, 2)];
+    emit(&mut rig, &damaged, false);
+    rig.step(&Step::Damage(1, true)).unwrap();
+    assert!(rig.faulted, "a batch was damaged");
+    let last = [
+        (1, -4, 0, 0, 0),
+        (2, 0, 1, 0, 0),
+        (6, 0, 0, 0, 0),
+        (7, 4, 0, 0, 0),
+    ];
+    emit(&mut rig, &last, false);
+    assert!(check(&rig, 6).unwrap() > 0);
+    rig.shut();
 }
