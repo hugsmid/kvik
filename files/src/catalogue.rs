@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::manifest::{LossCause, RecordPosition};
 
+mod bucket;
 mod cold;
 mod loss;
 mod restate;
@@ -176,6 +177,8 @@ pub struct Catalogue {
     seen: BTreeSet<Corruption>,
     /// File findings an outcome 4 acknowledgement read back clean.
     cleared: BTreeSet<Corruption>,
+    /// The highest identity epoch that settles a file's findings about its copy in the bucket (Q-12777).
+    bucket_settled: BTreeMap<FileRef, u64>,
     /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
     found_at: BTreeMap<u64, i64>,
     /// Publish field `0x8001` by `(generation, file_id)`: never removed, as it is a fact about the segment.
@@ -336,10 +339,15 @@ impl Catalogue {
                     if r.old_epoch.is_none() {
                         self.marked.insert((c.file.file_ref(), c.tier), r.epoch);
                     }
+                    let (f, t) = (c.file.file_ref(), c.tier);
                     self.apply_copy(r.epoch, c, r.old_epoch.is_some());
+                    if t == Tier::Deep {
+                        self.settle_bucket(f, r.identity_epoch());
+                    }
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch(), q.reason);
+                    self.unverify_deep(q.file.file_ref(), r.identity_epoch(), q.reason);
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
                     self.apply_residence(r, &v);
@@ -566,7 +574,7 @@ impl Catalogue {
         self.files.get(&f)
     }
 
-    /// Files a quarantine record names, each with the latest such record's epoch (`spec.md` §8 Corrupt block).
+    /// Files with an open finding of any reason, each with the latest one's epoch (`spec.md` §8 Corrupt block).
     pub fn quarantined(&self) -> &BTreeMap<FileRef, u64> {
         &self.quarantined
     }

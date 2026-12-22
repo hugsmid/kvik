@@ -824,7 +824,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   it stays listed and the restore judges it (`spec.md` §8 Restore, Failures and end). A
   re-upload from a verified local copy writes a new `0x27`, as does an object that answers again while its loss is
   open and so restores it in full; one that answers again after its loss was closed gets none, so it stays out of
-  every restore's plan and the closed loss stays closed in every generation (Q-600). Decoded strictly
+  every restore's plan and the closed loss stays closed in every generation (Q-600). In the fold a reason 3 or 4 ends
+  the file's verified mark in deep in the same step and keeps its copy record. A deep `0x27` of the file
+  whose epoch (field 100 where present) is above the finding's settles it: the file is no longer quarantined and may
+  count as verified again, and the corruption stays until it is seen. Reason 3 is written for an
+  object with other content than its copy record says, or whose downloads do not verify; no object is overwritten, so
+  the file is not uploaded again while that finding is open (Q-12777). Decoded strictly
   from roadmap 8.5b, with `0x24` fields 3 to 5 and `0x25` fields 11 to 13; until then it is read as a reserved type.
 - Corruption seen (the value of `0x24` field 5 and `0x25` fields 12 and 13, 24 bytes): 0 kind `u8` (1 a file, by its
   quarantine record; 2 a lost range, by its loss's identity; 3 a manifest record); 1 reserved (3 bytes); 4 for a

@@ -15010,3 +15010,28 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12777 — A file whose object holds other content, or whose downloads do not verify (lead)
+Format and durability. The scheduled check finds segment 5's object with another hash than its copy record (a store
+written by another tool, a damaged object). No `put` can land under the key, since no object is overwritten, so a file
+queued again would fail every upload step and stop the backup of everything after it.
+**Proposed (lead, provisional).** `0x26` reason 3 (damaged in deep): the fold ends the file's verified mark in deep,
+so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
+is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
+removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. A file
+rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
+a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
+Alternative: upload under a restated key at once, which needs a restatement with no change of content.
+**Settle by.** The review of the bucket check.
+
+## Q-12783 — Which positions an evicted file takes with it when its object is lost (lead)
+Durability. An evicted file over positions 1 to 10 is judged lost in the bucket; compacted file 100, live, covers 4 to
+6 and is quarantined. A compacted file's description gives a range and a count, not its positions, and files of one
+run cover the same range with different series.
+**Proposed (lead, provisional).** `kvik_files::bucket_loss::lost_with` takes a live file whose range meets as holding
+that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
+file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
+hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
+the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
+is evicted before the cold tier, so only hand-built catalogues reach this.
+**Settle by.** The first step that evicts a compacted file.

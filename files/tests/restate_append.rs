@@ -526,8 +526,10 @@ fn a_bucket_finding_on_the_old_object_is_settled_by_the_new_copy_record() {
     assert!(c.quarantined().contains_key(&seg_ref(1)));
     records.push(rec(4, copy_body(version(1), Tier::Deep, 1)));
     let c = Catalogue::replay(&records).unwrap();
-    // A.14: the finding stays for an operator; the copy record names the new object, the later `0x27` that settles it.
-    assert_eq!(c.quarantined().get(&seg_ref(1)), Some(&2));
+    // A.14: the copy record of the new object is the later `0x27` that settles it; it stays for an operator to see.
+    assert!(!c.quarantined().contains_key(&seg_ref(1)));
+    let seen: Vec<_> = c.corruptions().map(|(_, seen)| seen).collect();
+    assert_eq!(seen, vec![false]);
     let e = c.file(seg_ref(1)).unwrap();
     assert_eq!(e.deep.as_ref().map(|d| d.restatement), Some(1));
     assert!(e.verified.contains(&Tier::Deep));

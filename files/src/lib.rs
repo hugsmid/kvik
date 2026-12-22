@@ -41,6 +41,7 @@
 #![forbid(unsafe_code)]
 
 pub mod appender;
+pub mod bucket_loss;
 pub mod catalogue;
 pub mod compaction;
 pub mod corruption;
