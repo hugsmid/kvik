@@ -352,11 +352,12 @@ A.10) is treated as a different boot. The rules apply in this order:
    its mark (its `after` is K, it starts where the kept batches end and nothing after it shows a later write, as for
    Adoption under rule 3), it is adopted and written again in place, and no second entry is written. Accepted limit:
    an acknowledged unflagged batch can be truncated this way; it is reported and consumers and readers forget above
-   K. A mark whose segment is neither in use nor sealed (its file is gone, or cut inside its header) is a reset point
-   too, with an empty tail and so no `possible_loss` of its own: the entry moves the mark to a segment that is there,
-   and rule 2 reports what the segment held (Q-13592). When the last segment in use lies before the mark's, the entry
-   goes to a new segment, never into that earlier one, where the next start would not find it beyond the mark
-   (Q-13593). A store on media that may be remounted within a boot avoids the truncation of an acknowledged batch by
+   K. A mark whose segment is neither in use nor sealed (for example its file is gone or cut inside its header, or its
+   header and every batch are damaged; Q-13592), or is in use and ends before the mark's offset (Q-13588), is a reset point
+   too, with an empty tail and so no `possible_loss` of its own: the entry moves the mark to a segment that holds it,
+   and rule 2 reports what the mark's segment lost. When no segment in use lies after the mark's, the entry goes to a new
+   segment, never into the mark's or an earlier one, where the next start would not find it beyond the mark (Q-13593).
+   A store on media that may be remounted within a boot avoids the truncation of an acknowledged batch by
    syncing the mark at every commit (`api.md`
    `log.mark_sync`). That does not cover flagged batches not yet synced, which a remount removes from the page cache
    and may leave nowhere on disk (open, Q-250).
@@ -370,7 +371,7 @@ A.10) is treated as a different boot. The rules apply in this order:
    record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
    by step 4 below; neither makes the store read-only. Its positions are not reused. A file
    that ends before the mark's offset is a loss up to the mark's last position in the same way: a start neither extends
-   the file nor writes at that offset, and the segment takes no more batches (`format.md` A.4, Q-13588). A lost range
+   the file nor writes at that offset, and its recovery entry goes to a new segment (rule 1 or 3, `format.md` A.4, Q-13588). A lost range
    is a reset point for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
    rule of the scan bound (`format.md` A, common rules), which damage does not reach: in a crafted file, the rest of
    an 8 MiB window can be passed as damaged and lost. A region below the mark is also found while
@@ -455,7 +456,7 @@ A.10) is treated as a different boot. The rules apply in this order:
    Recovery rule 1, sync those segments and the directory, write the mark again in place as read and sync it, then
    update it past the last kept batch (current boot id, reset stamp unchanged) and sync it; from here "the mark" is
    that update, and a stop before it leaves the same batches for the next start. Then truncate after the mark,
-   unless a complete batch or any non-zero byte lies beyond it, or its segment is neither in use nor sealed (a reset
+   unless a complete batch or any non-zero byte lies beyond it, or its segment is gone or ends before it (a reset
    point, Recovery rule 1); sync every segment holding a lost range
    found (rule 2) and the directory, with step 3's rule for a failed sync; unless step 6 writes the mark, write the
    mark's slot again in place, as read, and sync the mark file (its update may not be on stable storage, and one whose
@@ -463,7 +464,7 @@ A.10) is treated as a different boot. The rules apply in this order:
    mark are left in place here: step 5 writes the recovery entry over them, or adopts the entry an earlier start wrote
    there (written again in place first, as in step 3), and only then zeroes the rest, so a start that stops before
    the entry is on disk leaves those bytes for the next start to find. When the entry does not fit after the mark, it
-   goes to a new segment (as does the entry for a mark whose segment is gone, when no later one is in use), and the bytes, in the mark's segment, are zeroed after it. A start that stopped between the
+   goes to a new segment (as does the entry for a mark whose segment is gone or ends before it, when no later one is in use), and the bytes, in the mark's segment, are zeroed after it. A start that stopped between the
    two leaves a recovery entry, first in a later segment, whose `after` is below the batches kept before it: those
    batches are dropped, zeroed once the entry is adopted, and the entry stands (the stale mark this shows makes it
    rule 3, with Adoption). The mark's segment is truncated, though not the last in use, when it holds a complete

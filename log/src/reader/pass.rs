@@ -204,14 +204,10 @@ impl LogReader {
                 };
                 let mut s = match Scanner::resume(bytes, &id, limit, from) {
                     Ok(s) => s.keeping_content(),
-                    // A start found this file ended before the mark and gave it no more batches: the point, at that
-                    // mark, lies past what it holds now, and all of that was read (`spec.md` §3 Recovery rule 2,
-                    // Q-13588). The next segment's base shows any position missing.
-                    Err(FormatError::ScanPoint { offset })
-                        if whole && resumed.is_some() && offset == from.offset =>
-                    {
-                        continue;
-                    }
+                    // The point lies past the batches of a segment since cut, or sealed after a loss at its tail
+                    // (`spec.md` §3 Recovery rule 2, Q-13588): everything below it was read. The next segment's base
+                    // shows any position missing. Under a mark's limit the refusal is of the mark's own offset.
+                    Err(FormatError::ScanPoint { .. }) if whole => continue,
                     Err(e) => return Err(refused(e)),
                 };
                 view.file_id = file_id;

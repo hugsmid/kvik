@@ -16022,16 +16022,20 @@ and the record the file may be retired or rebuilt in place, and then no finding 
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
 
-## Q-13588 — An open segment that ends before the mark takes no more batches (lead)
+## Q-13588 — An open segment that ends before the mark, on the same boot (lead)
 Lead, durability. The mark names offset 728 of an open segment whose file now ends at 500: cut by hand or by a file-system
 repair, put back shorter, or copied while the store ran, and opened in the same boot. The writer never leaves such a file,
-since a segment is filled to its length and synced before use. A start could extend the file with zeros and go on at 728,
-or close the segment.
-**Provisional default.** The segment is full just past its last kept batch (`spec.md` §3 Recovery rule 2, `format.md`
-A.4): the next batch goes to the next segment, and the short one is then sealed there, or left as it is with no batch.
-A start on another boot did so already. A reader whose point in the segment, at the old mark, lies past the sealed end
-has read all of it and goes on to the next segment. The reference model has no file lengths, so it does not change.
-Pinned in `log/tests/short_segment.rs`.
+since a segment is filled to its length and synced before use. A start could extend the file with zeros and go on at 728;
+close the segment and leave the mark on it until the next commit; or move the mark at once.
+**Provisional default.** Move it at once: the start is a reset point of rule 1 (`spec.md` §3 Recovery), as for a mark whose
+segment is gone (Q-13592). Its recovery entry, with an empty tail, goes to the next segment, and the short one is sealed
+after its last kept batch, or left as it is with none. With the mark left behind, the store's own reader took the
+missing bytes as zeros until the next commit (Q-13591, Q-13594) and `kvik verify` failed the closed store. The cost is one
+entry, a new reset stamp and a new segment for each such start, and a start that stays read-only when that segment
+cannot be made. A reader whose point in the segment, at the old mark, lies past the sealed end has read all of it and goes
+on to the next segment. The reference model has no file lengths, so it does not change.
+Pinned in `log/tests/short_segment.rs`, `kvik/tests/short_segment.rs` and, for `verify`,
+`verify_is_clean_after_a_start_over_a_segment_cut_below_the_mark_and_after_the_next_commit`.
 **Settle by.** The release of 1.0.
 
 ## Q-13589 — The bytes of a lost range that the file ends inside (lead)
@@ -16053,12 +16057,12 @@ A.4, that a seal in the last segment in use is read as tail bytes, turned round 
 `seal_bytes_left_beside_a_lost_mark_segment_are_a_possible_loss_on_a_new_boot_only`.
 **Settle by.** After 1.0.
 
-## Q-13591 — A reader returns a batch that lost only zero bytes until the next commit (lead)
-Lead, readers. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. The
-start finds the batch incomplete and records its positions as lost. A reader takes what the file ends before as zeros up
-to the mark, so it finds the batch complete and returns it, until the first commit after the start moves the mark to
-the next segment; it then voids the batch.
-**Provisional default.** Leave it: the readings are the ones acknowledged, and only 4 lengths of a file do this.
+## Q-13591 — A reader between a cut and the next start returns a batch that lost only zero bytes (lead)
+Lead, readers. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. A reader
+takes what the file ends before as zeros up to the mark, so it finds the batch complete and returns it. The next start
+finds the batch incomplete, records its positions as lost and moves the mark (Q-13588), and no reader returns it from then on.
+**Provisional default.** Leave it: only a reader that reads between the cut and the start sees it, the readings are the ones
+acknowledged, and only 4 lengths of a file do this.
 **Settle by.** After 1.0.
 
 ## Q-13592 — A mark whose segment is gone, on the same boot (lead)
@@ -16067,6 +16071,7 @@ left, records the loss and writes nothing else leaves the mark on a missing segm
 refuses such a mark, the store's own included, so the store would not open until the machine had started again.
 **Provisional default.** The start treats it as a reset point of rule 1: one recovery entry in a segment that is there, and
 the mark moved to it, as on another boot. Its tail is empty, so only the `data_lost` is reported, with the range it had.
+The reference model damages batches of the open segment, never its header or its file, so it does not change.
 Pinned as `a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut`,
 `a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark` and, on the whole store,
 `a_store_opens_without_its_open_segment_on_the_same_and_a_new_boot` with the tests of every length beside it.
@@ -16084,12 +16089,10 @@ disk, that start stays read-only (`spec.md` §3 Order of a start, step 5). Pinne
 
 ## Q-13594 — A series defined in a batch that lost only zero bytes (lead)
 Lead, durability. The case of Q-13591, on the same boot, where the batch cut inside its last 4 bytes holds the definition of a
-series. The start records its positions as lost, but the store's own reader still returns the batch, so the store takes
-the series as defined: `define_series` returns the old id and writes nothing. The first commit voids the batch. Every
-reading emitted under that id from then on is acknowledged, and a query for it answers `UnknownSeries`; after a restart
-`define_series` gives the name a new id, and the readings under the old one stay out of reach.
-**Provisional default.** Leave it here: it needs a file cut at one of 4 lengths. A reader that stops taking bytes past a file's
-end as zeros would settle this and Q-13591 together: the batch is then void from the start, and the definition is written
-again. Until then the tests of every length in `kvik/tests/short_segment.rs` check no reading at those 4 lengths once
-the first commit is made.
-**Settle by.** The release of 1.0.
+series. If the start left the mark where it was, the store's own reader would still return the batch it had recorded as
+lost, and `define_series` would return the old id and write nothing. The first commit would then void the batch, and
+every reading emitted under that id would be acknowledged and never found by a query, with no loss reported.
+**Provisional default.** The start moves the mark before the store reads (Q-13588), so the batch is gone from the first read
+and the definition is written again. The tests of every length in `kvik/tests/short_segment.rs` read the store back at
+those 4 lengths too.
+**Settle by.** The release of 1.0, with Q-13588.

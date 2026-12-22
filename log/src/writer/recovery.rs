@@ -465,13 +465,16 @@ fn plan(
                         HEADER_LEN as u64
                     }
                 };
+                // A mark whose segment is neither in use nor sealed, which a reader refuses (Q-13592), or ends before
+                // the mark's offset, where a reader takes the missing bytes as zeros (Q-13588): a reset point, whose
+                // entry moves the mark to a segment that holds it.
+                mark_gone = match in_use.iter().find(|&&i| segs[i].id.file_id == slot.file_id) {
+                    Some(&i) => segs[i].len < slot.offset,
+                    None => slot.file_id > sealed_last.map_or(0, |s| s.0),
+                };
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
-                // So is a mark whose segment is neither in use nor sealed: the entry moves the mark to a segment that
-                // is there, since a reader refuses a mark that names none (Q-13592).
-                mark_gone = slot.file_id > sealed_last.map_or(0, |s| s.0)
-                    && !in_use.iter().any(|&i| segs[i].id.file_id == slot.file_id);
                 reset = n == 1
                     || mark_gone
                     || !unused_dirty.is_empty()
@@ -650,7 +653,7 @@ fn plan(
     }
     // Where writing resumes: the last segment in use, after its kept bytes, and after a lost region at its tail
     // below the mark, which is never overwritten.
-    // An entry that moves a mark whose segment is gone goes past that segment, never into an earlier one: there the
+    // An entry that moves a mark off a segment that is gone or short goes past that segment, never into an earlier one: there the
     // next start would not find it beyond the mark, nor adopt it (Q-13593).
     let resume_in = last_in_use
         .filter(|&i| !mark_gone || mark_slot.is_some_and(|m| segs[i].id.file_id > m.file_id));
@@ -1776,12 +1779,10 @@ pub(super) fn start(
             if let Some((_, c, t)) = &entry_batch {
                 batches.push((c, *t, c.first_sequence));
             }
-            let kept_end = s.batches[..p.kept[i]].last().map(|b| b.end);
-            let (len, write_offset) = resume_at(s.len, write_offset, kept_end);
             open = Some(open_segment(
                 file,
                 s.id,
-                len,
+                s.len,
                 write_offset,
                 batches.into_iter(),
                 &intervals,
@@ -1854,17 +1855,6 @@ fn found(l: &LostRange, kind: LossKind, recorded: bool) -> FoundLoss {
         readable_commits: 0,
         recorded,
     }
-}
-
-/// The length and write offset the writer resumes a segment at. A file that ends before the write offset (the
-/// mark's, `spec.md` §3 Recovery rule 2) is full just past its last kept batch: it takes no more batches, and is
-/// sealed there once the next segment is in use (`format.md` A.4 Sealing, Q-13588).
-fn resume_at(len: u64, write_offset: u64, kept_end: Option<u64>) -> (u64, u64) {
-    if write_offset <= len {
-        return (len, write_offset);
-    }
-    let end = kept_end.unwrap_or(HEADER_LEN as u64);
-    (end, end)
 }
 
 /// A segment as the writer holds it, rebuilt from its kept batches.
