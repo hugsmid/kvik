@@ -14,6 +14,14 @@ use kvik_sql::{Cancel, Sql, SqlAnswer, SqlError, SqlOptions, SqlStats};
 const FOREVER: &str =
     "WITH RECURSIVE t AS (SELECT 1 n UNION ALL SELECT n FROM t) SELECT count(*) FROM t";
 
+/// A join on `on` whose left side, which it gathers whole, never ends.
+fn endless_left(on: &str) -> String {
+    format!(
+        "SELECT count(*) FROM (WITH RECURSIVE t AS (SELECT 1 n UNION ALL SELECT n FROM t) SELECT n FROM t) a \
+         JOIN generate_series(1, 3) b ON {on}"
+    )
+}
+
 /// `f` on a thread of its own, so a statement that does not stop fails the test.
 fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = channel();
@@ -94,6 +102,12 @@ fn a_join_that_returns_no_rows_ends_at_its_deadline() {
 }
 
 #[test]
+fn a_join_gathering_its_left_side_ends_at_its_deadline() {
+    past_its_deadline("limits-left-hash", endless_left("a.n = b.value"));
+    past_its_deadline("limits-left-loop", endless_left("a.n < b.value"));
+}
+
+#[test]
 fn a_native_scan_ends_at_its_deadline() {
     let f = fixture_with(Backend::Durable, "limits-scan", 1);
     let (r, other) = (reader_of(&f), reader_of(&f));
@@ -113,9 +127,9 @@ fn a_native_scan_ends_at_its_deadline() {
     assert!(other.facts(f.power, at(0)..at(10), View::Current).is_ok());
 }
 
-#[test]
-fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
-    let f = fixture_with(Backend::Durable, "limits-cancel", 1);
+/// `q` cancelled from another thread 200 ms after it took the store's one slot; the slot is free after it.
+fn cancelled_while_it_runs(name: &str, q: String) {
+    let f = fixture_with(Backend::Durable, name, 1);
     // The reads below take the slot too, each for a moment.
     let (r, other) = (waiting(&f, Duration::from_secs(30)), reader_of(&f));
     let cancel = Cancel::new();
@@ -123,7 +137,7 @@ fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let sql = runner(|_| ());
-        let got = sql.run_with(&r, FOREVER, &handle, |_| Ok(()));
+        let got = sql.run_with(&r, &q, &handle, |_| Ok(()));
         let next = sql.query(&r, "SELECT 1").map(|a| a.stats.rows);
         tx.send((got, next)).unwrap();
     });
@@ -134,6 +148,7 @@ fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(matches!(read(), Err(QueryError::Busy { .. })));
+    std::thread::sleep(Duration::from_millis(200));
     cancel.cancel();
     let (got, next) = rx
         .recv_timeout(Duration::from_secs(60))
@@ -141,6 +156,35 @@ fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
     assert!(matches!(got, Err(SqlError::Cancelled)), "{got:?}");
     assert_eq!(next.unwrap(), 1, "the next statement is admitted");
     assert!(read().is_ok());
+}
+
+#[test]
+fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
+    cancelled_while_it_runs("limits-cancel", FOREVER.into());
+}
+
+#[test]
+fn a_join_gathering_its_left_side_is_cancelled() {
+    cancelled_while_it_runs("limits-cancel-hash", endless_left("a.n = b.value"));
+    cancelled_while_it_runs("limits-cancel-loop", endless_left("a.n < b.value"));
+}
+
+#[test]
+fn a_deadline_that_passes_in_the_wait_for_a_slot_ends_the_statement_before_it_is_planned() {
+    let f = fixture_with(Backend::Durable, "limits-waited", 1);
+    let (r, other) = (waiting(&f, Duration::from_secs(30)), reader_of(&f));
+    let held = other.statement().unwrap();
+    let got = std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            let sql = runner(|o| o.deadline = Some(Duration::from_millis(100)));
+            // Planning it would be an error of its own.
+            sql.query(&r, "SELECT * FROM absent").map(|a| a.stats.rows)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+        run.join().unwrap()
+    });
+    assert!(matches!(got, Err(SqlError::DeadlinePassed)), "{got:?}");
 }
 
 #[test]

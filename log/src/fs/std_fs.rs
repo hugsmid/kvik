@@ -416,10 +416,11 @@ mod tests {
         }
 
         #[track_caller]
-        fn refused(r: io::Result<Box<dyn FsFile>>) {
+        fn refused(p: &Path, r: io::Result<Box<dyn FsFile>>) {
             let e = r.unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
-            assert_eq!(e.to_string(), "not a regular file");
+            let name = p.file_name().unwrap().display();
+            assert_eq!(e.to_string(), format!("{name}: not a regular file"));
         }
 
         #[test]
@@ -431,8 +432,8 @@ mod tests {
             symlink(&target, &link).unwrap();
             symlink(d.0.join("absent"), &dangling).unwrap();
             for p in [&link, &dangling] {
-                refused(StdFs.open(p, OpenMode::Read));
-                refused(StdFs.open(p, OpenMode::ReadWrite));
+                refused(p, StdFs.open(p, OpenMode::Read));
+                refused(p, StdFs.open(p, OpenMode::ReadWrite));
                 let e = StdFs.open(p, OpenMode::CreateNew).unwrap_err();
                 assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
             }
@@ -452,9 +453,10 @@ mod tests {
             for p in [pipe, sub] {
                 for mode in [OpenMode::Read, OpenMode::ReadWrite] {
                     let (tx, rx) = std::sync::mpsc::channel();
-                    let p = p.clone();
-                    std::thread::spawn(move || tx.send(StdFs.open(&p, mode)));
+                    let path = p.clone();
+                    std::thread::spawn(move || tx.send(StdFs.open(&path, mode)));
                     refused(
+                        &p,
                         rx.recv_timeout(std::time::Duration::from_secs(10))
                             .expect("the open waits"),
                     );

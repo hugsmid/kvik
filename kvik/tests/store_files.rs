@@ -71,9 +71,9 @@ fn facts(dir: &Path, id: SeriesId) -> Vec<Fact> {
 }
 
 #[track_caller]
-fn refused_as_irregular<T>(r: Result<T, OpenError>) {
+fn refused_as_irregular<T>(name: &str, r: Result<T, OpenError>) {
     let e = r.err().expect("the open is refused").to_string();
-    assert!(e.contains("not a regular file"), "{e}");
+    assert!(e.ends_with(&format!(": {name}: not a regular file")), "{e}");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn opening_a_store_whose_mark_is_a_link_is_refused_and_the_target_is_unchanged()
     let target = d.0.join("target");
     std::fs::write(&target, vec![b'V'; 10_000]).unwrap();
     symlink(&target, log.join("MARK")).unwrap();
-    refused_as_irregular(open(config(&d.store())));
+    refused_as_irregular("MARK", open(config(&d.store())));
     assert_eq!(std::fs::read(&target).unwrap(), vec![b'V'; 10_000]);
 }
 
@@ -101,7 +101,7 @@ fn opening_a_store_whose_descriptor_is_a_pipe_returns_an_error() {
         .arg(&descriptor)
         .status();
     assert!(made.unwrap().success());
-    refused_as_irregular(open(config(&d.store())));
+    refused_as_irregular("STORE", open(config(&d.store())));
 }
 
 #[test]
