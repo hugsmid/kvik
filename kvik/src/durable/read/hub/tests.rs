@@ -367,3 +367,16 @@ fn a_subscriber_found_idle_at_its_own_poll_releases_its_rounds_and_holds_none_ba
     assert!(hub.polled(subs[1], 4 * age, age));
     assert_eq!(hub.held(), (0, 0, 0));
 }
+
+#[test]
+fn a_subscriber_a_refresh_marked_idle_stays_idle_at_its_own_poll_however_lately_it_was_touched() {
+    let hub = Hub::default();
+    let cap = (100, 1 << 20);
+    let age = Duration::from_secs(60);
+    let (sub, _) = hub.subscribe(cap, Duration::ZERO);
+    hub.start(sub, 0, cap);
+    let late = 2 * age;
+    hub.finish(hub.collector(), late, age);
+    hub.touch(sub, late);
+    assert!(hub.polled(sub, late, age));
+}

@@ -68,6 +68,14 @@ impl Rig {
         self.fs.read(&self.config.dir.join("cursors/c.cur"))
     }
 
+    fn registry(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut files = self.fs.paths();
+        files.retain(|p| p.starts_with(self.config.dir.join("registry")));
+        files.sort();
+        let read = |p: PathBuf| (p.clone(), self.fs.read(&p));
+        files.into_iter().map(read).collect()
+    }
+
     /// Records a value and hands out what it gives `c`: the last delivery.
     fn deliver(&self, v: f64) -> DeliveryId {
         self.clock.advance(Duration::from_millis(1));
@@ -196,14 +204,18 @@ fn a_registry_write_that_fails_in_a_shutdown_leaves_the_cursor_files_written() {
 }
 
 #[test]
-fn a_registry_write_that_failed_before_a_shutdown_leaves_the_cursor_files_written() {
+fn a_registry_write_that_failed_before_a_shutdown_is_not_tried_again_and_the_cursor_files_are_written()
+ {
     let r = rig("registry-fault-before");
     r.confirm_one_unwritten();
     r.fs.fail_nth(FaultOp::Write, "/registry/", 0, io::ErrorKind::Other);
     let got = r.w.route("c", &Funnel::facts(Select::Ids(vec![r.id])));
     assert!(got.is_err());
+    let registry = r.registry();
+    assert!(!registry.is_empty());
     let got = r.w.shutdown();
     assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
+    assert_eq!(r.registry(), registry);
     r.nothing_comes_again();
 }
 
@@ -219,4 +231,35 @@ fn a_shutdown_after_a_log_fault_writes_no_cursor_file_and_releases_the_lock() {
     assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
     assert_eq!(r.cursor(), unwritten);
     Writer::open(&r.config).unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_cursor_write_that_failed_before_a_shutdown_leaves_the_registry_file_as_it_was() {
+    let r = rig("cursor-fault-before");
+    let id = r.deliver(20.0);
+    r.fs.fail_nth(FaultOp::Write, "/cursors/", 0, io::ErrorKind::Other);
+    assert!(r.w.confirm("c", id).is_err());
+    let registry = r.registry();
+    assert!(!registry.is_empty());
+    let got = r.w.shutdown();
+    assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
+    assert_eq!(r.registry(), registry);
+}
+
+#[test]
+fn a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer() {
+    let r = rig("log-fault-tick");
+    r.confirm_one_unwritten();
+    r.w.log().as_ref().unwrap().sync_mark().unwrap();
+    let unwritten = r.cursor();
+    r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
+    let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
+    assert!(block_on(r.s.emit(&[reading])).is_err());
+    let got = r.w.shutdown();
+    assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
+    let second = Writer::open(&r.config).unwrap();
+    r.clock.advance(Duration::from_secs(3_600));
+    r.w.tick();
+    assert_eq!(r.cursor(), unwritten);
+    second.shutdown().unwrap();
 }
