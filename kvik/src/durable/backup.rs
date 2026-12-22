@@ -134,13 +134,20 @@ impl Gauge {
     }
 }
 
+/// Why the latest attach was refused, and the wall time of the first refusal since an attach passed (Q-12746).
+#[derive(Clone, Copy, Debug)]
+struct Refusal {
+    why: BackupRefusal,
+    since: Timestamp,
+}
+
 #[derive(Debug)]
 enum State {
     Detached,
     /// An attach is probing; an earlier refusal stays reported meanwhile.
-    Attaching(Option<BackupRefusal>),
+    Attaching(Option<Refusal>),
     /// Health reports it until an attach passes (api.md Refused buckets).
-    Refused(BackupRefusal),
+    Refused(Refusal),
     Attached(Handle),
 }
 
@@ -318,18 +325,38 @@ impl Backup {
         }
         let st = lock(&self.state);
         match &*st {
-            State::Refused(r) | State::Attaching(Some(r)) => Some(Reason::BackupRefused(*r)),
+            State::Refused(r) | State::Attaching(Some(r)) => Some(Reason::BackupRefused(r.why)),
             State::Attached(h) => {
                 let s = lock(&h.shared);
-                let now = mono(clock);
-                let (since, error) = stalled(&s, now, self.config.stall_after)?;
-                let ago = i64::try_from(now.saturating_sub(since).as_nanos()).unwrap_or(i64::MAX);
+                let (since, error) = self.stalled_since(&s, clock)?;
                 Some(Reason::BackupStalled {
-                    since: Timestamp(clock.wall().0.saturating_sub(ago)),
+                    since,
                     queued_files: s.progress.queued_files,
                     error,
                 })
             }
+            State::Detached | State::Attaching(None) => None,
+        }
+    }
+
+    fn stalled_since(&self, s: &Shared, clock: &dyn Clock) -> Option<(Timestamp, String)> {
+        let now = mono(clock);
+        let (since, error) = stalled(s, now, self.config.stall_after)?;
+        let ago = i64::try_from(now.saturating_sub(since).as_nanos()).unwrap_or(i64::MAX);
+        Some((Timestamp(clock.wall().0.saturating_sub(ago)), error))
+    }
+
+    /// Since when the backup counts as failed for `Alert::BackupFailed`: its stall or its first refusal; `None` once
+    /// superseded, which is a fault.
+    pub(crate) fn failed_since(&self, clock: &dyn Clock) -> Option<Timestamp> {
+        if self.superseded().is_some() {
+            return None;
+        }
+        match &*lock(&self.state) {
+            State::Refused(r) | State::Attaching(Some(r)) => Some(r.since),
+            State::Attached(h) => self
+                .stalled_since(&lock(&h.shared), clock)
+                .map(|(since, _)| since),
             State::Detached | State::Attaching(None) => None,
         }
     }
@@ -391,7 +418,7 @@ pub(crate) async fn attach(
 ) -> Result<(), BackupError> {
     let Encryption::Key(key) = key;
     let b = &w.backup;
-    let mut undo = {
+    let (mut undo, shown) = {
         let mut st = lock(&b.state);
         // A drill's directory does not open yet (restore-83 R2b), so no open store is a drill's.
         if w.closed.load(Ordering::SeqCst) {
@@ -408,10 +435,15 @@ pub(crate) async fn attach(
             State::Refused(r) => Some(*r),
             _ => None,
         };
-        Undo {
+        let undo = Undo {
             backup: b,
             before: Some(std::mem::replace(&mut *st, State::Attaching(shown))),
-        }
+        };
+        (undo, shown)
+    };
+    let refused = |why| {
+        let since = shown.map_or_else(|| w.env.clock.wall(), |r| r.since);
+        Some(State::Refused(Refusal { why, since }))
     };
     let Some(m) = w.manifest.as_ref() else {
         return Err(BackupError::NotSupportedYet {
@@ -459,13 +491,13 @@ pub(crate) async fn attach(
             w.supersede(by);
         }
         let r = refusal(r)?;
-        undo.before = Some(State::Refused(r));
+        undo.before = refused(r);
         return Err(BackupError::Refused(r));
     }
     {
         let d = slot.wait().map_err(|_| closed(w))?;
         if released_unreachable(&*w.env.fs, &w.dir, d.appender().catalogue()) {
-            undo.before = Some(State::Refused(BackupRefusal::ReleasedLog));
+            undo.before = refused(BackupRefusal::ReleasedLog);
             return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
         }
         b.gauge.answers.refresh(d.appender().catalogue(), []);

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kvik_log::manifest::{LostRange, RecordPosition};
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
 use super::Catalogue;
 use crate::corruption::Corruption;
@@ -59,9 +59,24 @@ pub struct Loss {
     pub acknowledged: bool,
     /// The latest `written_at` of the records that name it (repair-85c R-4).
     pub written_at: i64,
+    /// Every log-scoped record as attention reads it, in order.
+    pub log_named: Vec<LogRecord>,
     /// Every log-scoped record as `(epoch, first, last)`, in order.
     log_records: Vec<(u64, RecordPosition, RecordPosition)>,
     latest: LostRange,
+}
+
+/// One log-scoped lost-range record, for the corruption it names (`spec.md` §8 Attention).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogRecord {
+    /// Its identity epoch, comparable with a finding's.
+    pub identity_epoch: u64,
+    /// When it was written.
+    pub written_at: i64,
+    /// Its first position.
+    pub first: RecordPosition,
+    /// Its cause.
+    pub cause: LossCause,
 }
 
 /// A compacted file lost under a loss (`0x23` fields 14 and 15).
@@ -107,7 +122,13 @@ impl Loss {
 }
 
 impl Catalogue {
-    pub(super) fn record_loss(&mut self, epoch: u64, written_at: i64, l: &LostRange) {
+    pub(super) fn record_loss(
+        &mut self,
+        epoch: u64,
+        identity: u64,
+        written_at: i64,
+        l: &LostRange,
+    ) {
         let back: BTreeSet<FileRef> = self
             .losses
             .get(&l.identity)
@@ -124,6 +145,7 @@ impl Catalogue {
             log_acknowledged: false,
             acknowledged: false,
             written_at,
+            log_named: Vec::new(),
             log_records: Vec::new(),
             latest: l.clone(),
         });
@@ -169,6 +191,12 @@ impl Catalogue {
                     None => l.clone(),
                 };
                 loss.log = Some(widened);
+                loss.log_named.push(LogRecord {
+                    identity_epoch: identity,
+                    written_at,
+                    first: l.first,
+                    cause: l.cause,
+                });
                 loss.log_records.push((epoch, l.first, l.last));
                 loss.log_spans.push((l.file_id, l.offset, l.length));
                 loss.log_epoch.get_or_insert(epoch);

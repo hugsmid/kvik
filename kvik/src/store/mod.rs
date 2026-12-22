@@ -396,12 +396,14 @@ impl Store {
     /// conditions, scheduled values taking effect, by the clock's time (spec
     /// §4 Timers, §6 Cadence).
     ///
-    /// The durable backend also closes the losses whose re-send stage ended
-    /// (Q-12045) and writes the cursor files that are due. It runs the timers
-    /// itself about once a second unless
-    /// [`Env::background_timers`](crate::env::Env::background_timers) is off;
-    /// the model backend runs them only when the store is called: here, and
-    /// before every emit and delivery poll.
+    /// Both backends also run self-repair's step here (closing a loss that is
+    /// restored from its copies or whose re-send stage ended), and the
+    /// durable backend writes the cursor files that are due. It runs its
+    /// timers and that step itself about once a second (Q-12045), the timers
+    /// unless [`Env::background_timers`](crate::env::Env::background_timers)
+    /// is off. The model backend runs them only when the store is called:
+    /// here, and before every emit and delivery poll; self-repair's step only
+    /// here and at its open (Q-12748).
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -520,9 +522,10 @@ impl Store {
 
     /// The open re-send requests (`spec.md` §8 Self-repair stage 2): each
     /// open request at the first call, then each new or changed one, once per
-    /// `(identity, first, last, until)`. The model backend offers none yet.
-    /// `next` returns `None` while none is open, so a `for` loop ends at the
-    /// first quiet moment; call `next` again later for more.
+    /// `(identity, first, last, until)`. The model backend names no receive
+    /// times and no series. `next` returns `None` while none is open, so a
+    /// `for` loop ends at the first quiet moment; call `next` again later for
+    /// more.
     pub fn repairs(&self) -> Repairs {
         Repairs {
             store: self.clone(),
@@ -536,7 +539,9 @@ impl Store {
     /// nothing. Refused while read-only and in a drill.
     pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError> {
         by_backend!(self,
-            _m => Ok(()),
+            m => m.shared
+                .with(|s| s.repair_done(m.epoch, identity))
+                .map_err(|e| e.write(self.dir_path())),
             d => d.repair_done(identity),
             _r => Err(drill_refusal()))
     }
@@ -568,10 +573,12 @@ impl Store {
             r => r.reader().lost_check(file, abandon_sources))
     }
 
-    /// Every corruption nobody has named seen (spec §8 Attention); empty:
-    /// nobody needs to look.
+    /// What asks for a person now (spec §8 Attention): each corruption
+    /// nobody has named seen, repeated corruption, a fault and a failed or
+    /// stalled backup; empty: nobody needs to look. The model backend
+    /// attaches no backup and never reports one failed (Q-12747).
     pub fn attention(&self) -> Vec<Alert> {
-        by_backend!(self, _m => Vec::new(), d => d.attention(), r => r.reader().attention())
+        by_backend!(self, m => m.shared.with(|s| s.attention()), d => d.attention(), r => r.reader().attention())
     }
 
     /// Names corruptions seen, so that they stop alerting; an id the
@@ -581,7 +588,7 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared
-                .with(|s| s.acknowledge_corruptions(m.epoch))
+                .with(|s| s.acknowledge_corruptions(m.epoch, ids))
                 .map_err(|e| e.write(dir)),
             d => d.acknowledge_corruptions(ids),
             _r => Err(drill_refusal()))
@@ -771,7 +778,8 @@ impl Iterator for Repairs {
     fn next(&mut self) -> Option<crate::ResendRequest> {
         let open = match &self.store.inner {
             StoreInner::Durable(d) => d.resend_requests(),
-            StoreInner::Model(_) | StoreInner::Drill(_) => Vec::new(),
+            StoreInner::Model(m) => m.shared.with(|s| s.resend_requests()),
+            StoreInner::Drill(_) => Vec::new(),
         };
         open.into_iter()
             .find(|r| self.given.insert(crate::durable::repair::driver::key(r)))

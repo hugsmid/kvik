@@ -16,6 +16,9 @@ pub(crate) mod gates;
 pub(crate) mod live;
 pub(crate) mod parameters;
 pub(crate) mod reads;
+mod repair;
+#[cfg(test)]
+mod repair_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,8 +40,8 @@ use crate::env::{Clock, Monotonic};
 use crate::error::{Fault, Refusal, Wait};
 use crate::gate::GateInstanceState;
 use crate::health::{
-    ClockJump, ClockStats, ConsumerStats, DiskStats, Health, IngestStats, LogStats, LossCause,
-    LossKind, LossReport, MarkState, Reason, SeriesStats, Stats,
+    ClockJump, ClockStats, ConsumerStats, DiskStats, Health, IngestStats, LogStats, LossKind,
+    Reason, SeriesStats, Stats,
 };
 use crate::read::{
     Aggregate, ChartData, Facts, Live, LiveValue, ReaderState, Resolution, View, Window,
@@ -245,8 +248,6 @@ pub(crate) struct Slot {
     store_id: [u8; 16],
     clock_jumps: u64,
     last_jump: Option<ClockJump>,
-    /// Loss identities acknowledged.
-    acknowledged: BTreeSet<Position>,
     /// Applied at the next open.
     faults: Vec<ModelFault>,
 }
@@ -270,6 +271,7 @@ fn model_config(config: &StoreConfig) -> Result<km::engine::Config> {
         future_tolerance: dur_nanos(config.limits.future_tolerance)?,
         lateness_bound: dur_nanos(config.limits.default_lateness_bound)?,
         site_zone: config.time_zone.clone(),
+        repair: repair::model_repair(&config.repair)?,
         ..km::engine::Config::default()
     })
 }
@@ -332,7 +334,6 @@ impl Slot {
             store_id,
             clock_jumps: 0,
             last_jump: None,
-            acknowledged: BTreeSet::new(),
             faults: Vec::new(),
         })
     }
@@ -353,6 +354,7 @@ impl Slot {
         cfg.future_tolerance = fresh.future_tolerance;
         cfg.lateness_bound = fresh.lateness_bound;
         cfg.site_zone = fresh.site_zone;
+        cfg.repair = fresh.repair;
         self.mark_sync = mark_sync_mode(config);
         self.sync_clock();
         for c in self.consumers.values_mut() {
@@ -405,6 +407,7 @@ impl Slot {
                 convert::error,
             ));
         }
+        self.repair_step()?;
         // The monotonic clock of the last session says nothing about this
         // one: live staleness counts from `received_at` until the next commit.
         self.committed_mono.clear();
@@ -886,13 +889,14 @@ impl Slot {
         Ok(Ok(Ack::new(outcomes)))
     }
 
-    /// Runs the timer evaluations due by the clock now (spec §4 Timers).
+    /// Runs the timer evaluations due by the clock now (spec §4 Timers), then self-repair's step (Q-12748).
     pub(crate) fn tick(&mut self, epoch: u64) -> Result<()> {
         if self.epoch != epoch {
             return Err(Error::Closed);
         }
         self.up()?;
         self.model.tick().map_err(convert::error)?;
+        self.repair_step()?;
         self.wake_all();
         Ok(())
     }
@@ -1572,58 +1576,6 @@ impl Slot {
             .unwrap_or(Position::ORIGIN)
     }
 
-    /// Each loss's state: the model's, and closed by an operator once this backend's own set holds it (Q-11594).
-    pub(crate) fn losses(&self) -> Vec<LossReport> {
-        let states: BTreeMap<Position, crate::health::LossState> = self
-            .model
-            .losses()
-            .into_iter()
-            .filter_map(|l| Some((pos(l.identity), loss_state(l.state?))))
-            .collect();
-        self.model
-            .disk
-            .lost_ranges()
-            .into_iter()
-            .map(|(a, b)| LossReport {
-                identity: pos(a),
-                kind: LossKind::DataLost,
-                cause: LossCause::Corruption,
-                first: Some(pos(a)),
-                last: Some(pos(b)),
-                file_id: None,
-                bytes: 0,
-                readable_commit_blocks: 0,
-                mark_state: MarkState::Readable,
-                boot_id: None,
-                commit_time_before: None,
-                commit_time_after: None,
-                cursors_missing: Vec::new(),
-                recorded: true,
-                acknowledged: self.acknowledged.contains(&pos(a)),
-                absorbed: Vec::new(),
-                state: Some(if self.acknowledged.contains(&pos(a)) {
-                    crate::health::LossState::Closed(crate::health::Closed::Operator)
-                } else {
-                    states
-                        .get(&pos(a))
-                        .copied()
-                        .unwrap_or(crate::health::LossState::Found)
-                }),
-            })
-            .collect()
-    }
-
-    pub(crate) fn acknowledge_losses(&mut self, epoch: u64, ids: &[Position]) -> Result<()> {
-        self.writable(epoch)?;
-        self.acknowledged.extend(ids.iter().copied());
-        Ok(())
-    }
-
-    /// The model backend finds no corruption, so there is nothing to name seen.
-    pub(crate) fn acknowledge_corruptions(&mut self, epoch: u64) -> Result<()> {
-        self.writable(epoch)
-    }
-
     /// No manifest record is ever rebuilt by the model backend, so there is
     /// nothing to acknowledge.
     pub(crate) fn acknowledge_manifest_rebuild(
@@ -1670,14 +1622,21 @@ impl Slot {
                 }
                 R::LowDisk => reasons.push(Reason::DiskLow { free }),
                 R::CriticalDisk => reasons.push(Reason::DiskCritical { free }),
-                R::UploadStalled | R::StorageSuspect(_) => {}
+                R::UploadStalled => {}
+                R::StorageSuspect(n) => reasons.push(self.suspect_reason(*n)),
                 R::ClockSkew(s) => reasons.push(Reason::ClockSkew(sid(*s))),
                 R::DataLost(a, _) => {
-                    if let Some(l) = losses.iter().find(|l| l.identity == pos(*a))
-                        && !l.acknowledged
-                    {
-                        reasons.push(Reason::DataLost(l.clone()));
-                    }
+                    reasons.extend(
+                        losses
+                            .iter()
+                            .find(|l| {
+                                l.kind == LossKind::DataLost
+                                    && !l.acknowledged
+                                    && l.first.unwrap_or(l.identity) == pos(*a)
+                            })
+                            .cloned()
+                            .map(Reason::DataLost),
+                    );
                 }
             }
         }
@@ -1847,23 +1806,5 @@ impl Slot {
             self.sync_clock();
         }
         ts(self.model.now)
-    }
-}
-
-fn loss_state(s: km::recovery::LossState) -> crate::health::LossState {
-    use crate::health::{Closed, LossState};
-    use km::recovery::{LossState as M, Outcome};
-    match s {
-        M::Found => LossState::Found,
-        M::Copying => LossState::Copying,
-        M::AwaitingResend { until } => LossState::AwaitingResend {
-            until: Timestamp(until),
-        },
-        M::AwaitingOperator => LossState::AwaitingOperator,
-        M::Closed(Outcome::Restored(positions)) => {
-            LossState::Closed(Closed::Restored { positions })
-        }
-        M::Closed(Outcome::ResendEnded) => LossState::Closed(Closed::ResendEnded),
-        M::Closed(Outcome::Operator) => LossState::Closed(Closed::Operator),
     }
 }

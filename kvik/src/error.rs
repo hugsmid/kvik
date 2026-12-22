@@ -88,7 +88,7 @@ pub enum Wait {
 }
 
 /// A fault: a failed write or sync. The store is read-only after one.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
     /// An I/O operation failed.

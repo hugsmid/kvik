@@ -5,7 +5,8 @@ use kvik_files::catalogue::RestoredLoss;
 use kvik_files::record::{OUTCOME_RESTORED, Publish};
 
 use super::super::loss::stage::Held;
-use super::super::manifest::DriveError;
+use super::super::loss::{Reports, StepError};
+use super::super::manifest::{Busy, DriveError, Driver};
 use super::super::repair::driver::close_with;
 use super::*;
 use crate::health::LossReport;
@@ -93,7 +94,7 @@ fn whole(mut restored: Vec<RestoredLoss>) -> Vec<Whole> {
     out
 }
 
-impl Writer {
+impl Reports {
     /// What this process knows of `l` beside its records, `lost` being the files still lost under it.
     pub(crate) fn knows(&self, l: &LossReport, lost: &[StillLost]) -> Held {
         let (guarded, done) = self.driver.held(l);
@@ -108,30 +109,24 @@ impl Writer {
     /// Closes as restored in full every open loss of files that are all listed again, from the records alone, so a
     /// torn closing record is given again and one over a later loss is not (Q-249); under `Manual` too. Returns how
     /// many records were written.
-    pub(crate) fn close_restored_losses(&self) -> usize {
-        if self.writable().is_err() || !lock(&self.acks).any_restored() {
-            return 0;
+    pub(crate) fn close_restored(
+        &self,
+        hold: impl Fn() -> Result<Driver, Busy>,
+    ) -> Result<usize, StepError> {
+        if !lock(&self.acks).any_restored() {
+            return Ok(0);
         }
-        let Some(mut d) = self
-            .manifest
-            .as_ref()
-            .and_then(|m| m.slot.clone())
-            .and_then(|s| s.wait().ok())
-        else {
-            return 0;
-        };
+        let mut d = hold().map_err(StepError::Busy)?;
         let wall = self.env.clock.wall().0;
         let mut n = 0;
         for w in whole(d.appender().catalogue().restored_losses()) {
             let range = (w.first, w.last);
             let count = Some(w.positions);
-            match close_with(&mut d, &w.identities, range, OUTCOME_RESTORED, count, wall) {
-                Ok(k) => n += k,
-                Err(_) => break,
-            }
+            n += close_with(&mut d, &w.identities, range, OUTCOME_RESTORED, count, wall)
+                .map_err(StepError::Refused)?;
             self.driver.forget_all(&w.identities);
         }
-        n
+        Ok(n)
     }
 }
 

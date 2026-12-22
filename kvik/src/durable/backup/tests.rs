@@ -244,7 +244,17 @@ fn attach_refuses_in_order_a_drill_a_read_only_store_and_a_second_attach() {
         Err(BackupError::AlreadyAttached)
     ));
     assert!(precheck(false, None, &State::Detached).is_ok());
-    assert!(precheck(false, None, &State::Refused(BackupRefusal::WrongKey)).is_ok());
+    assert!(
+        precheck(
+            false,
+            None,
+            &State::Refused(Refusal {
+                why: BackupRefusal::WrongKey,
+                since: Timestamp(0)
+            })
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -890,6 +900,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     assert!(s.stuck.is_none());
 }
 
+mod alerts;
 mod bucket_check;
 mod bucket_objects;
 mod drill;

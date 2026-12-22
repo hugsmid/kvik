@@ -453,10 +453,12 @@ impl Model {
             });
             let own = corrupt(l.cause).then_some(l.identity);
             for id in own.into_iter().chain(absorbed.copied()) {
-                let mut causes: Vec<Corruption> = records
+                // The latest finding, before each record, of the file holding
+                // its first position.
+                let found: Vec<Option<Corruption>> = records
                     .iter()
                     .filter(|r| r.identity == id)
-                    .filter_map(|r| {
+                    .map(|r| {
                         out.iter()
                             .filter_map(|c| match c.id {
                                 Corruption::File(f, Some(e)) if e < r.epoch && holds(f, r.from) => {
@@ -468,6 +470,10 @@ impl Model {
                             .map(|(_, id)| id)
                     })
                     .collect();
+                // The first record alone decides whether the range is a
+                // corruption of its own (Q-12749).
+                let mut unnamed = !matches!(found.first(), Some(Some(_)));
+                let mut causes: Vec<Corruption> = found.into_iter().flatten().collect();
                 let first = if id == l.identity {
                     l.first
                 } else {
@@ -477,14 +483,16 @@ impl Model {
                         .map(|r| r.from)
                         .min()
                 };
-                if let Some(first) = first.filter(|_| causes.is_empty()) {
-                    causes.extend(
-                        out.iter()
-                            .map(|c| c.id)
-                            .filter(|c| matches!(c, Corruption::File(f, None) if holds(*f, first))),
-                    );
+                if let Some(first) = first.filter(|_| unnamed) {
+                    let unrecorded: Vec<Corruption> = out
+                        .iter()
+                        .map(|c| c.id)
+                        .filter(|c| matches!(c, Corruption::File(f, None) if holds(*f, first)))
+                        .collect();
+                    unnamed = unrecorded.is_empty();
+                    causes.extend(unrecorded);
                 }
-                if causes.is_empty() {
+                if unnamed {
                     let c = Corruption::Range(id);
                     out.push(CorruptionReport {
                         id: c,

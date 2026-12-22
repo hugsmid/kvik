@@ -955,9 +955,15 @@ impl DurableReader {
             .mark(reports, &self.repair, self.env.clock.wall().0);
     }
 
-    /// Every corruption no manifest record names as seen.
+    /// What the manifest shows for a person, by this reader's own `repair` keys: a reader knows no fault and no backup.
     pub(crate) fn attention(&self) -> Vec<crate::health::Alert> {
-        self.acks().alerts()
+        self.acks().attention(&self.repair, self.env.clock.wall().0)
+    }
+
+    /// `Reason::StorageSuspect` by this reader's own `repair` keys, while it holds.
+    pub(crate) fn suspect(&self) -> Option<crate::health::Reason> {
+        self.acks()
+            .suspect_reason(&self.repair, self.env.clock.wall().0)
     }
 
     /// `lost_check` from the catalogue and an unsynced listing, writing nothing; it cannot see the chunk job or the

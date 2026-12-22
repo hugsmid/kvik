@@ -372,6 +372,32 @@ fn no_resend_request_and_no_outcome_2_between_the_relist_and_the_closing_record(
 }
 
 #[test]
+fn the_maintenance_thread_closes_a_restored_loss_under_manual_too() {
+    use crate::durable::repair::turn::{ReportsCell, Turn};
+    use kvik_log::writer::share::{Background, Next};
+
+    let manual = RepairConfig::default().acknowledge(RepairAcknowledge::Manual);
+    let l = lost_with("back-turn", manual);
+    let epoch = quarantine_epoch(&l.w, &l.f).unwrap();
+    let source = crate::durable::scrub::SlotSource::default();
+    assert!(source.0.set(slot(&l.w)).is_ok());
+    let mut t = Turn::new(source, ReportsCell::new(l.w.reports.clone().into()));
+    assert_eq!(t.next(), Next::Idle, "still lost");
+    {
+        l.r.fs.poke(&n_path(&l.r, &l.f), 0, &l.plain);
+        let mut d = slot(&l.w).wait().unwrap();
+        for b in back_records(&l.f, epoch) {
+            d.append(b, 20).unwrap();
+        }
+    }
+    assert_eq!(t.next(), Next::Device(0));
+    t.step();
+    assert_eq!(l.state(), l.restored());
+    assert_eq!(t.next(), Next::Idle);
+    l.w.shutdown().unwrap();
+}
+
+#[test]
 fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
     let l = lost("back-refused");
     l.source.set(Answer::Copy);

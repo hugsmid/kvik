@@ -149,8 +149,8 @@ fn an_io_error_is_not_damage_without_accept_unreadable() {
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     let alerts = w.attention();
     assert!(
-        alerts.iter().any(|Alert::Corruption(c)| c.loss.is_some()
-            && matches!(c.id, CorruptionId::File { file_id, epoch: Some(_), .. } if file_id == f.file_id)),
+        alerts.iter().any(|a| matches!(a, Alert::Corruption(c) if c.loss.is_some()
+            && matches!(c.id, CorruptionId::File { file_id, epoch: Some(_), .. } if file_id == f.file_id))),
         "no finding written for an accepted io error: {alerts:?}"
     );
     w.shutdown().unwrap();
@@ -232,13 +232,15 @@ fn a_file_lost_after_its_corruption_was_seen_degrades_and_alerts_again() {
     assert_ne!(fresh, seen, "the loss reuses the finding already seen");
     let alerts = w.attention();
     assert!(
-        alerts.iter().any(|Alert::Corruption(c)| c.loss.is_some()
+        alerts
+            .iter()
+            .any(|a| matches!(a, Alert::Corruption(c) if c.loss.is_some()
             && c.id
                 == CorruptionId::File {
                     kind: kind::COMPACTED,
                     file_id: f.file_id,
                     epoch: Some(fresh),
-                }),
+                })),
         "{alerts:?}"
     );
     assert!(matches!(w.health(), Health::Degraded { .. }));
