@@ -15123,3 +15123,24 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13146 — What a follower is told of a segment gone under recorded losses (lead)
+Lead, reads. A segment of which no batch reads may be taken away once its whole range is recorded lost. A follower that
+had taken batches of it found its last batch gone and answered `SegmentMissing` at each refresh, though a new reader
+passes over the same gap.
+**Provisional default.** Where recorded losses hold every position from the segment's first to the first of the next
+segment present, the follower gets the `Void` it gets for a segment damaged in place, down to its last remembered batch
+that still reads, and goes on. Batches of an earlier segment still there are read again, so they need no loss. One
+position no loss holds leaves it `SegmentMissing`, and so does the mark's own segment. The alternative is to go on
+without a `Void`: the follower then keeps facts a new reader does not find. Pinned as
+`a_follower_inside_a_segment_taken_away_goes_on_where_losses_cover_it` and
+`a_segment_taken_away_that_losses_cover_only_in_part_is_segment_missing`.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13147 — A released segment whose positions are also recorded lost (lead)
+Lead, reads. A segment with a recorded loss may be released later. A follower inside it then meets both reasons for its
+absence.
+**Provisional default.** The release is told: the follower gets `Released`, as for any segment of the prefix, and its
+cuts below the record end. Its facts are the compacted files', which hold what the segment still had. Pinned as
+`a_released_segment_that_losses_cover_is_still_released`.
+**Settle by.** The change that takes a wholly lost segment away.

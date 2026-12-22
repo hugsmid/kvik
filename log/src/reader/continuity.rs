@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::files::read_at_full;
 use super::named::Refused;
-use super::{LogReader, ReaderError, View, io_err};
+use super::{Fingerprint, LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{LostRange, ManifestRead, listed_segments, read_manifest, released_segments};
+use crate::mark::MarkSlot;
 use crate::name::SegmentName;
 use crate::sealed_check::Named;
 use crate::setaside::SetAside;
@@ -303,16 +304,8 @@ impl LogReader {
         }
     }
 
-    /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
-    /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
-    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
-    pub(super) fn judge(
-        &self,
-        prev: Option<u64>,
-        n: SegmentName,
-        first: u64,
-        last: u64,
-    ) -> Result<Judged, ReaderError> {
+    /// The manifest read once, its bytes with it; empty where there is none.
+    fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
         let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
             Ok(f) => {
@@ -326,6 +319,69 @@ impl LogReader {
             Err(e) => return Err(io_err(&path)(e)),
         };
         let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
+        Ok((bytes, m))
+    }
+
+    /// Whether recorded losses hold every position a pass misses that goes on past `gone`, the absent segment of the
+    /// last of `unread`, remembered batches after `above` that no longer read (Q-13146): from the first absent segment
+    /// among theirs, its own base if known, up to the next segment present; those present are read again. Never for the
+    /// mark's segment, another generation's, one the manifest names released (Q-13147), or where the next one's base
+    /// cannot be read.
+    pub(super) fn lost_up_to_next<'a>(
+        &self,
+        unread: impl Iterator<Item = &'a Fingerprint>,
+        gone: SegmentName,
+        above: Position,
+        mark: &MarkSlot,
+    ) -> Result<bool, ReaderError> {
+        let g = mark.generation;
+        let (bytes, m) = self.manifest_now()?;
+        if gone.generation != g || released_segments(&bytes, &m).contains(&(g, gone.file_id)) {
+            return Ok(false);
+        }
+        let mut before = above;
+        let mut present = None;
+        for fp in unread {
+            if present != Some(fp.segment) && self.open_segment(fp.segment)?.is_none() {
+                before = match self.verified.base((g, fp.file_id)) {
+                    Some(base) if fp.segment.generation == g => before.min(Position {
+                        generation: g,
+                        sequence: base - 1,
+                    }),
+                    _ => before,
+                };
+                break;
+            }
+            present = Some(fp.segment);
+            before = fp.last;
+        }
+        if before.generation != g {
+            return Ok(false);
+        }
+        for file_id in gone.file_id.saturating_add(1)..=mark.file_id {
+            let Some((n, f)) = self.probe(file_id, g)? else {
+                continue;
+            };
+            let from = before.sequence.saturating_add(1);
+            let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
+            return Ok(self
+                .segment_base(n, &*f)?
+                .is_some_and(|base| base > from && covered(&lost, g, from, base - 1)));
+        }
+        Ok(false)
+    }
+
+    /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
+    /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
+    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
+    pub(super) fn judge(
+        &self,
+        prev: Option<u64>,
+        n: SegmentName,
+        first: u64,
+        last: u64,
+    ) -> Result<Judged, ReaderError> {
+        let (bytes, m) = self.manifest_now()?;
         let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         if covered(&lost, n.generation, first, last) {
             return Ok(Judged::Covered);

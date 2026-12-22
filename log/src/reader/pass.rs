@@ -78,7 +78,7 @@ impl LogReader {
                 .back()
                 .is_some_and(|fp| fp.file_id != mark.file_id)
         {
-            self.check_recent(view, events, held.as_ref())?;
+            self.check_recent(view, events, held.as_ref(), mark)?;
         }
         let mut listing = None;
         let mut relisted = false;
@@ -348,19 +348,13 @@ impl LogReader {
         view: &mut View,
         events: &mut Vec<ReadEvent>,
         held: Option<&HeldSegment>,
+        mark: &MarkSlot,
     ) -> Result<(), ReaderError> {
-        let Some(last) = view.recent.back() else {
+        let Some(&last) = view.recent.back() else {
             return Ok(());
         };
-        if self.still_reads(last, held)? {
+        if self.still_reads(&last, held)? {
             return Ok(());
-        }
-        // The segment of a batch returned below a mark read is gone: no removal is recorded yet (retention and
-        // compaction, roadmap 6.3b), and recovery deletes only segments holding no batch in use (Q-951).
-        if self.open_segment(last.segment)?.is_none() {
-            return Err(ReaderError::SegmentMissing {
-                file_id: last.file_id,
-            });
         }
         let mut keep = 0;
         for fp in &view.recent {
@@ -377,6 +371,15 @@ impl LogReader {
             },
             k => view.recent[k - 1].last,
         };
+        // Recovery deletes only segments holding no batch in use (Q-951), so one gone below the mark is missing, unless
+        // recorded losses hold all of it (Q-13146).
+        if self.open_segment(last.segment)?.is_none()
+            && !self.lost_up_to_next(view.recent.range(keep..), last.segment, above, mark)?
+        {
+            return Err(ReaderError::SegmentMissing {
+                file_id: last.file_id,
+            });
+        }
         if above < view.taken {
             events.push(ReadEvent::Void {
                 above,

@@ -15,6 +15,7 @@ use crate::name::SegmentName;
 use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Within};
 use crate::writer::{Position, SystemClock};
 
+mod gone;
 mod released;
 mod segment_search;
 
