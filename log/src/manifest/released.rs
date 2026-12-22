@@ -5,6 +5,17 @@ use super::*;
 /// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1 or 4, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    released_descriptions(bytes, read)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// [`released_segments`] with each one's file description.
+pub(super) fn released_descriptions<'a>(
+    bytes: &'a [u8],
+    read: &ManifestRead,
+) -> Vec<Described<'a>> {
     // Residences 1 and 4 release segments; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
         (t == RECORD_RESIDENCE).then_some((&[1, 4][..], 0))
@@ -17,6 +28,18 @@ pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u6
     })
     .flatten()
     .collect()
+}
+
+/// The first and last position of each segment of [`released_segments`] whose description carries its range.
+pub(crate) fn released_ranges(
+    bytes: &[u8],
+    read: &ManifestRead,
+) -> Vec<(RecordPosition, RecordPosition)> {
+    released_descriptions(bytes, read)
+        .into_iter()
+        .filter(|(_, v)| v.get(2).is_some_and(|f| f & 1 != 0))
+        .filter_map(|(_, v)| Some((position(v.get(16..28)?)?, position(v.get(28..40)?)?)))
+        .collect()
 }
 
 /// What the valid residence records of residence 1 or 4 say about the released prefix (reader cuts 3.5).

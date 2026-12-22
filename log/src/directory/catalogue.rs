@@ -217,7 +217,7 @@ fn read_index_block(
 
 /// The catalogue as the writer sees it before the manifest lists sealed log segments (roadmap 6.3b): every sealed
 /// segment under `log/` with its trailer's last sequence, length and `file_crc32c`, and the manifest's valid
-/// records. Two small reads per segment, no listing of anything else.
+/// records, identical copies left out (A.12). Three small reads per segment, no listing of anything else.
 pub fn catalogue_from_disk(
     fs: &dyn Fs,
     store_dir: &Path,
@@ -233,7 +233,7 @@ pub fn catalogue_from_disk(
         let Some((len, t)) = read_trailer(fs, &log.join(&e.name)) else {
             continue;
         };
-        if t.batch_count == 0 {
+        if t.batch_count == 0 || crate::sealed_check::is_stray(fs, &log, &n) {
             continue;
         }
         segments.insert(

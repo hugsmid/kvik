@@ -34,6 +34,7 @@ use crate::directory::{self, DerivedError, Family, Frame, read_latest};
 use crate::fs::Fs;
 use crate::manifest::read_manifest;
 use crate::mark::ResetStamp;
+use crate::name::SegmentName;
 use crate::setaside::RestoredEnd;
 use crate::store::{MANIFEST, read_all};
 
@@ -286,6 +287,8 @@ pub struct Directories {
     store_id: [u8; 16],
     start: DirectoryStart,
     opts: DirectoryOptions,
+    /// By file id and generation.
+    strays: BTreeSet<(u64, u32)>,
     starting: Option<start::Start>,
     next_id: BTreeMap<Family, u64>,
     refused: BTreeSet<Family>,
@@ -396,7 +399,14 @@ impl Directories {
             status_last: None,
             pressure: PressureHold::default(),
             stats: DirectoryStats::default(),
+            strays: BTreeSet::new(),
         }
+    }
+
+    /// Leaves the copies a start found ([`crate::writer::StartReport::strays`]) out of the log directory.
+    pub fn leaving_out(mut self, strays: &[SegmentName]) -> Self {
+        self.strays = strays.iter().map(|n| (n.file_id, n.generation)).collect();
+        self
     }
 
     /// Counts so far.

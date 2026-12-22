@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::encode_block;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
+use kvik_log::header::{FileHeader, HEADER_LEN};
 use kvik_log::manifest::{
     LossCause, LostRange, RECORD_LOST_RANGE, RECORD_RESTORE, encode_record, read_manifest,
 };
@@ -155,7 +156,11 @@ fn a_start_refuses_a_mark_or_segment_of_another_generation() {
         sealed: true,
     };
     let (n, _) = r.segments().into_iter().find(|(n, _)| n.sealed).unwrap();
-    let bytes = fs.read(&log_path(&n.to_string())).unwrap();
+    let mut bytes = fs.read(&log_path(&n.to_string())).unwrap();
+    // A segment of its own, not a copy of `n`, which refuses no start (format.md A.12).
+    let mut h = FileHeader::decode(&bytes[..HEADER_LEN]).unwrap();
+    (h.generation, h.file_id) = (later.generation, later.file_id);
+    bytes[..HEADER_LEN].copy_from_slice(&h.encode());
     let f = fs
         .open(&log_path(&later.to_string()), OpenMode::CreateNew)
         .unwrap();

@@ -11,7 +11,9 @@ use super::named::Refused;
 use super::{LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{
+    LostRange, RecordPosition, listed_segments, read_manifest, released_ranges, released_segments,
+};
 use crate::name::SegmentName;
 use crate::sealed_check::Named;
 use crate::setaside::SetAside;
@@ -156,12 +158,21 @@ pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Opt
 
 /// Whether the ranges of generation `g` cover `first..=last` between them.
 fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
-    let mut ranges: Vec<(u64, u64)> = lost
-        .iter()
-        .filter(|r| r.first.0 <= g && r.last.0 >= g)
-        .map(|r| {
-            let a = if r.first.0 < g { 0 } else { r.first.1 };
-            let z = if r.last.0 > g { u64::MAX } else { r.last.1 };
+    joined(lost.iter().map(|r| (r.first, r.last)), g, first, last)
+}
+
+/// Whether the parts in generation `g` of `ranges`, each its first and last position, cover `first..=last`.
+fn joined(
+    ranges: impl Iterator<Item = (RecordPosition, RecordPosition)>,
+    g: u32,
+    first: u64,
+    last: u64,
+) -> bool {
+    let mut ranges: Vec<(u64, u64)> = ranges
+        .filter(|(a, z)| a.0 <= g && z.0 >= g)
+        .map(|(a, z)| {
+            let a = if a.0 < g { 0 } else { a.1 };
+            let z = if z.0 > g { u64::MAX } else { z.1 };
             (a, z)
         })
         .collect();
@@ -259,6 +270,13 @@ impl LogReader {
         }
     }
 
+    /// Whether a pass entering `n` afresh, whose first bytes are `head`, passes over it: an identical copy (A.12). One
+    /// whose base is kept was found to be its own segment.
+    pub(super) fn passes_over(&self, n: SegmentName, head: &[u8]) -> Result<bool, ReaderError> {
+        Ok(self.verified.base((n.generation, n.file_id)).is_none()
+            && matches!(self.named(n, head)?, Named::Copy))
+    }
+
     /// The positions a pass entering `n` afresh, whose first bytes are `head`, has not met: [`expected`] up to below
     /// its base (RC-8); not yet judged. A copy, or a listed segment whose header disagrees with its name, gives none
     /// and is left to the scan's own refusal.
@@ -352,12 +370,13 @@ impl LogReader {
             .map(|(_, id)| id)
             .collect();
         // Released only below every named segment present on disk; `prev` is present by construction. The absent
-        // named ids must also run unbroken up to `n`: an unnamed id between is a hole (Q-7555, form a).
+        // named ids must also run unbroken up to `n`: an unnamed id between is a hole (Q-7555, form a), unless the
+        // released segments' own ranges hold every position: a start skips the ids below a copy's (Q-13693).
         let mut present_below = prev.is_some();
         let mut run_to = None;
         let mut broken = false;
         for &id in &ids {
-            if self.probe(id, n.generation)?.is_some() {
+            if self.stands(id, n.generation)? {
                 present_below = true;
             } else if present_below {
                 return Err(ReaderError::SegmentMissing { file_id: id });
@@ -367,7 +386,11 @@ impl LogReader {
             }
         }
         let unbroken = !present_below && !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
-        Ok(if unbroken {
+        let by_range = || {
+            let ranges = released_ranges(&bytes, &m).into_iter();
+            !present_below && joined(ranges, n.generation, first, last)
+        };
+        Ok(if unbroken || by_range() {
             Judged::Released
         } else {
             Judged::Hole { first, last }

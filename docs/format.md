@@ -780,17 +780,20 @@ while it exists; a new file is created only when none exists.
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
-  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless its bytes equal those
-  of the sealed segment its header names, whose own header agrees with its name; a writer sets that copy aside (the log
-  leaves it out; the file stays where it is), and a reader sets nothing aside and reads through the original (Q-4162).
-  A writer checks every sealed segment no record lists, at its start. A reader checks a sealed segment before it takes
-  anything from it, or rules it out by its index (A.8): the call that meets a misnamed one fails (Q-12687, Q-12699). At
-  its open it checks those nearest the mark: the 64 file ids up to the mark's, and the ids above it until 4 in a row are
-  absent (Q-12700, Q-12819). A file further above the mark refuses a writer's start and no reader, which takes nothing
-  from it. One a manifest record lists is not refused by name: what may lie in it is
-  incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete (Q-12820). A
-  header that cannot be read or fails
-  its checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
+  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless it is an identical
+  copy of the sealed segment its header names: its bytes equal those of that segment, whose own header agrees with its
+  name, or their SHA-256 equals one a manifest record gives for it, present or released. A writer and a reader leave
+  that copy out of the log and the file stays where it is; its `file_id` counts towards the next one, and its
+  generation refuses no start (Q-4162, Q-13688, Q-13689). A name recorded released is free for a copy, and nothing else
+  under it is refused by name.
+  A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
+  sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed
+  one fails (Q-12687, Q-12699). At its open it checks those nearest the mark: the 64 file ids up to the mark's, and
+  the ids above it until 4 in a row are absent (Q-12700, Q-12819). A file further above the mark refuses a writer's
+  start and no reader, which takes nothing from it. One a manifest record lists is not refused by name: what may lie
+  in it is incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete, and a
+  refresh passes one over, except under that name, where it fails (Q-12820). A header that cannot be read or fails its
+  checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
   `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same

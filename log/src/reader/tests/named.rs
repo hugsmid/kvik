@@ -11,9 +11,9 @@ use crate::facts::{FactFlags, FactRow, Quality, Value};
 use crate::header::{FileHeader, kind};
 use crate::name::SegmentName;
 
-const NONE: fn(u64, u64, u64) -> bool = |_, _, _| false;
+pub(super) const NONE: fn(u64, u64, u64) -> bool = |_, _, _| false;
 
-fn all_of(series_id: u32) -> Wanted {
+pub(super) fn all_of(series_id: u32) -> Wanted {
     Wanted {
         series_id,
         from: i64::MIN,
@@ -23,7 +23,7 @@ fn all_of(series_id: u32) -> Wanted {
 
 /// At least `sealed` sealed segments of calls of four facts, each call of a series of its own, so that a series lies
 /// in one segment only; commit times differ within each segment.
-fn world(sealed: usize) -> World {
+pub(super) fn world(sealed: usize) -> World {
     let mut w = World::new();
     let mut k = 0u32;
     while w.sealed().len() < sealed {
@@ -50,7 +50,7 @@ fn world(sealed: usize) -> World {
 }
 
 /// A series of sealed segment `n`.
-fn series_in(w: &World, n: SegmentName) -> u32 {
+pub(super) fn series_in(w: &World, n: SegmentName) -> u32 {
     let (records, _) = seal_lists(&w.fs.read(&w.path(n)).unwrap());
     records[records.len() / 2].series_id
 }
@@ -63,7 +63,7 @@ fn swap(w: &World, a: SegmentName, b: SegmentName) {
 }
 
 /// Writes a copy of `from` under the free name `to`.
-fn copy(w: &World, from: SegmentName, to: SegmentName) {
+pub(super) fn copy(w: &World, from: SegmentName, to: SegmentName) {
     let bytes = w.fs.read(&w.path(from)).unwrap();
     let f = w.fs.open(&w.path(to), OpenMode::CreateNew).unwrap();
     f.write_at(&bytes, 0).unwrap();
@@ -76,7 +76,7 @@ fn edit_header(w: &World, n: SegmentName, edit: impl FnOnce(&mut FileHeader)) {
     w.fs.poke(&w.path(n), 0, &h.encode());
 }
 
-fn misnamed<T: std::fmt::Debug>(got: Result<T, ReaderError>, among: &[SegmentName]) {
+pub(super) fn misnamed<T: std::fmt::Debug>(got: Result<T, ReaderError>, among: &[SegmentName]) {
     match got {
         Err(ReaderError::Store(StoreError::SegmentMisnamed { file, .. })) => {
             assert!(among.iter().any(|n| n.to_string() == file), "{file}");

@@ -53,10 +53,10 @@ impl LogReader {
         unreleased
     }
 
-    /// `Released` when segment `n`, which a read could not read, is absent by name and the manifest names it
-    /// released (RC-18, Q-7837); otherwise the read stays incomplete.
+    /// `Released` when segment `n`, which a read could not read, is absent by name, or a copy lies there, and the
+    /// manifest names it released (RC-18, Q-7837); otherwise the read stays incomplete.
     pub(super) fn released_under(&mut self, n: SegmentName) -> Result<(), ReaderError> {
-        if self.probe(n.file_id, n.generation)?.is_some() {
+        if self.stands(n.file_id, n.generation)? {
             return Ok(());
         }
         match self.missing_or_released(n.file_id, n.generation) {
@@ -66,8 +66,9 @@ impl LogReader {
     }
 
     /// `Released` for the first of `ats` in a released prefix whose recorded segments of its generation are all
-    /// absent by name; then the cuts below the record end (reader cuts 3.5, RC-18). One manifest read. `None` when
-    /// none is, or the manifest cannot be read; a recorded segment still held keeps its reads incomplete (RC-14).
+    /// absent by name, a copy under one counting as absent; then the cuts below the record end (reader cuts 3.5,
+    /// RC-18). One manifest read. `None` when none is, or the manifest cannot be read; a recorded segment still held
+    /// keeps its reads incomplete (RC-14).
     pub(super) fn released_at(
         &mut self,
         ats: impl IntoIterator<Item = Position>,
@@ -93,7 +94,7 @@ impl LogReader {
             };
             if ids
                 .iter()
-                .any(|&id| !matches!(self.probe(id, at.generation), Ok(None)))
+                .any(|&id| !matches!(self.stands(id, at.generation), Ok(false)))
             {
                 continue;
             }

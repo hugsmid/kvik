@@ -8433,7 +8433,8 @@ its own item, such a segment is left to the segment's own checks: unlisted, it d
 Lead, format. Partly settled by the lead's ruling.
 An identical copy of an unlisted sealed segment under a further name is set aside by the writer, and a reader reads
 through the original, so both see every fact and no loss; a copy that differs from its namesake, or whose namesake
-is itself misnamed, refuses the open as misnamed (A.12). **Open.** The health warning the ruling asks for needs a
+is itself misnamed, refuses the open as misnamed (A.12). A copy outlives its original: once that is released, the hash
+a manifest record gives for it tells the copy (Q-13688). **Open.** The health warning the ruling asks for needs a
 reason in `api.md` Health. **Provisional default (recommended).** `segment_duplicate { file_id }`, degraded, cleared
 when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161's path exists.
 **Settle by.** The next change to `api.md` Health.
@@ -15557,7 +15558,9 @@ id, shows only the copy.
 place. Any other copy is left out, and the gap its name leaves is judged as for an absent segment. Pinned as
 `a_copy_under_the_marks_name_is_incomplete_not_left_out`,
 `a_copy_over_a_segment_a_lookup_took_a_fact_from_leaves_its_lookups_incomplete` and
-`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
+`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh passes a copy over
+as a lookup does, but under the mark's name, where it fails (`log/src/reader/tests/copies.rs`). Of several names with
+one file id a listing keeps the first that is no copy, so a copy hides no segment of another generation.
 A reader remembers the byte comparison, not the verdict: each call reads the header under a remembered copy's name
 again, and one that no longer names the original is met as new
 (`a_copy_put_right_is_read_again_by_the_reader_that_met_it`).
@@ -16021,3 +16024,57 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13688 — A copy of a segment that is gone with no hash recorded (lead)
+Durability. A copy of a sealed segment is told by its bytes while the original is present, and by the SHA-256 a manifest
+record gives for the original once it is released. A manifest rebuilt without those records, or one that does not read,
+gives none: that the header names a segment once released proves nothing of the rest of the file.
+**Provisional default (recommended).** The file is refused as misnamed, as before. The hashes of listed, published,
+restored, released and restated (`0x24` outcome 6) segments count.
+Tests: `log/src/sealed_check/tests.rs` `a_copy_of_an_absent_segment_with_no_recorded_hash_is_refused`,
+`a_changed_copy_of_a_released_segment_is_refused`; `log/src/manifest/hashes.rs`.
+**Settle by.** The format freeze, with Q-4162.
+
+## Q-13689 — A copy that matches the record while its original does not (lead)
+Durability. The original was damaged, or rebuilt in place over its losses, after the copy was made. The copy's bytes
+differ from the original's, and its hash is one the manifest gives for that segment.
+**Provisional default (recommended).** It is a copy and is passed over: it holds nothing the store does not know of, and
+the original is judged by its own checks. It is not used to repair the original.
+Test: `a_copy_with_the_recorded_hash_of_an_original_since_damaged_is_a_copy`.
+**Settle by.** The next change to self-repair's sources.
+
+## Q-13690 — A released segment put back under its own name (lead)
+Durability. Its header agrees with its name, so it is no copy of another. The writer checks and releases it again
+(Q-7102). Until then a reader that starts at the log's beginning takes it for the lowest segment, with a gap above it
+where the other released segments were.
+**Provisional default (recommended).** Unchanged: the refresh answers `Released`, never a silent gap or a hole. Taking the
+gap for a released prefix would hide a release that overtakes a reader between two segments.
+Test: `log/src/reader/tests/copies.rs`
+`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`.
+**Settle by.** The next change to release holds.
+
+## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
+Durability. A start issues ids above every name in the directory, copies included. A copy that arrives while the writer
+runs may take the next id's sealed name; the seal of the segment of that id renames over it.
+**Provisional default (recommended).** Accepted: the writer cannot foresee the file, and what is replaced is a copy. A
+start that finishes such a seal does the same.
+**Settle by.** The format freeze.
+
+## Q-13692 — A sealed segment's bytes under an unsealed name (lead)
+Durability. A copy named `<generation>-<file_id>.open` is not covered by the rule for sealed names.
+**Provisional default (recommended).** Unchanged: an unsealed segment is judged by its scan (spec §3 Recovery), and one
+of a later generation refuses the start, also beside a copy under the same sealed name.
+Test: `log/tests/stray_copies.rs`
+`an_open_segment_of_a_later_generation_beside_a_copy_of_its_name_still_refuses_the_start`.
+**Settle by.** The format freeze.
+
+## Q-13693 — File ids a copy makes the writer skip (lead)
+Durability. A start beside a copy at a high file id issues ids above it, so the ids between are never used. Once the
+segments below the skip are released, a reader from the log's start met a gap whose named segments do not run up to the
+next one (Q-7555, form a) and reported a hole the store without the copy does not have.
+**Provisional default (recommended).** The gap is a released prefix also when the released segments' descriptions give
+ranges that hold every position of it. Positions none of them held stay a hole.
+Tests: `log/src/reader/tests/copies.rs`
+`file_ids_skipped_for_a_copy_make_no_hole_once_the_segments_below_them_are_released`,
+`a_segment_gone_without_a_record_above_a_released_prefix_is_still_a_hole`.
+**Settle by.** The next change to how a reader judges a gap.

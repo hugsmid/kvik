@@ -75,7 +75,14 @@ pub(crate) fn sealed_in_log(
         .and_then(|f| crate::durable::compact::run::read_whole(&*f));
     let listed = match manifest {
         Ok(b) => kvik_log::manifest::read_manifest(&b, &store_id)
-            .map(|m| kvik_log::manifest::listed_segments(&b, &m))
+            .map(|m| {
+                // A copy may lie under a released segment's name (format.md A.12).
+                let mut listed = kvik_log::manifest::listed_segments(&b, &m);
+                for released in kvik_log::manifest::released_segments(&b, &m) {
+                    listed.remove(&released);
+                }
+                listed
+            })
             .unwrap_or_default(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(e),

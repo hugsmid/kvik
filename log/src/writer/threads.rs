@@ -403,6 +403,7 @@ impl Log {
                 start,
                 opts,
             )
+            .leaving_out(&writer.start_report().strays)
         });
         writer.set_sync_clock(clock.clone());
         let sync = Arc::new(SyncSignal::default());

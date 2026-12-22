@@ -13,8 +13,11 @@ use crate::error::{Element, FormatError};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
+mod hashes;
 mod released;
 mod values;
+pub use hashes::segment_hashes;
+pub(crate) use released::released_ranges;
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
 pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 
@@ -610,19 +613,28 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
 /// tier, copy size and copy hash), each a file description of kind 1 (Q-221 (b)). A value too short to hold a kind,
 /// generation and `file_id` names nothing.
 pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
-    segments_in(bytes, read, |t| match t {
+    segments_in(bytes, read, listing_fields)
+        .into_iter()
+        .flat_map(|(_, named)| named)
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// The fields of a record of type `t` that list log segments, and the bytes before the description in each.
+fn listing_fields(t: u8) -> Option<(&'static [u16], usize)> {
+    match t {
         RECORD_SEALED => Some((&[1][..], 0)),
         RECORD_PUBLISH => Some((&[1, 2][..], 0)),
         RECORD_RESTORE => Some((&[9][..], RESTORED_FILE_FIXED)),
         _ => None,
-    })
-    .into_iter()
-    .flat_map(|(_, named)| named)
-    .collect()
+    }
 }
 
-/// A record's field list and the `(generation, file_id)` of each log segment it names.
-type NamedSegments<'a> = (&'a [u8], Vec<(u32, u64)>);
+/// The `(generation, file_id)` of a log segment and its file description.
+type Described<'a> = ((u32, u64), &'a [u8]);
+
+/// A record's field list and each log segment it names.
+type NamedSegments<'a> = (&'a [u8], Vec<Described<'a>>);
 
 /// Per valid record that `named_by` selects: its field list and the log segments its named fields describe.
 fn segments_in<'a>(
@@ -650,7 +662,7 @@ fn segments_in<'a>(
                 && let Some(g) = v.get(4..8).and_then(|b| b.try_into().ok())
                 && let Some(id) = v.get(8..16).and_then(u64_of)
             {
-                segs.push((u32::from_le_bytes(g), id));
+                segs.push(((u32::from_le_bytes(g), id), v));
             }
         }
         out.push((list, segs));

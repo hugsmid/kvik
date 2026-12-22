@@ -218,6 +218,7 @@ impl Directories {
             .into_iter()
             .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
             .map(|n| (n.file_id, n.generation))
+            .filter(|n| !self.strays.contains(n))
             .collect();
         names.sort_unstable();
         s.names = names;
