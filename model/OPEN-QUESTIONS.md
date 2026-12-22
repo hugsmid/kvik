@@ -16033,3 +16033,10 @@ its files has a quarantine record that says its hot copy was damaged, and every 
 Tests: `files/tests/relist.rs` `a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
 `a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored`; kvik
 `a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice`.
+
+## Q-13686 — The fault types of the in-memory file system (lead)
+API. `env::MemFs` is the test side of the file system seam, but `FaultOp`, `MemOp` and `SyncHook`, which its methods take
+or return, had no name in `kvik`: `fail_nth` could not be called from outside.
+**Settled.** `env` exports the three, and they are part of the promise with `MemFs`; `MemOp` is `#[non_exhaustive]`. Behind
+`unstable`, a program could not test its own use of a store against a full disk or a failed sync on a default build.
+Test: `kvik/tests/public_shapes.rs`.

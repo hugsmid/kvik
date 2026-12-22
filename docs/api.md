@@ -290,7 +290,8 @@ returns its id. An expected interval, staleness limit, counter rules or lateness
 is not compared, so a changed default (`limits.default_lateness_bound`, or a built-in one) never refuses an
 application's own definition; the series keeps what was resolved when it was defined, and `series(id)` shows it. A
 field that is given is compared with the value in force, and `DefineError::Conflict { field }` names the first that
-differs (Q-13269). The retention class cannot be left unset and is always compared: once changed through
+differs (Q-13269); `field` is `"definition"` for the counter rules, the lateness bound, the retention class and
+`record_on_change`. The retention class cannot be left unset and is always compared: once changed through
 `set_parameters`, the definition must give the new class from then on (Q-13272).
 `set_parameters(id, effective_from, change)` takes the fields set in `change` as one entry, or refuses the whole call
 and writes nothing; an empty change writes nothing. A lateness bound judges readings with `t` at or after
@@ -990,14 +991,15 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
 // repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
 // writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
-// after the swap that brings the last file back, Q-249); ResendRequest (series
+// after the swap that brings the last file back, Q-249). Not connected in this version: no store has a source of copies
+// yet, so no recorded loss is ever Copying and no swap restores one; ResendRequest (series
 // always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
 // lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
 // Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
 // 8.5c; record_file_lost and
 // lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
-pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
+pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }   // new(file), setters
 pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }
 pub struct Abandoned { pub segments: Vec<u64>, pub kept_inputs: Vec<u64> }   // file ids; empty without the flag
 pub async fn record_file_lost(&self, call: RecordLost) -> Result<RecordedLoss, RecordLostError>;   // Store only
@@ -1401,6 +1403,8 @@ series' files from one read (Q-1131); all write `reader.store_id()` into every f
 ```rust
 pub struct Env { pub clock: Arc<dyn Clock>, pub fs: Arc<dyn Fs>, pub boot: Arc<dyn BootId>,
                  pub tz: Arc<dyn TzSource>, pub entropy: Arc<dyn Entropy> }       // Env::system()
+// Test side of Fs: MemFs, in memory, with injected faults (fail_nth(FaultOp, ..)), an operation log (ops() -> Vec<MemOp>)
+// and a call at each sync (set_sync_hook(Option<SyncHook>)) (Q-13686).
 pub struct Monotonic(pub u64);       // ns from an origin fixed per process; never stored, never compared across processes
 pub trait Clock: Send + Sync { fn wall(&self) -> Timestamp; fn monotonic(&self) -> Monotonic; fn synchronised(&self) -> bool; }
 pub trait BootId: Send + Sync { fn current(&self) -> Option<[u8; 16]>; }

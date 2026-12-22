@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 mod link_tests;
 mod mem;
 
-pub use mem::{FaultOp, MemFs, MemOp};
+pub use mem::{FaultOp, MemFs, MemOp, SyncHook};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)

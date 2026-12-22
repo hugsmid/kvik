@@ -152,10 +152,10 @@ mod tests {
     };
 
     fn both() -> kvik::Abandoned {
-        kvik::Abandoned {
-            segments: vec![3, 4],
-            kept_inputs: vec![5],
-        }
+        let mut a = kvik::Abandoned::default();
+        a.segments = vec![3, 4];
+        a.kept_inputs = vec![5];
+        a
     }
 
     fn shown(t: &Table, format: Format) -> String {
