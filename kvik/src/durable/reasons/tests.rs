@@ -323,25 +323,64 @@ fn ops_here(ops: &Ops) -> BTreeMap<&'static str, u64> {
         .collect()
 }
 
+/// The hour's growth sample is the one file a healthy store's hook touches.
 #[test]
-fn a_healthy_stores_hook_reads_and_writes_no_file() {
+fn a_healthy_stores_hook_reads_and_writes_only_the_growth_samples_once_an_hour() {
+    const HOUR: Duration = Duration::from_secs(3_600);
     for compaction in [true, false] {
         let fs = Counting::default();
         let ops = fs.ops.clone();
-        let r = open_with(&format!("cheap-{compaction}"), Arc::new(fs), compaction);
+        let samples = |fs: &Counting| {
+            let f = fs.open(
+                std::path::Path::new(&format!("durable-unit/reasons/cheap-{compaction}"))
+                    .join(crate::disk::SAMPLES_FILE)
+                    .as_path(),
+                kvik_log::fs::OpenMode::Read,
+            );
+            f.map_or(0, |f| (f.len().unwrap() - 16) / 16)
+        };
+        let fs = Arc::new(fs);
+        let r = open_with(&format!("cheap-{compaction}"), fs.clone(), compaction);
         emit(&r.w, &r.clock, 1.0);
-        if !compaction {
-            // No acknowledgement names what the log recorded, so the first look reads it.
+        // The first look reads the samples kept, and what the log recorded where no acknowledgement names it.
+        until("the first look took no sample", || {
             assert_eq!(r.w.sources.kept(), Some(Vec::new()));
-        }
+            samples(&fs) == 1
+        });
         ops.lock().unwrap().clear();
         for _ in 0..5 {
             r.clock.advance(2 * STATUS_INTERVAL);
             assert_eq!(r.w.sources.kept(), Some(Vec::new()));
         }
         assert_eq!(ops_here(&ops), BTreeMap::from([("free_space", 5)]));
+        assert_eq!(samples(&fs), 1);
+        r.clock.advance(HOUR);
+        until("the hour's sample was not taken", || {
+            assert_eq!(r.w.sources.kept(), Some(Vec::new()));
+            samples(&fs) == 2
+        });
         r.w.shutdown().unwrap();
     }
+}
+
+#[test]
+fn a_busy_disk_watch_leaves_the_hook_its_last_level_unless_a_mark_holds() {
+    let r = open("disk-held", Arc::new(MemFs::new()));
+    let s = &r.w.sources;
+    // Held first: the store's own hook keeps its answer too.
+    let disk = lock(&s.disk);
+    let kept = Reason::DiskFilling {
+        paths: vec![PathKind::Hot],
+        level: FillLevel::Warning,
+        used: Some(0.95),
+        free: 1,
+        days_left: None,
+    };
+    lock(&s.last).filling = Some(kept.clone());
+    assert_eq!(s.filling(Ask::Hook, false), Some(kept));
+    assert_eq!(s.filling(Ask::Hook, true), None);
+    drop(disk);
+    r.w.shutdown().unwrap();
 }
 
 #[test]

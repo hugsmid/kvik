@@ -143,9 +143,19 @@ fn the_low_mark_is_listed_instead_of_a_warning() {
 
 /// Free space falls 20 MB a day: after five days the estimate gives (free − low mark) / rate ≈ 22 days.
 fn grow(fs: &MemFs, clock: &ManualClock, store: &Store, from_hour: u64, hours: u64) {
-    for h in from_hour..from_hour + hours {
-        fs.set_free_space(600_000_000 - h / 24 * 20_000_000);
+    grow_by(fs, clock, from_hour, hours, || {
         let _ = store.health();
+    });
+}
+
+/// `look` is called once in each hour. The space is set before the hour begins, since the store's own thread may take
+/// the hour's sample first.
+fn grow_by(fs: &MemFs, clock: &ManualClock, from_hour: u64, hours: u64, look: impl Fn()) {
+    let set = |h: u64| fs.set_free_space(600_000_000 - h / 24 * 20_000_000);
+    set(from_hour);
+    for h in from_hour..from_hour + hours {
+        look();
+        set(h + 1);
         clock.advance(Duration::from_secs(3600));
     }
 }
@@ -196,4 +206,41 @@ fn samples_do_not_carry_over_when_the_generation_changes() {
         key(1),
         crate::disk::samples_key(Path::new("d"), Some(1), 1, false)
     );
+}
+
+/// The level the status file's reasons give, asked again while the store's own thread is at a look.
+fn hook_filling(store: &Store) -> Option<FillLevel> {
+    let sources = &store.writer().unwrap().sources;
+    for _ in 0..200 {
+        let level = sources.kept().unwrap().into_iter().find_map(|r| match r {
+            Reason::DiskFilling { level, .. } => Some(level),
+            _ => None,
+        });
+        if level.is_some() {
+            return level;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+#[test]
+fn after_a_reopen_the_status_file_lists_the_days_notice_before_any_caller_looks() {
+    let (fs, clock, store) = setup();
+    grow(&fs, &clock, &store, 0, 24 * 6);
+    assert_eq!(filling(&store), Some((FillLevel::Notice, false)));
+    drop(store);
+    let store = open(&fs, &clock);
+    assert_eq!(hook_filling(&store), Some(FillLevel::Notice));
+    super::reasons::tests::agree(store.writer().unwrap());
+}
+
+#[test]
+fn a_store_nobody_asks_for_health_still_lists_its_days_notice() {
+    let (fs, clock, store) = setup();
+    let sources = store.writer().unwrap().sources.clone();
+    grow_by(&fs, &clock, 0, 24 * 6, || {
+        let _ = sources.kept();
+    });
+    assert_eq!(hook_filling(&store), Some(FillLevel::Notice));
 }
