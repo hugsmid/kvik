@@ -39,5 +39,5 @@ pub(crate) mod stretch;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dirty::Dirty;
+pub(crate) use dirty::{Dirty, Relisted};
 pub(crate) use job::Job;

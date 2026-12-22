@@ -187,6 +187,7 @@ impl Job {
                 && backfill_next(root, wall).is_none()
                 && !root.floors.iter().any(|f| f.rebuilding)
                 && !self.dirty.rebuild_marked()
+                && !self.dirty.relisted()
             {
                 return Batch::Reached;
             }
