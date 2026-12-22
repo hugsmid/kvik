@@ -439,7 +439,10 @@ impl Deliverer {
         .map_err(|_| Unread::Failed)?;
         let compacted = |p: LogPos| chunks.compacted(p);
         let read = read_positions(
-            &mut reader,
+            &mut || {
+                let read = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
+                Ok((read.0.events, read.1))
+            },
             at,
             to,
             &compacted,
@@ -524,10 +527,11 @@ pub(super) enum Unread {
 }
 
 /// The facts with positions from `at` up to `to` (not included) and their batches, each invalid region met given to
-/// `region`; an error if a part of the log could not be read before `to` was reached, or the first batch of `at`'s
-/// generation starts above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
+/// `region`; `part` gives the log a part at a time, with whether more follows. An error if a part of the log could not
+/// be read before `to` was reached, or the first batch of `at`'s generation starts above a compacted `at`; a gap that
+/// no compacted file covers is damage, read past as before.
 fn read_positions(
-    reader: &mut kvik_log::reader::LogReader,
+    part: &mut dyn FnMut() -> Result<(Vec<ReadEvent>, bool), Unread>,
     at: LogPos,
     to: LogPos,
     compacted: &dyn Fn(LogPos) -> bool,
@@ -540,8 +544,8 @@ fn read_positions(
     };
     let mut generation: Option<u32> = None;
     loop {
-        let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
-        for e in u.events {
+        let (events, more) = part()?;
+        for e in events {
             match e {
                 ReadEvent::Batch(b) => {
                     // X-7: a position in a released segment is never replayed from a later one.
@@ -607,9 +611,62 @@ mod tests {
         assert!(super::starts_above(p(1, 2), p(1, 0)));
     }
 
+    use kvik_log::content::BatchContent;
     use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
+    use kvik_log::reader::{ReadBatch, VoidCause};
 
     use super::*;
+
+    #[test]
+    fn a_void_met_while_reading_takes_out_the_facts_and_the_commit_times_above_it() {
+        let pos = |sequence| LogPos {
+            generation: 0,
+            sequence,
+        };
+        let batch = |first: u64, commit_time: i64| {
+            let items = (first..first + 2)
+                .map(|p| Item::Fact(rec(1, p as i64, p).stored.row.clone()))
+                .collect();
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 64 * first,
+                first: pos(first),
+                last: pos(first + 1),
+                commit_time,
+                content: BatchContent {
+                    first_sequence: first,
+                    received_at: commit_time,
+                    items,
+                },
+            })
+        };
+        let void = ReadEvent::Void {
+            above: pos(2),
+            cause: VoidCause::Rewritten,
+        };
+        let mut parts = VecDeque::from([
+            vec![batch(1, 10), batch(3, 20), batch(5, 30)],
+            vec![void, batch(3, 40)],
+        ]);
+        let read = read_positions(
+            &mut || {
+                let events = parts.pop_front().unwrap();
+                Ok((events, !parts.is_empty()))
+            },
+            pos(1),
+            pos(9),
+            &|_| false,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(read.commits, [(pos(2), 10), (pos(4), 40)]);
+        let facts: Vec<_> = read
+            .facts
+            .iter()
+            .map(|s| (s.position.sequence, s.received_at))
+            .collect();
+        assert_eq!(facts, [(1, 10), (2, 10), (3, 40), (4, 40)]);
+    }
 
     const S: i64 = 1_000_000_000;
     const SPAN: i64 = 10 * S;

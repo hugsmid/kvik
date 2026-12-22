@@ -381,7 +381,8 @@ fn a_timer_after_a_label_change_is_replayed_under_its_first_id_over_the_whole_ke
     label_moves_the_frontier("gate-replay-label-whole", true);
 }
 
-/// Q-13409: with no checkpoint in the cursor file, the replay starts just before the first watch after the cursor.
+/// Q-13409: with no checkpoint in the cursor file, the replay starts just before the first watch after the cursor,
+/// and its bound counts the facts from there.
 #[test]
 fn a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded_start() {
     let mut b = Bench::new("gate-replay-no-checkpoint");
@@ -394,6 +395,10 @@ fn a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded
     // The thread that writes the cursor files due.
     let hold = Hold::new(&b.r.dir, Point::DeliverThread);
     b.level(50.0);
+    let before_the_watch: Vec<Reading> = (0..1_000)
+        .map(|k| Reading::new(b.note, Timestamp(k), Value::Text("N".into())))
+        .collect();
+    wait(b.w.emit(&before_the_watch, Intent::Normal, true).unwrap());
     b.watch(&c);
     b.timers_between_batches();
     b.seal(1);
@@ -403,7 +408,12 @@ fn a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded
     assert!(first.iter().any(|t| t.id.due.is_some()), "{first:?}");
     drop(c);
     let store_id = b.w.store_id;
-    let b = b.restart(&gone, Stop::Kill(Some(hold)), false);
+    let mut down = b.stop(Stop::Kill(Some(hold)));
+    unlink(&down.r, &gone);
+    let bound = ConditionsConfig::default().replay_max(ReplayMax::new(WEEK, 500));
+    down.r.config = down.r.config.clone().conditions(bound);
+    let b = down.start(false);
+    assert!(b.w.stats().ingest.start_seeded);
     let saved = kvik_log::cursor::read_all_cursors(&*b.r.config.env.fs, &b.r.dir, &store_id)
         .unwrap()
         .remove(0)
@@ -419,9 +429,10 @@ fn a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded
     block_on(b.s.shutdown()).unwrap();
 }
 
-/// A store started over a seed through its last position, the consumer's checkpoint and unconfirmed transition in a
-/// released segment. The gauge has been above the held gate's level for longer than its hold.
-fn checkpoint_released(name: &str) -> Bench {
+/// A store started from the `whole` kept log or over a seed through its last position, the consumer's checkpoint and
+/// unconfirmed transition in a released segment. The gauge has been above the held gate's level for longer than its
+/// hold.
+fn checkpoint_released(name: &str, whole: bool) -> Bench {
     let mut b = Bench::new(name);
     let mut c = b.consumer();
     b.watch(&c);
@@ -434,12 +445,14 @@ fn checkpoint_released(name: &str) -> Bench {
     drop(c);
     b.seal(3);
     let gone = compact_and_release(&b.r, &b.w, 2, true);
-    b.bulk();
+    if !whole {
+        b.bulk();
+    }
     b.level(80.0);
     b.note_after(130);
     let head = b.w.stats().log.durable;
-    let b = b.restart(&gone, Stop::Clean, false);
-    assert_eq!(seed_through(&b.r), Some(head));
+    let b = b.restart(&gone, Stop::Clean, whole);
+    assert!(whole || seed_through(&b.r) == Some(head));
     b
 }
 
@@ -455,21 +468,30 @@ fn resync_alone(sent: Sent) -> Vec<GateState> {
 /// Q-13407.
 #[test]
 fn a_checkpoint_in_a_released_segment_replays_nothing_and_is_counted() {
-    let b = checkpoint_released("gate-replay-checkpoint-released");
-    let mut c = b.consumer();
-    let states = resync_alone(b.drain(&mut c, false));
-    assert_eq!(states, [GateState::Level(1), GateState::Level(0)]);
-    let d = b.s.stats().delivery;
-    assert_eq!((d.transitions_not_replayed, d.gates_reseeded), (1, 1));
-    assert_eq!(d.refresh_errors, 0);
-    drop(c);
-    block_on(b.s.shutdown()).unwrap();
+    for (name, whole) in [
+        ("gate-replay-checkpoint-released", false),
+        ("gate-replay-checkpoint-released-whole", true),
+    ] {
+        let b = checkpoint_released(name, whole);
+        let mut c = b.consumer();
+        let states = resync_alone(b.drain(&mut c, false));
+        assert_eq!(states, [GateState::Level(1), GateState::Level(0)], "{name}");
+        let d = b.s.stats().delivery;
+        assert_eq!(
+            (d.transitions_not_replayed, d.gates_reseeded),
+            (1, 1),
+            "{name}"
+        );
+        assert_eq!(d.refresh_errors, 0, "{name}");
+        drop(c);
+        block_on(b.s.shutdown()).unwrap();
+    }
 }
 
 /// The floor names a batch not yet taken, so the reseed starts at the last commit time taken: the seed's.
 #[test]
 fn a_reseed_while_a_batch_is_in_flight_after_a_seeded_start_starts_at_the_seeds_commit() {
-    let b = checkpoint_released("gate-replay-in-flight");
+    let b = checkpoint_released("gate-replay-in-flight", false);
     let above = crate::durable::index::log_pos(b.w.stats().log.durable);
     let floor = (
         b.r.clock.wall().0,

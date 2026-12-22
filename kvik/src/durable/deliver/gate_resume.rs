@@ -125,7 +125,7 @@ impl Deliverer {
             (None, None) => {
                 let watch = self.entries.range(next(rt.cursor)..).find(|(_, e)| {
                     matches!(e, Entry::Routing(r)
-                        if r.consumer == name && r.op == RouteOp::Watch && r.gate.is_some())
+                        if r.consumer == name && r.op == RouteOp::Watch)
                 });
                 let (p, now) = watch
                     .and_then(|(p, _)| Some((*p, self.index.entry_time(*p)?)))
@@ -171,6 +171,8 @@ impl Deliverer {
             Unread::Below => NoReplay::Bound,
             Unread::Failed => NoReplay::Unusable,
         })?;
+        // The commit times below are asked only from `from` on, where the index holds every batch.
+        debug_assert!(self.items_from <= from);
         let mut view = self.view_before(from);
         let defs: BTreeMap<ConditionId, Gate> = view
             .consumers

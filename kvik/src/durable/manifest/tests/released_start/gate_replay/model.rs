@@ -26,61 +26,13 @@ use crate::durable::registry::Registry;
 use crate::durable::seed::tests::world::write_directory;
 use crate::gate::TransitionId;
 
+mod history;
+
+use history::{Leg, Op, Release, Restart, leg};
+
 const SEAL_AFTER: Duration = Duration::from_secs(30);
 /// Twice the longest hold of [`gate`]: how far back a watch or a replay reads (Q-1145).
 const LOOK_BACK: i64 = 40_000_000_000;
-
-#[derive(Clone, Debug)]
-enum Op {
-    /// A reading of gauge 0 or 1 after `dt` seconds, its time `ahead` seconds from then.
-    Emit {
-        gauge: usize,
-        dt: u64,
-        v: f64,
-        ahead: u64,
-    },
-    Note(u64),
-    /// The clock moves on and the timers run.
-    Tick(u64),
-    Label(u64),
-    /// Another consumer's route: every series, or one.
-    Route(bool),
-    Watch(usize),
-    /// A gate in force is unwatched, but not the last (Q-13412).
-    Unwatch(usize),
-    /// Everything ready is taken and this many of the oldest unconfirmed deliveries are confirmed.
-    Take(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Release {
-    Nothing,
-    /// Segments below what a replay from the checkpoint reads.
-    Below,
-    /// Every compacted segment where that puts the checkpoint in a released one, else as `Below`.
-    Past,
-}
-
-/// A stop and the start after it.
-#[derive(Clone, Debug)]
-struct Restart {
-    kill: bool,
-    /// Seconds the store is down.
-    down: u64,
-    /// The sealed segments are compacted, once in a history.
-    compact: bool,
-    release: Release,
-    /// A series directory as of this many batches before the last, written while the log is whole.
-    directory: Option<usize>,
-}
-
-/// Operations in blocks, each beginning with a value of both gauges and a segment sealed between two, then a restart.
-#[derive(Clone, Debug)]
-struct Leg {
-    blocks: Vec<([f64; 2], Vec<Op>)>,
-    confirm: usize,
-    restart: Restart,
-}
 
 /// Every timer but a window's, whose reads may reach below the kept log (Q-13410).
 fn gate(k: usize, gauges: [SeriesId; 2]) -> Gate {
@@ -106,65 +58,6 @@ fn gate(k: usize, gauges: [SeriesId; 2]) -> Gate {
     }
 }
 
-fn value() -> impl Strategy<Value = f64> {
-    prop_oneof![Just(0.0), Just(100.0), 0f64..100.0]
-}
-
-fn confirm() -> impl Strategy<Value = usize> {
-    prop_oneof![1 => Just(0usize), 2 => 1usize..6, 1 => Just(usize::MAX)]
-}
-
-fn op() -> impl Strategy<Value = Op> {
-    let ahead = prop_oneof![8 => Just(0u64), 1 => 1u64..30];
-    prop_oneof![
-        6 => (0usize..2, 0u64..12, value(), ahead)
-            .prop_map(|(gauge, dt, v, ahead)| Op::Emit { gauge, dt, v, ahead }),
-        2 => (0u64..12).prop_map(Op::Note),
-        2 => (1u64..40).prop_map(Op::Tick),
-        3 => (0u64..12).prop_map(Op::Label),
-        1 => any::<bool>().prop_map(Op::Route),
-        2 => (0usize..5).prop_map(Op::Watch),
-        1 => (0usize..5).prop_map(Op::Unwatch),
-        2 => confirm().prop_map(Op::Take),
-    ]
-}
-
-fn restart() -> impl Strategy<Value = Restart> {
-    let release = prop_oneof![
-        1 => Just(Release::Nothing),
-        3 => Just(Release::Below),
-        2 => Just(Release::Past),
-    ];
-    let directory =
-        prop_oneof![2 => Just(Some(0)), 2 => (1usize..12).prop_map(Some), 1 => Just(None)];
-    let down = prop_oneof![Just(0u64), 1u64..90];
-    (
-        any::<bool>(),
-        down,
-        prop::bool::weighted(0.7),
-        release,
-        directory,
-    )
-        .prop_map(|(kill, down, compact, release, directory)| Restart {
-            kill,
-            down,
-            compact,
-            release,
-            directory,
-        })
-}
-
-fn leg() -> impl Strategy<Value = Leg> {
-    let block = ([value(), value()], prop::collection::vec(op(), 1..8));
-    (prop::collection::vec(block, 1..5), confirm(), restart()).prop_map(
-        |(blocks, confirm, restart)| Leg {
-            blocks,
-            confirm,
-            restart,
-        },
-    )
-}
-
 /// What a history's starts met.
 #[derive(Clone, Copy, Debug, Default)]
 struct Reach {
@@ -180,6 +73,10 @@ struct Reach {
     released: u32,
     /// With the checkpoint in a released segment.
     past: u32,
+    /// Transitions replayed from a gate cursor or a checkpoint inside a batch.
+    inside: u32,
+    /// No checkpoint in the cursor file (Q-13409).
+    no_checkpoint: u32,
 }
 
 impl std::ops::AddAssign for Reach {
@@ -191,6 +88,8 @@ impl std::ops::AddAssign for Reach {
         self.compactions += r.compactions;
         self.released += r.released;
         self.past += r.past;
+        self.inside += r.inside;
+        self.no_checkpoint += r.no_checkpoint;
     }
 }
 
@@ -225,6 +124,12 @@ impl Log {
                 p.sequence += 1;
             }
         }
+    }
+
+    /// Whether `p` is in a batch the log still holds and is not its last position.
+    fn inside(&self, p: mt::Position) -> bool {
+        let ends = &self.batches;
+        ends.first().is_some_and(|b| model_pos(*b) < p) && ends.iter().all(|b| model_pos(*b) != p)
     }
 
     fn watches(&self) -> impl Iterator<Item = (LogPos, i64, &Routing)> {
@@ -323,6 +228,8 @@ fn entry(position: mt::Position, commit_time: i64, e: &Entry) -> mg::Entry {
 struct From {
     start: mg::Frontier,
     cursor: Option<mg::GatePoint>,
+    /// Whether the cursor file has the checkpoint.
+    checkpoint: bool,
 }
 
 /// What the replay of the next start begins from: the cursor file's checkpoint, or the first watch after its cursor
@@ -342,6 +249,7 @@ fn from_file(r: &Rig, log: &Log) -> From {
             now,
         })),
     };
+    let checkpoint = file.checkpoint.is_some();
     let start = match file.checkpoint {
         Some(c) => mg::Frontier {
             at: model_pos(c.through),
@@ -359,7 +267,11 @@ fn from_file(r: &Rig, log: &Log) -> From {
             }
         }
     };
-    From { start, cursor }
+    From {
+        start,
+        cursor,
+        checkpoint,
+    }
 }
 
 /// A history beside its store: what the oracle knows of it.
@@ -387,7 +299,7 @@ impl Book {
             span: WEEK.as_nanos() as i64,
             facts: 1_000_000,
         };
-        let From { start, cursor } = self.from;
+        let From { start, cursor, .. } = self.from;
         let want = mg::resume(&self.log.history(), until, start, cursor, bound).unwrap();
         prop_assert!(!want.not_replayed);
         let names: BTreeMap<u32, String> = self
@@ -496,6 +408,16 @@ impl Book {
         self.reach.seeded += u32::from(seed.is_some());
         self.reach.none_above += u32::from(seed == Some(pos(last)));
         self.reach.released += u32::from(self.released.is_some());
+        self.reach.no_checkpoint += u32::from(!self.from.checkpoint);
+        let cursor = self.from.cursor.map(|c| match c {
+            mg::GatePoint::Transition(id) => id.at,
+            mg::GatePoint::Frontier(f) => f.at,
+        });
+        let inside = [Some(self.from.start.at), cursor]
+            .into_iter()
+            .flatten()
+            .any(|p| self.log.inside(p));
+        self.reach.inside += u32::from(inside && !self.got.is_empty());
         let timers = self.got.iter().filter(|(t, _)| t.id.due.is_some());
         for (t, _) in timers {
             self.reach.timers_below += u32::from(Some(t.id.at) <= seed);
@@ -511,6 +433,8 @@ impl Book {
 struct Run {
     b: Bench,
     c: Consumer,
+    /// Of the thread that writes the cursor files due.
+    hold: Option<Hold>,
     unconfirmed: Vec<DeliveryId>,
     book: Book,
 }
@@ -540,6 +464,7 @@ impl Run {
                     now: b.r.clock.wall().0,
                 },
                 cursor: None,
+                checkpoint: false,
             },
             paused: None,
             reach: Reach::default(),
@@ -547,6 +472,7 @@ impl Run {
         Run {
             b,
             c,
+            hold: None,
             unconfirmed: Vec::new(),
             book,
         }
@@ -556,10 +482,21 @@ impl Run {
         self.b.r.clock.advance(Duration::from_secs(secs));
     }
 
-    fn emit(&self, gauge: usize, v: f64, ahead: u64) {
-        let t = Timestamp(self.b.r.clock.wall().0 + ahead as i64 * 1_000_000_000);
-        let r = Reading::new(self.book.gauges[gauge], t, Value::F64(v));
-        wait(self.b.w.emit(&[r], Intent::Normal, true).unwrap());
+    fn emit(&mut self, gauge: usize, v: f64, ahead: u64, more: &[Option<f64>]) {
+        let now = self.b.r.clock.wall();
+        let t = Timestamp(now.0 + ahead as i64 * 1_000_000_000);
+        let mut batch = vec![Reading::new(self.book.gauges[gauge], t, Value::F64(v))];
+        for m in more {
+            batch.push(match m {
+                Some(v) => Reading::new(self.book.gauges[1 - gauge], now, Value::F64(*v)),
+                None => {
+                    self.b.next += 1;
+                    let note = Value::Text("NOTE".into());
+                    Reading::new(self.b.note, Timestamp(self.b.next), note)
+                }
+            });
+        }
+        wait(self.b.w.emit(&batch, Intent::Normal, true).unwrap());
     }
 
     fn watch(&self, k: usize) {
@@ -573,9 +510,10 @@ impl Run {
                 dt,
                 v,
                 ahead,
+                ref more,
             } => {
                 self.advance(dt);
-                self.emit(gauge, v, ahead);
+                self.emit(gauge, v, ahead, more);
             }
             Op::Note(dt) => self.b.note_after(dt),
             Op::Tick(dt) => {
@@ -609,6 +547,8 @@ impl Run {
     /// Takes everything ready, confirms the `confirm` oldest unconfirmed, and gives the resyncs taken.
     fn take(&mut self, confirm: usize) -> Vec<ResyncPart> {
         let resyncs = self.ready();
+        // A confirmation writes the cursor file.
+        let confirm = if self.hold.is_some() { 0 } else { confirm };
         let n = confirm.min(self.unconfirmed.len());
         let mut resumed = false;
         for id in self.unconfirmed.drain(..n) {
@@ -652,10 +592,8 @@ impl Run {
         });
     }
 
-    fn values(&self, vs: [f64; 2]) {
-        for (g, v) in vs.into_iter().enumerate() {
-            self.emit(g, v, 0);
-        }
+    fn values(&mut self, [a, b]: [f64; 2]) {
+        self.emit(0, a, 0, &[Some(b)]);
     }
 
     /// Runs a leg; `None` where its start had the checkpoint in a released segment, which ends the history.
@@ -677,13 +615,19 @@ impl Run {
 
     /// Stops the store and checks the run.
     fn stop(self, kill: bool) -> Result<(Down, Book), TestCaseError> {
-        let Run { b, c, mut book, .. } = self;
+        let Run {
+            b,
+            c,
+            hold,
+            mut book,
+            ..
+        } = self;
         let until = b.r.clock.wall().0;
         if kill {
             b.r.fs.crash_after(0);
         }
         drop(c);
-        let down = b.stop(if kill { Stop::Kill(None) } else { Stop::Clean });
+        let down = b.stop(if kill { Stop::Kill(hold) } else { Stop::Clean });
         book.log.read(&down.r, book.released);
         book.check(until)?;
         Ok((down, book))
@@ -704,6 +648,7 @@ impl Run {
         let mut run = Run {
             c: b.consumer(),
             b,
+            hold: None,
             unconfirmed: Vec::new(),
             book,
         };
@@ -735,13 +680,23 @@ impl Run {
 }
 
 /// Runs a history of two gates watched from the start, each leg's run checked against the model, and the last start's.
-fn follow(watched: [usize; 2], facts: bool, legs: &[Leg]) -> Result<Reach, TestCaseError> {
+/// `unwritten`: nothing is confirmed and no cursor file written from the first watch to the first stop, where that is
+/// a kill.
+fn follow(
+    watched: [usize; 2],
+    facts: bool,
+    unwritten: bool,
+    legs: &[Leg],
+) -> Result<Reach, TestCaseError> {
     let mut run = Run::new();
     if facts {
         let gauges = Select::Ids(run.book.gauges.to_vec());
         block_on(run.c.route(Funnel::facts(gauges))).unwrap();
     }
     run.values([20.0, 20.0]);
+    if unwritten && legs[0].restart.kill {
+        run.hold = Some(Hold::new(&run.b.r.dir, Point::DeliverThread));
+    }
     for k in watched {
         run.watch(k);
     }
@@ -765,7 +720,7 @@ fn follow(watched: [usize; 2], facts: bool, legs: &[Leg]) -> Result<Reach, TestC
 #[test]
 fn replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a_seal_a_release_and_a_compaction()
  {
-    // At most 2,000 histories: the deep job's 30-minute limit.
+    // At most 2,000 histories: the deep job's 30-minute limit. 1,024 take over four minutes unoptimised.
     let cases = ProptestConfig::default().cases.min(2_000);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
@@ -776,24 +731,29 @@ fn replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a
     let histories = (
         [0usize..5, 0usize..5],
         any::<bool>(),
+        prop::bool::weighted(0.4),
         prop::collection::vec(leg(), 1..4),
     );
-    let ran = runner.run(&histories, |(watched, facts, legs)| {
-        *total.borrow_mut() += follow(watched, facts, &legs)?;
+    let ran = runner.run(&histories, |(watched, facts, unwritten, legs)| {
+        *total.borrow_mut() += follow(watched, facts, unwritten, &legs)?;
         Ok(())
     });
     ran.unwrap_or_else(|e| panic!("{e}"));
     let t = total.into_inner();
     eprintln!("{t:?} over {cases} histories");
     if cases >= 64 {
+        // Too few of the rarer starts in a short run to ask more of it.
+        let rare = |least, short| if cases >= 512 { least } else { short };
         for (met, least) in [
             (t.seeded, cases / 2),
             (t.none_above, cases / 8),
             (t.timers_below, cases / 4),
             (t.after_label, cases / 8),
             (t.compactions, cases / 4),
-            (t.released, cases / 64),
-            (t.past, cases / 64),
+            (t.released, rare(cases / 8, cases / 64)),
+            (t.past, rare(cases / 8, cases / 64)),
+            (t.inside, rare(cases / 32, 0)),
+            (t.no_checkpoint, rare(cases / 16, cases / 64)),
         ] {
             assert!(met >= least, "{t:?} over {cases} histories");
         }
