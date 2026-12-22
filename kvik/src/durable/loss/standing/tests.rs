@@ -26,6 +26,22 @@ fn a_loss_found_stands_from_its_first_position_until_it_is_recorded_or_answered_
 }
 
 #[test]
+fn a_checkpoint_answers_the_losses_above_the_k_it_starts_from_alone() {
+    let l = Latch::default();
+    l.note(&[find(10, 12)]);
+    l.answer(l.found_ranges(), 5);
+    l.note(&[find(20, 22)]);
+    l.note(&[find(30, 32)]);
+    let ranges = l.found_ranges();
+    l.answer_above(ranges.clone(), at(20));
+    let stands = |k, floor| l.unanswered_below(&[], at(k), floor);
+    assert_eq!([19, 20, 30].map(|k| stands(k, 5)), [false, true, true]);
+    l.answer_above(ranges, at(19));
+    assert!(!stands(99, 5));
+    assert!(stands(99, 4), "the first is answered from floor 5 on");
+}
+
+#[test]
 fn a_loss_that_read_whole_after_its_discard_stands_again_when_found_again() {
     let l = Latch::default();
     let f = find(10, 12);

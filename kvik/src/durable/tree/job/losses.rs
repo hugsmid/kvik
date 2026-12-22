@@ -1,5 +1,5 @@
 //! The losses the process found, met by the job (Q-1429, Q-2182, Q-13287): a discard answers those found before the
-//! facts of its next nodes are read.
+//! facts of its next nodes are read, a checkpoint those above the K it starts from.
 
 use std::time::Duration;
 
@@ -27,15 +27,21 @@ impl Job {
     ) -> Result<bool, String> {
         let files = st.files.as_mut().expect("started");
         let root = files.root();
-        let unrecorded = self.lost_below(root.checkpoint, root.floor);
+        let k = root.checkpoint;
+        // An empty tree is not discarded, and needs no discard: only a walk in hand may have read the lost facts.
+        let empty = root.parts.is_empty() && root.covered.is_empty();
+        let unrecorded = self.lost_below(k, root.floor);
         let wall = self.env.clock.wall().0;
         let discarded = files
             .meet_losses(v.lost_ranges(), unrecorded, wall, now)
             .map_err(|e| e.to_string())?;
-        if discarded {
+        let anew = discarded || (empty && unrecorded);
+        if anew {
             self.latch.answer(found, files.root().floor);
+        } else {
+            self.latch.answer_above(found, k);
         }
-        Ok(discarded)
+        Ok(anew)
     }
 
     /// Discards the started tree because the log above K was released (A2.3 (e)).

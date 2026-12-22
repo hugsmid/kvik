@@ -105,7 +105,7 @@ fn a_peak(name: &str, width: i64) -> Side {
 fn a_day_wide_funnel_over_a_found_loss_gives_what_the_facts_give() {
     let mut r = a_peak("loss-day", DAY);
     damage_batch(&r.fs, &r.config.dir, 1);
-    read_all(&r.fs, &r.config.dir, &w(&r).latch);
+    assert_eq!(read_all(&r.fs, &r.config.dir, &w(&r).latch), 1);
     let before = r.asked();
     assert_eq!(rise(&mut r, 71), [(Some(19.75), false)]);
     assert!(r.asked() > before, "refused, not left out");
@@ -154,7 +154,7 @@ fn a_resync_and_a_reattach_over_a_found_loss_are_flagged_or_from_facts() {
         r.open_store();
         r.scan();
         damage_batch(&r.fs, &r.config.dir, 1);
-        read_all(&r.fs, &r.config.dir, &w(&r).latch);
+        assert_eq!(read_all(&r.fs, &r.config.dir, &w(&r).latch), 1);
         r.take();
         let (part, unchecked) = resync(&r.drain());
         assert_eq!(unchecked, flagged);

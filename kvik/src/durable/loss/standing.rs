@@ -14,7 +14,7 @@ use crate::health::LossReport;
 
 #[derive(Debug, Default)]
 pub(super) struct Standing {
-    /// The ranges the last discard answered.
+    /// The ranges the last discard answered, and those a checkpoint since has.
     answered: Vec<(LogPos, LogPos)>,
     /// The global floor of the root that discard published: only nodes at or above it leave the ranges out.
     floor: u64,
@@ -91,6 +91,17 @@ impl Latch {
         let mut s = self.lock();
         s.standing.answered = ranges;
         s.standing.floor = floor;
+    }
+
+    /// Notes that no node holds a fact of those of `ranges` above `k`, the K of the root a checkpoint starts from:
+    /// `ranges` were taken before the checkpoint's cut. A discard then need not follow once K has passed them.
+    pub(crate) fn answer_above(&self, ranges: Vec<(LogPos, LogPos)>, k: LogPos) {
+        let answered = &mut self.lock().standing.answered;
+        for r in ranges {
+            if r.0 > k && !answered.contains(&r) {
+                answered.push(r);
+            }
+        }
     }
 
     /// Whether a loss found begins at or below `k` that no range of `recorded` holds and no discard has answered for

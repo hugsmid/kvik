@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kvik_log::reader::{LogReader, ReadEvent};
+use kvik_log::reader::{LogReader, ReadBatch, ReadEvent};
 
 use super::*;
 use crate::durable::loss::{Finder, Latch};
@@ -23,45 +23,53 @@ fn log(fs: &MemFs, dir: &Path) -> LogReader {
     .unwrap()
 }
 
-/// Damages the batch of facts with `after` batches of facts after it.
-pub(in crate::durable) fn damage_batch(fs: &MemFs, dir: &Path, after: usize) {
+/// Every batch of facts a reader of the log takes, in order.
+pub(in crate::durable) fn fact_batches(fs: &MemFs, dir: &Path) -> Vec<ReadBatch> {
     let mut log = log(fs, dir);
     let events = log.refresh().unwrap().events;
     let _ = log.close();
-    let (file_id, offset) = events
-        .iter()
-        .filter_map(|e| match e {
-            ReadEvent::Batch(b) => Some(b),
-            _ => None,
-        })
-        .filter(|b| {
-            let items = &b.content.items;
-            items
-                .iter()
-                .any(|i| matches!(i, kvik_log::content::Item::Fact(_)))
-        })
-        .nth_back(after)
-        .map(|b| (b.file_id, b.offset))
-        .expect("a batch of facts");
+    let facts = |b: &ReadBatch| {
+        let items = &b.content.items;
+        items
+            .iter()
+            .any(|i| matches!(i, kvik_log::content::Item::Fact(_)))
+    };
+    let batches = events.into_iter().filter_map(|e| match e {
+        ReadEvent::Batch(b) => Some(b),
+        _ => None,
+    });
+    batches.filter(facts).collect()
+}
+
+/// Damages `b` on disk.
+pub(in crate::durable) fn damage_at(fs: &MemFs, dir: &Path, b: &ReadBatch) {
     let segment = fs
         .paths()
         .into_iter()
         .find(|p| {
             p.starts_with(dir.join("log"))
-                && p.to_string_lossy().contains(&format!("{file_id:016x}"))
+                && p.to_string_lossy().contains(&format!("{:016x}", b.file_id))
         })
         .unwrap();
-    fs.poke(&segment, offset as usize + 40, b"XXXXXXXX");
+    fs.poke(&segment, b.offset as usize + 40, b"XXXXXXXX");
 }
 
-/// Reads the whole log and notes in `latch` the damage it finds, as any scanning reader of a process does.
-pub(in crate::durable) fn read_all(fs: &MemFs, dir: &Path, latch: &Latch) {
+/// Damages the batch of facts with `after` batches of facts after it.
+pub(in crate::durable) fn damage_batch(fs: &MemFs, dir: &Path, after: usize) {
+    let batches = fact_batches(fs, dir);
+    let b = batches.iter().nth_back(after).expect("a batch of facts");
+    damage_at(fs, dir, b);
+}
+
+/// Reads the whole log and notes in `latch` the damage it finds, as any scanning reader of a process does; gives the
+/// count of what it found.
+pub(in crate::durable) fn read_all(fs: &MemFs, dir: &Path, latch: &Latch) -> usize {
     let mut log = log(fs, dir);
     let u = log.refresh().unwrap();
     let _ = log.close();
     let found = Finder::default().apply(&u.events, u.state.durable);
-    assert_eq!(found.len(), 1, "the damage");
     latch.note(&found);
+    found.len()
 }
 
 #[test]
@@ -103,7 +111,7 @@ fn a_reader_that_has_not_read_the_damage_answers_from_the_tree() {
     assert!(n == 103 && used > 0);
     assert!(r.losses().unwrap().is_empty());
 
-    read_all(&st.fs, &st.dir, r.latch());
+    assert_eq!(read_all(&st.fs, &st.dir, r.latch()), 1);
     assert_eq!(count(&st, &r), (101, 0));
 }
 
@@ -118,7 +126,7 @@ fn found_running(name: &str) -> (Store, Vec<String>) {
     assert!(used > 0);
     assert_eq!(before, want);
     damage(&st);
-    read_all(&st.fs, &st.dir, &st.w.latch);
+    assert_eq!(read_all(&st.fs, &st.dir, &st.w.latch), 1);
     (st, before)
 }
 
@@ -170,6 +178,52 @@ fn a_loss_found_between_the_cut_and_the_discard_is_not_answered() {
 }
 
 #[test]
+fn a_loss_found_above_the_trees_k_costs_no_discard_and_no_refusal() {
+    let mut st = whole("loss-above");
+    st.w = open(&st, 1);
+    step(&st, Duration::ZERO);
+    let r = st.w.reader().unwrap();
+    let old = root(&st);
+    for (ago, v) in [(1_800, 7_000.0), (1_200, 6.0)] {
+        st.emit(Intent::Normal, &[(ago, Some(v))]);
+    }
+    damage(&st);
+    assert_eq!(read_all(&st.fs, &st.dir, &st.w.latch), 1);
+    step(&st, 2 * INTERVAL);
+    let new = root(&st);
+    assert!(new.checkpoint > old.checkpoint);
+    assert_eq!(new.floor, old.floor, "not discarded");
+    let (got, want, used) = day(&st, &r);
+    assert!(used > 0);
+    assert_eq!(got, want);
+    assert!(got[0].contains("count: 104"), "{}", got[0]);
+    st.emit(Intent::Normal, &[(1_100, Some(6.0))]);
+    step(&st, 2 * INTERVAL);
+    assert_eq!(root(&st).floor, old.floor, "nor at the next one");
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_loss_found_under_an_empty_tree_is_answered_by_the_first_checkpoint() {
+    let mut st = whole("loss-empty");
+    damage_batch(&st.fs, &st.dir, 0);
+    // The start records one loss and discards the tree.
+    meet(&mut st, Start::SameBoot);
+    step(&st, Duration::ZERO);
+    let empty = root(&st);
+    assert!(empty.parts.is_empty() && empty.checkpoint.sequence > 0);
+    damage(&st);
+    assert_eq!(read_all(&st.fs, &st.dir, &st.w.latch), 2);
+    step(&st, 2 * INTERVAL);
+    let r = st.w.reader().unwrap();
+    let (got, want, used) = day(&st, &r);
+    assert!(used > 0, "one checkpoint");
+    assert_eq!(got, want);
+    assert_eq!(root(&st).floor, empty.floor, "with no discard");
+    st.w.shutdown().unwrap();
+}
+
+#[test]
 fn a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts() {
     let st = whole("loss-found-live");
     let range = last_hours(&st, 10);
@@ -200,7 +254,10 @@ fn a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts() {
     assert!(NODES_USED.get() > used, "opened from the tree");
     let before = held.clone();
     damage(&st);
-    read_all(&st.fs, &st.dir, r.durable().unwrap().unwrap().latch());
+    assert_eq!(
+        read_all(&st.fs, &st.dir, r.durable().unwrap().unwrap().latch()),
+        1
+    );
 
     let facts = reader(&st);
     facts.no_tree.store(true, Ordering::Relaxed);

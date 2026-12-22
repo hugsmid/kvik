@@ -658,10 +658,11 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
   stale. A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
   that root from then on, recorded or not, until the writer has discarded the tree for it: its answers then carry the
-  loss as answers from facts do (Q-13287). Delivery takes stored nodes by the same rule. A process that has not read
-  the damage cannot know of it, and may answer from the tree until it reads the damage or the loss is recorded; so may
-  an evaluation or a query already running when the loss is found. A loss whose facts a live compacted file serves
-  (Q-10445) keeps no reader from the tree.
+  loss as answers from facts do (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no
+  discard: the next checkpoint reads without its facts. Delivery takes stored nodes by the same rule. A process that has
+  not read the damage cannot know of it, and may answer from the tree until it reads the damage or the loss is recorded;
+  so may an evaluation or a query already running when the loss is found. A loss whose facts a live compacted file
+  serves (Q-10445) keeps no reader from the tree.
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

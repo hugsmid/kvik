@@ -15441,10 +15441,13 @@ root's K takes no node of that root from the moment it finds it, and its answers
 do. One rule judges a root for a reader's cut and for the deliverer's window folds: the root's `lost` equals the count
 of recorded losses at or below its K (Q-13286), and the process has found none there that is neither recorded nor
 answered. A discard answers the losses found before the cut its checkpoint reads was taken, for nodes from the
-discarding root's floor on (Q-2182), so the writer's process takes the tree again once it is written again. A window
-fold drops the nodes it holds at the first evaluation after a loss is found or recorded. What the nodes of a wide
-operator no longer give is deferred (Q-12926). A found loss whose positions live compacted files serve (Q-10445) is none
-to a reader; the deliverer has no list of those files and refuses until the next checkpoint.
+discarding root's floor on (Q-2182), so the writer's process takes the tree again once it is written again. A checkpoint
+also answers, without a discard, the losses found before its cut that lie above the K it starts from, or all of them
+where the tree is empty: no node has held their facts, and to refuse the new root would put wide operators off for an
+interval, then for a whole backfill. A window fold drops the nodes it holds at the first evaluation after a loss is
+found or recorded. What the nodes of a wide operator no longer give is deferred (Q-12926). A found loss whose positions
+live compacted files serve (Q-10445) is none to a reader; the deliverer has no list of those files and refuses until the
+next checkpoint.
 Limits. A process that has not read the damage cannot know. An evaluation already running when the loss is found may
 finish on the nodes it has. A read of facts that passes over a range the process has found lost is complete, so a
 delivery made from facts over such a range is not flagged `unchecked`; health names the loss.
@@ -15453,10 +15456,13 @@ Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
 `a_reader_that_has_not_read_the_damage_answers_from_the_tree`,
 `the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`,
 `a_loss_found_between_the_cut_and_the_discard_is_not_answered`,
+`a_loss_found_above_the_trees_k_costs_no_discard_and_no_refusal`,
+`a_loss_found_under_an_empty_tree_is_answered_by_the_first_checkpoint`,
 `a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts`; and
 `a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree`. Delivery, in
 `kvik/src/durable/deliver/wide_tests/losses.rs` and `kvik/src/durable/wfold_tree/tests/losses.rs`. The writer's discard:
-`a_loss_found_while_running_discards_the_tree_once`.
+`a_loss_found_while_running_discards_the_tree_once`. Generated histories of losses beside the reads of facts:
+`wide_windows_over_losses_give_what_the_facts_give_or_are_deferred`.
 
 ## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
 Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again

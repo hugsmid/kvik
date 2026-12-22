@@ -269,7 +269,7 @@ fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
     w.shutdown().unwrap();
     let reader = reader(&r);
     damage_batch(&r.fs, &r.dir, 5);
-    read_all(&r.fs, &r.dir, reader.latch());
+    assert_eq!(read_all(&r.fs, &r.dir, reader.latch()), 1);
     let k = root(&r).checkpoint;
     assert!(reader.latch().unanswered_below(&[], k, u64::MAX));
     for _ in 0..2 {
