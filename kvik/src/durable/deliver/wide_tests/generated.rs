@@ -30,9 +30,9 @@ enum Op {
 }
 
 /// A funnel: series, aggregate, width, and a condition whose level and dead-band are parts of what the aggregate gives.
-type Shape = (usize, usize, i64, bool, u8, u8);
+pub(super) type Shape = (usize, usize, i64, bool, u8, u8);
 
-const AGGREGATES: [Aggregate; 10] = [
+pub(super) const AGGREGATES: [Aggregate; 10] = [
     Aggregate::Avg,
     Aggregate::Sum,
     Aggregate::Integral,
@@ -56,7 +56,7 @@ fn width() -> impl Strategy<Value = i64> {
     ]
 }
 
-fn shape() -> impl Strategy<Value = Shape> {
+pub(super) fn shape() -> impl Strategy<Value = Shape> {
     (
         0usize..3,
         any::<prop::sample::Index>(),
@@ -372,7 +372,7 @@ fn run((bounds, shapes, ops): &History, seen: &mut Seen) {
 }
 
 /// 16 histories unless `PROPTEST_CASES` says otherwise, at most 1,024 (Q-2131, Q-2113).
-fn cases() -> u32 {
+pub(super) fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|c| c.parse().ok())

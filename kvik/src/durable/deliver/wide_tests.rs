@@ -26,6 +26,7 @@ use crate::{Backend, Consumer, Store};
 
 mod generated;
 mod lasting;
+mod loss_generated;
 mod losses;
 mod measure;
 
