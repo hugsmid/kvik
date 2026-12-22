@@ -15291,3 +15291,12 @@ as a long expected interval is refused by its own name. A staleness limit in the
 other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
 Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
 **Settle by.** The 1.0 release.
+
+## Q-13444 — Whole seconds past the time range (lead)
+**Scenario.** `Timestamp::from_secs` or `Span::from_secs` is given milliseconds by mistake, or a count over about
+9.2 thousand million seconds. The product is no `i64`; a build without overflow checks used to wrap it into another
+time.
+**Provisional default.** Both panic, in every build, as the operators beside them do. They are `const fn` without a
+`Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an unchecked
+count multiplies with `checked_mul` and builds `Timestamp(n)`.
+**Settle by.** The 1.0 release; a checked form can be added after it.

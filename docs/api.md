@@ -159,7 +159,8 @@ roadmap 8.5) are fixed too:
 ```rust
 pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC; Timestamp::MIN is the least time
 pub struct Span(pub i64);          // signed ns; window offsets relative to now, either sign
-                                   // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years)
+                                   // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years),
+                                   // and so do Timestamp::from_secs and Span::from_secs, in every build (Q-13444)
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
 pub enum Quality { Good, Estimated, Suspect, Bad }
@@ -195,7 +196,7 @@ pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // an
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
 pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's; or a release landing in the tree's pass (Q-12200)
 pub enum DefineError { Ceiling { limit }, NameInUse, Conflict { field }, Invalid { field, reason }, UnknownZone,
-    UnknownSeries, Retired,
+    UnknownSeries, Retired, NotSupportedYet { what },
     LabelLimit(LabelError),        // a definition's labels would pass a label limit (Labels, Q-1041)
     Write(WriteError) }
 pub enum LabelError { UnknownSeries, BadKey { key }, Reserved { key }, BadValue { key }, Duplicate { key }, TooManyItems,
@@ -284,6 +285,16 @@ to 3 × it unless the series was defined with one; past windows are then answere
 limit at once; one that has fired clears with the next reading, as always. A zero time, or one beyond 292 years, is
 `DefineError::Invalid`. A change of the staleness limit itself or of the counter rules is
 `DefineError::NotSupportedYet` (Q-13268).
+A value out of range is `DefineError::Invalid`, whose `field` is the `SeriesSpec` or `ParameterChange` field, checked
+alike on both backends; what is taken is kept to the nanosecond:
+
+| Field | Taken |
+|---|---|
+| `expected_interval` | 1 ns to `i64::MAX` ns (about 292 years); without a staleness limit at most a third of that, about 97 years, since the limit is 3 × it |
+| `staleness`, `lateness_bound`, `retention` (a diagnostic period) | 1 ns to `i64::MAX` ns |
+| `kind`, a fixed interval's length | as `expected_interval`, which it is the default of (Q-13443); the phase is from zero to below the length |
+| `counter` | `wrap_at` above 0 and finite; `reset_ceiling` 0 to 1, in whole parts per million |
+
 A different kind, value type or unit under the same name is an error; the caller retires and defines anew.
 `set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
 effect at its position (spec §2.1 `durability`); `enum Durability { Synced, Written }`, `Synced` by default.
@@ -356,6 +367,8 @@ store.emit_with(&readings, Intent::Revise).await?;
 - **One call is one batch unit:** its readings are committed in one batch or not at all, in order. A call is at
   most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks encoded alone, the unit of the batch
   limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
+- Any `t` is recorded, `i64::MIN` and `i64::MAX` ns included: there is no refusal for a time (Q-13442). `changed_at` of
+  kind `version` takes any `u64`.
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
@@ -673,7 +686,11 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   position cannot be read, its header included; one whose header does not decode is never taken as absent. A
   segment that cannot hold the position does not fail the read (Q-10840, Q-10842).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
-  half-open in event time.
+  half-open in event time, so none holds a reading at `Timestamp(i64::MAX)`; `at` does (Q-13442).
+- A span no `Timestamp` can bound is `QueryError::Invalid`, never cut short: a window relative to `now` or an
+  `interval` that leaves the range of `i64` nanoseconds (from September 1677 to April 2262), and a calendar day or
+  month that does not lie whole in it. `Resolution::Step` takes 1 ns to `i64::MAX` ns and at most 1,000,000 buckets;
+  `Resolution::Auto` takes any `max_points`, 0 as 1.
 - `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
   at most `max_points` buckets, and raw facts when the range is short enough. Each bucket merges the widest stored
   nodes it holds whole (15 minutes, 2 hours, a day) and folds its edges and changed spans from facts; the result is
