@@ -321,7 +321,7 @@ impl Writer {
 
     /// Per-consumer statistics.
     pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
-        self.hub.as_ref()?.run(|dl, _| dl.stats(name))
+        self.hub.as_ref()?.consumer_stats(name)
     }
 
     /// Readings a consumer emits through its own handle (`spec.md` §4 Routing): a reading on a series outside its
@@ -331,19 +331,12 @@ impl Writer {
         name: &str,
         readings: &[Reading],
     ) -> Result<Emitted, EmitError> {
-        let hub = self.hub().map_err(|e| e.emit(&self.dir))?.clone();
-        let declared: Vec<bool> = hub
-            .run(|dl, c| -> Result<Vec<bool>, Error> {
-                dl.pump(c);
-                if !dl.is_bound(name) {
-                    return Err(Error::Closed);
-                }
-                Ok(readings
-                    .iter()
-                    .map(|r| dl.view().may_emit(name, r.series.0))
-                    .collect())
-            })
-            .map_err(|e| e.emit(&self.dir))?;
+        let hub = self.hub().map_err(|e| e.emit(&self.dir))?;
+        // A routing change or a definition is published before the call that made it returns.
+        let emits = hub
+            .emits(name)
+            .ok_or_else(|| Error::Closed.emit(&self.dir))?;
+        let declared: Vec<bool> = readings.iter().map(|r| emits.holds(r.series.0)).collect();
         {
             let mut c = lock(&self.counters);
             for (r, ok) in readings.iter().zip(&declared) {

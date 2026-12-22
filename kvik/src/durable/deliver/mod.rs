@@ -28,6 +28,7 @@ mod gates;
 mod held;
 mod hub;
 mod intake;
+mod published;
 mod recent;
 mod resync;
 mod seeded;
@@ -59,13 +60,13 @@ use kvik_model::condition::{ConditionState as MState, Runner};
 
 use super::LogClock;
 use super::clock::Clocks;
-use super::index::{Index, Stored, pos};
+use super::index::{Index, Stored};
 use super::loss::{Finder, Latch as LossLatch, Regions};
 use super::routing::{View, funnel_out};
 use crate::backend::Error;
 use crate::consume::{Delivery, Funnel, FunnelId, ResyncCause, TriggerCause};
 use crate::env::Env;
-use crate::health::{ConsumerStats, DeliveryStats};
+use crate::health::DeliveryStats;
 
 /// Items the open takes from the log at a time.
 const LOAD_PART: usize = 1 << 16;
@@ -343,6 +344,8 @@ pub(crate) struct Deliverer {
     /// The seed of a seeded start: commit times below it are read from the log when needed.
     seeded: Option<LogPos>,
     view: View,
+    /// Entries applied to `view` and times it was rebuilt.
+    view_changes: u64,
     head: LogPos,
     /// The commit time of the batch at `head`.
     last_commit_time: i64,
@@ -580,6 +583,7 @@ impl Deliverer {
             arrival_unknown: RefCell::new(BTreeMap::new()),
             seeded: None,
             view: View::default(),
+            view_changes: 0,
             head: LogPos::default(),
             last_commit_time: i64::MIN,
             gate_floor: None,
@@ -841,17 +845,6 @@ impl Deliverer {
     /// Whether a consumer is bound to a live handle.
     pub(crate) fn is_bound(&self, name: &str) -> bool {
         self.bound(name).is_ok()
-    }
-
-    /// Per-consumer statistics.
-    pub(crate) fn stats(&self, name: &str) -> Option<ConsumerStats> {
-        let rt = self.consumers.get(name)?;
-        Some(ConsumerStats {
-            cursor: pos(rt.cursor),
-            catching_up: rt.behind.is_some(),
-            funnels: self.view.funnels(name).count(),
-            unconfirmed: rt.unconfirmed.len(),
-        })
     }
 
     /// Registers a waker of consumer `name` to wake when its deliveries may be ready.

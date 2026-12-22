@@ -282,7 +282,7 @@ impl Writer {
         let (delivery, consumer_regions) = self
             .hub
             .as_ref()
-            .map(|h| h.run_quiet(|d, _| (d.delivery_stats(), d.regions_unreported())))
+            .map(|h| (h.delivery_stats(), h.regions_unreported(&self.latch)))
             .unwrap_or_default();
         let regions = start_regions + consumer_regions;
         if readings + delivery.unchecked + delivery.evaluations_unchecked + regions > 0 {
@@ -403,7 +403,7 @@ impl Writer {
             delivery: self
                 .hub
                 .as_ref()
-                .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
+                .map(|h| h.delivery_stats())
                 .unwrap_or_default(),
             maintenance,
             restore: self.restore_stats(),

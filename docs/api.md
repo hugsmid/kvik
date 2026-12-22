@@ -383,7 +383,8 @@ store.emit_with(&readings, Intent::Revise).await?;
   `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
   call's decision and, once the store has a consumer, for the delivery's lock, which is held across the sync of a
-  cursor file; `health()` and `stats()` wait for that lock too.
+  cursor file. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
+  pass that held it left (Q-13316).
 - `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
   waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,

@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 
 use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 
+use super::published::{Emits, Published};
 use super::signal::Signal;
 use super::{Ctx, Deliverer, Stamp};
 use crate::durable::clock::Clocks;
+use crate::durable::loss::Latch as LossLatch;
 use crate::env::Env;
+use crate::health::{ConsumerStats, DeliveryStats};
 use kvik_log::writer::Position as LogPos;
 
 /// The deliverer of a writer with what its calls share: the writer's progress, the clocks and a cursor file fault.
@@ -21,6 +24,8 @@ use kvik_log::writer::Position as LogPos;
 #[derive(Debug)]
 pub(crate) struct Hub {
     deliverer: Mutex<Deliverer>,
+    /// What the calls that only ask read, as of the deliverer's last run (Q-13316).
+    published: Mutex<Published>,
     watch: Mutex<Option<Watch>>,
     env: Env,
     dir: PathBuf,
@@ -68,7 +73,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Hub {
     pub(crate) fn new(d: Deliverer, env: Env, dir: &Path, clocks: Arc<Clocks>) -> Arc<Hub> {
+        let mut published = Published::default();
+        published.update(&d);
         Arc::new(Hub {
+            published: Mutex::new(published),
             consumers: AtomicBool::new(d.has_consumers()),
             deliverer: Mutex::new(d),
             watch: Mutex::new(None),
@@ -159,7 +167,33 @@ impl Hub {
         if std::mem::take(&mut d.ticked) {
             *lock(&self.last_tick) = Instant::now();
         }
+        lock(&self.published).update(&d);
         r
+    }
+
+    /// Counts of what taking the log met.
+    pub(crate) fn delivery_stats(&self) -> DeliveryStats {
+        lock(&self.published).delivery()
+    }
+
+    /// Damaged regions a consumer's read met that no scanning reader of the process has reported to `latch` by now
+    /// (Q-929).
+    pub(crate) fn regions_unreported(&self, latch: &LossLatch) -> u64 {
+        let unread = lock(&self.published).unread();
+        unread
+            .spans()
+            .filter(|&(f, a, z)| !latch.covers(f, a, z))
+            .count() as u64
+    }
+
+    /// Per-consumer statistics.
+    pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
+        lock(&self.published).stats(name)
+    }
+
+    /// What a consumer bound to a live handle may emit.
+    pub(crate) fn emits(&self, name: &str) -> Option<Arc<Emits>> {
+        lock(&self.published).emits(name)
     }
 
     /// Holds the deliverer, for a test that makes a call wait for it.

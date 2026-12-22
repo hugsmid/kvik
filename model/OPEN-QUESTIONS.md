@@ -15276,3 +15276,13 @@ health in the writer's process is `Degraded` and another process reads a status 
 **Provisional default (recommended).** A.18 says so, and nothing changes yet: the file is written at once on a change
 of its level or flag, so the short waits of Q-13308 would first need a rule for how long a wait counts.
 **Settle by.** Roadmap 9.0e, which gives the file the rest of the reasons.
+
+## Q-13316 — Which calls may wait for the delivery's lock (lead)
+Lead, API. Delivery is one state behind one lock. A call that needs it waits for what the holder does, and some of that
+reads the disk: a window's seed, a gate's history, the replay of a consumer taken again, a catch-up read.
+**Provisional default (recommended).** That work stays in the holder's turn, and the calls that offer or only ask never
+take the lock: `try_emit`, the decision of an `emit`, `consumer.try_emit`, `health`, `stats` and `consumer_stats`. The
+last four read a copy made at the end of every turn, before the lock is given up, so they show what the last turn left
+and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
+`confirm`, the routing calls, `series` and `series_stats` may still wait for the lock.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.

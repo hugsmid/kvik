@@ -230,19 +230,6 @@ impl View {
             .unwrap_or(Selection::None)
     }
 
-    /// Whether the consumer may emit a reading on the series.
-    pub(crate) fn may_emit(&self, consumer: &str, series: u32) -> bool {
-        match self.emits(consumer) {
-            Selection::None => false,
-            Selection::All => true,
-            Selection::Ids(ids) => ids.contains(&series),
-            Selection::Pattern { pattern, .. } => self
-                .registry
-                .get(series)
-                .is_some_and(|s| s.names.iter().any(|n| pattern::matches(&pattern, n))),
-        }
-    }
-
     /// A cycle the routes would have after `change` (spec §4 Routing), with `extra_name` given to a series (an alias
     /// being decided): the consumers on it, the first again at the end. `None` when there is none.
     pub(crate) fn cycle_with(

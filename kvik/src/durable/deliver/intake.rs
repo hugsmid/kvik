@@ -56,15 +56,6 @@ impl Deliverer {
         }
     }
 
-    /// Damaged regions a consumer's read met that no scanning reader of the process has reported (Q-929).
-    pub(crate) fn regions_unreported(&self) -> u64 {
-        self.unread
-            .borrow()
-            .spans()
-            .filter(|&(f, a, z)| !self.latch.covers(f, a, z))
-            .count() as u64
-    }
-
     /// Keeps the instants of acknowledgements noted since the last call ([`super::hub::Hub::acked`]).
     pub(crate) fn note_acked(&mut self, acked: Vec<(LogPos, Stamp)>) {
         // An acknowledgement noted after its batch was taken has nothing left to time (Q-1119).
@@ -317,6 +308,7 @@ impl Deliverer {
             view.apply(*p, e);
         }
         self.view = view;
+        self.view_changes += 1;
         for rt in self.consumers.values_mut() {
             rt.stale_runners = true;
         }
@@ -447,6 +439,7 @@ impl Deliverer {
                 Item::Entry(e) => {
                     let e = *e;
                     self.view.apply(p, &e);
+                    self.view_changes += 1;
                     if let Some(s) = gate_history::defined(&e).or(gate_history::params_changed(&e))
                     {
                         self.folds.get_mut().registry_changed(s);
