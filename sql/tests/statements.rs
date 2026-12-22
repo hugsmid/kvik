@@ -2,7 +2,16 @@
 
 mod common;
 
-use common::{BACKENDS, fixture, lit, sql};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{BACKENDS, at, block_on, fixture, lit, render, sql, start};
+use kvik::env::{Env, ManualClock, MemFs};
+use kvik::{
+    CompactionConfig, Kind, LogConfig, Reader, ReaderConfig, Reading, SeriesSpec, Store,
+    StoreConfig, Value, ValueType,
+};
 use kvik_sql::SqlError;
 
 #[test]
@@ -178,4 +187,87 @@ fn a_from_list_at_the_limit_plans_and_one_above_is_refused() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A reader of a shut store whose tree holds a day of readings; `lost`: those of one batch, the greatest, are then
+/// damaged. Without it the batch was never there.
+fn a_day(lost: bool) -> Reader {
+    let clock = ManualClock::new(start());
+    let fs = MemFs::new();
+    let mut env = Env::test(clock);
+    env.fs = Arc::new(fs.clone());
+    let mut log = LogConfig::default();
+    log.segment_size = 16 << 20;
+    let dir = format!("kvik-sql-test/durable/found-loss-{lost}");
+    let config = StoreConfig::new(&dir, "Etc/UTC")
+        .create_if_missing(true)
+        .compaction(CompactionConfig::default().enabled(false))
+        .log(log)
+        .env(env.clone());
+    let store = block_on(Store::open(config)).unwrap();
+    let value = ValueType::F64;
+    let spec = SeriesSpec::new("site/a/power", Kind::Gauge { value }, "W")
+        .expected_interval(Duration::from_secs(30));
+    let id = block_on(store.define_series(spec)).unwrap();
+    let emit = |rs: Vec<Reading>| block_on(store.emit(&rs)).unwrap();
+    let of = |v: f64, secs: i64| Reading::new(id, at(-secs), Value::F64(v));
+    emit(
+        (1..=100)
+            .map(|k| of(k as f64, 4 * 3_600 + k * 60))
+            .collect(),
+    );
+    let peak = 1_204.25f64;
+    if lost {
+        emit(vec![of(peak, 7 * 3_600), of(peak, 3 * 3_600)]);
+    }
+    emit(vec![of(5.0, 2 * 3_600)]);
+    store.settle().unwrap();
+    block_on(store.shutdown()).unwrap();
+    assert!(
+        !kvik::env::Fs::read_dir(&fs, &Path::new(&dir).join("tree"))
+            .unwrap()
+            .is_empty()
+    );
+    let mut damaged = 0;
+    let bytes = peak.to_bits().to_le_bytes();
+    for p in fs
+        .paths()
+        .iter()
+        .filter(|p| p.starts_with(Path::new(&dir).join("log")))
+    {
+        let b = fs.read(p).unwrap_or_default();
+        if let Some(at) = b.windows(8).position(|x| x == bytes) {
+            fs.poke(p, at, &[b[at] ^ 0xFF]);
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, usize::from(lost));
+    Reader::open(ReaderConfig::new(&dir).env(env)).unwrap()
+}
+
+/// Spec §5.6: the reader finds the damage as it reads the log, so no stored node answers for it.
+#[test]
+fn a_window_and_buckets_over_found_damage_give_what_the_facts_give() {
+    let (whole, damaged) = (a_day(false), a_day(true));
+    // A window of less than a week is read from facts whatever the tree holds.
+    let (from, to) = (lit(-8 * 86_400), lit(0));
+    for (q, rows) in [
+        (
+            format!("SELECT * FROM window('site/a/power', {from}, {to}, 'max')"),
+            "| 101 ",
+        ),
+        (
+            format!("SELECT * FROM window('site/a/power', {from}, {to}, 'count')"),
+            "| 101 ",
+        ),
+        (
+            format!("SELECT * FROM buckets('site/a/power', {from}, {to}, 12)"),
+            "| 100.0 ",
+        ),
+    ] {
+        let got = render(&damaged, &q);
+        assert!(got.contains(rows), "{q}: {got}");
+        assert_eq!(got, render(&whole, &q), "{q}");
+    }
+    assert_eq!(damaged.losses().len(), 1);
 }

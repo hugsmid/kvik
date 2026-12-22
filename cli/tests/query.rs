@@ -236,3 +236,28 @@ fn summary_buckets_carry_sum_increase_and_resets_so_a_counter_has_an_answer() {
     let full: Vec<&str> = lines.nth(1).unwrap().split(',').collect();
     assert!(!full[inc].is_empty() || !full[resets].is_empty(), "{out}");
 }
+
+/// Spec §5.6: the tool finds the damage as it reads the log, so its values are the facts' and not a stored node's.
+#[test]
+fn summary_over_unrecorded_damage_gives_the_facts_and_exits_with_the_loss() {
+    let mut f = Fixture::new();
+    f.shut();
+    f.reopen();
+    f.clock.advance(Duration::from_secs(4 * 3_600));
+    let peak = 7_777.25;
+    f.emit(&[Reading::new(f.ids[0], f.at(-3 * 3_600), Value::F64(peak))]);
+    f.emit(&[Reading::new(f.ids[0], f.at(-2 * 3_600), Value::F64(5.0))]);
+    f.store.as_ref().unwrap().settle().unwrap();
+    f.shut();
+    let tree = kvik::env::Fs::read_dir(&f.fs, &f.dir.join("tree")).unwrap();
+    assert!(!tree.is_empty());
+    let args = "summary site/meter/power --from 2026-01-01T00:00:00Z --to 2026-01-01T03:00:00Z \
+                --every 1h --format csv";
+    let before = f.run(args).unwrap();
+    assert!(before.contains("7777.25"), "{before}");
+    f.damage(peak);
+    let (out, done) = f.run_both(args, f.env.clone());
+    assert!(!out.contains("7777.25") && out.contains(",5,"), "{out}");
+    let e = done.unwrap_err().to_string();
+    assert!(e.contains("data_lost corruption"), "{e}");
+}
