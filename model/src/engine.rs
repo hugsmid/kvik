@@ -3962,10 +3962,10 @@ impl Model {
         }
     }
 
-    /// Ends the replay of a consumer whose entry after `cursor` is not in the local log: one `resync` at the last position
-    /// with the state now, live from there on (§4 Resync, Replay; Q-11001). It carries the lowest `forget_above` of the
-    /// reset points passed over, and is then held to its confirmation; with none it asks for no forgetting (Q-8090,
-    /// Q-10448).
+    /// Ends the replay of a consumer whose entry after `cursor` is not in the local log: one `resync` at the last
+    /// position with the state now, live from there on (§4 Resync, Replay; Q-11001). It carries the lowest
+    /// `forget_above` of the reset points passed over, and is then held to its confirmation; with none it asks for no
+    /// forgetting (Q-8090, Q-10448).
     fn behind_log(&mut self, i: usize, cursor: Position) {
         let head = self.head().unwrap_or(cursor).max(cursor);
         let mut points = self.reset_points();
