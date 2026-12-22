@@ -15699,6 +15699,58 @@ ended (Q-12045).
 **Settled.** It stays, documented as "Runs due timers now". Pinned by `tick_runs_a_due_timer_now` in
 `kvik/tests/api.rs`, on both backends.
 
+## Q-12958 — `verify` beside a running writer reported a derived file or lease removed under it as an error
+Recorded and settled by a fix round; a product fix in the command-line tool.
+**Scenario.** `verify_with_no_lease_makes_no_writes_at_all` failed 4 times in 172 loaded runs. `verify` lists the store
+first and reads each file later. A running writer writes the next status file (A.18) and removes the one before it, so
+a listed status file can be gone at its read, and the row said "cannot read …: no such file", with exit code 2 on a
+healthy store. A listing slowed by 60 ms shows it. A lease removed as its reader closes has the same shape (from the
+code). A lease held by `verify` keeps neither in place.
+**Decision.** A derived file or a lease not found at its read gets no row, as if listed a moment later: a derived file
+is disposable and a lease lives only as long as its reader. Any other listed file not found stays an error, and so does
+every other read error. A store file a writer replaces or removes under a verify is still reported; not seen to happen.
+Tests: `a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row`,
+`a_log_segment_removed_between_the_listing_and_its_read_is_an_error`.
+**Settle by.** Settled.
+
+## Q-12959 — The latest-values property asserted reaches that 16 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `latest_values_equal_the_models_at_every_check` failed once at 64 cases: "some live value is found in the
+log". It runs a quarter of the configured cases, so 16 histories, and a quarter of those, drawn at random, are aimed at
+that search. By seed, 17 of 300 runs at 64 cases fail: 16 on this assertion, one on the losses compared after damage.
+**Decision.** Fixed histories pin each reach at every size, and the property asserts its generator's own reach from 64
+histories up, as at the default 256 cases. No generated history is dropped.
+Tests: `a_latest_fact_revised_to_bad_is_searched_for_in_the_log`,
+`a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before`.
+**Settle by.** Settled.
+
+## Q-12960 — The crash property asserted a reach that 64 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `deliveries_after_crashes_follow_the_model` failed in 2 of 40 runs at 64 cases: "some live trigger is
+compared before a reset (Q-11475)". About one generated history in twenty reaches that case (15 of 280), so 64
+histories all miss it in about three runs in a hundred, and 256 in fewer than one in a million.
+**Decision.** Fixed histories, compared as the property's own are, reach every case it counts at any number of cases;
+the property asserts its generator's own reach from 256 histories up. No generated history is dropped and what the
+property compares is unchanged, so a run at 1,024 cases asks what it did.
+Tests: `fixed_histories_reach_every_case_the_crash_property_counts`, `deliveries_after_crashes_follow_the_model`.
+**Settle by.** Settled.
+
+## Q-12961 — A reader's mark poll can miss a reset whose mark lands on the counter last read
+Open; an engine fault of bounded delay, with `log/src/reader.rs`.
+**Scenario.** `LogReader::mark_moved` compares the mark's counter alone. A power loss takes an unsynced mark back to an
+older counter, and the next start counts up from there. When a reader process's poll meets the counter it read last,
+under a new reset stamp, it takes the mark as unchanged. The session then learns of the reset at its next full refresh,
+at most a second later (Q-1015), and until then holds facts the reset voided. How many mark writes the commits share
+depends on timing, so
+`a_catch_up_read_discarded_by_a_reset_inside_its_call_gives_no_batch_and_loses_nothing`, which stops after 0.8 s of its
+clock, fails now and then under load: its `Tail` holds sequence 9, which the log no longer has.
+**Finding.** With 7 facts committed after the start instead of 3 the counters meet: 6 of 60 injection points fail in
+every run. The next full refresh then sends `Reset`, `Opened` and the facts anew, and what is held equals the log, so no
+fact is delivered twice for good and none is lost.
+**Proposed (provisional).** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12
+counts of facts committed, 60 each); without, 714. Pin it at the reader (same counter, new stamp) and with that history.
+**Settle by.** The next change to the reader's mark poll; the test stays as it is until then.
+
 ## Q-12966 — The order of ignorable manifest fields read out of id order
 Lead, format. Fuzzing found that a manifest record whose ignorable fields are not in ascending id order decoded to a
 value unequal to its own encoding read back: `encode` writes them by id (Q-9751) and `Record::decode` kept the order of

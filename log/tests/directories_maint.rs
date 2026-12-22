@@ -214,7 +214,8 @@ fn ingest_does_not_wait_while_the_directories_are_first_built() {
             r
         })
     };
-    while !watch.stopped() {
+    // Not `stopped()`: the shutdown asks the maintenance thread only after it, and a read granted between builds on.
+    while !watch.maint_stop_asked() {
         std::thread::yield_now();
     }
     while !done.load(Ordering::SeqCst) {

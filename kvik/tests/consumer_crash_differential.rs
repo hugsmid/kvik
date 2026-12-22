@@ -372,6 +372,28 @@ struct Tally {
     triggers_before_reset: AtomicU64,
 }
 
+impl Tally {
+    fn assert_reached(self) {
+        let n = |a: AtomicU64| a.into_inner();
+        assert!(n(self.power) > 0, "some history loses power");
+        assert!(n(self.kept) > 0, "some interrupted emit reaches the log");
+        assert!(n(self.lost) > 0, "some reset loses a batch (Q-10551)");
+        assert!(n(self.resets) > 0, "some resume pauses at a reset point");
+        assert!(n(self.checks) > 0, "some history checks a saved point");
+        assert!(
+            n(self.triggers_before_reset) > 0,
+            "some live trigger is compared before a reset (Q-11475)"
+        );
+        assert!(
+            n(self.replayed_after_restart) > 0,
+            "some resume after a clean restart replays a fact (Q-10553)"
+        );
+        for (k, s) in self.starts.into_iter().enumerate() {
+            assert!(n(s) > 0, "some history starts a consumer by start kind {k}");
+        }
+    }
+}
+
 static N: AtomicU64 = AtomicU64::new(0);
 
 /// With `raw`, nothing is left out of the comparison: the pinned disagreements show.
@@ -476,26 +498,47 @@ fn deliveries_after_crashes_follow_the_model() {
         Ok(())
     })
     .unwrap();
-    let n = |a: AtomicU64| a.into_inner();
-    assert!(n(t.power) > 0, "some history loses power");
-    assert!(n(t.kept) > 0, "some interrupted emit reaches the log");
-    assert!(n(t.lost) > 0, "some reset loses a batch (Q-10551)");
-    assert!(n(t.resets) > 0, "some resume pauses at a reset point");
-    assert!(n(t.checks) > 0, "some history checks a saved point");
-    assert!(
-        n(t.triggers_before_reset) > 0,
-        "some live trigger is compared before a reset (Q-11475)"
-    );
-    assert!(
-        n(t.replayed_after_restart) > 0,
-        "some resume after a clean restart replays a fact (Q-10553)"
-    );
-    for (k, s) in t.starts.into_iter().enumerate() {
-        assert!(n(s) > 0, "some history starts a consumer by start kind {k}");
+    // Fewer histories miss a live trigger before a reset by chance (Q-12960): the test below reaches each at any count.
+    if cases >= REACH_FROM {
+        t.assert_reached();
     }
 }
 
 const CASE_CAP: u32 = 2_048;
+
+/// The count of generated histories from which they are asked to reach every case themselves.
+const REACH_FROM: u32 = 256;
+
+/// Every case the property above is asked to reach, reached by fixed histories compared as its own are.
+#[test]
+fn fixed_histories_reach_every_case_the_crash_property_counts() {
+    let crash = |ops, power, lose| Step::Crash { ops, power, lose };
+    let histories = [
+        vec![Step::Route(0, 4), Step::Emit(1, 6), Step::Drain(0, 5)],
+        vec![Step::Route(0, 3), Step::Emit(0, 0), Step::Restart],
+        // The second resume of the consumer registered after a reset pauses at its reset point.
+        vec![
+            Step::Emit(0, 7),
+            Step::Route(0, 3),
+            Step::Emit(1, 1),
+            Step::Emit(1, 7),
+            Step::Emit(2, 4),
+            Step::Emit(0, 2),
+            crash(0, true, 1),
+            Step::Register(0, 113),
+            crash(10, false, 2),
+            Step::Check(0),
+        ],
+        vec![Step::Emit(0, 0), Step::Emit(1, 1), crash(15, true, 2)],
+        vec![Step::Register(0, 0), Step::Register(1, 1)],
+    ];
+    let t = Tally::default();
+    for h in histories {
+        let (m, d) = history_on_both(&h, &t, false);
+        assert_eq!(m, d, "{h:?}");
+    }
+    t.assert_reached();
+}
 
 /// Q-10553: a consumer started at a time after a reset begins after its start point, not at it.
 #[test]

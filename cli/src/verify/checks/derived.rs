@@ -122,6 +122,10 @@ pub(super) fn verify_derived(
 ) {
     let bytes = match read_file_bytes(fs, &store.join(rel)) {
         Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            row.gone = true;
+            return;
+        }
         Err(e) => {
             row.fail(ResultKind::Error, "A.18", format!("cannot read {rel}: {e}"));
             return;
