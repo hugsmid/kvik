@@ -55,6 +55,8 @@ Medians, the worst run in brackets, in milliseconds.
 ## Reading them
 - The warm budget for an hour of one series and for a fact at a time is a median of 5 ms. All six figures at 105,120
   segments are within it, the slowest at 2.1 ms.
+- The tables are of `f19d45a9`. The warm runs were made again after later fixes to the reader, on a store built anew:
+  1.31, 2.04 and 2.71 ms for an hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
 - Something still grows with the store. A trace of the system calls shows that each `facts` looks at every file of
   `derived/`, about 630 here, most of them one per 256 segments. Its share of the time was not measured.
 - The first read of a reader is not within the budgets (Q-12697): it reads every index once, 2 s warm and 18 s cold for a
