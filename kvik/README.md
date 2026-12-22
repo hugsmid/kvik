@@ -8,8 +8,7 @@ the [specification](../docs/spec.md). Two backends stand behind it, chosen with 
 
 > [!NOTE]
 > **Migration.** The default is now the durable backend. Choose `Backend::Model` explicitly
-> (`StoreConfig::backend`, and `ReaderConfig::backend` for its readers) for in-memory use. The `model-backend`
-> feature is empty and deprecated; it goes in the next release.
+> (`StoreConfig::backend`, and `ReaderConfig::backend` for its readers) for in-memory use.
 
 **Durable (`Backend::Durable`, the default).** The log engine of [`kvik-log`](../log/): `Store::open` runs the log's
 start (recovery, `spec.md` §3), rebuilds the series registry from the kept log and starts the `kvik-writer` and
@@ -51,7 +50,8 @@ A waiting call is woken by the next emit, routing change, confirmation or tick.
 
 Only std types appear in signatures. The optional feature `jiff` adds conversions between the interface's time types
 and jiff 0.2's; the default feature `bundled-tzdb` embeds the time-zone database (the model backend embeds it in any
-case).
+case). Features whose name starts with `unstable` and `#[doc(hidden)]` items carry no compatibility promise
+([`docs/api.md`](../docs/api.md#what-10-promises)).
 
 ## Example
 
@@ -89,18 +89,11 @@ rules.
 Not supported by either backend (the durable backend refuses the same definitions and calls as the model, with the
 same errors):
 
-- **Decimal series** (`ValueType::Decimal`, `ValueType::decimal()`), so also `raise_scale`, the excess-precision
-  policy, `set_excess_precision` and `Refusal::ExcessPrecision`: defining one, raising a scale or changing a policy
-  returns `DefineError::NotSupportedYet`. The reference model has
-  no exact decimal values, and storing decimals as `f64` would not give the exact sums the specification promises.
-  `Value::Decimal` on an `f64` series is refused `WrongType`; `Outcome::Recorded.rounded`, `Outcome::Recorded.out_of_range` and the
-  `rounded` fact flag are never set, and the `out_of_range` count stays 0.
-- **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
+- Decimal series, calendar-length interval series and partial restore are not in 1.0 ([roadmap](../docs/roadmap.md#after-10)).
 - **Parameter changes** of the staleness limit or the counter rules, and of the expected interval from a time later
   than `Timestamp::MIN` where the staleness limit follows it: `DefineError::NotSupportedYet`.
-- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`. **Backup from the store**
-  (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`, without which it is
-  `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
+- **Backup from the store** (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`,
+  without which it is `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
@@ -122,7 +115,7 @@ Model backend:
   coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `loss_identities_rebuilt`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
   `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
-  time waited, `orphaned_facts`, `scale_raises`, `interval_displaced`, and `evaluations_unknown` and
+  time waited, `orphaned_facts`, and `evaluations_unknown` and
   `transitions_not_delivered`, which are not reported at all.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
   the reference model's embedded tzdata rather than through `Env::tz`.
@@ -131,10 +124,9 @@ Model backend:
 
 - **`ReaderState.stamp`** is always the zero stamp: the model has no resets. The durable backend gives the mark's.
 
-- **Gates** are judged by `kvik_model::gate::judge` over the log: a decimal set member is compared as its `f64`, a
-  named-state member on a gate whose series has no named states (every `each` gate) is `NotSupportedYet`, and after
-  a restart every transition after the last confirmed one comes again flagged `replayed`, with no replay bound
-  (Q-1583).
+- **Gates** are judged by `kvik_model::gate::judge` over the log: a named-state member on a gate whose series has no
+  named states (every `each` gate) is `NotSupportedYet`, and after a restart every transition after the last confirmed
+  one comes again flagged `replayed`, with no replay bound (Q-1583).
 
 Durable backend:
 
@@ -175,8 +167,8 @@ Durable backend:
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
   counted.
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `loss_identities_rebuilt`, the `Unknown` condition state, `scale_raises`,
-  `interval_displaced`, `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
+  it), `loss_identities_rebuilt`, the `Unknown` condition state,
+  `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
   view and returned by `export_orphaned`, but not counted yet).
 
 Different from `docs/api.md`:

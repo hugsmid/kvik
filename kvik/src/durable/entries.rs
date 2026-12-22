@@ -273,6 +273,7 @@ impl Writer {
     }
 
     /// Decimal series are not supported yet: a raise or a policy change names an existing series or fails.
+    #[cfg(feature = "unstable")]
     pub(crate) fn decimal_only(&self, id: SeriesId) -> Result<(), Error> {
         self.writable()?;
         let d = lock(&self.decider);

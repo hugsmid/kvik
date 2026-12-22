@@ -49,6 +49,7 @@ pub enum Refusal {
     NotDeclared,
     /// More decimal places than the series' scale, under the policy
     /// `ExcessPrecision::Refuse` (spec §2.1).
+    #[doc(hidden)]
     #[error("needs decimal scale {scale_needed}")]
     ExcessPrecision {
         /// The scale the value needs.
@@ -320,12 +321,14 @@ pub enum DefineError {
     #[error("series is retired")]
     Retired,
     /// A scale raise that does not raise.
+    #[doc(hidden)]
     #[error("scale not raised: currently {current}")]
     ScaleNotRaised {
         /// The current scale.
         current: u8,
     },
     /// The largest stored magnitude would overflow at the new scale.
+    #[doc(hidden)]
     #[error("scale overflow: largest magnitude {largest_magnitude}")]
     ScaleOverflow {
         /// The largest magnitude stored.

@@ -315,7 +315,7 @@ impl Writer {
                 let d = d.map(|mut d| {
                     d.set_delivery_memory(
                         config.limits.delivery_memory,
-                        config.env.delivery_records,
+                        config.env.delivery_records(),
                     );
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
@@ -348,9 +348,9 @@ impl Writer {
             }
         };
         let dirty = Arc::new(tree::Dirty::default());
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         let tree_off = tree::gauge::tree_off();
-        #[cfg(not(feature = "tree-gauges"))]
+        #[cfg(not(feature = "unstable-tree-gauges"))]
         let tree_off = false;
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();

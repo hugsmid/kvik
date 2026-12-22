@@ -351,7 +351,7 @@ pub(crate) fn retention_out(r: Retention) -> RetentionClass {
 pub(crate) fn spec_of(d: &Definition) -> SeriesSpec {
     let number = || match (d.value_type, d.scale) {
         (LogType::Decimal, Some(scale)) => ValueType::Decimal { scale },
-        (LogType::Decimal, None) => ValueType::decimal(),
+        (LogType::Decimal, None) => ValueType::Decimal { scale: 4 },
         _ => ValueType::F64,
     };
     let kind = match d.kind {

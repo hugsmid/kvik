@@ -5,8 +5,7 @@ use std::time::Duration;
 use crate::time::{LocalTime, Timestamp, ZoneName};
 use crate::types::SeriesId;
 
-/// Value type of a numeric series, fixed for its life (the scale of a
-/// decimal series can only be raised).
+/// Value type of a numeric series, fixed for its life.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ValueType {
@@ -14,13 +13,15 @@ pub enum ValueType {
     #[default]
     F64,
     /// An `i64` in units of 10<sup>−scale</sup>: exact sums (spec §5.6).
-    /// Not supported by the model backend yet.
+    /// Not supported yet by either backend.
+    #[doc(hidden)]
     Decimal {
         /// Decimal scale.
         scale: u8,
     },
 }
 
+#[cfg(feature = "unstable")]
 impl ValueType {
     /// A decimal type with the default scale of 4.
     pub const fn decimal() -> Self {
@@ -30,6 +31,7 @@ impl ValueType {
 
 /// What a decimal series does with a value that has more decimal places than
 /// its scale (spec §2.1 `excess precision`).
+#[cfg(feature = "unstable")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExcessPrecision {
@@ -57,6 +59,7 @@ pub enum StateValues {
 }
 
 /// The calendar unit of a calendar-length interval series (spec §2.1).
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CalendarUnit {
@@ -81,8 +84,9 @@ pub enum IntervalLength {
         /// Phase.
         phase: Duration,
     },
-    /// A local day or month in a zone fixed for the series. Not supported by
-    /// the model backend yet.
+    /// A local day or month in a zone fixed for the series. Not supported
+    /// yet by either backend.
+    #[doc(hidden)]
     Calendar {
         /// Day or month.
         unit: CalendarUnit,
@@ -112,7 +116,7 @@ pub enum Kind {
     },
     /// UTF-8 text, at most 255 bytes.
     Text,
-    /// An amount over an interval of fixed or calendar length.
+    /// An amount over an interval.
     Interval {
         /// Value type.
         value: ValueType,
@@ -231,6 +235,7 @@ pub struct SeriesSpec {
     /// Retention class.
     pub retention: RetentionClass,
     /// Excess-precision policy of a decimal series.
+    #[cfg(feature = "unstable")]
     pub excess_precision: ExcessPrecision,
 }
 
@@ -300,6 +305,7 @@ impl SeriesSpec {
     }
 
     /// Sets the excess-precision policy.
+    #[cfg(feature = "unstable")]
     pub fn excess_precision(mut self, policy: ExcessPrecision) -> Self {
         self.excess_precision = policy;
         self

@@ -425,6 +425,7 @@ pub struct Env {
     pub background_timers: bool,
     /// Records the deliverer may hold in place of `limits.delivery_memory`, below its 64 KiB floor: a test hook so the
     /// delivery oracles cross the bound, not API (Q-12516).
+    #[cfg(feature = "unstable")]
     #[doc(hidden)]
     pub delivery_records: Option<usize>,
     /// What the directory's restore record set aside, read once by the open that holds this copy (restore-83 §2.1).
@@ -441,6 +442,7 @@ impl Env {
             tz: Arc::new(SystemTz::default()),
             entropy: Arc::new(SystemEntropy),
             background_timers: true,
+            #[cfg(feature = "unstable")]
             delivery_records: None,
             set_aside: Arc::default(),
         }
@@ -457,9 +459,20 @@ impl Env {
             tz: Arc::new(FixedTz::new("test")),
             entropy: Arc::new(FixedEntropy::new(1)),
             background_timers: true,
+            #[cfg(feature = "unstable")]
             delivery_records: None,
             set_aside: Arc::default(),
         }
+    }
+}
+
+impl Env {
+    /// The records the deliverer may hold, where a test sets them.
+    pub(crate) fn delivery_records(&self) -> Option<usize> {
+        #[cfg(feature = "unstable")]
+        return self.delivery_records;
+        #[cfg(not(feature = "unstable"))]
+        None
     }
 }
 

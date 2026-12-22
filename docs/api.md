@@ -18,6 +18,15 @@ the rest is filled in by the roadmap items named.
   caller builds have `Default` or a constructor with setters; no third-party type (runtime, time library, `bytes`)
   appears in a signature, only std types. Conversions to a time library's types sit behind an optional feature.
 
+## What 1.0 promises
+- From 1.0 the `kvik` crate's public items keep their names and meaning until the next major version. Items marked
+  `#[doc(hidden)]` and features whose name starts with `unstable` are outside the promise (Q-13270): the first are
+  what a store written by a later version can hold, the second hooks for kvik's own tests and features not finished.
+- The feature `jiff` means jiff 0.2; a later major version of jiff gets a feature of its own (Q-13271).
+- Five crates are outside the promise and stay at 0.1: `kvik-sql` and `kvik-export`, whose signatures carry types of
+  datafusion, arrow and parquet, and `kvik-backup`, `kvik-files` and `kvik-log`, which are internal to `kvik`;
+  the types `kvik` re-exports from them, such as `env::Fs`, are part of its promise.
+
 ## Threads (accepted at gate 3.3)
 - Futures returned by the interface are runtime-neutral: the engine's threads complete them, and they can be
   awaited on any executor or blocked on.
@@ -154,32 +163,22 @@ pub struct Span(pub i64);          // signed ns; window offsets relative to now,
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
 pub enum Quality { Good, Estimated, Suspect, Bad }
-pub enum Value { F64(f64), Decimal { units: i64, scale: u8 }, State(u16), Bool(bool), Text(String), Absent }   // Decimal = units × 10^−scale
+pub enum Value { F64(f64), State(u16), Bool(bool), Text(String), Absent }
 pub struct TimeRange { pub from: Timestamp, pub to: Timestamp }    // half-open [from, to), event time
 pub struct LocalDate { pub year: i16, pub month: u8, pub day: u8 }
 pub struct LocalTime(/* ns since local midnight */);
 pub struct ZoneName(String);       // an IANA name; checked against the tzdata release where used
 ```
-- A decimal series takes `Value::Decimal` or `Value::F64`. An `F64` is first converted to its shortest decimal
-  representation (0.1 + 0.2 gives 0.3 at scale 4); a value with more decimal places than the series' current scale is
-  then handled by its `ExcessPrecision` policy (spec §2.1): rounded half to even and flagged `rounded` (the default),
-  refused with `Refusal::ExcessPrecision { scale_needed }`, or the scale raised up to a maximum. Writers should round
-  to the precision they actually need; raw sensor floats belong in an `f64` series, which keeps the value bit-exact.
-  `Absent` is "no value" (spec §2.5): it is recorded with quality bad whatever quality is supplied, and the supplied
+- `Absent` is "no value" (spec §2.5): it is recorded with quality bad whatever quality is supplied, and the supplied
   quality is kept for the duplicate rule; to record that a state is unknown, declare a state name for it. NaN and
-  ±∞ are recorded as quality bad with no value, flagged and counted (spec §2.5), on a decimal series as on any
-  other. A finite value that, rounded to the series' current scale, does not fit ±(2^63 − 1) units (a `Decimal`
-  with units `i64::MIN` included) is recorded as quality bad with no value, counted (`out_of_range`) and reported
-  in its outcome (`Outcome::Recorded.out_of_range`, spec §2.5). In the duplicate rule decimal values compare by exact
-  numeric value, and a fact flagged `rounded` also matches a value that rounds to it at its stored scale (spec
-  §2.4), so a correction inside a rounding is sent with `Intent::Revise`.
+  ±∞ are recorded as quality bad with no value, flagged and counted (spec §2.5).
 - Configuration durations are `std::time::Duration`; `Span` is used only where a sign is needed.
 
 ## Errors (accepted at gate 3.3)
 ```rust
 pub enum Refusal {                 // per reading, in Ack; each counted per series
     UnknownSeries, Retired, WrongType, StateOutOfRange, TextTooLong, ChangedAtMissing, ChangedAtUnexpected,
-    ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared, ExcessPrecision { scale_needed: u8 } }
+    ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared }
 pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked }                // back-pressure: not a refusal, not a fault
 pub enum EmitError {               // per call
     Busy(Wait),                    // try_emit only: nothing was queued
@@ -196,7 +195,7 @@ pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // an
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
 pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's; or a release landing in the tree's pass (Q-12200)
 pub enum DefineError { Ceiling { limit }, NameInUse, Conflict { field }, Invalid { field, reason }, UnknownZone,
-    UnknownSeries, Retired, ScaleNotRaised { current: u8 }, ScaleOverflow { largest_magnitude: i64 },
+    UnknownSeries, Retired,
     LabelLimit(LabelError),        // a definition's labels would pass a label limit (Labels, Q-1041)
     Write(WriteError) }
 pub enum LabelError { UnknownSeries, BadKey { key }, Reserved { key }, BadValue { key }, Duplicate { key }, TooManyItems,
@@ -251,18 +250,13 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
 ```rust
 let id: SeriesId = store.define_series(
     SeriesSpec::new("plant/line-1/temperature",
-                    Kind::Gauge { value: ValueType::Decimal { scale: 1 } },   // ValueType::decimal() declares scale 4
+                    Kind::Gauge { value: ValueType::F64 },
                     "°C")
-        .expected_interval(Duration::from_secs(1))
-        .excess_precision(ExcessPrecision::Round)    // default; or Refuse, or AutoRaise { max_scale }
-        .durability(Durability::Synced),             // default; or Written (spec §2.1 `durability`)
+        .expected_interval(Duration::from_secs(1)),
 ).await?;
 store.set_parameters(id, from, ParameterChange::default().lateness_bound(d)).await?;                  // readings with t at or after `from`
 store.set_parameters(id, Timestamp::MIN, ParameterChange::default().expected_interval(d)).await?;     // the whole series
 store.set_parameters(id, from, ParameterChange::default().retention(RetentionClass::LongTerm)).await?;  // from the entry's position on, whatever `from`
-store.raise_scale(id, 3).await?;              // from this entry's position on; never lowered
-store.set_excess_precision(id, ExcessPrecision::AutoRaise { max_scale: 6 }).await?;   // from this entry's position on
-store.set_durability(id, Durability::Written).await?;                             // from this entry's position on
 store.alias(id, "plant/line-1/temp").await?;
 store.retire(id, t_r).await?;
 let info = store.series(id)?;                 // also by name
@@ -289,13 +283,8 @@ to 3 × it unless the series was defined with one; past windows are then answere
 limit at once; one that has fired clears with the next reading, as always. A zero time, or one beyond 292 years, is
 `DefineError::Invalid`. A change of the staleness limit itself or of the counter rules is
 `DefineError::NotSupportedYet` (Q-13268).
-A different kind, value type or unit, or a lower scale, under the same name is an error; the caller
-retires and defines anew. A higher scale is set with `raise_scale`, which appends a scale raise entry (spec §2.1
-`decimal scale`); it fails with `ScaleNotRaised` unless the new scale is higher, and with `ScaleOverflow` if the
-largest magnitude stored so far would overflow `i64` at it. Earlier facts keep their scale and are returned rescaled
-exactly to the current one. `set_excess_precision(id, policy) -> Result<(), DefineError>` appends a parameter change
-that takes effect at its position (spec §2.1 `excess precision`); a maximum scale below the current scale is
-`DefineError::Invalid`. `set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
+A different kind, value type or unit under the same name is an error; the caller retires and defines anew.
+`set_durability(id, level) -> Result<(), DefineError>` appends a parameter change that takes
 effect at its position (spec §2.1 `durability`); `enum Durability { Synced, Written }`, `Synced` by default.
 `Written` acknowledges and delivers a reading once its batch is written, before its sync (after any default-level
 sync already in flight, Q-255). A crash or restart of the process keeps it while the page cache holds it. A power
@@ -304,16 +293,7 @@ or `DataLost` when a later batch reached the disk and it did not (Q-257). Two re
 remount within the boot (Q-250), and a failed sync whose pages are evicted before a restart on the same boot (Q-254).
 Every call in this section is synced whatever the level, and a change of level takes effect at its position (Q-256).
 
-An interval series (spec §2.1) has a fixed length or a calendar length, a local day or month in a zone fixed for the
-series; a day may start at a declared local time instead of midnight:
-```rust
-kind: Kind::Interval { value: ValueType::Decimal { scale: 3 }, length: IntervalLength::Calendar {
-    unit: CalendarUnit::Day { start: LocalTime::from_hms(5, 0, 0) },   // default midnight
-    zone: zone_name,                                                  // the interval zone, a ZoneName
-} },
-enum IntervalLength { Fixed { d: Duration, phase: Duration }, Calendar { unit: CalendarUnit, zone: ZoneName } }
-enum CalendarUnit { Day { start: LocalTime }, Month }
-```
+An interval series (spec §2.1) has a fixed length and a phase, `IntervalLength::Fixed { d, phase }`.
 `SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2).
 
 ## Labels (after 1.0)
@@ -389,8 +369,7 @@ store.emit_with(&readings, Intent::Revise).await?;
   resolves only when that earlier call does, with its result: its outcomes if that call is acknowledged, its error
   (`OutcomeUnknown`, `ReadOnly` or `Closed`) if not. A call with readings to record resolves with its own batch,
   which is acknowledged after every batch before it (Q-123 (b)).
-- Individual readings may be refused (`Refusal`, reported per index); a non-finite value is recorded, not refused,
-  and so is a decimal value out of range, whose outcome says so (`out_of_range`, spec §2.5).
+- Individual readings may be refused (`Refusal`, reported per index); a non-finite value is recorded, not refused.
   A reading of an interval series whose `t` is not an interval start is refused with `Refusal::OffPhase`, and a
   `changed_at` above `i64::MAX` on a series of `changed_at kind` `time` with `Refusal::ChangedAtOutOfRange` (spec
   §2.2, Q-195).
@@ -546,7 +525,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 ```
 | Item | Rule |
 |---|---|
-| Kinds | `Gate::levels(input, levels)` (1 to 16 boundaries, rising; each `above(at)`, `.clear(c)` with `c ≤ at`, `.hold_up(d)`, `.hold_down(d)`), `Gate::set(input, values)` (1 to 64, none `Absent`, numbers finite, decimal scale at most 18, text 1 to 255 bytes; `.hold_on(d)`, `.hold_off(d)`), `Gate::change(input).deadband(x)`; on any, `.stale_after(d)` and `.each(pattern)` (a name pattern, at most 256 instances, and 12,288 across a consumer's `Each` gates, Q-1143, Q-2163); every duration at most ten years (`Duration`). |
+| Kinds | `Gate::levels(input, levels)` (1 to 16 boundaries, rising; each `above(at)`, `.clear(c)` with `c ≤ at`, `.hold_up(d)`, `.hold_down(d)`), `Gate::set(input, values)` (1 to 64, none `Absent`, numbers finite, text 1 to 255 bytes; `.hold_on(d)`, `.hold_off(d)`), `Gate::change(input).deadband(x)`; on any, `.stale_after(d)` and `.each(pattern)` (a name pattern, at most 256 instances, and 12,288 across a consumer's `Each` gates, Q-1143, Q-2163); every duration at most ten years (`Duration`). |
 | Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (default 500) and `.cadence(d)` (default 1 s). A series by id or by name; a name resolves when the routing entry commits. |
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
@@ -1079,7 +1058,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
-                                                                   // rounded, scale_raises, absent_supplied, out_of_range
+                                                                   // absent_supplied
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against
@@ -1182,15 +1161,13 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
 - Clock jumps are statistics, each with its size; they are not a health reason.
-- Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per
-  calendar-length interval series, `interval_displaced`, the readings found displaced (spec §5.4), and, per funnel,
+- Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per funnel,
   `evaluations_unknown`, the evaluations skipped during a restore for lack of local detail (spec §6 Conditions), and
   per condition funnel `transitions_not_delivered` while its consumer caught up (spec §4 Overflow), the gate counts
 of `DeliveryStats`, and restore
   progress (files and bytes remaining), which is not a health condition (spec §8 Restore). Health reasons added by
   their roadmap items (the enums are non-exhaustive): `restore_failed` (naming the file), the set-aside range of each
-  restore record, a tzdata change with both versions and the days rebuilt, a series whose interval zone the tzdata
-  version in force does not know (spec §2.1, §5.7), per-consumer and backup reasons.
+  restore record, a tzdata change with both versions and the days rebuilt, per-consumer and backup reasons.
 
 ## Backup and restore
 ```rust
@@ -1209,8 +1186,7 @@ pub struct Verified { .. }       // Verified::check(sink, key, &expected).await:
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
 let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
 let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
-pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
-pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
+pub enum RestoreMode { Full /* default */, Drill }   // not Copy
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
@@ -1431,6 +1407,7 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
 
 ## Not in v1
 A network server, SQL in the engine (the optional crate `kvik-sql` provides it; its README), multi-writer access, clustering, percentiles, conditions over several series, interval
-readings whose length is neither fixed nor a local day or month (irregular billing periods), a view as of an issue
+readings whose length is not fixed, decimal series, partial restore (the last two and local days and months come
+[after 1.0](roadmap.md#after-10)), a view as of an issue
 time (`changed_at`), forecast-accuracy operators (computed by the reader from `View::History`), and any form of
 deletion.

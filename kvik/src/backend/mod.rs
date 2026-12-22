@@ -48,9 +48,9 @@ use crate::rules::{
     aggregate_for, auto_step, bucket, bucket_spans, calendar_window, chart_range, fixed_step,
     plain_span, window_result,
 };
-use crate::series::{
-    ExcessPrecision, IntervalLength, Kind, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
-};
+#[cfg(feature = "unstable")]
+use crate::series::ExcessPrecision;
+use crate::series::{IntervalLength, Kind, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing};
 use crate::time::{Span, TimeRange, Timestamp};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
 use convert::{dur, dur_nanos, fact_out, mpos, mquality, msid, mwait, nanos, pos, sid, ts};
@@ -101,7 +101,7 @@ impl Shared {
 
 /// A fault the model backend applies at the next open of a stopped store (spec §3 Recovery rule 3), so that tests
 /// can stand it beside a fault on the durable backend's file system.
-#[doc(hidden)]
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelFault {
     /// The machine loses power: what the mark had not synced is lost and the next start is a new boot.
@@ -122,7 +122,7 @@ pub enum ModelFault {
 
 /// Queues a fault for the next open of the in-memory store of `dir`. False if no such store exists or the fault
 /// names a consumer the store does not know.
-#[doc(hidden)]
+#[cfg(feature = "unstable")]
 pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
     let Some(shared) = lock(&STORES).get(dir).cloned() else {
         return false;
@@ -538,6 +538,7 @@ impl Slot {
         Ok(pos(p))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn raise_scale(&mut self, epoch: u64, id: SeriesId, _scale: u8) -> Result<()> {
         self.writable(epoch)?;
         self.spec(id)?;
@@ -546,6 +547,7 @@ impl Slot {
         ))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn set_excess_precision(
         &mut self,
         epoch: u64,

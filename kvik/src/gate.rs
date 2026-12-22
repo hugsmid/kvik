@@ -337,8 +337,8 @@ pub enum GateError {
     /// Levels: none, more than 16, not finite, not rising, or a clear level above its boundary.
     #[error("levels must be 1 to 16 finite boundaries, rising, each clear at or below its level")]
     Levels,
-    /// Set: empty, more than 64 values, or holding `Absent`, a non-finite number, a decimal of scale above 18 or text
-    /// not of 1 to 255 bytes.
+    /// Set: empty, more than 64 values, or holding `Absent`, a number not finite or out of range, or text not of 1
+    /// to 255 bytes.
     #[error("a set holds 1 to 64 values, none absent")]
     Set,
     /// A dead-band negative or not finite.

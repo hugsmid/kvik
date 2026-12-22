@@ -137,13 +137,13 @@ pub(crate) struct InHand {
     /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`] (M6).
     pub(crate) unit: Duration,
     stopping: bool,
-    #[cfg(feature = "tree-gauges")]
+    #[cfg(feature = "unstable-tree-gauges")]
     gauge: super::super::gauge::Task,
 }
 
 impl InHand {
     pub(crate) fn new(task: Task, now: Duration, stopping: bool) -> Self {
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         let what = match &task {
             Task::Scan(_) => "start",
             Task::Checkpoint(_) => "checkpoint",
@@ -155,19 +155,19 @@ impl InHand {
             steps: 0,
             unit: Duration::ZERO,
             stopping,
-            #[cfg(feature = "tree-gauges")]
+            #[cfg(feature = "unstable-tree-gauges")]
             gauge: super::super::gauge::Task::new(what, stopping),
         }
     }
 
     /// Marks the task as given up, for the gauge's line.
     pub(crate) fn abandon(self) {
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         {
             let mut s = self;
             s.gauge.rename("left");
         }
-        #[cfg(not(feature = "tree-gauges"))]
+        #[cfg(not(feature = "unstable-tree-gauges"))]
         drop(self);
     }
 }
@@ -291,7 +291,7 @@ impl Job {
         let (keys, days, rebuild) = self.dirty.take();
         let quarters = day_plan(&keys, &days);
         self.fits(quarters.len())?;
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
         let files = st.files.as_mut().expect("started");
@@ -433,7 +433,7 @@ impl Job {
             self.fail_scans.fetch_sub(1, Relaxed);
             return Err("tree start: a failed piece".into());
         }
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         let gauged = (
             std::time::Instant::now(),
             match &h.task {
@@ -468,7 +468,7 @@ impl Job {
                 self.maintain_unit(st, &cut.r, cut.v(), phase, now)?
             }
         };
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         super::super::gauge::unit(gauged.1, gauged.0.elapsed());
         self.unit_done();
         Ok(out)
@@ -496,7 +496,7 @@ impl Job {
         match task {
             Task::Scan(s) => {
                 let s = s.finish();
-                #[cfg(feature = "tree-gauges")]
+                #[cfg(feature = "unstable-tree-gauges")]
                 super::super::gauge::pairs(s.keys.len());
                 if !s.keys.is_empty() || !s.series.is_empty() {
                     st.due = Some(now);

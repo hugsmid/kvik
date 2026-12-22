@@ -49,6 +49,9 @@ each is deferred to, are listed there under "Open at v0.2".
 | `retention class` | `long-term` (default) or `diagnostic` with a retention period (default 30 days), for series kept mainly for short-term diagnosis, such as a machine's own resource metrics. It decides only where raw detail is kept (§8 Retention class), never which facts exist. A change of class is a registry entry that takes effect at its position, not by event time; it moves no detail back |
 | `timing` | `observed` (default), `scheduled` or `forecast`; fixed for the life of the series. **Scheduled:** values known in advance that take effect at their `t`, such as published prices; a scheduled source that revises its values must be versioned. **Forecast:** values about future times, re-issued over time; the series must be versioned with `changed_at kind` `time`, `changed_at` being the issue time and `t` the valid time. The engine does not report a silent forecast source: its adapter emits an observed series with an expected interval on each successful fetch, to which stale-for applies |
 
+The interface does not offer three features of this specification yet (Q-13270): decimal series, calendar-length
+interval series and a partial restore (§8).
+
 Series definitions, parameter changes (with an effective event time, except a change of retention class or of the
 excess-precision policy or the durability level, which take effect at their position), aliases, retirements, scale raises, label changes (Labels below), site-zone entries and tzdata entries (§5.7) are log entries. A parameter other than the retention class, the
 excess-precision policy and the durability level applies to readings with `t` at or after its effective time. A definition entry always has a lower

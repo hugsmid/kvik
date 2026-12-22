@@ -7698,7 +7698,7 @@ both modes on the in-memory file system, C-2 through a waker read inside the com
 clock, C-4 by a panic in the sync hook on the caller, shutdown, read-only, a crash at each operation, the burst and
 hold of the budget); `durable::wakes_tests` W-1 and W-2 with the key on (no writer wake);
 `durable::caller_commit_tests` (a shutdown waits for a caller's turn). The `kvik` and `kvik-log` suites run with the
-key on through the test-only feature `commit-on-caller-default`.
+key on through the test-only feature `unstable-commit-on-caller-default` (`commit-on-caller-default` in `kvik-log`).
 **Settle by.** The owner, from the bench machine's measurement, for the default.
 
 ## Q-3300 — How many turns a caller runs, and what it hands to the writer thread
@@ -15236,4 +15236,25 @@ compared with the value in force. `versioned: None` is a statement (the series i
 retention class and record on change cannot say "unset", so they are always compared. A staleness limit given equal to
 the one derived still differs, as the entry records whether it was set. Pinned in `kvik/tests/define_again.rs` by
 `an_unset_lateness_bound_is_not_compared_after_the_default_changes` and its neighbours, on both backends.
+**Settle by.** The 1.0 release.
+
+## Q-13270 — How test hooks and features not finished are kept out of 1.0 (lead)
+**Scenario.** Decimal series, calendar-length interval series and partial restore can only be refused, and kvik's own
+tests use hooks that a caller could reach. Removing the code would lose work; gating a variant that a store can return
+would make a store written by a later version show its definitions falsely.
+**Provisional default.** One feature, `unstable`, with no compatibility promise. What only a caller passes in is
+behind it: `Store::raise_scale`, `Store::set_excess_precision`, `ExcessPrecision`, `SeriesSpec::excess_precision`,
+`ValueType::decimal`, `RestoreMode::Partial`, `RestoreScope`, and the hooks `ModelFault`, `model_fault`,
+`pass_rereads` and `Env::delivery_records`. What a store can return, or another crate of kvik must name, is
+`#[doc(hidden)]`: the decimal variants of `ValueType` and `Value`, `IntervalLength::Calendar`, `CalendarUnit`,
+`Refusal::ExcessPrecision`, `DefineError::ScaleNotRaised` and `ScaleOverflow`, `rounded` and `out_of_range`, and the
+counts `scale_raises` and `interval_displaced`. The two features that change what a build does,
+`unstable-tree-gauges` and `unstable-commit-on-caller-default`, carry the prefix but are not implied by `unstable`,
+which every test of kvik turns on.
+**Settle by.** The 1.0 release; each feature leaves the gate when it is built.
+
+## Q-13271 — The name of the `jiff` feature (lead)
+**Scenario.** The feature exposes types of jiff 0.2. A later major version of jiff would change those signatures.
+**Provisional default.** `jiff` keeps its name and means jiff 0.2 for the life of kvik 1.x; a later major version gets
+a feature of its own beside it.
 **Settle by.** The 1.0 release.

@@ -27,7 +27,9 @@ use crate::read::{
     Aggregate, CalendarPeriod, CalendarWindow, ChartData, Facts, Live, ReaderState, Resolution,
     View, Window, WindowResult,
 };
-use crate::series::{ExcessPrecision, ParameterChange, SeriesInfo, SeriesKey, SeriesSpec};
+#[cfg(feature = "unstable")]
+use crate::series::ExcessPrecision;
+use crate::series::{ParameterChange, SeriesInfo, SeriesKey, SeriesSpec};
 use crate::time::{TimeRange, Timestamp, ZoneName};
 use crate::types::{Ack, Fact, FactRow, Intent, Pending, Position, Reading, SeriesId};
 
@@ -228,6 +230,7 @@ impl Store {
 
     /// Raises a decimal series' scale from this entry's position on. Not
     /// supported yet by either backend, which have no decimal series.
+    #[cfg(feature = "unstable")]
     pub async fn raise_scale(&self, id: SeriesId, scale: u8) -> Result<(), DefineError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -239,6 +242,7 @@ impl Store {
     /// Changes a decimal series' excess-precision policy from this entry's
     /// position on (spec §2.1 `excess precision`). Not supported yet by
     /// either backend, which have no decimal series.
+    #[cfg(feature = "unstable")]
     pub async fn set_excess_precision(
         &self,
         id: SeriesId,
@@ -633,7 +637,7 @@ impl Store {
     /// Restores a store onto an empty directory from a sink (spec §8
     /// Restore) and returns the restored end once every file is installed or
     /// recorded lost and the generation's first mark is written. Holds the
-    /// directory's lock for the whole call. `Partial` is not supported yet.
+    /// directory's lock for the whole call.
     pub async fn restore<S: BackupSink + 'static>(
         dir: impl Into<PathBuf>,
         sink: S,
