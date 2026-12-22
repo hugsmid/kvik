@@ -611,9 +611,14 @@ fn step_at(st: &Store, hours: u64) {
 }
 
 pub(in crate::durable) fn found_loss(st: &Store, first: u64, last: u64) {
+    found_loss_in(&st.w, first, last);
+}
+
+/// Has the writer's process find `first..=last` lost, with no byte damaged.
+pub(in crate::durable) fn found_loss_in(w: &Writer, first: u64, last: u64) {
     use crate::health::{LossCause, LossKind, LossReport, MarkState};
     use crate::types::Position;
-    let g = st.w.log().as_ref().unwrap().stats().durable.generation;
+    let g = w.log().as_ref().unwrap().stats().durable.generation;
     let report = LossReport {
         identity: Position::new(g, first),
         kind: LossKind::DataLost,
@@ -637,7 +642,7 @@ pub(in crate::durable) fn found_loss(st: &Store, first: u64, last: u64) {
         generation: g,
         sequence,
     };
-    st.w.latch.note(&[crate::durable::loss::Find {
+    w.latch.note(&[crate::durable::loss::Find {
         report,
         file_id: 1,
         span: (0, 1),
