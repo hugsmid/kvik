@@ -142,24 +142,25 @@ fn take(c: &mut Consumer, n: usize) -> Vec<Delivery> {
     (0..n).map(|_| block_on(c.next()).unwrap()).collect()
 }
 
-fn superseded_by_the_first_restore(s: &Store) -> bool {
+/// Whether a claim up to `by` retired the store: a restore called again has claimed more than one generation.
+fn superseded(s: &Store, by: u32) -> bool {
     matches!(
         s.health(),
         Health::ReadOnly {
-            cause: Fault::Superseded { generation: 1 },
+            cause: Fault::Superseded { generation },
             ..
-        }
+        } if (1..=by).contains(&generation)
     )
 }
 
-fn assert_retired(s: &Store, id: SeriesId) {
-    assert!(superseded_by_the_first_restore(s), "{}", state(s));
+fn assert_retired(s: &Store, id: SeriesId, by: u32) {
+    assert!(superseded(s, by), "{}", state(s));
     assert!(!healthy(s));
     let e = block_on(s.emit(&[num(id, 9_000, 1.0)]));
     assert!(
         matches!(
             e,
-            Err(EmitError::ReadOnly(Fault::Superseded { generation: 1 }))
+            Err(EmitError::ReadOnly(Fault::Superseded { generation })) if (1..=by).contains(&generation)
         ),
         "{e:?}"
     );
@@ -167,7 +168,7 @@ fn assert_retired(s: &Store, id: SeriesId) {
     assert!(
         matches!(
             e,
-            Err(WriteError::ReadOnly(Fault::Superseded { generation: 1 }))
+            Err(WriteError::ReadOnly(Fault::Superseded { generation })) if (1..=by).contains(&generation)
         ),
         "{e:?}"
     );
@@ -229,7 +230,7 @@ fn a_store_made_backup_restores_end_to_end() {
     // A drill of the running store.
     let end = a.stats().backup.backed_up_through.unwrap();
     let before = contents(&bucket);
-    assert_eq!(r.restore("b", &sink, KEY, RestoreMode::Drill).unwrap(), end);
+    assert_eq!(r.restored("b", &sink, RestoreMode::Drill).0, end);
     let b = r.open("b");
     assert_drill(&b, power, end);
     assert_same(
@@ -252,12 +253,14 @@ fn a_store_made_backup_restores_end_to_end() {
     let of_a = Reads::of(&a.reader(), &ids, p, cut.0);
     let end = a.stats().backup.backed_up_through.unwrap();
     assert!(end >= p);
-    assert_eq!(r.restore("c", &sink, KEY, RestoreMode::Full).unwrap(), end);
+    let (got, refused) = r.restored("c", &sink, RestoreMode::Full);
+    assert_eq!(got, end);
+    let claimed = refused + 1;
     let c = r.open("c");
     let st = c.stats().restore;
     assert_eq!(
         (st.generation, st.restored_end, st.drill),
-        (1, Some(end), false)
+        (claimed, Some(end), false)
     );
     assert_same(
         &Reads::of(&c.reader(), &ids, p, cut.0),
@@ -269,7 +272,7 @@ fn a_store_made_backup_restores_end_to_end() {
     assert!(
         matches!(
             got[0].kind,
-            DeliveryKind::GenerationChanged { from: 0, to: 1 }
+            DeliveryKind::GenerationChanged { from: 0, to } if to == claimed
         ),
         "{got:?}"
     );
@@ -294,10 +297,10 @@ fn a_store_made_backup_restores_end_to_end() {
                 ),
                 "{e:?}"
             );
-            superseded_by_the_first_restore(&a).then_some(())
+            superseded(&a, claimed).then_some(())
         },
     );
-    assert_retired(&a, power);
+    assert_retired(&a, power, claimed);
     drop(a);
 
     attach(&c, &sink).unwrap();
@@ -309,7 +312,7 @@ fn a_store_made_backup_restores_end_to_end() {
         r.clock.advance(Duration::from_secs(1));
     }
     let p_c = last.unwrap();
-    assert!(p_c > end && p_c.generation == 1, "{p_c} after {end}");
+    assert!(p_c > end && p_c.generation == claimed, "{p_c} after {end}");
     at_rest(&c, p_c);
     wait_healthy(&c);
 
@@ -317,15 +320,15 @@ fn a_store_made_backup_restores_end_to_end() {
     let a = r.open("a");
     let e = attach(&a, &sink);
     assert!(
-        matches!(e, Err(BackupError::Superseded { generation: 1 })),
+        matches!(e, Err(BackupError::Superseded { generation }) if (1..=claimed).contains(&generation)),
         "{e:?}"
     );
-    assert_retired(&a, power);
+    assert_retired(&a, power, claimed);
 
     // A drill from the bucket as the second generation left it.
     let of_c = Reads::of(&c.reader(), &ids, p_c, cut.0);
     let end = c.stats().backup.backed_up_through.unwrap();
-    assert_eq!(r.restore("d", &sink, KEY, RestoreMode::Drill).unwrap(), end);
+    assert_eq!(r.restored("d", &sink, RestoreMode::Drill).0, end);
     let d = r.open("d");
     assert_drill(&d, power, end);
     assert_same(
@@ -453,15 +456,7 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
     // A drill whose listing lags fails, to be called again, and never ends lower (spec §8 Generations; Q-12790).
     let end = a.stats().backup.backed_up_through.unwrap();
     let before = contents(&bucket);
-    let mut refused = 0;
-    let got = loop {
-        match r.restore("b", &sink, KEY, RestoreMode::Drill) {
-            Ok(end) => break end,
-            Err(BackupError::Sink(SinkError::Transient { .. })) => refused += 1,
-            Err(e) => panic!("{e:?}"),
-        }
-        assert!(refused < 20, "the listing caught up long ago");
-    };
+    let (got, refused) = r.restored("b", &sink, RestoreMode::Drill);
     assert_eq!(got, end);
     assert!(refused > 0);
     let b = r.open("b");
@@ -606,8 +601,8 @@ fn a_read_as_of_a_time_finds_nothing_in_a_drills_store() {
     let view = View::AsOfTime(r.clock.wall());
     at_rest(&a, p);
     assert_eq!(read(&a.reader(), id, view).unwrap().len(), 1);
-    r.restore("b", &sink, KEY, RestoreMode::Drill).unwrap();
-    r.restore("c", &sink, KEY, RestoreMode::Full).unwrap();
+    r.restored("b", &sink, RestoreMode::Drill);
+    r.restored("c", &sink, RestoreMode::Full);
     let (b, c) = (r.open("b"), r.open("c"));
     for s in [&b, &c] {
         assert_eq!(read(&s.reader(), id, View::AsOf(p)).unwrap().len(), 1);
@@ -715,15 +710,7 @@ fn a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call() {
         .last()
         .unwrap();
     at_rest(&a, p);
-    let mut refused = 0;
-    while let Err(e) = r.restore("c", &sink, KEY, RestoreMode::Full) {
-        assert!(
-            matches!(e, BackupError::Sink(SinkError::Transient { .. })),
-            "{e:?}"
-        );
-        refused += 1;
-        assert!(refused < 20, "the listing caught up long ago");
-    }
+    let (_, refused) = r.restored("c", &sink, RestoreMode::Full);
     assert!(refused > 0);
     let c = r.open("c");
     assert_eq!(c.stats().restore.generation, refused + 1);

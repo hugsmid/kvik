@@ -186,6 +186,19 @@ impl Rig {
         }
     }
 
+    /// Restores, calling again while the listing misses a record its marker names, and returns the end and the calls
+    /// refused. The lag is the bucket's, or a running store's upload between two requests (Q-12790).
+    pub fn restored(&self, name: &str, sink: &Arc<S3Sink>, mode: RestoreMode) -> (Position, u32) {
+        for refused in 0..20 {
+            match self.restore(name, sink, KEY, mode.clone()) {
+                Ok(end) => return (end, refused),
+                Err(BackupError::Sink(SinkError::Transient { .. })) => {}
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        panic!("the listing caught up long ago");
+    }
+
     /// The sealed segments in a store's log directory.
     pub fn sealed(&self, name: &str) -> BTreeSet<(u32, u64)> {
         std::fs::read_dir(self.dir(name).join(LOG_DIR))
