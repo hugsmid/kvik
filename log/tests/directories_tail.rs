@@ -1,12 +1,12 @@
 //! The positions above the series directory (`format.md` A.18 Cadence, Q-12706): bounded on the real threads while
-//! nothing seals and the timed mark sync is an hour away.
+//! nothing seals and no timer runs.
 
 mod dirs_rig;
 
 use std::time::Instant;
 
 use dirs_rig::*;
-use kvik_log::writer::{Log, SystemClock};
+use kvik_log::writer::Log;
 
 /// Entries as of the limit asked for.
 #[derive(Debug)]
@@ -49,32 +49,82 @@ fn store(fs: &MemFs) -> StoreDir {
     StoreDir::open(Arc::new(fs.clone()), &dir(), Some(&new)).unwrap()
 }
 
-#[test]
-fn a_bulk_load_in_one_open_segment_is_covered_without_a_seal_or_a_timed_mark_sync() {
-    const CALL: u64 = 1 << 14;
-    let fs = MemFs::new();
+const CALL: u64 = 1 << 14;
+
+/// A log on its threads whose clock only the test moves, so that neither the timed mark sync nor the one-second look
+/// at the health runs the directories: only a wake does.
+fn bulk(fs: &MemFs, hook: Arc<dyn SealHook>) -> (Log, Arc<ManualClock>) {
     let cfg = WriterConfig {
         disk_critical: 0,
         disk_low_bytes: 0,
+        min_sync_interval: Duration::ZERO,
         mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
         ..WriterConfig::default()
     };
-    let w = LogWriter::open(store(&fs), cfg, Some([1; 16]), Duration::ZERO, T0).unwrap();
+    let w = LogWriter::open(store(fs), cfg, Some([1; 16]), Duration::ZERO, T0).unwrap();
     let opts = DirectoryOptions {
-        hook: Some(Arc::new(Current)),
+        hook: Some(hook),
         status_interval: None,
     };
-    let log = Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap();
-    let mut n = 0;
-    while n < 4 * SERIES_POSITIONS {
+    let clock = Arc::new(ManualClock::default());
+    let log = Log::start_with(w, clock.clone(), Some(opts)).unwrap();
+    (log, clock)
+}
+
+fn load(log: &Log, from: u64, to: u64) {
+    for n in (from..to).step_by(CALL as usize) {
         let items = (0..CALL)
             .map(|k| fact(1, (n + k) as i64, Quality::Good))
             .collect();
         log.submit(items).unwrap().wait().unwrap();
-        n += CALL;
-        until("covered", || n - covered(&fs).min(n) <= SERIES_POSITIONS);
+    }
+}
+
+#[test]
+fn a_bulk_load_in_one_open_segment_is_covered_without_a_seal_or_a_timer() {
+    let fs = MemFs::new();
+    let (log, clock) = bulk(&fs, Arc::new(Current));
+    for k in 1..=4 {
+        load(&log, (k - 1) * SERIES_POSITIONS, k * SERIES_POSITIONS);
+        until("covered", || covered(&fs) >= k * SERIES_POSITIONS);
+        clock.advance(100 * MS);
     }
     assert_eq!(log.stats().sealed_segments, 0);
+    log.shutdown().unwrap();
+}
+
+/// Holds the thread that asks for the second directory until released.
+#[derive(Debug, Default)]
+struct Held {
+    asked: std::sync::atomic::AtomicU64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl SealHook for Held {
+    fn series(&self, limit: Position, written_at: i64) -> Option<SeriesEntries> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.asked.fetch_add(1, SeqCst) == 1 {
+            until("released", || self.released.load(SeqCst));
+        }
+        Current.series(limit, written_at)
+    }
+}
+
+#[test]
+fn a_load_that_passes_the_next_bound_while_a_directory_is_written_and_then_stops_is_covered() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let fs = MemFs::new();
+    let hook = Arc::new(Held::default());
+    let (log, clock) = bulk(&fs, hook.clone());
+    load(&log, 0, SERIES_POSITIONS);
+    until("covered", || covered(&fs) >= SERIES_POSITIONS);
+    clock.advance(100 * MS);
+    load(&log, SERIES_POSITIONS, 2 * SERIES_POSITIONS);
+    until("asked", || hook.asked.load(SeqCst) == 2);
+    load(&log, 2 * SERIES_POSITIONS, 3 * SERIES_POSITIONS);
+    clock.advance(100 * MS);
+    hook.released.store(true, SeqCst);
+    until("covered", || covered(&fs) >= 3 * SERIES_POSITIONS);
     log.shutdown().unwrap();
 }
 
@@ -233,7 +283,11 @@ fn a_hook_behind_by_more_than_the_bound_is_written_at_most_ten_times_a_second() 
     }
     let n = series_written(&fs);
     assert!((90..=101).contains(&n), "{n} written");
-    assert!(waits.iter().all(|w| w.is_some_and(|w| w > Duration::ZERO)));
+    assert!(
+        waits
+            .iter()
+            .all(|w| w.is_some_and(|w| !w.is_zero() && w <= 100 * MS))
+    );
 }
 
 /// The mark, the seals and the times between runs at random: a run leaves at most the bound above the directory, and
