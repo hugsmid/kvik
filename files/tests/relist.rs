@@ -644,6 +644,41 @@ fn a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored() {
     }
 }
 
+/// The clearing outlives the listing it was written for: with that listing damaged, it shows nothing about a publish
+/// a rebuild restated below the retirement.
+#[test]
+fn a_clearing_after_a_retirement_proves_no_publish_from_before_it() {
+    let out = run(100, 1, (1, 10));
+    let mut b = vec![
+        Body::Sealed(vec![segment(1, 1, 10)]),
+        quarantined(&out),
+        file_lost(&out, 1),
+        publish(vec![out.clone()], 1, Vec::new()),
+        publish(Vec::new(), 0, vec![out.clone()]),
+        relist(out.clone()),
+        from_copy(comp_ref(100), 2),
+    ];
+    let f = comp_ref(100);
+    let state = |b: &[Body]| {
+        let c = Catalogue::replay(&records(b.to_vec())).unwrap();
+        let live = c.file(f).unwrap().is_live();
+        (live, c.is_lost_file(f), restored(&c))
+    };
+    assert_eq!(state(&b), (true, false, vec![(1, 1, 10, 10)]));
+    b[5] = Body::Empty;
+    assert_eq!(state(&b), (false, true, vec![]));
+
+    // Closed since: the closing record says the damaged listing was there.
+    b[5] = relist(out.clone());
+    b.extend([closing(OUTCOME_RESTORED, Some(10), 1, 10), Body::Empty]);
+    let h = history(b, &[segment(1, 1, 10), out]);
+    let (_, img) = image_with_corrupt(&h, &[5]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(c.file(f).unwrap().is_live() && !c.is_lost_file(f));
+    assert!(c.loss((0, 1)).unwrap().acknowledged);
+}
+
 /// Only the swap's own clearing shows a listing: a file read back clean was never replaced.
 #[test]
 fn a_restated_publish_is_no_listing_after_its_finding_was_read_back_clean() {
