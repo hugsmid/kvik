@@ -8,6 +8,8 @@ mod merge_task;
 mod merge_tests;
 mod new_part;
 mod nodes;
+#[cfg(test)]
+mod overlaid_tests;
 mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
