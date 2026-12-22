@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
-use crate::recovery::LossCause;
+use crate::recovery::{LossCause, Outcome};
 use crate::types::{Nanos, Position};
 
 /// A file-lost call (`Model::record_file_lost`).
@@ -153,6 +153,28 @@ impl Disk {
             }
         }
         of_call
+    }
+
+    /// Every file recorded lost under `ids`, listed again or not; none if their loss was closed as restored in full
+    /// after the last of them, since a later loss of the log alone is no loss of files.
+    pub fn files_of_loss(&self, ids: &[Position]) -> BTreeSet<FileId> {
+        let closed = self.acknowledged();
+        let ended = |epoch: u64, identity: Position| {
+            closed.iter().any(|(e, a)| {
+                *e > epoch && a.identity == identity && matches!(a.outcome, Outcome::Restored(_))
+            })
+        };
+        let mut open = false;
+        let mut files = BTreeSet::new();
+        for r in &self.manifest {
+            if let ManifestOp::FileLost { file, identity, .. } = r.op
+                && ids.contains(&identity)
+            {
+                files.insert(file);
+                open |= !ended(r.epoch, identity);
+            }
+        }
+        if open { files } else { BTreeSet::new() }
     }
 
     /// Whether a lost range no file-lost call wrote names `p` (spec §7 Release, H-3, Q-9320).
@@ -342,6 +364,22 @@ impl Model {
                 self.disk.epoch() - 1
             }
         }
+    }
+
+    /// Lists a file recorded lost again once its copy is swapped in (Q-12876); nothing for any other file.
+    pub(super) fn list_again(&mut self, f: FileId) {
+        if !self.disk.lost_files().iter().any(|(g, ..)| *g == f) {
+            return;
+        }
+        if let Some((_, hi)) = self.disk.span(f) {
+            self.disk.cover(hi);
+        }
+        let epoch = self.disk.epoch();
+        self.disk.manifest.push(ManifestRecord {
+            epoch,
+            at: self.wall,
+            op: ManifestOp::FileBack { file: f },
+        });
     }
 
     fn push_file_lost(&mut self, f: FileId, mine: &BTreeSet<Position>, finding: u64) {

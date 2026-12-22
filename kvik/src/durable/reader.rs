@@ -940,13 +940,12 @@ impl DurableReader {
     /// read, and the lost ranges this reader's reads found, less the positions live compacted files serve (Q-10445).
     /// `state` and `acknowledged` are the catalogue's (F-1, Q-7042): unreadable, nothing reads as closed.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
-        let mut out = self.with_latest(|v| {
+        self.with_latest(|v| {
             let mut out = losses_of(v);
+            self.mark(&mut out);
             super::loss::unserved(&mut out, v.chunks(), &|f| self.latch.serves(f));
             Ok(out)
-        })?;
-        self.mark(&mut out);
-        Ok(out)
+        })
     }
 
     /// Sets `state` and `acknowledged` on `reports` from the manifest as read now.

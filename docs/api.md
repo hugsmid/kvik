@@ -961,9 +961,11 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
+// manifest record. LossState, Closed, LossReport.state (Copying by the writer, once a copy has
+// answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
 // repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
-// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891); ResendRequest (series
+// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
+// after the swap that brings the last file back, Q-249); ResendRequest (series
 // always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
 // lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
 // Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap

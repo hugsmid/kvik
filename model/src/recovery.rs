@@ -249,6 +249,11 @@ impl Loss {
     pub fn degrades(&self) -> bool {
         self.kind == LossKind::DataLost && !self.acknowledged
     }
+
+    /// Its identity and those folded into it.
+    pub fn identities(&self) -> impl Iterator<Item = Position> + '_ {
+        std::iter::once(self.identity).chain(self.absorbed.iter().copied())
+    }
 }
 
 /// A loss recorded in the manifest (§3 Order of a start, step 4): its
