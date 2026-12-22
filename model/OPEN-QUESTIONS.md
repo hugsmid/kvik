@@ -15145,6 +15145,39 @@ cuts below the record end. Its facts are the compacted files', which hold what t
 `a_released_segment_that_losses_cover_is_still_released`.
 **Settle by.** The change that takes a wholly lost segment away.
 
+## Q-13148 — Group files that describe a segment as it no longer is (lead)
+Lead, format. The open group keeps two generations, and `kvik verify` checks every group file, not only the one the
+root names. After a sealed segment is sealed again over a recorded loss, the older generation describes the file that
+was there before and is an error of A.18, until two more seals or, in a full group, for good.
+**Provisional default.** The steps that read the log directory, at a start and in a run, note each group file that holds
+a record of a sealed segment there is which does not match it, and the writer removes those files once the new root is
+written. A failed removal is tried again. A record of a segment that is no longer there is no reason to remove a file:
+release leaves such records too. The alternative is that `verify` checks only the generation a root names. Pinned as
+`group_generations_describing_the_old_file_are_gone_after_a_reread`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13149 — What goes on while the log directory is read again in a run (lead)
+Lead, operations. The first start's steps hold back the series directory, the status file and the store's own derived
+files. Read again in a run, the log directory may wait up to a minute between tries for as long as `MANIFEST` or a
+listing cannot be read.
+**Provisional default.** Only the log directory waits. The series directory, the status file and the hook's step go on,
+seals handed over meanwhile count as uncovered bytes, so readers stay inside their allowance, and a clean shutdown
+writes the series directory as it does with no such reading under way. The reading itself is not finished at a shutdown:
+the next start does the same work. Pinned as
+`the_series_directory_follows_the_seals_while_a_reread_waits_to_be_tried_again`,
+`status_and_the_hooks_step_go_on_during_a_reread` and
+`a_shutdown_during_a_reread_writes_the_due_series_directory`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13150 — When a seal handed over during the start's steps is listed (lead)
+Lead, format. Segments are listed between the steps, each if it joins the last one listed. If recorded losses cover every
+position below a seal handed over meanwhile, it would join an empty listing, and every earlier segment found after it
+would be passed over as already listed.
+**Provisional default.** Seals handed over while the steps run, the first start's too, are held until the steps end, and
+the steps take their records instead of hashing the files again. The price is that such a seal is listed a little later.
+Pinned as `a_seal_handed_over_while_losses_cover_all_before_it_does_not_hide_the_earlier_segments`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
 ## Q-13151 — A reader whose lookups took facts from a segment since taken away under recorded losses (lead)
 Lead, reads. Under Q-1066 a range lookup of a reader that took a fact from a segment now unlisted, and not named
 released, is incomplete at every call until the reader is opened again. That holds too where recorded losses hold the

@@ -65,6 +65,7 @@ log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
 log-pacing      log   pacing
 log-directories log   directories
+log-reread      log   directories_reread
 log-scan-differential log scan_differential
 log-body-check  log   body_check
 log-label-entry log   label_entry
