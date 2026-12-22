@@ -6,8 +6,9 @@ mod support;
 use std::ops::RangeInclusive;
 
 use kvik_files::corruption::Corruption;
-use kvik_files::desc::FileClass;
+use kvik_files::desc::{FileClass, FileDescription};
 use kvik_files::image::ReadError;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
     Body, FIELD_LEFT_OUT, LeftOut, Publish, Record, RecordError, record_type,
 };
@@ -621,4 +622,66 @@ fn every_golden_manifest_opens_as_before() {
         read += 1;
     }
     assert!(read > 10, "{read} golden manifests");
+}
+
+/// Every finding and lost range a writer can record, the bucket's (reason 4, cause 3) included.
+#[test]
+fn every_reason_and_cause_a_writer_records_is_read_back_by_both_parsers() {
+    let seen = |d: FileDescription, reason, copy_tried| {
+        let q = Quarantine {
+            file: d,
+            reason,
+            copy_tried,
+        };
+        q.to_body()
+    };
+    let mut bodies = vec![Body::Empty, Body::Sealed(vec![segment(1, 1, 9)])];
+    for reason in [
+        Reason::DamagedOnHot,
+        Reason::DamagedOnCold,
+        Reason::DamagedInDeep,
+        Reason::LostInBucket,
+    ] {
+        for tried in [
+            CopyTried::None,
+            CopyTried::Hot,
+            CopyTried::Cold,
+            CopyTried::Deep,
+            CopyTried::Mirror,
+        ] {
+            bodies.push(seen(segment(1, 1, 9), reason, tried));
+            bodies.push(seen(
+                compacted(2, FileClass::Current, (1, 9), &[seg_ref(1)]),
+                reason,
+                tried,
+            ));
+        }
+    }
+    let causes = [
+        LossCause::Corruption,
+        LossCause::TruncatedTail,
+        LossCause::LostInBucket,
+        LossCause::InvalidContent,
+        LossCause::Unknown,
+    ];
+    for cause in causes {
+        let identity = bodies.len() as u64 + 1;
+        bodies.push(Body::LostRange(lost(identity, 1, 9, cause, false)));
+    }
+    let records: Vec<Record> = (1..)
+        .zip(bodies)
+        .map(|(epoch, b)| Record::new(epoch, 0, T0, b))
+        .collect();
+    let bytes = manifest_bytes(&records);
+
+    let image = kvik_files::image::read(&bytes, &STORE_ID).unwrap();
+    assert!(image.records().eq(&records));
+    let log = read_manifest(&bytes, &STORE_ID).unwrap();
+    assert_eq!(log.records.len(), records.len());
+    let read: Vec<LossCause> = log
+        .records
+        .iter()
+        .filter_map(|r| Some(r.lost.as_ref()?.cause))
+        .collect();
+    assert_eq!(read, causes);
 }
