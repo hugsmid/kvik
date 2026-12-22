@@ -228,7 +228,7 @@ const ABSENT_ABOVE: u32 = 4;
 
 /// The check of a reader's open (`format.md` A.12): [`check_sealed`]'s rules, by name and with no listing, for the
 /// sealed segments of the [`NEAR`] file ids up to the mark's and those just above it. The others are checked at
-/// first use, as are those left once it has looked for [`MAX_PROBES`] names (Q-13159). Without a readable mark it
+/// first use, as are those left once it has looked for 65,536 names (Q-13159). Without a readable mark it
 /// checks nothing: the open then fails by itself.
 pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     let store_id = crate::store::read_descriptor(fs, dir)?.store_id;
