@@ -15035,3 +15035,14 @@ histories up, as at the default 256 cases. No generated history is dropped.
 Tests: `a_latest_fact_revised_to_bad_is_searched_for_in_the_log`,
 `a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before`.
 **Settle by.** Settled.
+
+## Q-12960 — The crash property asserted a reach that 64 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `deliveries_after_crashes_follow_the_model` failed in 2 of 40 runs at 64 cases: "some live trigger is
+compared before a reset (Q-11475)". About one generated history in twenty reaches that case (15 of 280), so 64
+histories all miss it in about three runs in a hundred, and 256 in fewer than one in a million.
+**Decision.** Fixed histories, compared as the property's own are, reach every case it counts at any number of cases;
+the property asserts its generator's own reach from 256 histories up. No generated history is dropped and what the
+property compares is unchanged, so a run at 1,024 cases asks what it did.
+Tests: `fixed_histories_reach_every_case_the_crash_property_counts`, `deliveries_after_crashes_follow_the_model`.
+**Settle by.** Settled.
