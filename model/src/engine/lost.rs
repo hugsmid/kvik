@@ -155,23 +155,26 @@ impl Disk {
         of_call
     }
 
-    /// Every file recorded lost under `ids`, listed again or not, since its loss was last closed as restored in full.
+    /// Every file recorded lost under `ids`, listed again or not; none if their loss was closed as restored in full
+    /// after the last of them, since a later loss of the log alone is no loss of files.
     pub fn files_of_loss(&self, ids: &[Position]) -> BTreeSet<FileId> {
         let closed = self.acknowledged();
-        self.manifest
-            .iter()
-            .filter_map(|r| match r.op {
-                ManifestOp::FileLost { file, identity, .. } if ids.contains(&identity) => {
-                    let ended = closed.iter().any(|(e, a)| {
-                        *e > r.epoch
-                            && a.identity == identity
-                            && matches!(a.outcome, Outcome::Restored(_))
-                    });
-                    (!ended).then_some(file)
-                }
-                _ => None,
+        let ended = |epoch: u64, identity: Position| {
+            closed.iter().any(|(e, a)| {
+                *e > epoch && a.identity == identity && matches!(a.outcome, Outcome::Restored(_))
             })
-            .collect()
+        };
+        let mut open = false;
+        let mut files = BTreeSet::new();
+        for r in &self.manifest {
+            if let ManifestOp::FileLost { file, identity, .. } = r.op
+                && ids.contains(&identity)
+            {
+                files.insert(file);
+                open |= !ended(r.epoch, identity);
+            }
+        }
+        if open { files } else { BTreeSet::new() }
     }
 
     /// Whether a lost range no file-lost call wrote names `p` (spec §7 Release, H-3, Q-9320).

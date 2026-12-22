@@ -46,19 +46,21 @@ fn two_lost() -> (Model, [FileId; 2], Vec<Position>) {
     p.extend(q);
     m.upload();
     lose(&mut m, &[f, g]);
-    // One loss of two files, as the outputs of one run whose ranges meet are.
-    let identity = m.disk.lost_files()[0].1;
+    one_identity(&mut m);
+    m.disk.bucket.reachable = true;
+    (m, [f, g], p)
+}
+
+/// Makes every recorded loss one, as those of the outputs of one run, whose ranges meet, are.
+fn one_identity(m: &mut Model) {
+    let identity = m.disk.lost_records()[0].identity;
     for r in &mut m.disk.manifest {
         match &mut r.op {
             ManifestOp::LostRange { identity: i, .. }
-            | ManifestOp::FileLost { identity: i, .. } => {
-                *i = identity;
-            }
+            | ManifestOp::FileLost { identity: i, .. } => *i = identity,
             _ => {}
         }
     }
-    m.disk.bucket.reachable = true;
-    (m, [f, g], p)
 }
 
 fn state(m: &Model) -> Option<LossState> {
@@ -113,6 +115,25 @@ fn a_loss_of_two_files_stays_open_until_both_are_back() {
     m.advance(24 * HOUR);
     assert_eq!(m.repair(), Ok(1));
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
+}
+
+/// A later record of the loss voids its earlier closing (`format.md` A.14), so the next one counts every file.
+#[test]
+fn a_second_file_lost_after_the_first_is_back_closes_the_loss_with_both_counts() {
+    let (mut m, s) = store(RepairConfig::default());
+    let (f, mut p) = sealed_facts(&mut m, s);
+    let (g, q) = sealed_facts(&mut m, s);
+    p.extend(q);
+    m.upload();
+    for (file, n) in [(f, 3), (g, 6)] {
+        lose(&mut m, &[file]);
+        one_identity(&mut m);
+        m.disk.bucket.reachable = true;
+        assert_eq!(state(&m), Some(LossState::Copying));
+        assert!(m.restore_file(file));
+        assert_eq!(state(&m), Some(LossState::Closed(Outcome::Restored(n))));
+    }
+    assert!(held(&m, &p));
 }
 
 #[test]

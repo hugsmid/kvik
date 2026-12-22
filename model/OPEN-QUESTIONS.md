@@ -15048,3 +15048,12 @@ record and the latest quarantine record of cause lost in the bucket of a file st
 in the store. A copy judged gone in memory only, with no record, counts from that judgement in this run and is judged
 again after a restart: later, never earlier.
 **Settle by.** The store's swap of a recorded lost file.
+
+## Q-12880 — Rows of the first file back while another file of its loss is still lost (lead)
+Lead, API. Two files of one run are lost under one identity and one copy answers. The store reads by file, so the
+first file's rows are served from its listing on, while the loss is still open or if the wait later closes it. The
+model hides every position of a loss until the loss is closed as restored in full.
+**Provisional default (recommended).** The store's behaviour: rows with a verified copy are not withheld for another
+file's sake. The model keeps its simpler rule, so reads are compared with it only once every file of a loss is back
+or none is.
+**Settle by.** The store's comparison with the model over losses of files.
