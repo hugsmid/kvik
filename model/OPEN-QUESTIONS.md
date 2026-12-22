@@ -15610,7 +15610,7 @@ and the listing does not see it. The other files of its period may have been mer
 beside a file whose range spans its own and holds none of its positions; reads, the counts and the next merge take it
 as any other live file (`a_file_back_beside_a_merge_of_its_neighbours_is_served_counted_and_merged_again`).
 The model's `FileBack` is that record; before it a copy never ended a loss of files in the model.
-A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
+A binary without the rule holds its manifest writer, which is safe: it cannot retire the file again.
 **Settle by.** The store's swap of a recorded lost file, with its crash tests.
 
 ## Q-12877 — When a loss whose copy may answer is `Copying` (lead)
@@ -16021,3 +16021,15 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13684 — When a publish of a lost file is its listing (lead)
+Durability. A rebuild restates a lost file as a publish and then a retirement (Q-7036). With the retirement damaged too,
+the next rebuild read the publish as the listing of Q-12876: the file was live again, and with no quarantine record left
+its loss was offered for closing as restored in full, though no copy had been swapped in.
+**Settled.** A publish that retires nothing lists a lost file again only when an earlier record describes the file. Where
+none does, it counts once a later record shows the swap: the clearing of a finding of the file from its copy (outcome 5),
+or in a rebuild a closing record of outcome 1 over the loss. A loss is offered for closing as restored only when each of
+its files has a quarantine record that says its hot copy was damaged, and every such finding is cleared.
+Tests: `files/tests/relist.rs` `a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
+`a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored`; kvik
+`a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice`.

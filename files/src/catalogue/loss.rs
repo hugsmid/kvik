@@ -221,6 +221,9 @@ impl Catalogue {
                 self.cleared.insert(*c);
                 if let Corruption::File { file, .. } = c {
                     self.refresh_quarantined(*file);
+                    if a.outcome == Some(OUTCOME_FROM_COPY) {
+                        self.prove_listing(*file);
+                    }
                 }
             }
         }
