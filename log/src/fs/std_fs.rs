@@ -1,7 +1,11 @@
 //! [`StdFs`]: the operating system's file system (`docs/format.md` A.13).
 
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
+
+#[cfg(unix)]
+use rustix::fs::OFlags;
 
 use super::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space, same_file};
 
@@ -11,21 +15,60 @@ use super::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space, same_file};
 /// platform (`spec.md` §3 Sync primitive) for which no safe source is verified yet. On Windows, which has no
 /// directory handle, a created or renamed file is flushed itself and [`Fs::sync_dir`] does nothing more
 /// (`format.md` A.13).
+///
+/// [`Fs::open`] opens regular files only: anything else, and on Unix a link, is [`io::ErrorKind::InvalidInput`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdFs;
 
+#[cfg(unix)]
+fn flags(o: &mut OpenOptions, f: OFlags) {
+    std::os::unix::fs::OpenOptionsExt::custom_flags(o, f.bits() as i32);
+}
+
+/// The regular file at `path`; on Unix a link is not followed and a special file is not waited for (A.13).
+fn open_regular(path: &Path, mode: OpenMode) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    match mode {
+        OpenMode::Read => o.read(true),
+        OpenMode::ReadWrite => o.read(true).write(true),
+        OpenMode::CreateNew => o.read(true).write(true).create_new(true),
+    };
+    #[cfg(unix)]
+    flags(&mut o, OFlags::NOFOLLOW | OFlags::NONBLOCK);
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    match o.open(path) {
+        Ok(f) if f.metadata()?.is_file() => Ok(f),
+        Ok(_) => Err(not_regular()),
+        // Callers create on `NotFound` and pass over `AlreadyExists`: neither may change.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            Err(e)
+        }
+        // The errno of a refused link differs between systems.
+        Err(e) => {
+            let meta = if cfg!(unix) {
+                std::fs::symlink_metadata(path)
+            } else {
+                std::fs::metadata(path)
+            };
+            Err(match meta {
+                Ok(m) if !m.is_file() => not_regular(),
+                _ => e,
+            })
+        }
+    }
+}
+
 #[derive(Debug)]
-struct StdFile(std::fs::File);
+struct StdFile(File);
 
 impl Fs for StdFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
-        let mut o = std::fs::OpenOptions::new();
-        match mode {
-            OpenMode::Read => o.read(true),
-            OpenMode::ReadWrite => o.read(true).write(true),
-            OpenMode::CreateNew => o.read(true).write(true).create_new(true),
-        };
-        let f = o.open(path)?;
+        let f = open_regular(path, mode)?;
         if cfg!(windows) && mode == OpenMode::CreateNew {
             f.sync_all()?;
         }
@@ -53,10 +96,7 @@ impl Fs for StdFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)?;
         if cfg!(windows) {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(to)?
-                .sync_all()?;
+            OpenOptions::new().write(true).open(to)?.sync_all()?;
         }
         Ok(())
     }
@@ -81,7 +121,11 @@ impl Fs for StdFs {
         if cfg!(windows) {
             return Ok(());
         }
-        std::fs::File::open(path)?.sync_all()
+        let mut o = OpenOptions::new();
+        o.read(true);
+        #[cfg(unix)]
+        flags(&mut o, OFlags::DIRECTORY | OFlags::NONBLOCK);
+        o.open(path)?.sync_all()
     }
     fn space(&self, path: &Path) -> io::Result<Space> {
         #[cfg(unix)]
@@ -278,5 +322,107 @@ mod tests {
             assert!(free > 0 && total >= free && total > 0);
         }
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    mod kinds {
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        use super::*;
+
+        pub(super) struct Dir(pub(super) PathBuf);
+
+        impl Dir {
+            pub(super) fn new(name: &str) -> Dir {
+                let d = std::env::temp_dir().join(format!("kvik-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).unwrap();
+                Dir(d)
+            }
+
+            fn pipe(&self, name: &str) -> PathBuf {
+                let p = self.0.join(name);
+                let made = std::process::Command::new("mkfifo").arg(&p).status();
+                assert!(made.unwrap().success());
+                p
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[track_caller]
+        fn refused(r: io::Result<Box<dyn FsFile>>) {
+            let e = r.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
+            assert_eq!(e.to_string(), "not a regular file");
+        }
+
+        #[test]
+        fn a_link_is_not_opened_in_any_mode_and_its_target_keeps_its_bytes() {
+            let d = Dir::new("links");
+            let (target, link, dangling) =
+                (d.0.join("target"), d.0.join("link"), d.0.join("dangling"));
+            std::fs::write(&target, [7u8; 1000]).unwrap();
+            symlink(&target, &link).unwrap();
+            symlink(d.0.join("absent"), &dangling).unwrap();
+            for p in [&link, &dangling] {
+                refused(StdFs.open(p, OpenMode::Read));
+                refused(StdFs.open(p, OpenMode::ReadWrite));
+                let e = StdFs.open(p, OpenMode::CreateNew).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            }
+            assert_eq!(std::fs::read(&target).unwrap(), [7u8; 1000]);
+            assert!(!d.0.join("absent").exists());
+            let e = StdFs
+                .open(&d.0.join("absent"), OpenMode::ReadWrite)
+                .unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        }
+
+        #[test]
+        fn a_named_pipe_or_a_directory_is_refused_without_waiting() {
+            let d = Dir::new("pipes");
+            let (pipe, sub) = (d.pipe("pipe"), d.0.join("sub"));
+            std::fs::create_dir(&sub).unwrap();
+            for p in [pipe, sub] {
+                for mode in [OpenMode::Read, OpenMode::ReadWrite] {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let p = p.clone();
+                    std::thread::spawn(move || tx.send(StdFs.open(&p, mode)));
+                    refused(
+                        rx.recv_timeout(std::time::Duration::from_secs(10))
+                            .expect("the open waits"),
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_directory_that_is_a_link_is_listed_and_synced() {
+            let d = Dir::new("dirlink");
+            let link = d.0.join("link");
+            StdFs.create_dir_all(&d.0.join("real")).unwrap();
+            symlink(d.0.join("real"), &link).unwrap();
+            StdFs.create_dir_all(&link).unwrap();
+            StdFs.open(&link.join("f"), OpenMode::CreateNew).unwrap();
+            StdFs.sync_dir(&link).unwrap();
+            assert_eq!(StdFs.read_dir(&link).unwrap(), [DirEntry::new("f", 0)]);
+        }
+
+        #[test]
+        fn syncing_a_directory_refuses_a_pipe_without_waiting() {
+            let d = Dir::new("pipesync");
+            let pipe = d.pipe("pipe");
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(StdFs.sync_dir(&pipe)));
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the sync waits")
+                .unwrap_err();
+        }
     }
 }

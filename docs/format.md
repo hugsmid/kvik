@@ -706,6 +706,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 | After creation, length change, seal | `sync_all` | `sync_all` | `sync_all` |
 | Mark, manifest, cursor | `sync_data` | `sync_data` | `sync_data` |
 | Directory sync | open the directory, `sync_all` | the same (works on APFS, roadmap 2.2) | no directory handle: the created or renamed file itself is flushed (`sync_all`) after the create or rename |
+| Opening a file | `O_NOFOLLOW`, `O_NONBLOCK`; a regular file only | the same | links are followed; a regular file only |
 | Positional I/O | `FileExt::read_at` / `write_at` | the same | `FileExt::seek_read` / `seek_write` |
 | Lock | `File::try_lock` | the same | the same |
 | Free space (`Fs::space`: free and total) | a dependency (`statvfs`) | the same | none: free space is unknown and neither disk mark applies (Q-115 (e)) |
@@ -720,6 +721,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   of space at a batch write on a copy-on-write file system (Q-86 (b)), are checked on Linux
   (`docs/measurements/4.9-fault-trials.md`); they are not checked on macOS or Windows, which have no device that fails
   writes on demand.
+- **Opening.** A file inside a store is a regular file: opening anything else (a link, a pipe, a device, a directory)
+  is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
+  makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
+  platform, so the store directory, or one inside it, may be a link (Q-13156).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health

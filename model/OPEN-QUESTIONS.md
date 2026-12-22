@@ -15010,3 +15010,19 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-13040 — A file inside a store that is not a regular file (lead)
+Lead, durability. `StdFs::open` followed a link and waited on a pipe, so what a name inside a store led to was read and
+written as if it were the store's.
+**Ruled (lead).** Files inside a store are opened without following links (Unix) and anything but a regular file is
+refused, with one error, "not a regular file", that no caller takes for an absent file (`format.md` A.13). Hard links
+are regular files. The key file of `kvik restore` is outside a store: a link to it is resolved first. Pinned in
+`log/src/fs/std_fs.rs`, `kvik/tests/store_files.rs` and `a_key_file_that_is_a_link_is_read`.
+**Settle by.** Settled.
+
+## Q-13156 — A directory inside a store that is a link (lead)
+Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
+keep `log/` on another disk behind a link.
+**Provisional default.** Directories are followed as before, the store's own and those inside it; only files are
+refused. Windows follows links to files too.
+**Settle by.** The API freeze.

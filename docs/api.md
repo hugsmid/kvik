@@ -1397,6 +1397,10 @@ pub trait FsFile: Send + Sync {
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.
+- `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
+  directory gives an `io::Error` of kind `InvalidInput`, "not a regular file", which the open or the read reports as any
+  other I/O error; what a link leads to is neither read nor written. A store directory that is itself a link is
+  followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
   long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).
