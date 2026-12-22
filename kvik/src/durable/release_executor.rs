@@ -15,7 +15,7 @@ use kvik_files::record::Body;
 use kvik_files::release::{
     Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, open_log_loss, release_check,
 };
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::directory::catalogue::read_trailer;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
@@ -60,7 +60,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) monotonic: Monotonic,
     /// Compacted files marked damaged in this process run or quarantined (Q-7086).
     pub(crate) damaged: &'a Damaged,
-    pub(crate) backup: bool,
+    pub(crate) backup: Option<kvik_files::release::Backup>,
     /// Bytes a read-back step may read.
     pub(crate) budget: usize,
 }
@@ -213,6 +213,8 @@ impl Releaser {
         let release = match check {
             Ok(r) => r,
             Err(Held::NoDeviceReadBack(h)) if !self.unusable(a.catalogue(), h) => {
+                // Q-12447: the reason holds from the start of the read-back, so awaiting bytes never go unexplained.
+                self.stats.awaiting_why = Some(format!("{:?}", Held::NoDeviceReadBack(h)));
                 return self.start_read_back(a.catalogue(), x, h);
             }
             Err(h) => {
@@ -232,7 +234,12 @@ impl Releaser {
             m.append(
                 Residence {
                     segments: vec![desc],
-                    residence: RELEASED_NO_COPY,
+                    // The check passed under the backup rows (3.3), so the copy is deep.
+                    residence: if x.backup.is_some() {
+                        RELEASED_DEEP
+                    } else {
+                        RELEASED_NO_COPY
+                    },
                 }
                 .to_body(),
                 x.now,
@@ -244,6 +251,7 @@ impl Releaser {
             m.settle(epoch, x.now)?;
             if m.appender().irreversible(epoch).is_err() {
                 self.stats.held_at_unlink += 1;
+                self.stats.awaiting_why = Some(format!("{:?}", Held::Manifest));
                 return Ok(Did::Held(Held::Manifest));
             }
         }
@@ -271,7 +279,7 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
-        let open_loss = range.and_then(|r| open_log_loss(c, r));
+        let open_loss = range.and_then(|r| open_log_loss(c, id, r));
         let f = Facts {
             segment: (g, id),
             last_commit: last_commit(x, g, id),

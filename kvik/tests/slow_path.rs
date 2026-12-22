@@ -91,6 +91,8 @@ fn a_reading_outside_the_recent_window_is_checked_against_the_log_across_seals_r
     let w = World::new("slow-path");
     let mut config = w.config();
     config.log.seal_interval = Duration::from_millis(20);
+    // Log-only premise: a compacted copy would still hold the damaged facts (spec §8 Corrupt block).
+    config.compaction.enabled = false;
     let open = || block_on(Store::open(config.clone())).unwrap();
     let s = open();
     let g = block_on(s.define_series(gauge("site/meter/power"))).unwrap();
@@ -273,7 +275,9 @@ fn a_consumer_behind_stays_behind_while_the_log_cannot_be_read_again() {
 #[test]
 fn a_fact_whose_earlier_facts_cannot_be_read_is_delivered_unchecked() {
     let w = World::new("delivered-unchecked");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))
@@ -319,7 +323,9 @@ fn a_fact_whose_earlier_facts_cannot_be_read_is_delivered_unchecked() {
 #[test]
 fn a_fact_whose_earlier_facts_were_found_lost_is_delivered_checked() {
     let w = World::new("delivered-after-a-loss");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))
@@ -356,6 +362,77 @@ fn a_fact_whose_earlier_facts_were_found_lost_is_delivered_checked() {
     assert!(!delivered[0].flags.unchecked && !delivered[0].flags.outranked);
     assert_eq!(s.stats().delivery.unchecked, 0);
     block_on(s.shutdown()).unwrap();
+}
+
+/// Q-10447: over log damage a live compacted file serves, ingest and delivery both read the earlier fact from the
+/// chunk: version `changed_at` of the key is checked at ingest and delivered checked, outranked when below the compacted
+/// copy's 5, and nothing is counted unread.
+fn over_compacted_damage(name: &str, changed_at: u64) {
+    let w = World::new(name);
+    let mut config = w.config();
+    config.compaction.enabled = true;
+    config.log.seal_interval = Duration::from_millis(20);
+    let s = block_on(Store::open(config)).unwrap();
+    let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))
+        .unwrap();
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![v])))).unwrap();
+    sealed(&w, 1);
+    let version = |secs, value, c| Reading {
+        changed_at: Some(c),
+        ..num(v, secs, value)
+    };
+    block_on(s.emit(&[version(0, 1.0, 5)])).unwrap();
+    let facts = sealed_holding(&w, &[1.0]);
+    w.clock.advance(Duration::from_secs(3_600));
+    block_on(s.emit(&[version(3_600, 2.0, 5)])).unwrap();
+    sealed(&w, 3);
+    for _ in 0..4_000 {
+        if s.stats().maintenance.rows_compacted >= 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        s.stats().maintenance.rows_compacted >= 2,
+        "both facts compacted"
+    );
+    drain(&mut c);
+    common::scanned(&s);
+    flip(&w, &facts);
+    let ack = block_on(s.emit(&[version(0, 3.0, changed_at)])).unwrap();
+    assert!(
+        matches!(
+            ack.outcomes[0],
+            Outcome::Recorded {
+                unchecked: false,
+                ..
+            }
+        ),
+        "{:?}",
+        ack.outcomes[0]
+    );
+    let delivered: Vec<_> = drain(&mut c)
+        .into_iter()
+        .filter(|d| matches!(d.kind, DeliveryKind::Fact(_)))
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert!(!delivered[0].flags.unchecked);
+    assert_eq!(delivered[0].flags.outranked, changed_at < 5);
+    assert_eq!(s.stats().delivery.unchecked, 0);
+    assert_eq!(s.series_stats(v).unwrap().duplicates_unchecked, 0);
+    assert_eq!(unreadable(&s), None);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery() {
+    over_compacted_damage("delivered-over-compacted-damage", 3);
+}
+
+#[test]
+fn a_fact_above_a_compacted_copy_of_damaged_log_is_delivered_checked_not_outranked() {
+    over_compacted_damage("delivered-above-compacted-damage", 7);
 }
 
 #[test]

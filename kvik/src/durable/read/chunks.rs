@@ -32,6 +32,11 @@ pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
     files: Vec<LiveFile>,
+    /// Log segments whose every position is at or below C(g) of their generation: `file_id` to generation (Q-10447).
+    below: BTreeMap<u64, u32>,
+    /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
+    /// C-1) and compacted files recorded lost.
+    withheld: Vec<(LogPos, LogPos)>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -87,10 +92,42 @@ impl Chunks {
                     layout: c.layout(d.file_ref()).cloned(),
                 }
             });
+        let below = c
+            .files()
+            .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+            .filter(|e| {
+                e.description.range.is_some_and(|((g, _), (g2, b))| {
+                    g == g2 && through.get(&g).is_some_and(|&t| b <= t)
+                })
+            })
+            .map(|e| (e.description.file_id, e.description.generation))
+            .collect();
+        let left_out = c
+            .files()
+            .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+            .filter(|e| {
+                let d = &e.description;
+                c.left_out_of(d.generation, d.file_id)
+                    .is_some_and(|n| n > 0)
+            })
+            .filter_map(|e| e.description.range);
+        let lost = c
+            .lost_files()
+            .filter(|l| l.file.kind == kind::COMPACTED)
+            .map(|l| {
+                c.file(l.file)
+                    .and_then(|e| e.description.range)
+                    .unwrap_or((l.record.first, l.record.last))
+            });
         Ok(Chunks {
             epoch,
             files: live_files(described, &through)?,
             through,
+            below,
+            withheld: left_out
+                .chain(lost)
+                .map(|(a, b)| (pos(a), pos(b)))
+                .collect(),
             witness: None,
         })
     }
@@ -175,6 +212,48 @@ impl Chunks {
         }
     }
 
+    /// A view with C(g) `through`, live files `files` (`file_id`, range) and `withheld` ranges.
+    #[cfg(test)]
+    pub(crate) fn of_ranges(
+        through: &[(u32, u64)],
+        files: &[(u64, (LogPos, LogPos))],
+        withheld: &[(LogPos, LogPos)],
+    ) -> Self {
+        let layout = |file_id| CompactedLayout {
+            file_id,
+            level: 0,
+            period_start: 0,
+            period_len: 0,
+            run_id: 1,
+            run_count: 1,
+            min_t: 0,
+            max_reach: 0,
+            first_commit_time: 0,
+            last_commit_time: 0,
+            fact_count: 0,
+            positions: Vec::new(),
+            has_entries: false,
+            has_set_aside: false,
+            complete: true,
+            name_range: None,
+        };
+        Chunks {
+            through: through.iter().copied().collect(),
+            files: files
+                .iter()
+                .map(|&(file_id, range)| LiveFile {
+                    generation: range.0.generation,
+                    file_id,
+                    class: FileClass::Current,
+                    range,
+                    layout: layout(file_id),
+                })
+                .collect(),
+            withheld: withheld.to_vec(),
+            ..Self::default()
+        }
+    }
+
     /// The epoch it is the view at.
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
@@ -195,11 +274,31 @@ impl Chunks {
         &mut self.files
     }
 
+    /// C(g) of generation `g`, if it has a compacted prefix.
+    pub(crate) fn through_of(&self, g: u32) -> Option<u64> {
+        self.through.get(&g).copied()
+    }
+
+    /// Ranges the live files may not hold whole: see the field.
+    pub(crate) fn withheld(&self) -> &[(LogPos, LogPos)] {
+        &self.withheld
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
             .get(&p.generation)
             .is_some_and(|&c| p.sequence <= c)
+    }
+
+    /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
+    pub(crate) fn below(&self, file_id: u64) -> bool {
+        self.below.contains_key(&file_id)
+    }
+
+    /// The generation of log segment `file_id` when it lies wholly at or below C(g).
+    pub(crate) fn below_in(&self, file_id: u64) -> Option<u32> {
+        self.below.get(&file_id).copied()
     }
 
     /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower

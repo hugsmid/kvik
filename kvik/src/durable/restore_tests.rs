@@ -99,7 +99,7 @@ fn a_full_restore_returns_only_when_every_fetched_file_is_installed_or_lost() {
     let r = rig();
     let all = objects(3);
     let sink = Arc::new(mem_with(&all));
-    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0));
+    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0, 0));
     assert_eq!(go(sink.clone(), &r, PlanMode::Full).unwrap(), END);
     let s = st(&r).unwrap();
     assert!(s.unfinished.is_empty() && s.mark && !s.drill, "{s:?}");
@@ -127,7 +127,7 @@ fn a_full_restore_with_two_lost_files_records_both_before_it_returns() {
     let r = rig();
     let sink = Arc::new(mem_with(&objects(3)));
     for i in [0, 1] {
-        sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[i].0));
+        sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[i].0, 0));
     }
     assert_eq!(go(sink, &r, PlanMode::Full).unwrap(), END);
     let s = st(&r).unwrap();
@@ -362,7 +362,7 @@ fn a_lagging_listing_in_a_drill_records_no_loss() {
     let src = source(ID, 3, false);
     let sink = mem_with(&objects(3));
     for (d, _) in &src.segments {
-        sink.fault(&Keys::new(ID).file(d), Some(SinkFault::Lagging));
+        sink.fault(&Keys::new(ID).file(d, 0), Some(SinkFault::Lagging));
     }
     assert_eq!(go(sink, &r, PlanMode::Drill).unwrap(), END);
     assert!(manifest(&r.fs).1.is_empty());
@@ -454,7 +454,7 @@ fn restore_errors_map_as_the_api_table_says() {
 fn a_corrupt_restore_record_is_not_rebuilt_and_the_open_is_refused() {
     let r = rig();
     let sink = Arc::new(mem_with(&objects(3)));
-    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0));
+    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0, 0));
     go(sink, &r, PlanMode::Full).unwrap();
     let path = Path::new(DIR).join(kvik_files::MANIFEST);
     let bytes = r.fs.read(&path).unwrap();

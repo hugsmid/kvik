@@ -861,3 +861,19 @@ fn a_segment_compacted_with_a_gap_holds_alike_on_both_sides() {
     assert_eq!(c.gap_published, 1);
     assert_eq!(c.gap_released, 1);
 }
+
+#[test]
+fn a_gap_record_names_the_segment_it_was_cut_from_not_segment_zero() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Advance(HOUR),
+        Ingest(0, 1),
+        GapLoss(0),
+        Compact,
+        Advance(8 * DAY),
+    ]);
+    assert_eq!(c.gap_losses, 1);
+}

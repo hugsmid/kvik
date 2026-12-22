@@ -443,7 +443,29 @@ pub(crate) fn last_committed(
     Ok(out)
 }
 
-type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
+type Opened = Result<CompactedFile<At>, FileError>;
+
+/// Live file `f` opened: its path, and the file or why it is unreadable; fails when the file cannot be opened.
+fn open_live(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    f: &LiveFile,
+) -> Result<(PathBuf, Opened), (PathBuf, FileError)> {
+    let path = final_path(dir, f.generation, f.file_id);
+    let file = fs
+        .open(&path, OpenMode::Read)
+        .map_err(|e| (path.clone(), FileError::Io(e)))?;
+    let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
+    let id = Identity {
+        store_id,
+        generation: f.generation,
+        file_id: f.file_id,
+    };
+    Ok((path, CompactedFile::open(At(file, len), &id, None)))
+}
+
+pub(crate) type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
 
 /// The registry entries of every live compacted file of `chunks`, as `(position, received_at, entry)`.
 pub(crate) fn entry_rows(
@@ -455,17 +477,8 @@ pub(crate) fn entry_rows(
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for f in chunks.files() {
-        let path = final_path(dir, f.generation, f.file_id);
-        let file = fs
-            .open(&path, OpenMode::Read)
-            .map_err(|e| (path.clone(), FileError::Io(e)))?;
-        let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
-        let id = Identity {
-            store_id,
-            generation: f.generation,
-            file_id: f.file_id,
-        };
-        let cf = match CompactedFile::open(At(file, len), &id, None) {
+        let (path, cf) = open_live(fs, dir, store_id, f)?;
+        let cf = match cf {
             Ok(cf) => cf,
             Err(e) if damaged(&e) => {
                 skipped.push(((f.generation, f.file_id), f.range.1, e.to_string()));
@@ -496,6 +509,30 @@ pub(crate) fn entry_rows(
     Ok((out, skipped))
 }
 
+/// The greatest `t` of each series over the readable live files of `chunks`, from their indexes; a damaged file is
+/// passed over.
+pub(crate) fn latest_by_series(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+) -> Result<std::collections::BTreeMap<u32, i64>, (PathBuf, FileError)> {
+    let mut out = std::collections::BTreeMap::new();
+    for f in chunks.files() {
+        let (path, cf) = open_live(fs, dir, store_id, f)?;
+        let index = match cf.and_then(|cf| cf.index()) {
+            Ok(i) => i,
+            Err(e) if damaged(&e) => continue,
+            Err(e) => return Err((path, e)),
+        };
+        for e in index {
+            let t = out.entry(e.series_id).or_insert(e.max_t);
+            *t = (*t).max(e.max_t);
+        }
+    }
+    Ok(out)
+}
+
 /// The registry entries of the readable live files, and each damaged file skipped with its last position and error.
 pub(crate) type EntryRows = (Vec<EntryRow>, Vec<((u32, u64), LogPos, String)>);
 
@@ -509,17 +546,8 @@ pub(crate) fn undefined_series(
     defined: impl Fn(u32) -> bool,
 ) -> Result<Option<(PathBuf, u32)>, (PathBuf, FileError)> {
     for f in chunks.files() {
-        let path = final_path(dir, f.generation, f.file_id);
-        let file = fs
-            .open(&path, OpenMode::Read)
-            .map_err(|e| (path.clone(), FileError::Io(e)))?;
-        let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
-        let id = Identity {
-            store_id,
-            generation: f.generation,
-            file_id: f.file_id,
-        };
-        let cf = match CompactedFile::open(At(file, len), &id, None) {
+        let (path, cf) = open_live(fs, dir, store_id, f)?;
+        let cf = match cf {
             Ok(cf) => cf,
             Err(e) if damaged(&e) => continue,
             Err(e) => return Err((path, e)),

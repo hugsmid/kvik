@@ -32,6 +32,7 @@ fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
         None,
         0,
         None,
+        Default::default(),
     )
     .unwrap()
 }

@@ -440,7 +440,7 @@ fn a_manifest_rebuild_beside_a_kept_damaged_file_lists_the_file_once() {
 }
 
 fn parse_final_name(p: &Path) -> (u32, u64) {
-    super::super::super::compact::parse_final(&p.file_name().unwrap().to_string_lossy()).unwrap()
+    kvik_files::name::parse_compacted(&p.file_name().unwrap().to_string_lossy()).unwrap()
 }
 
 #[test]

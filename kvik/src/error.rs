@@ -110,6 +110,12 @@ pub enum Fault {
     /// The store is a drill's restore: writes are refused.
     #[error("the store is a restore drill")]
     Drill,
+    /// A restore claimed a higher generation in the attached bucket: this store is retired (spec §8 Generations).
+    #[error("superseded by the restore that claimed generation {generation}")]
+    Superseded {
+        /// The highest generation claimed.
+        generation: u32,
+    },
 }
 
 /// The error of one emit call; nothing was queued unless it says otherwise.
@@ -267,8 +273,9 @@ pub enum SettleError {
     /// The store is shut down, or shut down while the call ran.
     #[error("the store is closed")]
     Closed,
-    /// The chunk job cannot reach the call's target (its `CompactionBehind` cause), or the summary tree's start or
-    /// checkpoint failed; maintenance retries either as for its health reason.
+    /// The chunk job cannot reach the call's target (its `CompactionBehind` cause), the summary tree's start or
+    /// checkpoint failed, or a release landed during the tree's pass (Q-12200); maintenance retries each as for its
+    /// health reason, and a caller may call again.
     #[error("maintenance failed: {cause}")]
     Failed {
         /// The cause: `CompactionBehind`'s cause, or `Reason::TreeBehind`'s.

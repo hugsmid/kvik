@@ -625,8 +625,12 @@ while it exists; a new file is created only when none exists.
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
 <dir>/derived/logdir-<group:8 hex>-<file_id:16 hex>.grp | series-<file_id:16 hex>.sdir | status-<file_id:16 hex>.stat
 <dir>/derived/disk-samples                  best-effort growth samples: `kvikdsk1`, a key (device, generation, path, total known), then (seconds, used) pairs; no header or checksum; unreadable or foreign reads as none; a restore changes the key
-<dir>/tree/, data/, quarantine/              reserved for kinds 2, 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
+<dir>/data/<generation:8 hex>-<file_id:16 hex>.kvc   kind 2, a compacted file (`format-compacted.md` B.1)
+<dir>/tree/, quarantine/                     reserved for kinds 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
+- **`data/`** names are built and parsed by `kvik_files::name`, which the writer and the upload both use (the
+  verifier parses them on its own, to check them); a
+  backup uploads each live compacted file from there under `files/02/` (A.17).
 - **`REBUILD`** is written as `REBUILD.tmp`, synced, renamed and the directory synced, before any tree is marked;
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
@@ -737,13 +741,21 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 - Record types: `0x20` empty; `0x23` lost range; `0x24` acknowledgement (repeated field 1: identity, first, last, as
   positions; field 2: the epoch of a rebuild record acknowledged; field 3: outcome `u8`, 1 restored in full, 2 re-send
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
-  repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
-  names exactly one loss in field 1, `spec.md` §8 Self-repair; a record names at least one of fields 1, 2 and 5; field 3 with
+  repeated field 5: a corruption seen, below; field 6: the restated file, present exactly with outcome 6 (0 restatement
+  `u32`, at least 1; 4 reserved (4), zero; 8 a file description, whole); a record with outcome 1 or 2 is a closing record of self-repair and
+  names exactly one loss in field 1, `spec.md` §8 Self-repair; a record names at least one of fields 1, 2, 5 and 6; field 3 with
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
   outcome 5, replaced from a copy, carries exactly one field 5, a file finding of a log segment or a compacted file,
   and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
-  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 are decoded and written
+  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcome 6, rebuilt in place, carries
+  field 6 exactly once, at most one field 5, a finding of the restated file, and no field 1, 2 or 4: a listed, live log
+  segment was rebuilt under its own name over its recorded losses (`spec.md` §8 Self-repair), and the finding, if any,
+  is cleared and not seen; it replaces the file's description with field 6's and its restatement with field 6's,
+  leaves no tier but hot verified and no deep copy, and is refused unless the file is listed, live and not released, the description
+  keeps the kind, generation, `file_id` and class, its range lies inside the old one, the restatement is above the
+  file's (any higher value; this version writes the file's plus one) and no listed compacted file, live or retired, names the segment as
+  an input (Q-11841); records before it describe the file as before and records after it as field 6 does; outcomes 1 and 2 are decoded and written
   since roadmap 8.5c: a closing record names exactly one field 1 and no field 2 or 5, and field 4 is present exactly
   with outcome 1; any other use is an invalid record. An identity's log-scoped part is closed when the field-1 entries
   of every identity together cover it (ranges that meet are one loss) and it has an entry of its own, or closing
@@ -751,7 +763,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   record opens the loss again (Q-11591). A compacted
   file's part (fields 14 and 15) is closed by a closing record over its range with an epoch above the file's latest
   record, or by its finding named seen; an outcome 3 or none closes it only by the finding (Q-10425). A binary that predates roadmap 8.5c refuses outcomes 1 and 2 by
-  version, as below, and field 4 as an undefined critical field (Q-7300); any one-byte outcome other than 1 to 5 in
+  version, as below, and field 4 as an undefined critical field (Q-7300); a binary that predates roadmap 8.5b refuses outcome 6 by version, at its field 6 or, without it, its outcome (Q-12300); any one-byte outcome other than 1 to 6 in
   the first field 3 is a version refusal in both parsers, checked before any other field's content (Q-7576, Q-7840),
   so a binary that predates an outcome refuses the manifest rather than read the record as it does not mean); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
@@ -763,10 +775,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
   `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`;
-  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`).
-  Residence 1, released with no copy elsewhere, names its segments in field 1, at least one, and no field 3: the
+  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`;
+  4 repeated, as field 1). Residence 1, released with no copy elsewhere, names its segments in field 1; residence 4,
+  released under a backup with a verified deep copy (Q-10244, Q-12310), names them in field 4, so a binary that knows
+  fields 1 to 3 refuses it by version (Q-12345). Each names at least one segment and no other file field: the
   segments are released from the local log (`spec.md` §7 Release). Residence 2, resides on cold, and 3, resides on
-  hot again, name their files in field 3, at least one, and no field 1 (`spec.md` §8 Residence): a binary that knows
+  hot again, name their files in field 3, at least one, and no field 1 or 4 (`spec.md` §8 Residence): a binary that knows
   only residence 1 refuses such a record by version, as an undefined critical field, never as an invalid record
   (Q-10000). Other values are refused; not skippable. Residence 2 moves files to cold and 3 returns them to hot. The
   fold refuses a fresh move only of a file a record retired or of a released segment, and otherwise applies it as
@@ -826,8 +840,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   an earlier record is refused; 2 the tier
   holding the copy, `u8` (1 hot, 2 cold, 3 deep); 3 the object's size `u64`; 4 its SHA-256 as the bucket reported it
   (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). For cold, 3 is the file's byte length and 4 its
-  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes. Each field exactly once;
-  another field below `0x8000` is unsupported. For deep, written only after the bucket reported that size and hash
+  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes; 5 the restatement of the file
+  the object holds, `u32`, present exactly when not zero and only on a deep copy (Q-11842), so a record without it is a copy of restatement 0. Fields 1
+  to 4 exactly once, 5 at most once; another field below `0x8000` is unsupported, so a binary that predates field 5
+  refuses a record that has it. A deep copy whose restatement is not the file's is refused as one describing the file
+  otherwise. For deep, written only after the bucket reported that size and hash
   for the uploaded object; for cold, after the copy was synced and read back. One carried
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
@@ -900,7 +917,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   `file_id` `u64`, in strictly ascending order of identity then `file_id`, each naming a field 14 entry; applying the
   record names that loss's finding of that file seen in the restored catalogue (Q-8963; binaries before field 15 refuse
   such a record as a version refusal rather than restore the loss unacknowledged); roadmap 8.5b's field 12 does not
-  repeat what field 15 carries (Q-8980). In every range
+  repeat what field 15 carries (Q-8980); 16 repeated, a restored log segment's restatement: 0 generation `u32`; 4
+  restatement `u32`, at least 1; 8 `file_id` `u64`; in strictly ascending order of generation then `file_id`, each
+  naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
+  restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
+  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
@@ -1086,6 +1107,7 @@ its own prefix, which the engine never sees.
 ```
 <sid>/STORE                                          the store descriptor (A.12)
 <sid>/log/<generation:8 hex>-<file_id:16 hex>.kvl    a sealed log segment, under its local name
+<sid>/log/<generation:8 hex>-<file_id:16 hex>-<restatement:8 hex>.kvl   the same, with its restatement where that is not zero
 <sid>/manifest/<generation:8 hex>/<epoch:16 hex>     one manifest record
 <sid>/claims/<generation:8 hex>                      a generation claim marker
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
@@ -1095,7 +1117,14 @@ its own prefix, which the engine never sees.
 <sid>/probe/<nonce:32 hex>                           a checksum probe; stored only by a bucket that is refused (Q-213)
 ```
   A log segment (kind 1) is only under `log/` and a label part (kind 18) only under `labels/`; `files/01/` and
-  `files/12/` name nothing. A listing of
+  `files/12/` name nothing. A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
+  restatement; a restatement of `00000000` in the second form names nothing. Both forms share the prefix
+  `<sid>/log/<generation>-<file_id>`. A store puts to a key only content it has not put there before or the same
+  bytes again, so an object under an earlier restatement of a file is never replaced, never removed by the engine,
+  and never read, checked or counted unknown by a store whose manifest has moved past it; a restore reads the key its
+  own records give (`0x27` field 5, `0x25` field 16). Such an object stays in the bucket for good, at most a
+  segment's size per restatement; a lifecycle rule that removes it can remove the object an older backup's restore
+  reads. A listing of
   `<sid>/manifest/<generation>/` returns a generation's records in epoch order, and one of
   `<sid>/uploaded/<generation>/` its last-uploaded markers in sequence order. Generation 0 has no claim marker; it
   counts as claimed (`spec.md` §8 Generations). A reader ignores a key under `<sid>/` that this table does not name,
@@ -1153,7 +1182,8 @@ its own prefix, which the engine never sees.
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to
   `<sid>/probe`, where that key was absent, is followed by a second put of another fresh probe that succeeds, or
   after which `stat` reports the second object (`NoConditionalWrites`; where the key was present, the first put must
-  fail and `stat` must report the earlier object unchanged); or a put of the checksum probe to a fresh
+  fail and `stat` must report the earlier object unchanged; a fresh probe is drawn until its bytes differ from the
+  object already there, since a repeat of identical content succeeds); or a put of the checksum probe to a fresh
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no

@@ -224,3 +224,129 @@ fn a_region_between_adjacent_sequences_leaves_out_nothing() {
     let r = [region(1200, 1300, Some(44), Some(45))];
     assert_eq!(one().admit(SEG, &r, (1, 100, 100)), Ok(0));
 }
+
+mod rules {
+    use kvik_files::corruption::Corruption;
+    use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
+    use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+    use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Record};
+    use sha2::{Digest, Sha256};
+
+    use super::super::super::plan::{Candidate, Plan, plan};
+    use super::super::super::{Cause, Stall};
+    use super::*;
+
+    const BYTES: &[u8] = b"the segment as described";
+
+    fn described() -> FileDescription {
+        FileDescription {
+            kind: kind::LOG_SEGMENT,
+            class: FileClass::None,
+            generation: GEN,
+            file_id: SEG,
+            range: Some(((GEN, 1), (GEN, 100))),
+            hash: Sha256::digest(BYTES).into(),
+            inputs: Vec::new(),
+        }
+    }
+
+    fn rec(epoch: u64, body: Body) -> Record {
+        Record {
+            epoch,
+            generation: GEN,
+            written_at: 0,
+            old_epoch: None,
+            body,
+            ignorable: Vec::new(),
+        }
+    }
+
+    fn sealed() -> Catalogue {
+        Catalogue::replay(&[rec(1, Body::Sealed(vec![described()]))]).unwrap()
+    }
+
+    fn finding(c: &mut Catalogue, epoch: u64, reason: Reason) {
+        let q = Quarantine {
+            file: described(),
+            reason,
+            copy_tried: CopyTried::None,
+        };
+        c.apply(&rec(epoch, q.to_body())).unwrap();
+    }
+
+    fn clear(c: &mut Catalogue, epoch: u64, of: u64) {
+        let a = Acknowledgement {
+            outcome: Some(OUTCOME_READS_CLEAN),
+            seen: vec![Corruption::File {
+                file: FileRef {
+                    kind: kind::LOG_SEGMENT,
+                    file_id: SEG,
+                },
+                epoch: of,
+            }],
+            ..Acknowledgement::default()
+        };
+        c.apply(&rec(epoch, Body::Acknowledgement(a))).unwrap();
+    }
+
+    fn planned(g: Gaps) -> Plan {
+        let c = Candidate {
+            generation: GEN,
+            file_id: SEG,
+            path: std::path::PathBuf::new(),
+            seal: None,
+            listed: true,
+            range: None,
+            gaps: g,
+        };
+        plan(&[c], &std::collections::BTreeMap::new(), u64::MAX)
+    }
+
+    #[test]
+    fn j1_an_uncleared_finding_of_damage_on_hot_holds_the_segment_out_of_every_run() {
+        let mut c = sealed();
+        assert!(!Gaps::of(&c, GEN, SEG).damaged());
+        finding(&mut c, 2, Reason::DamagedOnCold);
+        assert!(
+            !Gaps::of(&c, GEN, SEG).damaged(),
+            "a copy elsewhere is damaged"
+        );
+        finding(&mut c, 3, Reason::DamagedOnHot);
+        let g = Gaps::of(&c, GEN, SEG);
+        assert!(g.damaged());
+        assert_eq!(
+            planned(g),
+            Plan::Stalled(Stall {
+                generation: GEN,
+                file_id: SEG,
+                cause: Cause::Unreadable("a finding says it is damaged"),
+            })
+        );
+        clear(&mut c, 4, 3);
+        assert!(!Gaps::of(&c, GEN, SEG).damaged());
+    }
+
+    #[test]
+    fn j2_the_hash_is_asked_where_a_loss_names_the_segment_by_file_or_any_finding_names_it() {
+        let want = Some(described().hash);
+        let mut c = sealed();
+        // The steady state pays nothing.
+        assert_eq!(Gaps::of(&c, GEN, SEG).hash, None);
+        loss_on(&mut c, SEG + 1, 2, (200, 201), (64, 8));
+        assert_eq!(Gaps::of(&c, GEN, SEG).hash, None, "another file's loss");
+        let mut by_loss = c.clone();
+        loss(&mut by_loss, 3, (90, 100), (4000, 100));
+        assert_eq!(Gaps::of(&by_loss, GEN, SEG).hash, want);
+        // A finding cleared by any outcome still asks: it may have been cleared before the record of a rebuild.
+        finding(&mut c, 3, Reason::DamagedInDeep);
+        clear(&mut c, 4, 3);
+        assert!(c.quarantined().is_empty());
+        let g = Gaps::of(&c, GEN, SEG);
+        assert_eq!(g.hash, want);
+        assert_eq!(g.check_hash(BYTES), Ok(()));
+        assert_eq!(
+            g.check_hash(b"other bytes"),
+            Err(Cause::Unreadable("not the file the catalogue describes"))
+        );
+    }
+}

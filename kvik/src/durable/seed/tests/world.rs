@@ -153,6 +153,8 @@ pub(super) struct World {
     pub(super) damaged: BTreeSet<u32>,
     /// The log's stats as a [`Step::Seal`] moved its clock on, until the next emit.
     pub(super) sealing: Option<kvik_log::writer::LogStats>,
+    /// Whether the store's compaction job runs; off unless a test serves damage from a compacted copy.
+    pub(super) compacting: bool,
 }
 
 pub(super) fn env_on(fs: &MemFs, clock: &ManualClock, boot: u8) -> Env {
@@ -163,18 +165,29 @@ pub(super) fn env_on(fs: &MemFs, clock: &ManualClock, boot: u8) -> Env {
 }
 
 pub(super) fn open(dir: &Path, env: &Env, create: bool) -> Store {
-    block_on(Store::open(
-        StoreConfig::new(dir, "Etc/UTC")
-            .create_if_missing(create)
-            .log(log_config())
-            .env(env.clone()),
-    ))
-    .unwrap()
+    open_with(dir, env, create, false)
 }
 
-pub(super) fn open_skewed(dir: &Path, env: &Env, create: bool, skew: &Arc<AtomicU64>) -> Store {
+/// Opens the store at `dir`, with the compaction job on if `compacting`.
+pub(super) fn open_with(dir: &Path, env: &Env, create: bool, compacting: bool) -> Store {
+    let mut config = StoreConfig::new(dir, "Etc/UTC")
+        .create_if_missing(create)
+        .log(log_config())
+        .env(env.clone());
+    // The oracle and the damage read the log alone: a compacted copy would serve a damaged batch (Q-10445).
+    config.compaction.enabled = compacting;
+    block_on(Store::open(config)).unwrap()
+}
+
+pub(super) fn open_skewed(
+    dir: &Path,
+    env: &Env,
+    create: bool,
+    skew: &Arc<AtomicU64>,
+    compacting: bool,
+) -> Store {
     LOG_SKEW.set(Some(skew.clone()));
-    let store = open(dir, env, create);
+    let store = open_with(dir, env, create, compacting);
     LOG_SKEW.set(None);
     store
 }
@@ -225,12 +238,17 @@ pub(super) fn sealed(fs: &MemFs, dir: &Path) -> usize {
 
 impl World {
     pub(super) fn new() -> World {
+        World::with_compaction(false)
+    }
+
+    /// A world whose store runs the compaction job if `compacting`.
+    pub(super) fn with_compaction(compacting: bool) -> World {
         let fs = MemFs::new();
         let clock = ManualClock::new(Timestamp(T0));
         let env = env_on(&fs, &clock, 1);
         let dir = next_dir();
         let skew = Arc::new(AtomicU64::new(0));
-        let store = open_skewed(&dir, &env, true, &skew);
+        let store = open_skewed(&dir, &env, true, &skew, compacting);
         for spec in specs() {
             block_on(store.define_series(spec)).unwrap();
         }
@@ -244,6 +262,7 @@ impl World {
             skew,
             damaged: BTreeSet::new(),
             sealing: None,
+            compacting,
         }
     }
 
@@ -260,7 +279,13 @@ impl World {
     pub(super) fn reopen(&mut self) {
         self.sealing = None;
         self.env = env_on(&self.fs, &self.clock, self.boot);
-        self.store = Some(open_skewed(&self.dir, &self.env, false, &self.skew));
+        self.store = Some(open_skewed(
+            &self.dir,
+            &self.env,
+            false,
+            &self.skew,
+            self.compacting,
+        ));
     }
 
     pub(super) fn kill(&mut self) {

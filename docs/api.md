@@ -80,7 +80,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold (Q-9540, Q-9592) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592, Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -96,7 +96,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 | `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; sealed segments it has compacted are removed after `log.release_after` (7 days by default; spec §7 Release, Q-3575). Durable backend only |
-| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
+| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset, or while a backup holds release (`BackupDetached`, `UploadStalled`), it also waits while free space is below the low mark (`limits.disk_low`, Q-8160, Q-11541). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
@@ -188,10 +188,11 @@ pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFor
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
     MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
-    Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
+    Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
+    Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
-pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's
+pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's; or a release landing in the tree's pass (Q-12200)
 pub enum DefineError { Ceiling { limit }, NameInUse, Conflict { field }, Invalid { field, reason }, UnknownZone,
     UnknownSeries, Retired, ScaleNotRaised { current: u8 }, ScaleOverflow { largest_magnitude: i64 },
     LabelLimit(LabelError),        // a definition's labels would pass a label limit (Labels, Q-1041)
@@ -412,6 +413,7 @@ enum Live { Value(Fact), None, Unknown }
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
+  When a reset point lies between the cursor and the head, its `forget_above` is the lowest of theirs (Q-10448).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -908,6 +910,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
+    Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
     RestoreFailed { file_id: u64, reason: String },
     SetAside(SetAsideReport),      // information, not degraded (Q-90)
     LossesUnknown { error: String },
@@ -1057,6 +1060,10 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
+- When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against
+  the compacted files and the log above it, as after a release. Here `duplicates_unchecked` counts only keys whose range
+  neither the log nor a compacted file could answer: at a seeded start over an unopenable sealed segment no compacted
+  file covers (Q-11880).
 - A loss's identity is the first position of its range when it was first reported; a `PossibleLoss` has its
   recovery entry's position, and the gap before that entry is a `DataLost` with cause `TruncatedTail`. Reports are read from the
   manifest and the recovery entries at every start. A loss found while the store is open, by a read of that process,
@@ -1084,7 +1091,15 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
   `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
-  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
+  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended.
+  Log damage at positions a live compacted file holds is no data loss: reads return the compacted copy, `losses()`,
+  `health()` and a reader process leave those positions out of every `DataLost` (a report served whole is not listed),
+  and a replay of one of its readings is a duplicate, checked and delivered as any other, also after a restart; a
+  recorded lost range stays recorded, and a served loss is acknowledged by the identity `LossOpen` names (Q-10445 to
+  Q-10447, Q-11121, Q-11330, Q-11331). After a power loss a start can find a range wider than the damage reaching
+  above the compacted mark: its `DataLost` lists, `recorded` false, until the segment holding the range's top seals
+  and is compacted (`log.seal_interval` or longer, across restarts), then leaves the list without being closed
+  (Q-11598). A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8
   Acknowledging a loss, §11 Health). `acknowledge_losses`, `acknowledge_corruptions` and `repair_done` are refused
   while read-only and in a drill; `repair_done` of a loss not awaiting re-send writes nothing. Re-sent readings go
@@ -1203,6 +1218,11 @@ only, boxed `Send` futures):
   restore's, so a restore treats it as possibly lost, not as corruption: it claims the next generation when `stat`
   then reports a marker, and tries the same generation again (at most 3 tries) when none is stored, so no unclaimed
   gap is left below its claim (Q-305).
+- **Restated objects.** A log segment rebuilt in place goes up under a new key that names its restatement
+  (`format.md` A.17), so no key is ever put with two contents. The object under the earlier key stays in the bucket
+  for good: the engine never removes it, and a restore from records older than the rebuild reads it. Other content
+  already under a restated key needs a lost record or a second writer; uploads stop with `BackupStalled`, an
+  operator's case as for other content under any key (Q-10991).
 - **Hashes.** `put` sends the SHA-256 with a single-part upload, and the bucket must reject a mismatch
   (`HashMismatch`); the returned `Stored` is what the bucket reports when asked after the upload, and `put` fails
   with `HashMismatch` where it differs (spec §8 Hashes). An object above the single-part limit is `TooLarge`. A whole
@@ -1267,7 +1287,14 @@ only, boxed `Send` futures):
   while no higher one is claimed; a new driver, or a new process, claims the next (Q-266).
 - **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
   restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
-  the store becomes read-only with fatal health (the store's wiring is roadmap 8.1d; spec §8 Generations; Q-265).
+  the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
+  reasons }` with `Reason::Superseded { generation }` among the reasons, `emit`, `define_series`, consumer writes and `shutdown` are refused with that fault,
+  the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
+  as after a disk fault. The state is not written down: after a restart the store takes ingest until
+  `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
+  in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
+  restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
+  backup with a drill.
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1293,7 +1320,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
   `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
   bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
-  above the store's generation is refused `BackupError::Superseded` (format A.17, Q-10592); and health
+  above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
+  format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing
@@ -1302,11 +1330,20 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   released, is gone from the device and has no copy in the bucket: those positions cannot reach a bucket as log
   (Q-10240); export and re-ingest into a new store, or keep `log.release_after` unset until a backup is attached.
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
-  Ingest never waits on the sink. Sealed segments are listed for upload only while `compaction.enabled` is on, so
+  Ingest never waits on the sink. With `log.release_after` set, a sealed segment is released only once it and the
+  compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
+  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
   with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
   once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
   attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562); compacted files are not uploaded yet.
+  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
+  key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
+  whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
+  size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
+  as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
+  records go up in order, after an outage `backed_up_through` waits until the segment queue has emptied once, though
+  the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
+  compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:

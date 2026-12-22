@@ -33,7 +33,7 @@ fn compactor(
         env_clock: Arc::new(engine.clone()),
         boot_id,
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,

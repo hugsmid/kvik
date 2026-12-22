@@ -75,8 +75,8 @@ pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
 pub use threads::{
-    CallHandle, Clock, Log, MaintWaits, MaintWake, Pending, Room, SubmitError, SystemClock,
-    WaitTotals, Wakes, Watch,
+    CallHandle, Clock, Log, MaintWaits, MaintWake, Pending, Room, Stopper, SubmitError,
+    SystemClock, WaitTotals, Wakes, Watch,
 };
 
 use crate::batch::SegmentIdentity;
@@ -383,6 +383,8 @@ pub enum FaultOp {
     Seal,
     /// A thread of the writer (`kvik-writer` or `kvik-maint`) panicked.
     Panic,
+    /// The embedding store stopped writes (`Stopper::stop_writes`).
+    Stopped,
 }
 
 /// A write or sync failure: the store is read-only until a restart (`spec.md` §3 Write or sync failure).

@@ -214,8 +214,11 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 let seg = d
                     .files
                     .iter()
-                    .find(|(_, s)| {
-                        s.class == ModelClass::Segment && s.entries().any(|e| e.position == *from)
+                    .find(|(id, s)| {
+                        // A gap's position is no longer an entry; the writer names the segment it was cut from
+                        // (`format.md` A.14 `0x23` field 4), which holds that segment (spec.md §8 Release, Q-10933).
+                        s.class == ModelClass::Segment
+                            && d.span(**id).is_some_and(|(a, b)| a <= *from && *from <= b)
                     })
                     .map_or(0, |(id, _)| id.0);
                 Body::LostRange(lost(*identity, *from, *to, seg, None))
@@ -352,9 +355,9 @@ impl Mirror {
             expected_positions: expected_positions(&self.c, g),
             damaged: &damaged,
             manifest_held: false,
-            open_loss: range.and_then(|r| open_log_loss(&self.c, r)),
+            open_loss: range.and_then(|r| open_log_loss(&self.c, s.0, r)),
             seed_through: Some(u64::MAX),
-            backup: false,
+            backup: None,
             has_labels: false,
             labels_through: None,
         };
@@ -378,6 +381,11 @@ pub fn verdict_class(h: &Held) -> Option<&'static [ModelHeld]> {
         Held::Order => &[M::Order],
         Held::Manifest | Held::LossOpen(_) => &[M::Lost],
         Held::NoLabelPart => &[M::NoLabelPart],
-        Held::NoSeed | Held::BackupRegime => return None,
+        Held::NoSeed
+        | Held::BackupDetached
+        | Held::UploadStalled
+        | Held::NotCopied(_)
+        | Held::HolderNotCopied(_)
+        | Held::NotUploaded => return None,
     })
 }

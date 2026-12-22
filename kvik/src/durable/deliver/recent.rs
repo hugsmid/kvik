@@ -149,6 +149,30 @@ impl Recent {
         self.bytes -= old.map_or(0, |w| w.facts.iter().map(|f| fact_bytes(f)).sum());
     }
 
+    /// Takes in a series' facts held only by the compacted copy, through `t`: every fact at or below `t` is read
+    /// from the log and the compacted copy (Q-11702).
+    pub(super) fn claim_through(&mut self, series: u32, t: i64, span: i64) {
+        let w = match self.series.entry(series) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                self.order.push(series);
+                e.insert(Win {
+                    latest: t,
+                    floor: i64::MIN,
+                    span,
+                    facts: VecDeque::new(),
+                })
+            }
+        };
+        w.latest = w.latest.max(t);
+        w.floor = w.floor.max(t.saturating_add(1));
+        let mut freed = 0;
+        while w.facts.front().is_some_and(|f| f.stored.row.t <= t) {
+            freed += w.facts.pop_front().map_or(0, |f| fact_bytes(&f));
+        }
+        self.bytes -= freed;
+    }
+
     #[cfg(test)]
     pub(super) fn budget(&self) -> usize {
         self.budget
@@ -296,19 +320,25 @@ impl Deliverer {
 
     /// [`Deliverer::read_keys`] without counting a slow read.
     pub(super) fn keys_found(&self, keys: &[Key]) -> Found {
-        let log = match self.local() {
-            Some(mut r) => OnLog {
-                reader: &mut r,
-                lost: &self.damaged,
-                latch: &self.latch,
-            }
-            .at(keys),
-            None => Found {
-                unreadable: keys.iter().copied().collect(),
-                ..Found::default()
-            },
-        };
-        crate::durable::keys::chunks::merge(log, self.chunks.borrow_mut().at(keys))
+        let chunks = self.chunks.borrow();
+        match self.local() {
+            Some(mut r) => crate::durable::keys::chunks::layered_at(
+                &mut OnLog {
+                    reader: &mut r,
+                    lost: &self.damaged,
+                    latch: &self.latch,
+                },
+                &chunks,
+                keys,
+            ),
+            None => crate::durable::keys::chunks::merge(
+                Found {
+                    unreadable: keys.iter().copied().collect(),
+                    ..Found::default()
+                },
+                chunks.found(keys),
+            ),
+        }
     }
 
     /// Visits the current facts of a series with `t ≤ to`, newest first, while `visit` returns `true`: the window's,

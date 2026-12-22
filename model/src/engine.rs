@@ -77,7 +77,7 @@ pub struct Config {
     /// `log.release_after`, 7 days).
     pub release_after: Nanos,
     /// Whether segments are released (`log.release_after` set). With release
-    /// on, compaction does not pause at the low mark (§3, Q-8160, Q-8201).
+    /// on and no backup holding it, compaction does not pause at the low mark (§3, Q-8160, Q-8201, Q-11541).
     pub release: bool,
     /// A lease whose counter has not changed for this long on the writer's
     /// monotonic clock expires (§7: 1 hour).
@@ -5045,6 +5045,12 @@ impl Model {
         assert_eq!(ins, outs, "compaction verification");
     }
 
+    /// Whether compaction lets release free space, so it does not pause at the low mark: release is on and no backup
+    /// holds it (§3, Q-8160, Q-11541).
+    fn frees_space(&self) -> bool {
+        self.config.release && !self.disk.has_backup()
+    }
+
     /// Compacts the sealed log segments not yet compacted into per-series
     /// current and revision chunks, and publishes them all with one manifest
     /// record (§7). Facts are ranked within these inputs only, so a current
@@ -5056,7 +5062,7 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
-        if !self.config.release && self.free_bytes() < self.config.low_mark {
+        if !self.frees_space() && self.free_bytes() < self.config.low_mark {
             self.counters.paused += 1;
             return Err(Error::Paused);
         }
@@ -5121,7 +5127,7 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
-        if !self.config.release && self.free_bytes() < self.config.low_mark {
+        if !self.frees_space() && self.free_bytes() < self.config.low_mark {
             self.counters.paused += 1;
             return Err(Error::Paused);
         }

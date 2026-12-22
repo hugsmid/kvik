@@ -38,6 +38,7 @@ fn copy_of(file_id: u64) -> DeepCopy {
     DeepCopy {
         size: 1000 + file_id,
         sha256: [(file_id as u8).wrapping_add(1); 32],
+        restatement: 0,
     }
 }
 
@@ -133,8 +134,14 @@ fn input<'a>(c: &'a Catalogue, after: &'a [RecordPosition]) -> PlanInput<'a> {
         source: c,
         mode: PlanMode::Full,
         recovery_after: after,
+        reported: NONE_REPORTED,
     }
 }
+
+static NONE_REPORTED: &std::collections::BTreeMap<
+    kvik_files::desc::FileRef,
+    kvik_files::tier::DeepCopy,
+> = &std::collections::BTreeMap::new();
 
 fn plan_of(h: &History) -> RestorePlan {
     plan(&input(&catalogue(&h.records()), &[])).unwrap()
@@ -349,6 +356,7 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
                 last: (1, 13),
             }],
             rebuild: None,
+            restated: None,
         }));
     let p = plan_of(&h);
     assert_eq!(p.record.restored_end, (1, 8));
@@ -459,7 +467,7 @@ fn a_drill_marks_its_record_and_plans_what_a_restore_would() {
 }
 
 #[test]
-fn a_compacted_file_on_hot_is_listed_and_fetched_but_never_fills_a_gap() {
+fn a_compacted_file_on_hot_is_neither_listed_nor_fetched_and_never_fills_a_gap() {
     let mut h = History::new(0);
     let comp = FileDescription {
         kind: kind::COMPACTED,
@@ -482,12 +490,13 @@ fn a_compacted_file_on_hot_is_listed_and_fetched_but_never_fills_a_gap() {
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();
     assert_eq!(p.record.restored_end, (0, 10));
-    assert_eq!(p.record.files.len(), 2);
-    assert_eq!(p.fetch.len(), 2);
+    let kinds = |fs: &[RestoredFile]| fs.iter().map(|f| f.description.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&p.record.files), vec![kind::LOG_SEGMENT]);
+    assert_eq!(kinds(&p.fetch), vec![kind::LOG_SEGMENT]);
 }
 
 #[test]
-fn a_compacted_file_left_in_deep_is_listed_but_not_fetched() {
+fn a_compacted_file_an_earlier_restore_listed_is_not_listed_again() {
     let comp = FileDescription {
         kind: kind::COMPACTED,
         class: FileClass::Revision,
@@ -520,7 +529,7 @@ fn a_compacted_file_left_in_deep_is_listed_but_not_fetched() {
         p.record
             .files
             .iter()
-            .any(|f| f.description == comp && f.tier == Tier::Deep)
+            .all(|f| f.description.kind == kind::LOG_SEGMENT)
     );
     assert_eq!(
         p.fetch
@@ -855,6 +864,7 @@ fn with_file_losses() -> History {
             last: (0, 13),
         }],
         rebuild: None,
+        restated: None,
     }));
     h
 }
@@ -964,6 +974,7 @@ fn a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963() {
         restored: None,
         losses: Vec::new(),
         rebuild: None,
+        restated: None,
     }));
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();
@@ -997,6 +1008,7 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
         restored: None,
         losses: Vec::new(),
         rebuild: None,
+        restated: None,
     }));
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();
@@ -1023,6 +1035,7 @@ fn a_restore_does_not_carry_a_void_restored_closing_that_would_close_an_open_los
     again.extends = true;
     h.lose((0, 12), (0, 14))
         .push(Body::Acknowledgement(Acknowledgement {
+            restated: None,
             seen: Vec::new(),
             outcome: Some(1),
             restored: Some(3),
@@ -1042,4 +1055,27 @@ fn a_restore_does_not_carry_a_void_restored_closing_that_would_close_an_open_los
     dst.apply(&Record::new(1, 1, 0, p.record.to_body()))
         .unwrap();
     assert!(!dst.loss((0, 12)).unwrap().acknowledged);
+}
+
+/// Q-11550: a restored generation's compacted ids start above every compacted file a carried loss names.
+#[test]
+fn a_restored_catalogue_floors_compacted_ids_above_each_carried_lost_file() {
+    let c = catalogue(&with_file_losses().records());
+    let p = plan(&input(&c, &[])).unwrap();
+    let r = catalogue(&[Record {
+        epoch: 1,
+        generation: p.record.generation,
+        written_at: 0,
+        old_epoch: None,
+        body: p.record.to_body(),
+        ignorable: Vec::new(),
+    }]);
+    let lost = r
+        .lost_files()
+        .map(|l| l.file)
+        .filter(|f| f.kind == kind::COMPACTED)
+        .map(|f| f.file_id)
+        .max()
+        .expect("the restore record carries a lost compacted file");
+    assert!(r.id_floor(kind::COMPACTED) >= lost, "{lost}");
 }

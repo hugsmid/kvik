@@ -78,6 +78,7 @@ kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
 kvik-differential-maintained kvik durable_differential compaction_release_damage_
 kvik-loss-open  kvik  durable_losses_open
+kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model
 kvik-saved-points kvik saved_points --rest
@@ -107,6 +108,9 @@ files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
 files-cold      files cold_records
+files-restated  files restate_append
+files-release   files release_backup
+files-retire    files retire_check
 tree-properties tree properties
 tree-fuzz-inputs tree fuzz_inputs
 tree-refusals   tree refusals
@@ -117,6 +121,7 @@ backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
+backup-compacted backup upload_compacted
 backup-plan     backup restore_plan
 backup-restore  backup restore_properties
 backup-chain    backup restore_chain_properties

@@ -20,13 +20,14 @@ use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY, OUTCOME_READS
 use kvik_files::restore::RestoredFile;
 use kvik_log::fs::{FileIdentity, Fs, OpenMode};
 
-use super::compact::publish::{final_path, parse_final};
+use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
 use super::loss::Latch;
 use super::manifest::StoreManifest;
 use super::release::DeviceReadBack;
 use super::side_names::{copy_tmp, kept, kept_may_go, parse_kept};
 use super::*;
+use kvik_files::name::parse_compacted as parse_final;
 
 mod swap;
 
@@ -309,6 +310,7 @@ fn identity(fs: &dyn Fs, path: &Path) -> io::Result<Option<FileIdentity>> {
 /// The acknowledgement that clears finding `epoch` of `file` with `outcome`.
 fn clearing(file: FileRef, epoch: u64, outcome: u8) -> Body {
     Body::Acknowledgement(Acknowledgement {
+        restated: None,
         losses: Vec::new(),
         rebuild: None,
         outcome: Some(outcome),

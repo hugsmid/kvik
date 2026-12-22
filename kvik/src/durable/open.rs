@@ -6,11 +6,14 @@ use super::seed::Seed;
 mod passed;
 pub(crate) mod released;
 mod seeded;
+mod served;
+mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
+use served::note_served;
 
 /// A drill's directory opens as [`super::Drill`], never with a `LogWriter` (restore-83 A.6 R2b).
 fn drill_refused(dir: &Path) -> OpenError {
@@ -167,67 +170,28 @@ impl Writer {
             recorded,
             watch,
         } = kept;
-        let mut restored = Vec::new();
-        let mut damaged_lasts = Vec::new();
-        if seeded.is_none() {
-            // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
-            // with every segment present an unreadable one is left to the log.
-            // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
-            let torn = !skipped.is_empty();
-            restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
-                Ok((rows, damaged)) => {
-                    for (file, last, error) in damaged {
-                        damaged_lasts.push(last);
-                        latch.mark_damaged(file, error);
-                    }
-                    rows
-                }
-                Err(e)
-                    if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
-                {
-                    return Err(e);
-                }
-                Err(_) => Vec::new(),
-            };
-            if index.restore_below(restored.iter().cloned()) {
-                decider.registry = index.registry().clone();
-            }
-            released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
-                index.registry().get(s).is_some()
-            })?;
-            // Q-7770: only compacted files covering every position passed over hold every registry entry it held.
-            if let Some(through) = passed_through
-                && !released::covers(&*env.fs, &dir, descriptor.store_id, through)
-            {
-                return Err(OpenError::RegistryMissing {
-                    file: dir.join(kvik_log::store::LOG_DIR),
-                    series: 0,
-                });
-            }
-            if let Some(through) = passed_through {
-                passed::note_passed(
-                    &mut decider,
-                    &env,
-                    &dir,
-                    descriptor.store_id,
-                    &latch,
-                    through,
-                );
-            }
-            if released::skipped_unaccounted(
-                &*env.fs,
+        let restored = if seeded.is_none() {
+            unseeded::compacted(
+                &env,
                 &dir,
                 descriptor.store_id,
-                &damaged_lasts,
-                torn,
-                |through| index.registry_file(through, 0),
-            ) {
-                return Err(OpenError::RegistryMissing {
-                    file: dir.join(kvik_log::registry::REGISTRY_DIR),
-                    series: 0,
-                });
-            }
-        }
+                &skipped,
+                passed_through,
+                &mut index,
+                &mut decider,
+                &latch,
+            )?
+        } else {
+            deliver::Below::default()
+        };
+        let served_unread = note_served(
+            &mut decider,
+            &env,
+            &dir,
+            descriptor.store_id,
+            &latch,
+            &recorded,
+        );
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
         let tz = env.tz.current();
@@ -253,7 +217,9 @@ impl Writer {
             series: series_counters,
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
-            start_regions: passed.unrecorded(&recorded, &standing) + scanned_regions,
+            start_regions: passed.unrecorded(&recorded, &standing)
+                + scanned_regions
+                + served_unread,
             start_unreadable: skipped.iter().map(|&(_, f)| f).collect(),
             ..Counters::default()
         };
@@ -344,9 +310,9 @@ impl Writer {
                     Some(hook.fold.clone()),
                     writer.generation(),
                     skipped.last().copied(),
+                    restored,
                 );
                 let d = d.map(|mut d| {
-                    d.restore_below(restored);
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }
@@ -408,7 +374,7 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
-        let backup_attached = Arc::new(AtomicBool::new(false));
+        let gauge = Arc::new(super::backup::Gauge::new(config.backup.stall_after));
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
@@ -438,7 +404,7 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
-                backup_attached: backup_attached.clone(),
+                gauge: gauge.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -457,7 +423,7 @@ impl Writer {
                 clock: env.clock.clone(),
                 segments: Box::new(super::repair::segment::SlotSegments {
                     slot: slot_cell.clone(),
-                    attached: backup_attached.clone(),
+                    attached: gauge.clone(),
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
@@ -590,7 +556,7 @@ impl Writer {
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(backup_attached.clone()),
+            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -631,7 +597,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, backup_attached),
+            backup: super::backup::Backup::new(config.backup, gauge),
             lists_segments,
         });
         if rebuild_owed {
@@ -837,15 +803,15 @@ impl Writer {
         // such call is in the ring before the streams are told to close.
         drop(lock(&self.decider));
         self.fast.close();
-        let written = shut.map_err(|f| WriteError::ReadOnly(fault_out(&f)))?;
+        let written = shut.map_err(|f| WriteError::ReadOnly(self.fault_of(&f)))?;
         if let Some(f) = hub_fault() {
-            return Err(WriteError::ReadOnly(fault_out(&f)));
+            return Err(WriteError::ReadOnly(self.fault_of(&f)));
         }
         if let Err(e) = written {
             *lock(&self.own_fault) = Some(registry_fault(&self.dir, &e));
         }
         match lock(&self.own_fault).as_ref() {
-            Some(f) => Err(WriteError::ReadOnly(fault_out(f))),
+            Some(f) => Err(WriteError::ReadOnly(self.fault_of(f))),
             None => Ok(()),
         }
     }

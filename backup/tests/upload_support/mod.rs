@@ -416,6 +416,64 @@ impl Harness {
         d
     }
 
+    /// Writes and syncs a compacted file of `len` bytes over segment `input` under `data/`, then appends its
+    /// publish record.
+    pub fn publish(&mut self, len: usize, input: &FileDescription) -> FileDescription {
+        let range = input.range.unwrap();
+        let file_id = self.segments.len() as u64 + 1;
+        let content: Vec<u8> = (0..len)
+            .map(|i| (i as u64 ^ file_id.wrapping_mul(257)) as u8)
+            .collect();
+        let d = FileDescription {
+            kind: kind::COMPACTED,
+            class: FileClass::Current,
+            generation: 0,
+            file_id,
+            range: Some(range),
+            hash: sha256(&content),
+            inputs: vec![input.file_ref()],
+        };
+        let data = self.dir.join(kvik_files::name::DATA_DIR);
+        self.fs.create_dir_all(&data).unwrap();
+        write_synced(
+            &self.fs,
+            &data.join(kvik_files::name::compacted(0, file_id)),
+            &content,
+        );
+        self.segments.push((d.clone(), content));
+        let ((g, first), (_, last)) = range;
+        let layout = kvik_files::layout::CompactedLayout {
+            file_id,
+            level: 0,
+            period_start: 0,
+            period_len: 86_400_000_000_000,
+            run_id: file_id,
+            run_count: 1,
+            min_t: 0,
+            max_reach: 0,
+            first_commit_time: 1,
+            last_commit_time: 2,
+            fact_count: last - first + 1,
+            positions: vec![(g, last - first + 1)],
+            has_entries: false,
+            has_set_aside: false,
+            complete: true,
+            name_range: None,
+        };
+        lock(&self.app())
+            .append(
+                Body::Publish(kvik_files::record::Publish {
+                    left_out: Vec::new(),
+                    layouts: vec![layout],
+                    published: vec![d.clone()],
+                    retired: Vec::new(),
+                }),
+                T0,
+            )
+            .unwrap();
+        d
+    }
+
     /// Writes and syncs a sealed segment, with no record.
     pub fn write_segment(&mut self, len: usize) -> FileDescription {
         let file_id = self.segments.len() as u64 + 1;
@@ -517,6 +575,39 @@ impl Harness {
             .count()
     }
 
+    /// Rewrites segment `i` in place with other bytes and appends its outcome 6 at `restatement` (self-repair A2.11).
+    pub fn restate(&mut self, i: usize, restatement: u32) -> FileDescription {
+        let (old, content) = self.segments[i].clone();
+        let content: Vec<u8> = content.iter().map(|b| b ^ 0x5a).collect();
+        let d = FileDescription {
+            hash: sha256(&content),
+            ..old.clone()
+        };
+        let name = SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        };
+        let path = self.dir.join("log").join(name.to_string());
+        self.fs.remove_file(&path).unwrap();
+        write_synced(&self.fs, &path, &content);
+        lock(&self.app())
+            .append(
+                Body::Acknowledgement(kvik_files::record::Acknowledgement {
+                    outcome: Some(kvik_files::record::OUTCOME_REBUILT_IN_PLACE),
+                    restated: Some(kvik_files::record::Restated {
+                        restatement,
+                        description: d.clone(),
+                    }),
+                    ..Default::default()
+                }),
+                T0,
+            )
+            .unwrap();
+        self.segments[i] = (d.clone(), content);
+        d
+    }
+
     /// The invariants a run leaves once it is idle with a healed bucket.
     pub fn check_done(&self) {
         let keys = Keys::new(ID);
@@ -535,14 +626,19 @@ impl Harness {
             let Some(e) = snap.file(d.file_ref()).filter(|e| e.is_live()) else {
                 continue;
             };
-            let key = keys.file(d);
+            let key = keys.file(d, e.restatement);
             assert_eq!(
                 objects.get(&key),
                 Some(&env.seal(&key, content).unwrap()),
                 "{key}"
             );
             assert!(e.verified.contains(&Tier::Deep), "{key} not verified");
-            assert_eq!(fresh_copies(&records, d.file_ref()), 1, "{key}");
+            let current = records
+                .iter()
+                .filter(|r| r.old_epoch.is_none())
+                .filter(|r| matches!(CopyVerified::from_body(&r.body), Some(Ok(c)) if c.file == *d))
+                .count();
+            assert_eq!(current, 1, "{key}");
         }
         let last = records.last().map(|r| r.epoch);
         let mut in_manifest = BTreeSet::new();
@@ -644,17 +740,26 @@ pub fn check_order(events: &[Event], records: &[Record], live: &dyn Fn(FileRef) 
             continue;
         };
         for d in s.iter().filter(|d| live(d.file_ref())) {
-            let file_put = first_put(&keys.file(d));
-            let copy = events.iter().rposition(|e| {
-                matches!(e, Event::Append(_, b)
-                    if matches!(CopyVerified::from_body(b), Some(Ok(c)) if c.file == *d))
+            // A file rebuilt in place goes up under a later description and key (self-repair A2.11).
+            let f = d.file_ref();
+            let file_put = events.iter().position(|e| {
+                matches!(e, Event::Put(k)
+                    if matches!(keys.parse(k), Some(ObjectName::File { file, .. }) if file == f))
             });
+            let is_copy = |e: &Event| {
+                matches!(e, Event::Append(_, b)
+                    if matches!(CopyVerified::from_body(b), Some(Ok(c)) if c.file.file_ref() == f))
+            };
+            let copy = events[..rec_put].iter().rposition(is_copy);
             let copy = copy.or_else(|| {
+                if events.iter().any(is_copy) {
+                    return None;
+                }
                 // A copy-verified record whose append reported a failure but reached the disk.
                 records
                     .iter()
                     .any(
-                        |x| matches!(CopyVerified::from_body(&x.body), Some(Ok(c)) if c.file == *d),
+                        |x| matches!(CopyVerified::from_body(&x.body), Some(Ok(c)) if c.file.file_ref() == f),
                     )
                     .then_some(0)
             });

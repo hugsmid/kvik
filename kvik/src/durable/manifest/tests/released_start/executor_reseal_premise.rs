@@ -2,11 +2,14 @@
 //! over a recorded loss at its head, between two batches and at its tail, and its publish record names the
 //! positions the seal's span leaves out.
 
+use super::executor::appender;
 use super::executor_loss::run_over;
 use super::executor_recovery_loss::{crashed, open_segment, seal_and_release_from};
 use super::*;
+use crate::durable::compact::{Cause, RunError};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::scan::{ScanLimit, scan};
+use sha2::Digest;
 
 #[derive(Clone, Copy, Debug)]
 enum At {
@@ -125,7 +128,7 @@ fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_at_its_tail() 
 }
 
 /// The job compacts a start-sealed segment re-sealed by the plan to the same outputs, with the same positions left out.
-fn takes_the_rebuilt_file(at: At, zero: bool) {
+fn takes_the_rebuilt_file(at: At, zero: bool) -> bool {
     let (r, _) = lost_batch(&format!("reseal-job-{at:?}-{zero}"), at, zero);
     let (_, _, d, _) = seal_and_release_from(&r, false, !matches!(at, At::Tail));
     let before = run_over(&r, &d, 0).unwrap();
@@ -154,18 +157,48 @@ fn takes_the_rebuilt_file(at: At, zero: bool) {
     let f = r.fs.open(&p, OpenMode::CreateNew).unwrap();
     f.write_at(&rebuilt, 0).unwrap();
     f.sync_all().unwrap();
-    let after = run_over(&r, &d, 0).unwrap_or_else(|e| panic!("{at:?} {zero}: {e:?}"));
+    // C6: rebuilt bytes under the name, their record not yet appended; J-2 keeps the job off them (IG-9). A file
+    // that is its own plan already has nothing to restate (A2.4 R2 case (a)).
+    let restated = if rebuilt == old {
+        d.clone()
+    } else {
+        match run_over(&r, &d, 0) {
+            Err(RunError::Stalled(s)) => assert_eq!(
+                s.cause,
+                Cause::Unreadable("not the file the catalogue describes"),
+                "{at:?} {zero}"
+            ),
+            other => panic!("{at:?} {zero}: {other:?}"),
+        }
+        let t = scan(&rebuilt, &id, ScanLimit::End)
+            .unwrap()
+            .seal
+            .unwrap()
+            .trailer;
+        let mut n = d.clone();
+        n.hash = sha2::Sha256::digest(&rebuilt).into();
+        n.range = Some((
+            (d.generation, t.first_sequence),
+            (d.generation, t.last_sequence),
+        ));
+        appender(&r).restate(n.clone(), None, 20).unwrap();
+        n
+    };
+    let after = run_over(&r, &restated, 0).unwrap_or_else(|e| panic!("{at:?} {zero}: {e:?}"));
     let digest = |v: &[crate::durable::compact::Output]| -> Vec<_> {
         v.iter().map(|o| (o.sha256, o.left_out.clone())).collect()
     };
     assert_eq!(digest(&after), digest(&before), "{at:?} {zero}");
+    rebuilt != old
 }
 
 #[test]
 fn the_job_compacts_a_re_sealed_segment_as_it_compacts_the_start_sealed_one() {
+    let mut restated = 0;
     for at in [At::Head, At::Middle, At::Tail] {
         for zero in [false, true] {
-            takes_the_rebuilt_file(at, zero);
+            restated += usize::from(takes_the_rebuilt_file(at, zero));
         }
     }
+    assert!(restated >= 3, "{restated} shapes changed bytes");
 }

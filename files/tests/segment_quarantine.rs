@@ -59,3 +59,45 @@ fn a_segment_sealed_again_with_another_hash_is_refused_and_the_same_one_changes_
     ));
     assert_eq!(c.file(s.file_ref()).unwrap().description.hash, s.hash);
 }
+
+/// P-9 (self-repair design, Amendment 2): of the outcomes before the rebuild in place, 4 and 5 clear a reason-1
+/// finding on a log segment in the fold and 3 sees it only; the writer refuses 4 for a segment.
+#[test]
+fn outcomes_4_and_5_clear_a_segment_finding_and_3_only_sees_it() {
+    use kvik_files::corruption::Corruption;
+    use kvik_files::record::{
+        Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN,
+    };
+    let s = segment(1, 1, 10);
+    let finding = Corruption::File {
+        file: s.file_ref(),
+        epoch: 2,
+    };
+    let ack = |o: u8| {
+        Record::new(
+            3,
+            0,
+            T0,
+            Body::Acknowledgement(Acknowledgement {
+                outcome: Some(o),
+                seen: vec![finding],
+                ..Default::default()
+            }),
+        )
+    };
+    let cleared: Vec<(u8, bool)> = [OUTCOME_OPERATOR, OUTCOME_READS_CLEAN, OUTCOME_FROM_COPY]
+        .into_iter()
+        .map(|o| {
+            let c = Catalogue::replay(&[
+                Record::new(1, 0, T0, Body::Sealed(vec![s.clone()])),
+                Record::new(2, 0, T0, quarantine(&s)),
+                ack(o),
+            ])
+            .unwrap();
+            (o, !c.damaged_on_hot(s.file_ref()))
+        })
+        .collect();
+    assert_eq!(cleared, vec![(3, false), (4, true), (5, true)]);
+    assert!(ack(OUTCOME_READS_CLEAN).encode().is_err());
+    assert!(ack(OUTCOME_FROM_COPY).encode().is_ok());
+}

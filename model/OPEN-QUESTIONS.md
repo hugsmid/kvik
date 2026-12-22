@@ -328,6 +328,22 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
+| Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
+| Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
+| Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
+| Q-10448 | §4 Resync; `api.md` `CursorBehindLog` | A consumer behind the kept log is told to forget above a reset point it has not passed (ruled by the lead's default) |
+| Q-11120 | §4 Resync; Q-10445 | A recorded lost range a live chunk serves stays a reset point for consumers (ruled by the lead) |
+| Q-11121 | §11 Health; Q-10445 | A loss report served in its lower part keeps its identity and starts above the served part (ruled by the lead) |
+| Q-11330 | §8 Corrupt block; Q-10445 | "Served" judged per file and per segment, so merges keep it (ruled by the lead) |
+| Q-11331 | §11 Health; `api.md` `acknowledge_losses` | A served loss is acknowledged by its identity; its release hold stays (ruled by the lead's default) |
+| Q-11332 | §8 Repair; Q-10445 | A served loss that surfaces later counts its re-send stage from the surfacing (lead's default, open) |
+| Q-11333 | §8 Corrupt block; Q-951 | The loss watch passes over a removed segment wholly at or below C(g) (ruled by the lead's default) |
+| Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
+| Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
+| Q-12330 | §11 Health; Q-11596, Q-11661, Q-11920 | A carried pin that a served removed segment makes queries fail (ruled by the lead) |
+| Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
+| Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
+| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -13627,6 +13643,63 @@ Lead, live reads. Catch-up of a `Tail` from a saved point or a time turns log ba
 collector's code; label changes stay out of every registry state (labels after 1.0).
 **Ruled (lead).** Catch-up skips label changes and ignored entries, as the live collector does.
 **Settle by.** Settled.
+## Q-10243 — A superseded store across a restart
+Lead, durability. **Ruled (lead, default)** (backup design 3.4). The superseded state is not written down: after a
+restart the store takes ingest until `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires
+the store again; what it takes in between is lost to the later generation as a disaster's tail is (spec §8
+Generations). `api.md` says to attach before ingest
+(`after_a_restart_a_superseded_store_takes_ingest_until_attach_refuses_it`). The model keeps the state across a
+restart; the durable backend does not, so the two are compared within one run only.
+
+## Q-10338 — A manifest rebuild before the attach on a store with a backup
+Lead, durability. **Ruled (lead): as built.** A start's rebuild before any attach is final (every start answers gaps
+`HoldsNone`, Q-8272); one that lost every copy and restore record leaves `has_backup()` false. The attach then
+passes against the whole bucket (a rebuilt manifest is not compared, Q-10611) and uploads to rest again, every
+repeated object an identical put
+(`a_rebuild_before_attach_that_lost_every_copy_record_is_final_and_reattaches_to_the_whole_bucket`). The one cost:
+between that start and the attach the release rule without a backup applies, so a store with `log.release_after`
+set may release a segment and the attach then refuses `ReleasedLog`, which fails safe (export and re-ingest, as
+Q-10240). A rebuild carries every valid record, so this needs every copy record unreadable. The provisional-until-
+attach default is not built.
+**Settle by.** Ruled; revisit with the release rule under a backup (step B5b) if it reads `has_backup()` at start.
+
+## Q-11260 — A shutdown while the attach probe waits
+Lead, method. **Pinned** (`a_shutdown_while_the_probe_waits_leaves_no_upload_thread`): the stop after `Attached` is
+stored ends the thread a late attach starts.
+
+## Q-11430 — A probe value equal to the object already in the bucket
+Lead, durability. A put of an object's own bytes succeeds on a bucket with conditional writes (a repeat of
+identical content is accepted, as `MemSink` and the sink rules have it), so a probe whose random source restarts
+per open (a fixed test source) put the first open's value again, got `(Some, Ok)` and was refused
+`NoConditionalWrites`; the same held for a second put equal to the first. **Ruled (lead).** The probe draws until
+its value differs from the object it is compared with (at most four draws); a source that repeats every draw is a
+sink fault (`Refused::Sink`), not a refusal (format A.17 Probe;
+`a_probe_whose_nonces_repeat_after_a_reopen_is_not_refused_by_a_repeat_accepting_bucket`).
+**Settle by.** Ruled.
+
+## Q-11431 — What a superseded store reports, and which write calls name the cause
+Lead, API. **Ruled (lead).** Health is `ReadOnly { cause: Fault::Superseded { generation }, .. }` with
+`Reason::Superseded { generation }` and no `BackupStalled` (the thread ends, it does not stall); the generation is the
+highest claimed. `Fault::Superseded` wins over any earlier fault, as 3.4 has `health` ask it first. `emit`,
+`define_series`, consumer writes and `shutdown` return `ReadOnly(Fault::Superseded)`; other write calls refuse as
+any read-only store does. The log records `FaultOp::Stopped` (`Log::stop_writes`) and wakes its writer, so the
+chunk job and the maintenance thread (the summary tree) stop at the next look, not at the next write
+(`a_superseded_store_runs_no_compaction_and_no_tree_work`).
+**Settle by.** Ruled.
+
+## Q-11432 — `DeepSource` and the frozen surface (settles Q-11300)
+Lead, API; freeze. `kvik_backup::repair::DeepSource` is implemented outside `kvik-backup` (the store's attach
+implements it over the bucket), so a sealed trait would shut out its one implementor. **Ruled (lead).** Provided
+defaults: each method added after 1.0 gets a default body that answers "not available"; the trait stays out of the
+frozen 1.0 surface until the attach implements it. Not built here: the trait is not on this item's base.
+**Settle by.** The item that merges the repair from a verified copy with the attach.
+
+## Q-11433 — Q-11302 and Q-11303 are not on this item's files
+Lead, durability and API. Neither touches the attach's files: both are in the repair (`lost_file.rs` refusal, phase 2
+fetch pacing), which is not on this item's base. Defaults stand: a local failure in phase 2 paces the next try like
+a transient fault (`FetchState::transient`); `record_file_lost` refuses `Backup` only for a file in `Damaged::of`.
+**Settle by.** The item that merges the repair from a verified copy with the attach.
+
 ## Q-11434 — A dropped store's lock and the upload thread
 Lead, API. The upload thread upgraded a weak writer to read the store's fault (the port, since step B1) and to retire
 the store; a drop that met an upgrade left the last writer, and the lock, on that thread, so an at-once reopen in the
@@ -14195,6 +14268,590 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+**Settled at the merge with the label flag.** `SealCount` counts label changes and the shared
+`body::index_flags(has_entries, has_labels)` sets bit 1 for every sealer; IG-7's generator writes label changes, and
+`the_rebuilt_seal_is_the_seal_a_start_writes` sees a shape that keeps both flags and one that keeps entries only.
+
+## Q-11575 — The reason a tier's loss gives the files it held
+Lead, durability. A `TIER GONE` record (Q-10161) makes each file placed on the tier a finding. Before the quarantine
+reasons reached the catalogue, every finding counted as local damage; Q-10500 narrowed local damage to reason 1, so a
+finding with no reason has none to give.
+**Provisional default (recommended).** Reason 2, damaged on cold: the tier's copy is what is gone, so the compaction
+job neither marks the file nor offers it a repair, and `Damaged::of` still holds it from counting as a holder.
+**Settle by.** The lead, at the merge of this item.
+**Settled (lead, Q-11575 accepted).** Reason 2.
+
+## Q-11576 — The record type of a segment with no surviving batch
+Lead, format. The self-repair design's default for a segment with no surviving batch (Q-10997) names record type
+`0x2a`, which is `TIER GONE` (Q-8194, `files/src/tier.rs`).
+**Provisional default (recommended).** The new record takes `0x2b`; nothing is built for it yet.
+**Settled (lead).** `0x2b`. The step that builds the record reads this entry.
+
+## Q-11577 — The upload driver's restatement before the restated key
+Lead, format. The copy record now carries the file's restatement (`0x27` field 5), but the upload driver writes 0 and
+the restore record drops it until the step that names the object by its restatement.
+**Provisional default (recommended).** Leave both to that step; until then no file is restated, so 0 is right.
+**Settled (lead).** The upload driver writes restatement 0 until that step.
+
+## Q-11578 — The reserved bytes of `0x24` field 6
+Lead, format. Field 6 holds four reserved bytes, written zero.
+**Provisional default (recommended).** A parser does not read them, as every reserved field in A.14; a later use
+gives them meaning under a new outcome or field.
+**Settle by.** The 1.0 format freeze.
+
+## Q-11579 — A pending finding loaded at a start has no hash
+Lead, durability. The scheduled check drops a pending or held finding on a file now live under another hash
+(Q-10754), but the state file stores keys only, so a finding loaded at a start has no hash to compare.
+**Provisional default (recommended).** Keep the stored form: a pending key loaded at a start is read again as a
+suspect, and the read under the catalogue's hash of that time decides, which covers a restatement made before the
+start. Only findings of the running process carry their hash in memory.
+**Settle by.** The step that builds the rebuild in place.
+
+## Q-11580 — Which of the run's opens J-2's hash is taken over
+Lead, durability. J-2 (Q-10938) hashes the buffer the compaction run decodes. The run opens each segment twice today
+(the planner's trailer read and the run's read); the hash is over the second, which is the buffer decoded.
+**Provisional default (recommended).** As built: the hash adds no open or read, pinned by
+`j2_a_segment_whose_bytes_are_not_the_described_file_stalls_and_the_hash_is_of_the_one_read`.
+**Settle by.** The step that builds the rebuild in place.
+
+## Q-12065 — Where the bucket property and the model's counter are built
+Lead, plan. The step that gives a restated segment its own key names a generated history of restatements, uploads,
+crashes and restarts (IG-13), a restore from every record prefix of it compared with the model (IG-16), and the
+model carrying the counter. The model holds no backup keys or copy records today, so the counter has nowhere to go
+yet. As built: fixed histories pin IG-13, IG-16 and IG-18 on the fake sink (two restatements, a skipped key, every
+prefix around the window, a wrong object under the restated key).
+**Provisional default (recommended).** Build the generated history and the model's counter with the rebuild turn,
+which is the first code that writes outcome 6 for real and the first the model can drive.
+**Settle by.** The step that builds the rebuild turn.
+
+## Q-12066 — `0x29` and `0x21` after a restatement
+Lead, format. Raised by the check of the restatement's description (Q-12020): what a tier move or a publish naming a
+segment's description from before its restatement means once outcome 6 is folded. The key work does not read
+either record.
+**Provisional default (recommended).** Left as Q-12020 states it; the fold's conflict for a description that
+differs already refuses a stale one.
+**Settle by.** The step that builds the rebuild turn.
+
+## Q-10990 — Rule W: which restated segments the restore asks the bucket about (ruled)
+Scenario: a log segment was rebuilt in place (restatement 1 or more) and its copy record is not among the records
+read; the bucket may or may not hold an object under the restated key.
+**Ruling.** Rule W asks only for live segments with restatement 1 or more and no copy record, fetching under that
+restatement's key; the plaintext hash is checked against the description (P-8). An object that does not match is lost
+and the log goes on. Restatement 0 without a copy record still ends the log. Alternative not taken: a `stat` of every
+segment without a copy record, which costs a request in a bucket with no window open.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-10991 — Other content under a restated key (ruled)
+Scenario: an object already sits under the key a restated segment would take, with other content.
+**Ruling.** It stalls uploads as other content under any key does, and the operator resolves it (`docs/api.md`).
+Alternative not taken: overwrite, which breaks the rule that no object is ever replaced.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-12115 — Deferred restatement tests named for the rebuild step
+Lead, plan. Q-12065's three deferrals (generated bucket history IG-13, model-compared prefix differential IG-16, the
+model's counter) become named deliverables of the rebuild step, each with a mutant: key from the wrong counter, rule W
+dropped, counter left out of `0x25`.
+**Provisional default (recommended).** Accepted.
+**Settle by.** The rebuild step's brief.
+
+## Q-12300 — `0x24` with both closing records and rebuild in place
+Lead, format. Roadmap 8.5c writes outcomes 1 and 2 with field 4; roadmap 8.5b writes outcome 6 with field 6. The
+combined layout keeps 8.5c's numbering: outcomes 1 to 6, fields 1 to 6, field 4 exactly with outcome 1, field 6
+exactly with outcome 6; any one-byte outcome above 6 in the first field 3 is a version refusal in both parsers
+(`format.md` A.14 `0x24`).
+**Provisional default (recommended).** Accepted as above; no value is renumbered.
+**Settle by.** The train review that carries both to main.
+## Q-11440 — Compacted files across a restore (backup-81d Q-10248)
+Lead, durability. Under the backup release rule every segment is copied before it is released, so the log in the
+bucket is whole and a restore needs no compacted file.
+**Provisional default (recommended).** The planner lists log segments only (`plan.rs`), so the refusal of a compacted
+file in a fetch set cannot be reached; the restored store compacts again. The source's compacted objects stay in the
+bucket, named by no record of the new generation; fetching one is repair's. `spec.md` §8 Restore step 3 and the
+model's `restore_from` still download chunks: over a whole log both read the same facts
+(`a_restored_store_serves_what_the_model_restores`,
+`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The spec pass of the release step under a backup, which aligns §8 Restore step 3 and the model.
+**Settled by the lead with this item's review: as built.** It holds because no segment is released without its
+own verified copy; the release rule under a backup is checked against that sentence.
+
+## Q-11441 — The restored generation's first file id and the source's compacted files
+Lead, format. Every object key names its generation and a restore claims a generation above the source's (the
+planner refuses otherwise), so a restored generation's compaction cannot put a key that names a source compacted
+object, whatever its file id (E23).
+**Provisional default (recommended).** Nothing is carried for the ids of compacted files the plan leaves out; the
+floor read from the restored `MANIFEST` is taken over files of any kind it lists, not log segments only
+(`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The review of the kind 2 upload step.
+**Ruling (review).** The first half stands: nothing is carried for compacted ids on account of keys or names. The
+any-kind floor is reversed: `inspect` runs at every open of a restored store, so it moved the next log segment id
+above the store's own compacted ids; the floor is over log segments only, as before (ids are per kind)
+(`a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only`). The catalogue's own floor is Q-11550.
+
+## Q-11442 — A compacted file larger than one object
+Lead, API. A merged compacted file has no size cap where it is written, and the upload holds a whole file in memory.
+**Provisional default (recommended).** The upload stops with `UploadError::TooLarge { file, size }` and health stalls
+at once; the publish record naming the file, and so the release of its inputs, waits (inputs kept, nothing lost).
+A cap on merge output tied to `max_object` is a follow-up if the end-to-end measurement shows a file near it
+(`a_compacted_file_above_max_object_fails_naming_it_and_holds_its_publish_record`).
+**Settle by.** The end-to-end backup step's measurement.
+**Settled by the lead with this item's review: as built, with Q-11552.** While the file is live the restore point
+stops at its publish record and log segment objects keep going up; no setting below the sink's own limit mends it.
+The cap on merge output is decided by the end-to-end step's measurement, not left open after it
+(`a_sealed_object_above_max_object_fails_naming_its_file`).
+
+## Q-11443 — What "every uploaded compacted object is planned and restorable" checks
+Lead, test method. With log segments only in a plan, a compacted object is never planned itself.
+**Provisional default (recommended).** The differential checks that, for any upload history with compacted files,
+the planner over the bucket's records passes, lists log segments only, each with its object present, and every
+position of every compacted object lies in a planned segment
+(`for_any_history_the_planner_restores_compacted_positions_from_log_segments`); the store-level restore serves the
+source's facts.
+**Settle by.** The review of the kind 2 upload step.
+**Settled by the lead with this item's review: as built.** The upload histories also publish and merge compacted
+files under power loss, restarts and manifest crashes
+(`every_history_ends_with_each_file_uploaded_once_and_every_record_in_order`).
+
+## Q-11550 — A restored generation could reuse the id of a compacted file a carried loss names
+Lead, format. A file-scoped loss names its file as kind and id with no generation (`catalogue/loss.rs`); a restore
+record carries those losses but lists no compacted file, so the restored catalogue's compacted floor was 0 and a new
+compacted file could take a lost file's id, be named lost and be retired by the roll-forward. Unreachable until the
+release rule under a backup (a store with a backup releases nothing); backup-81d 3.6's floor is above every file id
+the source records name.
+**Ruling (review).** `Catalogue::id_floor` also counts the file-scoped lost files of the kind asked for
+(`a_restored_catalogue_floors_compacted_ids_above_each_carried_lost_file`).
+**Settle by.** The release rule under a backup.
+
+## Q-11551 — The restore point waits for the segment queue
+Lead, durability. Records go up in epoch order and a publish record waits for its file, which goes up after every
+queued log segment; the copy records of those segments sit behind it. After an outage, and while segments seal faster
+than they upload, `backed_up_through` stands still until the queue empties once, though the segment objects are in
+the bucket (a restore reads records, not a listing). In steady state the wait is one upload.
+**Ruling (review): accepted.** The order stays as designed and `api.md` says so; the end-to-end step measures the time
+from the end of an outage to a moving `backed_up_through`. If that is long, upload first the file the front pending
+record waits for.
+**Settle by.** The end-to-end backup step's report.
+
+## Q-11552 — When an at-once stall ends
+Lead, durability. With a compacted file above `max_object` queued, every newly sealed segment answers `Progress`
+between `TooLarge` failures; clearing the stall on `Progress` made `BackupStalled` drop and return with a new start
+at each seal, and `Backup::stalled` with it.
+**Ruling (review).** A stall set by a failure no retry mends, and its start, end only at a step that finds nothing to
+do (`Idle`); `Progress` leaves both as they are. An unmendable file in the queue never lets a step be idle
+(`a_progress_step_leaves_an_at_once_stall_and_its_start_as_they_are`, `an_idle_step_ends_an_at_once_stall_and_its_start`,
+`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** Settled here; the release rule under a backup reads `stalled`.
+
+## Q-11615 — A record object above `max_object`
+Lead, durability. With a test-sized `max_object`, a publish record listing many inputs sealed above the limit and
+failed unnamed (`EnvelopeError::TooLarge`); a log segment sealed after it then stayed queued, so "log segments keep
+going up" (Q-11552) holds for a too-large file, not for a too-large record. Records are bounded far below the
+default limit, so this needs a limit no real sink has.
+**Provisional default (recommended).** No change; the store-level stall test sets `max_object` above every record
+it has written (`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** The end-to-end backup step, with the cap on merge output (Q-11442).
+## Q-10241 — The release rule on a store with a backup
+Lead, durability. **Ruled (lead, backup design 3.3).** The eleven preconditions with holders included: with
+`Facts.backup` `Some`, `release_check` runs every local check and adds six rows (`BackupDetached`, `UploadStalled`,
+`NotCopied`, `HolderNotCopied`, `NotUploaded`, and the hold from each copy record's time); `retire_check` keeps a
+retired compacted file until a backup is attached, unstalled, and every live holder is copied at or below the uploaded
+mark. The model states both rules (`kvik_model::backup_release`). Closes Q-3588 and Q-8141.
+
+## Q-10246 — A store with a backup that is not attached in this run
+Lead, durability. **Ruled (lead).** It releases and retires nothing (`BackupDetached`, `Kept::BackupDetached`); there
+is no detach call.
+
+## Q-11450 — The job's backup input before the upload's state is wired in
+Lead, durability. The release and retire jobs pass `Some(Backup { attached: false, .. })` wherever a backup is attached
+in this run or recorded, so such a store releases and retires nothing and reports `BackupDetached`, also while a backup
+is attached, until the job reads the upload's state. The retire job had no backup input before, so a store with a
+backup now keeps retired compacted files, as the model's `remove_retired` already did.
+**Ruled (lead).** As written; the wiring step passes the real state.
+
+## Q-11451 — The order of the backup rows
+Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
+(whole-store states, as the old `BackupRegime` was); the copy and upload rows after the holders' publish checks; the
+copy times join the hold's origin. `retire_check` tests attachment and stall in the same place, just after the
+retired-file check, so a held store does not walk each retired file's holders.
+**Ruled (lead).** As written, with `retire_check` in the same order.
+
+## Q-11452 — A deep copy record's epoch is the first since the last rebuild
+Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
+`deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
+sets no epoch, and the next fresh record still does (the epoch is kept on `deep_verified_at` being unset, not on the
+tier being newly verified), so such a file is not left uncopied for good.
+**Ruled (lead).** As written, with that hardening.
+
+## Q-11453 — `0x29` field 2 value 3 waits for the release wiring step
+Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3
+(Q-10244). Nothing releases under a backup until the job passes the real state, so the parser and the writer of value
+3 land together with that step.
+**Ruled (lead).** Deferral accepted: the wiring step carries the parser accepting 1 and 3, the golden `0x29` with value
+3, the old parser's refusal and `docs/format.md`.
+
+## Q-11540 — This step and the release wiring step reach a train together
+Lead, durability. Until the job passes the upload's state, a store with a backup keeps every log segment and every
+retired compacted file, attached or not.
+**Ruled (lead).** Both steps enter one train; neither reaches the main branch without the other.
+
+## Q-11541 — Compaction at the low mark while a backup holds release
+Lead, defaults. With release on, compaction does not pause at the low mark because it lets release free space
+(Q-8160). A backup recorded or attached and not uploading (`BackupDetached`, `UploadStalled`) frees nothing, and each
+merge adds its outputs, so compaction would walk the disk from the low mark to the critical mark.
+**Ruled (lead).** Compaction pauses at the low mark while the job's backup input is detached or stalled, as with
+release off. The model pauses whenever it has a backup, since its release and retirement return nothing under one
+until the wiring step joins `backup_release`; that step narrows it to detached or stalled.
+
+## Q-11542 — What reports retired files kept by a backup
+Lead, API. `awaiting_release` covers segments only.
+**Ruled (lead).** No new surface; the wiring step's `api.md` text for `awaiting_release` says `BackupDetached` and
+`UploadStalled` also keep retired compacted files.
+
+## Q-11543 — The tree rebuild test helper's race
+Lead, tests. `newest_root` reads a root file it listed a moment before, while the tree job may replace it.
+**Ruled (lead).** Its own test-only item, out of this step.
+
+## Q-12105 — The replan, side-name and kept-sweep items have no code on this branch
+Lead, tests and durability. Q-11485, Q-11486 and Q-11488 were ruled into the release wiring step, but `replan`, the
+verify `data/` side-name rule and the kept sweep come with the restore item that is not in this step's base.
+Recommended default: the first step based on both carries the two tests and the "an error counts as one left" rule.
+
+## Q-12106 — The model's retire rule under a backup
+Lead, model. The engine keeps a retired input until the merge output that replaced it has a deep copy; the model has
+no input-to-output link at removal, so it waits until every listed compacted file has a bucket object.
+Recommended default: keep the stricter model rule; a differential that needs the exact one adds the link.
+
+## Q-12107 — Low-mark pause in the model under a backup
+Lead, model. Q-11541 asked the wiring step to narrow the model's pause to a detached or stalled backup; the model has
+no attach or stall state. Recommended default: the model keeps pausing under any backup until it gains that state.
+
+## Q-12108 — What the I-7 drill checks
+Lead, tests. The property restores a copy of the bucket after every release step and checks its end against every
+unlinked segment's last position; it does not compare the drill's facts with the model's.
+Recommended default: B6's end-to-end drill adds the fact comparison.
+
+## Q-12310 — Residence value 3 is taken twice
+Lead, format. The backup release item gives residence value 3 to "released under a backup, with a verified deep
+copy" and pins it in a golden test; the merged residence moves already give 3 to "resides on hot again". Both cannot
+hold. Option A: keep 3 for resides-on-hot (merged and reviewed) and give released-deep 4, changing the backup item's
+golden test to byte 4 and its `format.md` text. Option B: keep 3 for released-deep and renumber resides-on-hot,
+changing the merged golden tests and the residence-move text. Recommended default: A; the merge branch carries it
+except the golden test, which still asserts byte 3 and fails until this is ruled. **Ruled (lead).** Option A.
+
+## Q-12345 — Which field residence 4 names its segments in
+Lead, format. Residence 4 in field 1 reads to a binary that knows fields 1 to 3 as an invalid record (a residence out
+of range), not a version refusal, so a rolled-back binary would treat a release under a backup as damage. Residence 4
+names its segments in field 4, which such a binary refuses as an undefined critical field (as moves do through field
+3, Q-10000). Alternative: a separate record type, which costs more for no gain. **Ruled (lead).** Field 4.
+## Q-11597 — A replay recorded as new after a plain release (ruled)
+Lead, durability. After a release, a start from the log builds each series' window from the kept log alone; a
+replay of a key only the compacted copy holds fell below no floor and was recorded again.
+**Ruled (lead).** At an unseeded start over a released or torn prefix, each series' window claims every key up to
+the greatest `t` the live compacted files hold, so such keys take the slow path, which asks the log and the
+compacted files together (§2.4, §3 Order of a start).
+**Settle by.** Settled.
+
+## Q-11640 — Version ranking at an unseeded start after a release
+Lead, durability. A versioned fact whose released fact outranks it: the writer ranks against the compacted copy
+through the claim; the deliverer's window, built from the kept log, does not.
+**Provisional default (recommended).** One follow-up item with Q-11641 and Q-11702.
+**Settled.** The deliverer's window takes the same claim (Q-11702) before the kept log is loaded (Q-12056), so a key
+split by the release is ranked against the compacted copy in delivery as at acknowledgement.
+
+## Q-11641 — The lateness reference at an unseeded start after a release
+Lead, durability. The claim leaves a series' reference as the kept log gave it (`Exact(None)` for a series only the
+compacted copy holds), so a fact earlier than the released reference by more than twice the spread is not flagged
+late; the lateness bound against the clock still applies.
+**Provisional default (recommended).** `AtMost` with the compacted latest as the upper bound, in the follow-up item
+with Q-11640.
+**Settled.** The claim leaves an exact reference at or above the compacted latest as it is; otherwise the reference
+is at most the compacted latest and at least what the kept log showed.
+
+## Q-11642 — Open cost of the claim (ruled)
+Lead, durability. An unseeded start after a release opens every live compacted file's index to find each series'
+greatest `t`, about doubling the start's compacted reads, linear in files.
+**Ruled (lead).** Accepted: it is the rare path.
+**Settle by.** Settled.
+
+## Q-11643 — A damaged compacted file under the claim (ruled)
+Lead, durability. A compacted file whose index cannot be read is passed over; its series keep the window's claim
+from the other files only.
+**Ruled (lead).** Accepted under Q-750; revisit with Q-11596.
+**Settle by.** Q-11596.
+
+## Q-11644 — Coverage floors in property runs (ruled)
+Lead, tests. `release_loss_model` misses its `gap_released` floor at 64 cases.
+**Ruled (lead).** Coverage floors bind only at 256 cases or more; a miss below that is not a failure.
+**Settle by.** The next test item.
+
+## Q-11700 — The decider's lookup over a torn prefix (ruled)
+Lead, durability. At a start from the log that passed over an unopenable sealed segment, the decider's log reader
+was opened from the origin; each lookup failed whole on that segment, so every key under the claim read as
+unreadable and a replay of a kept-log key was recorded again, unchecked.
+**Ruled (lead).** The decider's reader starts past the torn prefix as the start's read and the deliverer's reader do
+(`LogReader::start_past`); the log reader's lookups pass over the segments it passed over. The compacted files cover them
+(Q-7770), and the slow path asks those too.
+**Settle by.** Settled.
+
+## Q-11701 — The decider's lookup at a seeded start over an unopenable sealed segment (ruled)
+Lead, durability. A seeded start reads only the log above its seed, so an unopenable sealed segment below it was
+found only by the decider's lookups, which then failed whole as in Q-11700.
+**Ruled (lead).** Same fix: the seeded start finds the highest sealed segment that cannot be opened and, when the
+live compacted files cover every position up to its end, starts the decider's reader past it. Otherwise the reader
+starts from the origin and such keys stay unreadable (recorded unchecked).
+**Settle by.** Settled. Cost: one open of each sealed segment at a seeded start (Q-11780).
+
+## Q-11702 — The deliverer's window at an unseeded start after a release
+Lead, durability. The deliverer's window, built from the kept log, holds the wrong current fact for a key split by
+the release, and none for a series only the compacted copy holds.
+**Provisional default (recommended).** Give the deliverer's window the same claim from the compacted latest, in the
+Q-11640 follow-up item.
+**Settled.** Applied with the registry the compacted files restore, so the deliverer also knows how a series only
+they define is versioned (Q-11940).
+
+## Q-11703 — New keys under a claim over a torn prefix
+Lead, API. Before the Q-11700 fix every key under such a claim was unreadable, so a new key was recorded unchecked.
+With the fix the lookup answers, and a new key under the claim is recorded checked, as with every segment present.
+**Provisional default (recommended).** Nothing to document: the ruling that such keys count as
+`duplicates_unchecked` described the state before Q-11700 and no longer holds.
+**Settle by.** Lead, at re-check of this item.
+
+## Q-11780 — Opens at a seeded start for Q-11701
+Lead, durability. A seeded start opens each sealed segment once to find one that cannot be opened.
+**Provisional default (recommended).** Accept: segments kept are bounded by release, and an open is cheap beside the
+start's reads.
+**Settle by.** Lead, at the first benchmark run of starts.
+
+## Q-11880 — api.md wording for unchecked keys over an unopenable segment
+Lead, API. Q-11703's ruling described the state before Q-11700.
+**Provisional default (recommended).** api.md says keys under a covered unopenable segment are checked, and
+`duplicates_unchecked` counts only keys whose range neither the log nor a compacted file could answer; Q-11703 is
+overtaken by Q-11700.
+**Settle by.** Applied; lead confirms at review.
+
+## Q-11881 — The seeded uncovered pin asserts the flag
+Lead, tests. The pin for a seeded start over an uncovered unopenable segment counted the fact recorded only.
+**Provisional default (recommended).** It now asserts `unchecked: true`.
+**Settle by.** Applied.
+
+## Q-11940 — The deliverer's registry after a release
+Lead, durability. The deliverer's routing view took definitions from the kept log only, so a series whose definition
+only the compacted files hold read as unversioned there: its current fact ranked by position, not by `changed_at`.
+**Provisional default (recommended).** The view takes the registry the compacted files restore at an unseeded start,
+and pattern funnels are resolved again against it.
+**Settle by.** Lead, at review of this item.
+
+## Q-11941 — The seeded uncovered pin is racy under load
+Lead, tests. `a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers` failed 5 of
+60 runs of its module beside four busy loops, the replay acknowledged `Duplicate`; 30 of 30 alone pass. Its count
+assertion before the flag was added fails the same way.
+**Ruled (lead).** A test bug (Q-12057): a seed below the replayed key holds it in memory and the replay is a known
+duplicate, which is correct. The pin seals and waits for the series directory to reach the key before shutting down.
+**Settle by.** Settled.
+
+## Q-12055 — Routes the released prefix held, at an unseeded start
+Lead, durability. After a release and an unseeded start, a consumer whose routing entry only the compacted copy held
+had no funnels, so its resume resync carried no funnel state.
+**Ruled (lead).** The deliverer applies the entries restored from the compacted files to its routing view, in
+position order, labels excepted, before the kept log is loaded.
+**Settle by.** Settled.
+
+## Q-12056 — Ranking kept-log facts during the load at an unseeded start
+Lead, durability. Facts of the kept log were judged during the load before the claim, so one outranked by a released
+fact counted as an arrival and fed folds and gates.
+**Ruled (lead).** The deliverer claims the compacted copy's keys before the load.
+**Settle by.** Settled.
+
+## Q-12057 — The seeded uncovered pin under load
+Lead, tests. See Q-11941.
+**Ruled (lead).** Test bug; the pin waits for the series directory to cover the key.
+**Settle by.** Settled.
+
+## Q-12290 — A seeded start over a torn prefix after a pass-over start (lead, durability)
+The replay pin for a seeded start over an unopenable sealed segment the compacted files cover assumed a later start
+seeds. Since Q-12175 a start that passed over the gap writes no series directory, so no later start seeds until a
+release takes the gap below the kept log.
+**Ruled (lead, provisional).** The pin now holds the Q-12175 behaviour: repeated starts stay unseeded, no series
+directory appears, and the replay of a kept-log key is still dropped. The seeded half of Q-11701 is pinned where seeding
+comes first and the segment the compacted files cover fails afterwards: the seeded start passes over it and still
+drops the replay (`a_seeded_start_over_a_covered_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key`).
+`a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers` pins only that an uncovered
+segment is not passed over; it does not reach the pass-over.
+**Settle by.** The fold seeding from the compacted files (Q-11920).
+## Q-10445 — Log damage below the compacted mark
+Lead, durability. Ruled by the lead: a live compacted copy is a valid, readable source for its positions. With
+compaction on, a log batch whose positions are already in a live compacted file is damaged at rest. The loss finders
+still find the region and the log's lost range is recorded (the log file is damaged), but `losses()`, `health()` and a
+reader process leave out of every `data_lost` report the positions the live compacted files serve, by the rule of
+Q-11330. A report served whole is not listed, one served in its lower part starts above it
+(Q-11121). Reads already returned the copy. The model agrees: its scrub
+loses only the positions no other file holds (`Model::scrub`, `held_without`), so it needed no change. Pinned by
+`log_damage_a_live_compacted_copy_serves_is_not_reported_lost` (store, its health, a reader process, open and after a
+restart); the filter is `loss::unserved`. Tests whose oracle reads the log alone keep compaction off (`Rig::log_only`,
+torn-store and loss tests).
+
+## Q-10446 — A replay after a restart over a served loss
+Lead, durability. Ruled by the lead with Q-10445: a key appears at most once in history. A batch compacted, then
+damaged in the log; the loss is found while open; after a restart the start passed over the region and built the
+decisions from the log alone, so a replay of its key was recorded as new while the chunk copy still read (positions 2
+and 5 in the pin). The open now reads, from the live compacted files, the facts at the positions of every loss the
+start found or the manifest records, and notes them in the decisions as kept facts, so the replay is a duplicate, as
+it is without the restart. The recorded ranges are needed as well as the found ones: once a recorded range's segment is
+acknowledged and released, or removed, the start finds nothing there and only the record leads the open to the copy.
+Pinned by `a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy`,
+`a_replay_in_a_recorded_range_whose_segment_was_acknowledged_and_released_is_a_duplicate` and
+`a_replay_in_a_recorded_range_whose_segment_was_removed_is_a_duplicate`.
+
+## Q-10447 — Ingest and delivery over compacted log damage
+Lead, durability. Ruled by the lead with Q-10445. "Unchecked" and "outranked" were two answers from one lookup: the
+key lookup merged a log read of the whole kept log with the chunk read, so damage at or below C(g) made the key
+unreadable although the chunk held its facts. Ingest records a reading `unchecked` whenever its key is unreadable
+(the duplicate check, spec §2.4 `duplicates_unchecked`); the deliverer flags a fact `unchecked` only when it is not
+already `outranked` by a fact that could be read (Q-750), so the same damage gave an `unchecked` acknowledgement and an
+`outranked`, checked delivery. The key lookups of ingest and the deliverer now read the log above C(g) only, as the
+read path does (`Chunks::tail_spans`), and pass over damage in a log segment that lies wholly at or below C(g)
+(`Chunks::below`, from the catalogue's segment ranges), both sides at one view of the manifest: the position is
+readable to both, so the reading is checked and the fact delivered outranked, nothing counted unread. Damage in a
+segment that straddles C(g) still leaves its keys unreadable. No format or API change. Pinned by
+`a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery`.
+
+## Q-11120 — A served lost range and consumers
+Lead, durability. Ruled by the lead: keep the reset point. §4 Resync takes every recorded lost range as a reset point,
+including one the start records for log damage a live chunk serves (Q-10445), where every fact still reads. A reset
+point cannot be taken back or added later: if the copy is lost afterwards the range becomes a real loss, and a
+consumer already past it could no longer be told; the record is also what a reader of an older build and the restore
+planner see. The cost is one `resync` per served range.
+
+## Q-11121 — A loss report served in its lower part
+Lead, API. Ruled by the lead. A `data_lost` report whose range straddles C(g), or whose lower positions a live file
+holds, keeps its `identity` and has `first` moved above the served positions, so `acknowledge_losses` still names it;
+its `commit_time_before`, which bounded the old `first`, is cleared. Acknowledgement composes: ranges are kept per
+identity and an acknowledgement of the whole covers the trimmed report; a report that grows back once its copy is lost
+reads unacknowledged again. At a start after a power loss, a found range still too wide and straddling C(g) can list
+as a trimmed report, `recorded` false, that names no lost position until the runs above it publish: the segment
+holding the range's top must seal (`log.seal_interval`, 5 minutes by default) and be compacted, so it lasts a seal
+interval or more and survives a restart; it then leaves the list without being closed (safe: over-reported, never
+hidden; accepted for 1.0, Q-11598). Rare: compaction takes whole sealed segments and a region lies in one segment. Pinned by
+`a_report_served_in_its_lower_part_keeps_its_identity_starts_above_it_and_drops_its_commit_time_before`.
+
+## Q-11330 — What "served" means once files are merged
+Lead, durability. Ruled by the lead. A position served by a run's count (its files together hold every position of
+its range) lapsed after an hour or day merge whenever the run held an entry, a revision or another day's row inside
+its range, so a hidden loss surfaced as `data_lost` at merge time; and the count was per run while usability was asked
+per file, so a damaged file of a run of several files served its positions while every read failed `Corrupt`. Now a
+position is served when it is at or below C(g), lies in the range of a live compacted file this process may read, and
+lies in no range the catalogue withholds or an unusable file holds: a log segment with a left-out count (compaction
+C-1), a compacted file recorded lost, or a live file a check of the process found damaged, refused as unsupported or
+found gone. No count is read, so merges keep it. A report whose range crosses a generation boundary is never served
+whole: `first` moves at most to just above the served part of its first generation, so `0:2..=1:3` with both
+generations compacted through 5 lists from `0:6`, which may name no position (over-reported, never hidden). Pinned by `a_damaged_file_of_a_multi_file_run_serves_no_position`,
+`positions_served_before_an_hour_merge_over_an_interior_entry_stay_served` and the unit tests of `loss::unserved`.
+
+## Q-11331 — Acknowledging a served loss
+Lead, API. Ruled by the lead's default. `acknowledge_losses` resolves identities against the reports before served
+positions are left out, so a served loss that is recorded, and holds its segment as `LossOpen` (`health().log
+.awaiting_release`), is acknowledged by that identity and the acknowledgement recorded; the hold then ends as ruled
+(Q-9540). Pinned by `a_served_loss_is_acknowledged_by_its_identity_and_its_segment_then_released`.
+
+## Q-11332 — A served loss that surfaces later
+Lead, durability. Open; lead's default accepted. A served loss whose copy is lost later surfaces as `data_lost` then.
+Its re-send stage and any automatic close count from the surfacing, not from the first record, or a loss hidden
+longer than `repair.resend_wait` would surface already closed. Nothing built reads this yet: no use of
+`repair.resend_wait` outside tests.
+**Provisional default (recommended).** Count from the surfacing; accepted by the lead.
+**Settle by.** Roadmap 8.5c, at its step that repairs a sealed log segment with no copy (spec §8 Corrupt block).
+
+## Q-11333 — A removed segment under a live copy
+Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record: the
+store's loss watch stopped at it and reported `LossesUnknown` for the rest of the process run, while a reader process
+and the store after a restart reported nothing. The loss watch now passes over such a segment as the key lookups pass
+over damage there (Q-10447): it starts a fresh reader past it, as the start passes a torn prefix (Q-7645). A missing
+segment above C(g), or in another generation than the mark's, still reports `LossesUnknown` (Q-951). The store's own
+queries are Q-11596. Pinned by `a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` and `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`.
+
+## Q-11334 — The open over a served range whose copy cannot be read
+Lead, durability. Ruled by the lead's default. The open reads the facts of each lost range from the live compacted
+files (Q-10446); when a file that may hold one cannot be read (an I/O error that marks nothing included), the range is
+treated as damage the start could not read: what the log shows is forgotten, so the slow path decides each key, and
+the range counts with the start's unread regions. Pinned by
+`a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice`, whose open reads the whole log: a
+restart first leaves no directory to seed it.
+
+## Q-10448 — A consumer behind the kept log and a reset point
+Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after
+compaction was sent `CursorBehindLog` with `forget_above: None` even when a reset point lay between its cursor and the
+head, so it kept facts the reset point withdrew (`durable_reset_points.rs`, removed and zeroed segment cases). The
+resync now carries the lowest `forget_above` of the reset points at or above the cursor and opens a reset; with none
+it is unchanged (`api.md` `CursorBehindLog`).
+
+## Q-11596 — A removed served segment and the store's own queries
+Lead, durability. Ruled by the lead. A sealed segment wholly at or below C(g), removed with no record, is passed over
+by the loss watch (Q-11333) but not by the store's own reader: when that reader had read from the segment, every
+query of the store fails `NotAvailable` ("segment N is missing") until a restart (Q-951), while a reader process and
+the next start read every fact. The pass-over had left health `Ok` and `losses()` empty meanwhile. Now the store's
+reader keeps the missing segment its last round met, until a round succeeds, and `health()` says `LossesUnknown` with
+that error whenever the loss watch reads, so health is never `Ok` while the store's queries fail. The signal comes
+from the reader's last round: a stuck reader no query has asked since the removal does not show it yet. The read side
+passing over such a segment as the watch does, so the store's queries succeed, is its own later item, before
+compaction ships on by default. Pinned by
+`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`. Q-11661 and Q-11920 have
+since made the store's reader pass over such a segment too: its queries read every fact and `health()` does not say
+`LossesUnknown` for it. The signal stays for a missing segment no compacted file serves (Q-12330).
+
+## Q-11598 — How long an over-wide found range lists
+Lead, API. Accepted for 1.0 by the lead (`api.md` allows it). After a power loss, a start's found range can reach
+above C(g) and list as a trimmed `DataLost`, `recorded` false, though every position in it reads (Q-11121). The report
+leaves the list only when the segment holding the range's top seals and is compacted: a seal interval (5 minutes by
+default) or more, and it survives a restart. It leaves without being closed. `api.md` says so.
+
+## Q-11599 — A start that reads the whole log over a removed served segment
+Lead, durability. Open. A sealed segment wholly at or below C(g), removed with no record: a start seeded from a series
+directory begins past it and opens; a start that reads the kept log whole (no current directory) refuses to open,
+`Corrupt` ("segment 2 is missing"), against `api.md`'s "the next start passes over it" (Q-951). The log reader judges
+the gap between the segments before and after it against the manifest, which names the segment, and calls it missing.
+A reader process that reads across the segment fails the same way, `NotAvailable`. Whether a reader or a start crosses
+it turns on the one series directory the writer writes early in a run (`format.md` A.18 Cadence): seeded past the
+segment, it never meets it. Under load the Q-11333 pin's reader process met it in most runs, the restart in a few;
+the pin accepts that error there. The start and the log reader's rule are not this item's code.
+**Provisional default (recommended).** The start passes over a missing segment wholly at or below C(g), as the loss
+watch does (Q-11333), in the same item as the read-side pass-over of Q-11596. Until then an unseeded start over such a
+segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact`.
+**Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
+
+## Q-11655 — A compaction job whose clock jumps mid-run can stay idle
+Lead, durability. Open. In the seed test rig, a seal moves the log's monotonic clock on by the seal interval (one
+hour). A compaction job running when that happens sometimes records a one-hour step and then makes no run: 19 of 200
+loaded rounds compacted nothing within 20 s while three sealed segments waited (runs 0, rows 0, lag 9 s). A job opened
+after the jump compacts at once. A real monotonic clock does not jump an hour, but a host suspend can look the same.
+**Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
+opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
+**Settle by.** Before compaction ships on by default.
+
+## Q-12330 — A carried pin that a served removed segment makes queries fail
+
+Lead, durability. Ruled by the lead. A pin carried onto the train asserted that the store's queries fail, and health
+says `LossesUnknown`, once its reader has read from a removed segment the compacted files serve. The reviewed rule of
+Q-11661 and Q-11920 is that such queries read every fact and health stays clear of it, pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reads_every_fact`; that rule wins and the carried pin is dropped.
+The engine change it came with is kept: while a query fails on a missing segment no compacted file serves, health says
+`LossesUnknown`.
+
+**Provisional default (recommended).** As ruled.
+
+## Q-12395 — Outcome 6 over a released segment
+
+Lead, format. Ruled by the lead. A `0x24` outcome 6 over a log segment that a `0x29` residence 1 or 4 record released
+left the segment released with no deep copy of any restatement, so no tier holds its bytes. The fold refuses it
+("a released segment"; `format.md` A.14 `0x24`), pinned by `outcome_6_over_a_segment_released_with_a_deep_copy_is_refused`
+and `outcome_6_over_a_segment_released_with_no_copy_is_refused`.
+
+**Provisional default (recommended).** As ruled.
+
+## Q-12396 — api.md "Restated objects" before any writer of outcome 6
+
+Lead, docs. Ruled by the lead. `docs/api.md` (Backup) describes uploads under a restated key that no path in this
+version triggers, since nothing writes outcome 6 yet. The wording stays until the rebuild-in-place writer lands.
+
+**Provisional default (recommended).** As ruled.
 
 ## Q-12410 — A generated lost range inside an acknowledged loss (lead)
 Lead, durability, tests. The release-loss differential failed in the deep run: a segment wholly recorded lost and
@@ -14233,4 +14890,36 @@ writes; on written histories an entry covering a position names a loss that met 
 range still starts at or below the identity; otherwise the op writes nothing. Pinned as
 `a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides`. Not a durability bug a user can reach; the
 catalogue's by-position rule on records no call writes is left to Q-12411's item.
+**Settle by.** Settled.
+
+## Q-12420 — The segment a mirrored gap record names (lead)
+Lead, durability, tests. On train 29 the release-loss differential failed at 1,024 cases on every seed: segment 0 held
+by the engine (`LossOpen`) and not by the model, after a gap cut from a later segment. The engine now holds a segment
+that a log-scoped lost range names by its file as well as by a meeting range (spec.md §8 Release, Q-10933;
+`format.md` A.14 `0x23` field 4). The test's mirror named the segment holding the record's first position as an
+entry and fell back to `file_id` 0 when none did; a gap's position is no longer an entry, so the record named
+segment 0. The writer names the segment the range was found in.
+**Ruled (lead).** The engine is right; the mirror was wrong. It now names the segment whose span covers the first
+position. Pinned as `a_gap_record_names_the_segment_it_was_cut_from_not_segment_zero`. The model holds no file
+name on a log-scoped range; on written histories the named file always meets the range, so the model's by-range rule
+gives the same holds, except after a rebuild in place cuts the range off (Q-10933), which the differential does not
+generate.
+**Settle by.** Settled.
+
+## Q-12430 — An attached backup with no upload session yet (lead)
+Lead, durability. The gauge read an attached backup with no upload session as not stalled, so release counted it as
+freeing space and a compaction run could start below the low mark. That broke Q-11541.
+**Ruled (lead).** Q-11541 holds: an attached backup that is not uploading yet holds release like a stalled one, and
+the gauge reads it as holding. Pinned as `an_attached_backup_with_no_upload_session_yet_reads_as_holding_release`.
+**Settle by.** Settled.
+
+## Q-12447 — Awaiting bytes with no reason while a device read-back runs (lead)
+
+Lead, durability. The release executor set `awaiting_bytes` on every check but named the hold only when a check
+came back held; the step that starts a device read-back, and every step until it finishes, reported bytes awaiting
+release with no reason. A store whose file system keeps its cache could be read in that window (spec.md §7 Release,
+Q-4331, Q-4531: a store that cannot release says why).
+**Ruled (lead, provisional).** The executor names `NoDeviceReadBack` when it starts the read-back, and `Manifest`
+when an unsettled record holds the unlink. Pinned as
+`a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
 **Settle by.** Settled.

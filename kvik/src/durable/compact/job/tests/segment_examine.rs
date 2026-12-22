@@ -230,6 +230,7 @@ fn quarantine_after_placing(
         file: d.clone(),
         tier,
         copy: DeepCopy {
+            restatement: 0,
             size: r.fs.read(&segment_path(&r, &d)).unwrap().len() as u64,
             sha256: if tier == kvik_files::catalogue::Tier::Cold {
                 d.hash
@@ -287,7 +288,9 @@ fn the_examinations_copy_answer_follows_the_attach_state() {
     };
     let copy = |s: &mut SlotSegments| s.segment(d.file_id).unwrap().unwrap().copy;
     assert_eq!(copy(&mut s), CopyAnswer::NoBackup);
-    s.attached.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.attached
+        .attached
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(copy(&mut s), CopyAnswer::MayCome);
     w.shutdown().unwrap();
 }

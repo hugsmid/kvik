@@ -26,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backup_release;
 pub mod calendar;
 pub mod compaction;
 pub mod condition;

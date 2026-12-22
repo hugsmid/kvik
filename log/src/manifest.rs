@@ -196,12 +196,12 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_PUBLISH => &[1, 2, 3],
         RECORD_SEALED => &[1],
         RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-        RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 4, 5],
+        RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 4, 5, 6],
         RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
-        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15],
+        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16],
         RECORD_QUARANTINE => &[1, 2, 3],
-        RECORD_TIER_MOVE => &[1, 2, 3, 4],
-        RECORD_RESIDENCE => &[1, 2, 3],
+        RECORD_TIER_MOVE => &[1, 2, 3, 4, 5],
+        RECORD_RESIDENCE => &[1, 2, 3, 4],
         RECORD_TIER_GONE => &[1, 2, 3],
         _ => return None,
     })
@@ -233,7 +233,7 @@ fn undefined_outcome(t: u8, list: &[u8]) -> bool {
     t == RECORD_ACKNOWLEDGEMENT
         && fields(list)
             .find(|(id, _)| *id == 3)
-            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 1..=5)))
+            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 1..=6)))
 }
 
 /// The layout flag bits A.14 defines: entries, set-aside, complete, name range.

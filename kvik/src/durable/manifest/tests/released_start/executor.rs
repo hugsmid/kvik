@@ -126,7 +126,7 @@ pub(super) fn step_on(
         synchronised: at.synchronised,
         monotonic: at.monotonic,
         damaged,
-        backup: false,
+        backup: None,
         budget: 4_096,
     };
     rel.rel.step(a, &x, &mut rel.leases)

@@ -139,6 +139,8 @@ pub(crate) struct DurableReader {
     searches: AtomicU64,
     /// The first round continued a series directory.
     seeded: AtomicBool,
+    /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
+    missing: Mutex<Option<u64>>,
     #[cfg(test)]
     pub(crate) seeds: std::sync::atomic::AtomicU32,
     /// What each round read, for the live sessions on this reader.
@@ -342,6 +344,7 @@ impl DurableReader {
             #[cfg(test)]
             after_plan: AfterLookup::default(),
             seeded: AtomicBool::new(false),
+            missing: Mutex::new(None),
             #[cfg(test)]
             seeds: Default::default(),
             hub: Hub::default(),
@@ -611,7 +614,12 @@ impl DurableReader {
         let Some(log) = w.log.as_mut() else {
             return Err(Arc::new(QueryError::Closed));
         };
-        let failed = |e: ReaderError| Arc::new(query_error(&self.dir, e));
+        let failed = |e: ReaderError| {
+            if let ReaderError::SegmentMissing { file_id } = e {
+                self.note_missing(Some(file_id));
+            }
+            Arc::new(query_error(&self.dir, e))
+        };
         for id in self.cuts.take_dropped() {
             log.release(id);
         }
@@ -832,6 +840,19 @@ impl DurableReader {
         self.seeded.load(Ordering::Relaxed)
     }
 
+    /// The error every query meets while the last round found a sealed segment missing (Q-951, Q-11596).
+    pub(crate) fn missing(&self) -> Option<QueryError> {
+        let file_id = (*self.missing.lock().unwrap_or_else(PoisonError::into_inner))?;
+        Some(query_error(
+            &self.dir,
+            ReaderError::SegmentMissing { file_id },
+        ))
+    }
+
+    pub(super) fn note_missing(&self, file_id: Option<u64>) {
+        *self.missing.lock().unwrap_or_else(PoisonError::into_inner) = file_id;
+    }
+
     /// The `through` of the series directory the first round continued, if it continued one.
     #[cfg(test)]
     pub(crate) fn seeded_through(&self) -> Option<crate::types::Position> {
@@ -916,10 +937,14 @@ impl DurableReader {
     }
 
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
-    /// read, and the lost ranges this reader's reads found.
+    /// read, and the lost ranges this reader's reads found, less the positions live compacted files serve (Q-10445).
     /// `state` and `acknowledged` are the catalogue's (F-1, Q-7042): unreadable, nothing reads as closed.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
-        let mut out = self.with_latest(|v| Ok(losses_of(v)))?;
+        let mut out = self.with_latest(|v| {
+            let mut out = losses_of(v);
+            super::loss::unserved(&mut out, v.chunks(), &|f| self.latch.serves(f));
+            Ok(out)
+        })?;
         self.mark(&mut out);
         Ok(out)
     }

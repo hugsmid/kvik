@@ -642,6 +642,9 @@ impl LogReader {
             }
             Err(e) => return Err(e),
         }
+        if let Some(past) = self.past {
+            names.retain(|n| (n.generation, n.file_id) > past);
+        }
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         out.listed = names.iter().map(|n| n.file_id).collect();
         self.caches.listed = Some(out.listed.clone());

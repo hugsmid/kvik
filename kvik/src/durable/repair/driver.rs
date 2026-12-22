@@ -18,12 +18,12 @@ use crate::{Position, Timestamp};
 #[derive(Debug)]
 pub(crate) struct RepairDriver {
     done: Mutex<BTreeSet<Position>>,
-    attached: Arc<AtomicBool>,
+    attached: Arc<crate::durable::backup::Gauge>,
     has_backup: AtomicBool,
 }
 
 impl RepairDriver {
-    pub(crate) fn new(attached: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(attached: Arc<crate::durable::backup::Gauge>) -> Self {
         Self {
             done: Mutex::new(BTreeSet::new()),
             attached,
@@ -41,7 +41,7 @@ impl RepairDriver {
     /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
         let a = Attachment {
-            attached: self.attached.load(Ordering::SeqCst),
+            attached: self.attached.attached.load(Ordering::SeqCst),
             has_backup: self.has_backup.load(Ordering::SeqCst),
         };
         let guarded = l
@@ -123,6 +123,7 @@ pub(crate) fn close(
             continue;
         }
         let body = Body::Acknowledgement(Acknowledgement {
+            restated: None,
             losses: vec![AckedLoss {
                 identity: pos(identity),
                 first: pos(first),

@@ -393,7 +393,36 @@ fn golden_cases() -> Vec<(&'static str, String, Vec<u8>)> {
             k.claim(1),
             (0..=255u8).chain(*b"kvik").collect(),
         ),
+        (
+            "restated.kve",
+            k.file(&restated_segment(), 1),
+            b"segment 2 of generation 1, restated once".to_vec(),
+        ),
     ]
+}
+
+fn restated_segment() -> kvik_files::desc::FileDescription {
+    kvik_files::desc::FileDescription {
+        kind: kvik_files::desc::kind::LOG_SEGMENT,
+        class: kvik_files::desc::FileClass::None,
+        generation: 1,
+        file_id: 2,
+        range: Some(((1, 1), (1, 9))),
+        hash: [0; 32],
+        inputs: Vec::new(),
+    }
+}
+
+#[test]
+fn an_object_under_one_restatement_does_not_open_under_another() {
+    let e = envelope();
+    let k = Keys::new(SID);
+    let d = restated_segment();
+    let sealed = e.seal(&k.file(&d, 1), b"same plaintext").unwrap();
+    assert_ne!(sealed, e.seal(&k.file(&d, 0), b"same plaintext").unwrap());
+    for n in [0, 2] {
+        assert!(e.open(&k.file(&d, n), &sealed).is_err(), "{n}");
+    }
 }
 
 const GOLDEN_DIGESTS: [(usize, &str); 2] = [

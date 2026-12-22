@@ -153,3 +153,87 @@ fn the_entry_digest_covers_the_commit_time() {
         entry_digest((0, 1), &e, 5, 11).unwrap()
     );
 }
+
+/// Counts the opens of each path, so a test can tell the run read a segment once.
+#[derive(Debug)]
+struct Opens(std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, usize>>);
+
+impl kvik_log::fs::Fs for Opens {
+    fn open(
+        &self,
+        path: &std::path::Path,
+        mode: kvik_log::fs::OpenMode,
+    ) -> std::io::Result<Box<dyn kvik_log::fs::FsFile>> {
+        *self
+            .0
+            .lock()
+            .unwrap()
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+        kvik_log::fs::StdFs.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &std::path::Path) -> std::io::Result<()> {
+        kvik_log::fs::StdFs.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<kvik_log::fs::DirEntry>> {
+        kvik_log::fs::StdFs.read_dir(path)
+    }
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        kvik_log::fs::StdFs.rename(from, to)
+    }
+    fn remove_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        kvik_log::fs::StdFs.remove_file(path)
+    }
+    fn sync_dir(&self, path: &std::path::Path) -> std::io::Result<()> {
+        kvik_log::fs::StdFs.sync_dir(path)
+    }
+    fn space(&self, path: &std::path::Path) -> std::io::Result<kvik_log::fs::Space> {
+        kvik_log::fs::StdFs.space(path)
+    }
+}
+
+#[test]
+fn j2_a_segment_whose_bytes_are_not_the_described_file_stalls_and_the_hash_is_of_the_one_read() {
+    use sha2::{Digest, Sha256};
+    let segs = [batch(
+        1,
+        30 * DAY,
+        vec![reading(1, 29 * DAY, Value::F64(1))],
+    )];
+    let bytes = segment_bytes(0, 1, &segs);
+    let (sa, weeks) = (SetAside::new(vec![]), BTreeSet::new());
+    // The catalogue describes other bytes: the run and the reference both stall, writing nothing.
+    let dir = temp_dir("j2-other");
+    let mut c = put_segment(&dir, 0, 1, &bytes);
+    c.gaps = super::super::gap::Gaps::expecting([0xAB; 32]);
+    for e in [
+        run(&input(&dir, &sa, &weeks), std::slice::from_ref(&c)).unwrap_err(),
+        super::super::reference_takes(&input(&dir, &sa, &weeks), std::slice::from_ref(&c))
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            cause(&e),
+            Some((Cause::Unreadable("not the file the catalogue describes"), 1)),
+            "{e:?}"
+        );
+    }
+    assert!(!dir.join("data").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+    // The described bytes: taken, with no open of the segment beyond a run that asks no hash.
+    let opens = |expect: bool| {
+        let dir = temp_dir(if expect { "j2-same" } else { "j2-none" });
+        let mut c = put_segment(&dir, 0, 1, &bytes);
+        if expect {
+            c.gaps = super::super::gap::Gaps::expecting(Sha256::digest(&bytes).into());
+        }
+        let fs = Opens(Default::default());
+        let i = super::super::run::RunInput {
+            fs: &fs,
+            ..input(&dir, &sa, &weeks)
+        };
+        assert!(!run(&i, std::slice::from_ref(&c)).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+        fs.0.lock().unwrap().get(&c.path).copied()
+    };
+    assert_eq!(opens(true), opens(false));
+}

@@ -1,6 +1,6 @@
 //! [`Restorer`]: the restore driver over a sink and an envelope (`spec.md` §8 Restore, Generations, Restore drill).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::appender::Appender;
@@ -8,6 +8,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{Body, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
+use kvik_files::tier::DeepCopy;
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_log::mark::ResetStamp;
 use kvik_log::store::StoreDescriptor;
@@ -24,7 +25,7 @@ use crate::envelope::{Envelope, EnvelopeError};
 use crate::fetch::{FetchState, Tried, fetch};
 use crate::keys::{ClaimMarker, Keys, ObjectName};
 use crate::marker::{self, PutError, Summary};
-use crate::plan::{PlanError, PlanFn, PlanInput, PlanMode, RestorePlan, fetch_set};
+use crate::plan::{self, PlanError, PlanFn, PlanInput, PlanMode, RestorePlan, fetch_set};
 use crate::uploaded::UploadedRecord;
 use crate::{DriverFuture, LocalStore};
 
@@ -213,7 +214,9 @@ async fn unnamed<S: BackupSink>(
     let mut out = Vec::new();
     for prefix in [keys.log_prefix(g), keys.files_prefix()] {
         for k in list_all(sink, &prefix).await? {
-            if let Some(ObjectName::File { file, generation }) = keys.parse(&k)
+            if let Some(ObjectName::File {
+                file, generation, ..
+            }) = keys.parse(&k)
                 && generation == g
                 && source.file(file).is_none()
             {
@@ -222,6 +225,28 @@ async fn unnamed<S: BackupSink>(
         }
     }
     out.sort();
+    Ok(out)
+}
+
+/// Rule W (self-repair A2.11, Q-10990): what the bucket holds under the key of each restated live log segment with no
+/// copy record. The fetch checks the plaintext against the description's hash, so a wrong object is only lost.
+async fn reported<S: BackupSink>(
+    sink: &S,
+    keys: &Keys,
+    source: &Catalogue,
+) -> Result<BTreeMap<FileRef, DeepCopy>, RestoreError> {
+    let mut out = BTreeMap::new();
+    for e in source.live().filter(|e| plan::rule_w(e)) {
+        let d = &e.description;
+        if let Some(s) = sink.stat(&keys.file(d, e.restatement)).await? {
+            let copy = DeepCopy {
+                size: s.size,
+                sha256: s.sha256,
+                restatement: e.restatement,
+            };
+            out.insert(d.file_ref(), copy);
+        }
+    }
     Ok(out)
 }
 
@@ -479,6 +504,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         let source = Catalogue::replay(&records)
             .map_err(|_| PlanError::Invalid("the records read contradict each other"))?;
         let unnamed = unnamed(&self.sink, &keys, source_generation, &source).await?;
+        let reported = reported(&self.sink, &keys, &source).await?;
         let plan = (self.plan)(&PlanInput {
             generation,
             nonce,
@@ -486,6 +512,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             source: &source,
             mode: self.cfg.mode.clone(),
             recovery_after: &[],
+            reported: &reported,
         })?;
         check_plan(&plan, generation, nonce, source_generation, self.drill())?;
         let written = Record::new(1, generation, wall, plan.record.to_body());

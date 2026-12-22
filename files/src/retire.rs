@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalogue::Catalogue;
 use crate::desc::{FileRef, kind};
-use crate::release::{Clocks, Evidence, Rules};
+use crate::release::{Backup, Clocks, Evidence, Rules};
 
 /// Licence to remove one retired compacted file, valid only in the step that made it.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +42,13 @@ pub enum Kept {
     Hold,
     /// Its positions have left the local log and the engine clock is not synchronised.
     Unsynchronised,
+    /// The store has a backup and none is attached in this run (backup design 3.3, Q-10246).
+    BackupDetached,
+    /// The store's upload is stalled.
+    UploadStalled,
+    /// A live holder has no fresh deep copy at or below [`Backup::uploaded_through`] (spec §7: inputs are kept until
+    /// the file is verified in another tier).
+    HolderNotCopied(FileRef),
 }
 
 /// The state around a retired file that the catalogue does not hold.
@@ -57,6 +64,8 @@ pub struct Facts<'a> {
     pub leases_clear: bool,
     /// The appender allows acting on the retiring record and each holder's publish (`Appender::irreversible`).
     pub irreversible: bool,
+    /// `Some` when the store has or had a backup, as [`crate::release::Facts::backup`].
+    pub backup: Option<Backup>,
 }
 
 /// The live files that now hold `file`'s positions: its successors, and theirs where a successor is retired too.
@@ -131,6 +140,15 @@ pub fn retire_check(
     if entry.description.kind != kind::COMPACTED || entry.retired.is_none() {
         return Err(Kept::NotRetired);
     }
+    // Q-11451: the whole-store rows first, as in the release check.
+    if let Some(b) = f.backup {
+        if !b.attached {
+            return Err(Kept::BackupDetached);
+        }
+        if b.stalled {
+            return Err(Kept::UploadStalled);
+        }
+    }
     if clocks.since_start < rules.grace || !past_grace(entry.retired, f, clocks, rules) {
         return Err(Kept::Grace);
     }
@@ -146,6 +164,16 @@ pub fn retire_check(
     }
     if let Some(h) = holders.iter().find(|h| f.damaged.contains(h)) {
         return Err(Kept::Damaged(*h));
+    }
+    if let Some(b) = f.backup {
+        let copied = |h: &&FileRef| {
+            c.file(**h)
+                .and_then(|e| e.deep_verified_at)
+                .is_some_and(|e| e <= b.uploaded_through)
+        };
+        if let Some(h) = holders.iter().find(|h| !copied(h)) {
+            return Err(Kept::HolderNotCopied(*h));
+        }
     }
     let published = |h: &FileRef| {
         c.file(*h)

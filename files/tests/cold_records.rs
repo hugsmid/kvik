@@ -12,7 +12,9 @@ use kvik_files::catalogue::{Catalogue, CatalogueError, Tier};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read;
 use kvik_files::record::{Body, Publish, Record, RecordError, is_canonical, record_type};
-use kvik_files::residence::{RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence};
+use kvik_files::residence::{
+    RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence,
+};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone};
 use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
@@ -32,6 +34,7 @@ fn cold_copy(d: &FileDescription) -> Body {
         copy: DeepCopy {
             size: 4096,
             sha256: d.hash,
+            restatement: 0,
         },
     }
     .to_body()
@@ -162,6 +165,21 @@ fn a_move_names_its_files_in_a_field_the_format_before_did_not_define() {
     assert!(fields.iter().all(|(id, _)| older_fields.contains(id)));
 }
 
+/// A parser that defines `0x29` fields 1 to 3 refuses a release under a backup by version: residence 4 names its
+/// segments in field 4, which it does not define (Q-12345).
+#[test]
+fn a_release_under_a_backup_names_its_segments_in_a_field_the_format_before_did_not_define() {
+    let older_fields: &[u16] = &[1, 2, 3];
+    let Body::Other { fields, .. } = moved(&[segment(1, 1, 9)], RELEASED_DEEP) else {
+        unreachable!()
+    };
+    let undefined = fields
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| *id < 0x8000 && !older_fields.contains(id));
+    assert_eq!(undefined, Some(4));
+}
+
 fn residence_of(fields: Vec<(u16, Vec<u8>)>) -> Option<Result<Residence, RecordError>> {
     Residence::from_body(&Body::Other {
         record_type: record_type::RESIDENCE,
@@ -178,9 +196,9 @@ fn invalid(r: Option<Result<impl std::fmt::Debug, RecordError>>, why: &str) {
 }
 
 #[test]
-fn a_residence_of_value_4_is_refused_as_out_of_range() {
+fn a_residence_of_value_5_is_refused_as_out_of_range() {
     invalid(
-        residence_of(vec![(2, vec![4]), (3, segment(1, 1, 9).encode())]),
+        residence_of(vec![(2, vec![5]), (3, segment(1, 1, 9).encode())]),
         "a residence out of range",
     );
 }
@@ -281,12 +299,12 @@ fn moved_segments_of_several_generations_are_accepted() {
 }
 
 #[test]
-fn a_residence_field_4_is_unsupported_by_version() {
+fn a_residence_field_5_is_unsupported_by_version() {
     assert_eq!(
-        residence_of(vec![(2, vec![RESIDES_COLD]), (4, vec![0])]),
+        residence_of(vec![(2, vec![RESIDES_COLD]), (5, vec![0])]),
         Some(Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESIDENCE,
-            field: 4
+            field: 5
         })))
     );
 }

@@ -28,9 +28,9 @@ pub struct Case {
     pub expected: u64,
     pub manifest_held: bool,
     pub seed: Option<u64>,
-    pub backup: bool,
     pub has_labels: bool,
     pub labels_through: Option<u64>,
+    pub backup: Option<kvik_files::release::Backup>,
 }
 
 pub fn holder() -> kvik_files::desc::FileDescription {
@@ -82,7 +82,7 @@ pub fn case() -> Case {
         expected: 20,
         manifest_held: false,
         seed: Some(30),
-        backup: false,
+        backup: None,
         has_labels: false,
         labels_through: None,
     }
@@ -105,7 +105,7 @@ pub fn release_in(k: &Case, generation: u32, segment: u64) -> Result<Release, He
     let open_loss =
         k.c.file(seg)
             .and_then(|s| s.description.range)
-            .and_then(|r| open_log_loss(&k.c, r));
+            .and_then(|r| open_log_loss(&k.c, segment, r));
     let f = Facts {
         segment: (generation, segment),
         last_commit: DAY,

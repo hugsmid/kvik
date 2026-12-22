@@ -190,13 +190,6 @@ fn no_seed_or_a_short_seed_is_held() {
 }
 
 #[test]
-fn a_store_with_a_backup_is_held_until_its_regime_exists() {
-    let mut k = case();
-    k.backup = true;
-    assert_eq!(check(&k, 1), Err(Held::BackupRegime));
-}
-
-#[test]
 fn a_flagged_segment_is_held_for_its_label_part_and_an_unflagged_one_is_not() {
     let mut k = case();
     k.has_labels = true;
@@ -212,7 +205,7 @@ fn a_flagged_segment_is_held_for_its_label_part_and_an_unflagged_one_is_not() {
 fn the_label_hold_needs_a_part_through_the_segment_and_always_holds_with_a_backup() {
     let (local, written_at) = (BTreeSet::new(), BTreeMap::new());
     let damaged = kvik_files::damage::Damaged::default();
-    let facts = |has_labels, backup, labels_through| Facts {
+    let facts = |has_labels, backup: bool, labels_through| Facts {
         segment: (0, 1),
         last_commit: 0,
         local: &local,
@@ -222,7 +215,11 @@ fn the_label_hold_needs_a_part_through_the_segment_and_always_holds_with_a_backu
         manifest_held: false,
         open_loss: None,
         seed_through: None,
-        backup,
+        backup: backup.then_some(kvik_files::release::Backup {
+            attached: true,
+            uploaded_through: 0,
+            stalled: false,
+        }),
         has_labels,
         labels_through,
     };
@@ -662,22 +659,19 @@ fn a_file_scoped_loss_is_not_a_log_loss() {
     let mut k = lost_case(LOST_AT, false);
     let seg1 = ((0, 1), (0, 10));
     let seg2 = ((0, 11), (0, 20));
-    assert!(open_log_loss(&k.c, seg1).is_none());
+    assert!(open_log_loss(&k.c, 1, seg1).is_none());
     k.c.apply(&Record::new(
         4,
         0,
         LOST_AT,
-        Body::LostRange(lost(
-            11,
-            11,
-            20,
-            kvik_log::manifest::LossCause::Corruption,
-            false,
-        )),
+        Body::LostRange(kvik_log::manifest::LostRange {
+            file_id: 2,
+            ..lost(11, 11, 20, kvik_log::manifest::LossCause::Corruption, false)
+        }),
     ))
     .unwrap();
-    assert_eq!(open_log_loss(&k.c, seg2), Some((0, 11)));
-    assert!(open_log_loss(&k.c, seg1).is_none());
+    assert_eq!(open_log_loss(&k.c, 2, seg2), Some((0, 11)));
+    assert!(open_log_loss(&k.c, 1, seg1).is_none());
 }
 
 #[test]

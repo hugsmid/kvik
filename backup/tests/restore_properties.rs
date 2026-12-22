@@ -39,7 +39,7 @@ proptest! {
         let keys = kvik_backup::keys::Keys::new(ID);
         let mut gone: Vec<FileRef> = Vec::new();
         for ((d, _), f) in src.segments.iter().zip(&faults) {
-            sink.set(&keys.file(d), *f);
+            sink.set(&keys.file(d, 0), *f);
             if matches!(f, Some(Fault::Lose | Fault::Damage | Fault::Mismatch)) {
                 gone.push(d.file_ref());
             }

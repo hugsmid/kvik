@@ -17,6 +17,7 @@ use kvik_log::manifest::{LossCause, RecordPosition};
 
 mod cold;
 mod loss;
+mod restate;
 use cold::check_gone;
 
 pub use loss::{Closing, Loss, LostFile};
@@ -60,6 +61,11 @@ pub struct FileEntry {
     /// Its copy in the deep tier, from a copy-verified record (`0x27`); kept by a rebuild record, which clears only
     /// `verified` (Q-280).
     pub deep: Option<DeepCopy>,
+    /// How often a rebuild in place restated it (`0x24` outcome 6); 0 at listing, and it never falls (IG-14).
+    pub restatement: u32,
+    /// The epoch of the fresh copy-verified or restore record that marked it verified in deep; cleared with
+    /// `verified` (backup design 3.3, Q-10242). In memory only.
+    pub deep_verified_at: Option<u64>,
 }
 
 impl FileEntry {
@@ -91,6 +97,14 @@ pub struct RebuildEntry {
 /// Why a record cannot be applied.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CatalogueError {
+    /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow (self-repair A2.4).
+    #[error("rebuild in place of {file:?}: {why}")]
+    Restated {
+        /// The file.
+        file: FileRef,
+        /// Why.
+        why: &'static str,
+    },
     /// Its epoch is not above the previous record's.
     #[error("epoch {epoch} is not above {last}")]
     EpochNotAbove {
@@ -207,6 +221,11 @@ impl Catalogue {
         Ok(c)
     }
 
+    /// Applies one of a damaged image's valid records, as [`Catalogue::replay_valid`] does.
+    pub(crate) fn apply_valid(&mut self, r: &Record) -> Result<(), CatalogueError> {
+        self.apply_as(r, true)
+    }
+
     /// Whether [`Catalogue::apply`] would accept `r`, without applying it.
     pub fn check(&self, r: &Record) -> Result<(), CatalogueError> {
         self.check_as(r, false)
@@ -242,6 +261,10 @@ impl Catalogue {
                 self.check_publish(&p.published, &p.retired)
             }
             Body::Sealed(s) => self.check_publish(s, &[]),
+            Body::Acknowledgement(a) => match &a.restated {
+                Some(rs) => self.check_restated(rs, unlisted_ok),
+                None => Ok(()),
+            },
             b @ Body::Other {
                 record_type: record_type::RESTORE,
                 ..
@@ -313,7 +336,7 @@ impl Catalogue {
                     if r.old_epoch.is_none() {
                         self.marked.insert((c.file.file_ref(), c.tier), r.epoch);
                     }
-                    self.apply_copy(c, r.old_epoch.is_some());
+                    self.apply_copy(r.epoch, c, r.old_epoch.is_some());
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch(), q.reason);
@@ -360,6 +383,9 @@ impl Catalogue {
             Body::LostRange(l) => self.record_loss(r.epoch, r.written_at, l),
             Body::Acknowledgement(a) => {
                 self.apply_ack(r.epoch, a);
+                if let Some(rs) = &a.restated {
+                    self.apply_restated(rs);
+                }
                 if let Some(e) = a.rebuild {
                     self.rebuild_acks.insert(e);
                     if let Some(rb) = self.rebuilds.get_mut(&e) {
@@ -374,6 +400,7 @@ impl Catalogue {
                 }
                 for f in self.files.values_mut() {
                     f.verified.clear();
+                    f.deep_verified_at = None;
                 }
                 let id = r.identity_epoch();
                 self.rebuilds.insert(
@@ -394,10 +421,10 @@ impl Catalogue {
 
     /// A copy-verified record. A carried one (field 100) was verified before a rebuild, so it gives the copy but no
     /// verified mark (`spec.md` §7 Manifest: verified there again; Q-280).
-    fn apply_copy(&mut self, c: CopyVerified, carried: bool) {
+    fn apply_copy(&mut self, epoch: u64, c: CopyVerified, carried: bool) {
         let f = c.file.file_ref();
         match (c.tier, carried) {
-            (Tier::Deep, false) => self.record_copy(f, c.tier, c.copy),
+            (Tier::Deep, false) => self.record_copy(f, c.tier, c.copy, epoch),
             (Tier::Deep, true) => {
                 if let Some(e) = self.files.get_mut(&f) {
                     e.deep = Some(c.copy);
@@ -425,9 +452,11 @@ impl Catalogue {
                 .entry(f.description.file_ref())
                 .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
             e.tier = f.tier;
+            e.restatement = e.restatement.max(f.copy.restatement);
             e.deep = Some(f.copy.clone());
             if !carried {
                 e.verified.insert(Tier::Deep);
+                e.deep_verified_at.get_or_insert(epoch);
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
@@ -636,8 +665,14 @@ impl Catalogue {
             .values()
             .filter(|_| k == kind::LOG_SEGMENT)
             .filter_map(|l| l.log.as_ref().map(|r| r.file_id));
+        // Q-11550: a carried file-scoped loss names its file with no generation.
+        let lost_files = self
+            .lost_files()
+            .filter(|l| l.file.kind == k)
+            .map(|l| l.file.file_id);
         named
             .chain(lost)
+            .chain(lost_files)
             .chain(self.floors.get(&k).copied())
             .max()
             .unwrap_or(0)
@@ -660,12 +695,15 @@ impl Catalogue {
         }
     }
 
-    /// Records a verified copy `c` of a live file in tier `t`: sets [`FileEntry::deep`] and marks `t` verified. The
-    /// copy-verified record's fold (roadmap 8.1c) calls it.
-    pub fn record_copy(&mut self, f: FileRef, t: Tier, c: DeepCopy) {
+    /// Records a verified copy `c` of a live file in tier `t` by the record of `epoch`: sets [`FileEntry::deep`] and
+    /// marks `t` verified, keeping the epoch that first marked deep. The copy-verified record's fold calls it.
+    pub fn record_copy(&mut self, f: FileRef, t: Tier, c: DeepCopy, epoch: u64) {
         if let Some(e) = self.files.get_mut(&f) {
             e.deep = Some(c);
             e.verified.insert(t);
+            if t == Tier::Deep {
+                e.deep_verified_at.get_or_insert(epoch);
+            }
         }
     }
 
@@ -702,6 +740,8 @@ fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
         tier,
         verified: BTreeSet::new(),
         deep: None,
+        restatement: 0,
+        deep_verified_at: None,
     }
 }
 

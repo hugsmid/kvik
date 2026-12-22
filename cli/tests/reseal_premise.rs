@@ -2,7 +2,7 @@
 //! over a recorded loss at the head, between two batches and at the tail: the describers, the log directory record
 //! and `verify` take them, and a later start whose newest sealed segment lost its tail writes nothing.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -258,15 +258,14 @@ fn verify_rows(zero: bool) -> Vec<String> {
     let out = String::from_utf8(out).unwrap();
     let mut rows = Vec::new();
     for file_id in 1..=3u64 {
-        let rel = Path::new("log").join(
+        let rel = format!(
+            "log/{}",
             SegmentName {
                 generation: 0,
                 file_id,
                 sealed: true,
             }
-            .to_string(),
         );
-        let rel = rel.to_string_lossy().into_owned();
         let found: Vec<&str> = out.lines().filter(|l| l.contains(&rel)).collect();
         assert!(!found.is_empty(), "no row for {rel}:\n{out}");
         rows.extend(found.into_iter().map(String::from));
@@ -275,7 +274,6 @@ fn verify_rows(zero: bool) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "Q-10931 verify-recorded-loss"]
 fn verify_passes_a_segment_a_start_sealed_over_a_loss() {
     let failed: Vec<String> = [true, false]
         .into_iter()

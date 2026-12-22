@@ -263,7 +263,8 @@ fn a_segment_damaged_after_its_seal_still_stalls() {
         }
         .to_string(),
     );
-    // Inside the recorded loss's bytes, so only the file checksum keeps it out (case B).
+    // Inside the recorded loss's bytes, so the scan admits the region: J-2 keeps it out, as the file checksum would
+    // after it (case B; Q-10938).
     let at = appender(&r)
         .catalogue()
         .losses()
@@ -274,7 +275,10 @@ fn a_segment_damaged_after_its_seal_still_stalls() {
     let b = r.fs.read_durable(&p).unwrap();
     r.fs.poke(&p, at, &[!b[at]]);
     match run_over(&r, &d, 0) {
-        Err(RunError::Stalled(s)) => assert_eq!(s.cause, Cause::Unreadable("not sealed whole")),
+        Err(RunError::Stalled(s)) => assert_eq!(
+            s.cause,
+            Cause::Unreadable("not the file the catalogue describes")
+        ),
         other => panic!("{other:?}"),
     }
 }

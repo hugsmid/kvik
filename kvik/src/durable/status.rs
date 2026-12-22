@@ -16,21 +16,49 @@ impl Writer {
     }
 
     /// Every loss report this process holds, and why the files could not be read, if they could not: the reports
-    /// the files hold, then those of the start that could not record them, then those of this process's reads. The
-    /// files' reports come from the loss watch after it caught up (Q-926, Q-927).
+    /// the files hold, then those of the start that could not record them, then those of this process's reads,
+    /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
+    /// it caught up (Q-926, Q-927).
     pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let (read, records) = {
+        let (mut out, error, chunks) = self.held_reports();
+        if out.iter().any(|l| l.kind == LossKind::DataLost)
+            && let Some(chunks) = chunks.or_else(|| {
+                read::chunks::Chunks::try_read(&*self.env.fs, &self.dir, &self.store_id, u64::MAX)
+                    .ok()
+                    .map(Arc::new)
+            })
+        {
+            loss::unserved(&mut out, &chunks, &|f| self.latch.serves(f));
+        }
+        (out, error)
+    }
+
+    /// The reports of [`Writer::loss_reports`] with served positions kept, and the watch's catalogue view.
+    fn held_reports(
+        &self,
+    ) -> (
+        Vec<LossReport>,
+        Option<String>,
+        Option<Arc<read::chunks::Chunks>>,
+    ) {
+        let (read, records, chunks) = {
             let mut w = lock(&self.watch);
-            let read = match w.catch_up(&self.latch) {
+            let read = match self.catch_up(&mut w) {
                 Ok(()) => Ok(w.reports()),
                 Err(e) => Err(reader::query_error(&self.dir, e)),
             };
-            (read, loss::identities(w.recorded()))
+            let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
+            (read, loss::identities(w.recorded()), chunks)
         };
         let (read, error) = match read {
             Ok(v) => (v, None),
             Err(e) => (Vec::new(), Some(e.to_string())),
         };
+        // Q-11596: the watch passes over a removed segment the compacted files serve; the process's reader does not.
+        let error = error.or_else(|| {
+            let r = lock(&self.reader).clone()?;
+            r.missing().map(|e| e.to_string())
+        });
         let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
@@ -38,7 +66,28 @@ impl Writer {
         lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
             self.driver.held(l)
         });
-        (out, error)
+        (out, error, chunks)
+    }
+
+    /// Catches the loss watch up, passing over a missing segment that lies wholly at or below C(g) as the key lookups
+    /// pass over damage there (Q-11333).
+    fn catch_up(&self, w: &mut loss::Watch) -> Result<(), kvik_log::reader::ReaderError> {
+        loop {
+            let missing = match w.catch_up(&self.latch) {
+                Err(kvik_log::reader::ReaderError::SegmentMissing { file_id }) => file_id,
+                r => return r,
+            };
+            let gone = kvik_log::reader::ReaderError::SegmentMissing { file_id: missing };
+            let Some(g) = w
+                .chunks(&*self.env.fs, &self.dir, &self.store_id)
+                .and_then(|c| c.below_in(missing))
+            else {
+                return Err(gone);
+            };
+            if !w.pass_over(start::log_reader(&self.dir, &self.env)?, g, missing)? {
+                return Err(gone);
+            }
+        }
     }
 
     /// Acknowledges `data_lost` losses in one manifest record (W5): each one's extent under every identity it stands
@@ -46,8 +95,9 @@ impl Writer {
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let acks = lock(&self.acks).clone();
-        let (losses, seen) = self
-            .losses()
+        let held = self.held_reports().0;
+        // Q-11331: identities resolve against the reports before served positions are left out.
+        let (losses, seen) = held
             .iter()
             .filter(|l| {
                 ids.contains(&l.identity)
@@ -265,11 +315,8 @@ impl Writer {
             );
         }
         reasons.extend(self.backup.reason(&*self.env.clock));
-        match (self.fault(), reasons.is_empty()) {
-            (Some(f), _) => Health::ReadOnly {
-                cause: fault_out(&f),
-                reasons,
-            },
+        match (self.fault().map(|f| self.fault_of(&f)), reasons.is_empty()) {
+            (Some(cause), _) => Health::ReadOnly { cause, reasons },
             (None, true) => Health::Ok,
             (None, false) => Health::Degraded { reasons },
         }

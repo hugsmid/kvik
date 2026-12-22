@@ -39,7 +39,7 @@ fn every_sealed_file_is_uploaded_and_verified_exactly_once() {
     h.check_done();
     let keys = Keys::new(ID);
     for (desc, _) in &h.segments {
-        assert_eq!(h.puts_of(&keys.file(desc)), 1);
+        assert_eq!(h.puts_of(&keys.file(desc, 0)), 1);
     }
     let p = d.progress();
     assert_eq!((p.queued_files, p.uploaded_files), (0, 3));
@@ -81,7 +81,7 @@ fn the_copy_verified_record_comes_after_its_upload_and_before_the_records_that_n
     };
     // Epochs: 1 the initial record, 2 the sealed-segment record, 3 the copy, 4 the empty record settling it.
     assert_eq!(copy_epoch, 3);
-    assert!(put(&keys.file(&f)) < copy);
+    assert!(put(&keys.file(&f, 0)) < copy);
     assert!(copy < put(&keys.record(0, 2)));
     assert!(put(&keys.record(0, 2)) < put(&keys.marker(0, 2)));
     assert!(put(&keys.marker(0, 2)) < put(&keys.record(0, 3)));
@@ -129,7 +129,7 @@ fn a_kill_at_every_sink_call_resumes_without_a_duplicate_or_a_lost_file() {
         run_idle(&mut d, &mut now);
         h.check_done();
         for (desc, _) in &h.segments {
-            assert!(h.puts_of(&Keys::new(ID).file(desc)) <= 2, "{k}");
+            assert!(h.puts_of(&Keys::new(ID).file(desc, 0)) <= 2, "{k}");
         }
     }
 }
@@ -220,7 +220,7 @@ fn a_restart_mid_queue_repeats_at_most_one_put_per_file() {
     let repeated: usize = h
         .segments
         .iter()
-        .map(|(desc, _)| h.puts_of(&keys.file(desc)) - 1)
+        .map(|(desc, _)| h.puts_of(&keys.file(desc, 0)) - 1)
         .sum();
     assert_eq!(repeated, 0);
     // The cursor comes from the bucket's listing, so no record goes up twice.
@@ -304,7 +304,7 @@ fn retries_back_off_to_the_maximum_and_progress_resets_them() {
 fn other_content_under_a_file_key_fails_and_is_never_overwritten() {
     let mut h = Harness::new();
     let f = h.seal(20);
-    let key = Keys::new(ID).file(&f);
+    let key = Keys::new(ID).file(&f, 0);
     h.sink.mem.set(&key, b"someone else's");
     let mut d = h.driver();
     let s = run(&mut d, &mut Duration::default(), 100);
@@ -335,13 +335,13 @@ fn a_local_file_without_its_recorded_hash_fails_by_name() {
         Step::Failed(UploadError::LocalHash { file }) => assert_eq!(file, f.file_ref()),
         s => panic!("{s:?}"),
     }
-    assert_eq!(h.puts_of(&Keys::new(ID).file(&f)), 0);
+    assert_eq!(h.puts_of(&Keys::new(ID).file(&f, 0)), 0);
 }
 
 #[test]
-fn an_object_above_the_limit_fails_before_any_put() {
+fn an_object_above_the_limit_fails_before_any_put_naming_its_file() {
     let mut h = Harness::new();
-    h.seal(5_000);
+    let f = h.seal(5_000);
     let mut c = cfg();
     c.max_object = 4_000;
     let mut d = Uploader::new(
@@ -353,14 +353,21 @@ fn an_object_above_the_limit_fails_before_any_put() {
         c,
     );
     let s = run(&mut d, &mut Duration::default(), 100);
-    assert!(matches!(s, Step::Failed(UploadError::Envelope(_))), "{s:?}");
+    match s {
+        Step::Failed(UploadError::TooLarge { file, size }) => {
+            assert_eq!(file, f.file_ref());
+            assert!(size > 4_000, "{size}");
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(h.puts_of(&Keys::new(ID).file(&f, 0)), 0);
 }
 
 #[test]
 fn q284_an_object_not_reported_after_its_put_is_looked_up_until_lost_then_uploaded_again() {
     let mut h = Harness::new();
     let f = h.seal(20);
-    let key = Keys::new(ID).file(&f);
+    let key = Keys::new(ID).file(&f, 0);
     h.stat_fault(&key, Some(StatFault::Absent(1_000)));
     let mut d = h.driver();
     let (mut now, mut put_at, mut reput_at, mut lookups) = (Duration::ZERO, None, None, 0);
@@ -397,7 +404,7 @@ fn q284_an_object_not_reported_after_its_put_is_looked_up_until_lost_then_upload
 fn q284_lookups_while_the_bucket_answers_nothing_else_never_count_an_object_lost() {
     let mut h = Harness::new();
     let f = h.seal(20);
-    let key = Keys::new(ID).file(&f);
+    let key = Keys::new(ID).file(&f, 0);
     h.stat_fault(&key, Some(StatFault::Absent(1_000)));
     let mut d = h.driver();
     let mut now = Duration::ZERO;
@@ -424,7 +431,7 @@ fn q284_lookups_while_the_bucket_answers_nothing_else_never_count_an_object_lost
 fn other_content_reported_after_a_put_fails_without_another_put() {
     let mut h = Harness::new();
     let f = h.seal(20);
-    let key = Keys::new(ID).file(&f);
+    let key = Keys::new(ID).file(&f, 0);
     h.stat_fault(&key, Some(StatFault::Other));
     let mut d = h.driver();
     let s = run(&mut d, &mut Duration::default(), 100);
@@ -501,7 +508,7 @@ fn q280_a_rebuilt_manifest_verifies_each_copy_again_without_a_new_upload() {
     run_idle(&mut d, &mut Duration::default());
     let keys = Keys::new(ID);
     for (desc, _) in &h.segments {
-        assert_eq!(h.puts_of(&keys.file(desc)), 1, "no second upload");
+        assert_eq!(h.puts_of(&keys.file(desc, 0)), 1, "no second upload");
     }
     assert!(h.events().len() > puts_before);
     assert_eq!(d.progress().uploaded_files, 0);
@@ -513,7 +520,7 @@ fn q280_a_rebuilt_copy_the_bucket_no_longer_reports_is_uploaded_again() {
     let h = three();
     run_idle(&mut h.driver(), &mut Duration::default());
     let keys = Keys::new(ID);
-    let gone = keys.file(&h.segments[1].0);
+    let gone = keys.file(&h.segments[1].0, 0);
     h.sink.mem.remove(&gone);
     h.close();
     let files = local_files(&h);
@@ -528,7 +535,7 @@ fn q280_a_rebuilt_copy_the_bucket_no_longer_reports_is_uploaded_again() {
     h.set_app(app);
     run_idle(&mut h.driver(), &mut Duration::default());
     assert_eq!(h.puts_of(&gone), 2);
-    assert_eq!(h.puts_of(&keys.file(&h.segments[0].0)), 1);
+    assert_eq!(h.puts_of(&keys.file(&h.segments[0].0, 0)), 1);
     h.check_done();
 }
 
@@ -597,7 +604,7 @@ fn the_driver_reads_local_files_through_the_store_directory() {
     );
     let env = TestEnvelope::new(KEY);
     run_idle(&mut h.driver(), &mut Duration::default());
-    let key = Keys::new(ID).file(&f);
+    let key = Keys::new(ID).file(&f, 0);
     let obj = h.sink.mem.objects()[&key].clone();
     assert_eq!(env.open(&key, &obj).unwrap(), h.segments[0].1);
 }
@@ -697,8 +704,8 @@ fn q282_a_record_naming_a_file_retired_before_its_upload_does_not_wait_for_it() 
     drop(log);
     run_idle(&mut h.driver(), &mut Duration::default());
     let keys = Keys::new(ID);
-    assert_eq!(h.puts_of(&keys.file(&old)), 0);
-    assert_eq!(h.puts_of(&keys.file(&new)), 1);
+    assert_eq!(h.puts_of(&keys.file(&old, 0)), 0);
+    assert_eq!(h.puts_of(&keys.file(&new, 0)), 1);
     h.check_done();
 }
 
@@ -800,7 +807,7 @@ fn other_content_under_the_store_key_fails_and_is_never_overwritten() {
         h.sink.mem.objects()[&keys.store()],
         b"not this store's descriptor"
     );
-    assert_eq!(h.puts_of(&keys.file(&f)), 0);
+    assert_eq!(h.puts_of(&keys.file(&f, 0)), 0);
 }
 
 #[test]
@@ -809,7 +816,7 @@ fn q280_a_rebuilt_copy_the_bucket_reports_otherwise_fails_and_is_not_marked_veri
     run_idle(&mut h.driver(), &mut Duration::default());
     let keys = Keys::new(ID);
     let first = &h.segments[0].0;
-    h.sink.mem.set(&keys.file(first), b"damaged or replaced");
+    h.sink.mem.set(&keys.file(first, 0), b"damaged or replaced");
     h.close();
     h.set_app(rebuild_final(&h));
     let mut d = h.driver();

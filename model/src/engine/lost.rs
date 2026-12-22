@@ -213,7 +213,7 @@ impl Disk {
         !self.cold.is_empty() || !self.bucket.objects.is_empty()
     }
 
-    fn compacted_listed(&self) -> Vec<FileId> {
+    pub(crate) fn compacted_listed(&self) -> Vec<FileId> {
         self.listed_at(self.latest_epoch())
             .into_iter()
             .filter(|f| self.files[f].class != FileClass::Segment)
