@@ -516,7 +516,7 @@ pub enum ManifestOp {
     },
     /// A file recorded lost is listed again, its copy swapped in (`format.md`
     /// A.14 `0x21`; Q-12876). The files a store with a backup records lost
-    /// stay listed here, so it only ends the file's loss.
+    /// stay listed here, so there it only ends the file's loss.
     FileBack {
         /// The file.
         file: FileId,
@@ -1751,15 +1751,22 @@ impl Disk {
         out
     }
 
-    /// Retired files, each with the record that retired it: its epoch and
-    /// the files that replaced it (added by the same record).
+    /// Retired files not listed again since (Q-12876), each with the record
+    /// that retired it: its epoch and the files that replaced it (added by
+    /// the same record).
     pub fn retired(&self) -> BTreeMap<FileId, (u64, Vec<FileId>)> {
         let mut out = BTreeMap::new();
         for r in &self.manifest {
-            if let ManifestOp::Publish { added, retired, .. } = &r.op {
-                for f in retired {
-                    out.insert(*f, (r.epoch, added.iter().map(|a| a.file).collect()));
+            match &r.op {
+                ManifestOp::Publish { added, retired, .. } => {
+                    for f in retired {
+                        out.insert(*f, (r.epoch, added.iter().map(|a| a.file).collect()));
+                    }
                 }
+                ManifestOp::FileBack { file } => {
+                    out.remove(file);
+                }
+                _ => {}
             }
         }
         out
@@ -1769,11 +1776,17 @@ impl Disk {
     pub fn listed_at(&self, epoch: u64) -> Vec<FileId> {
         let mut set = BTreeSet::new();
         for r in self.manifest.iter().take_while(|r| r.epoch <= epoch) {
-            if let ManifestOp::Publish { added, retired, .. } = &r.op {
-                set.extend(added.iter().map(|a| a.file));
-                for f in retired {
-                    set.remove(f);
+            match &r.op {
+                ManifestOp::Publish { added, retired, .. } => {
+                    set.extend(added.iter().map(|a| a.file));
+                    for f in retired {
+                        set.remove(f);
+                    }
                 }
+                ManifestOp::FileBack { file } => {
+                    set.insert(*file);
+                }
+                _ => {}
             }
         }
         set.into_iter().collect()

@@ -955,7 +955,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   parsers refuse a field below `0x8000` that `0x23` does not define, except field 0, which the log parser reads as padding and skips. A rebuild restates a
   file-scoped record it can read and never lists its file live, unless a record it carries lists the file again or
   a closing record of outcome 1 over the loss shows that a corrupt one did, which it then restates; a carried listing
-  is taken as it was, though the loss or the retirement it followed is corrupt; one that lost the record lists a file that verifies
+  is taken as it was, though the loss or the retirement it followed is corrupt. With the listing corrupt and no valid
+  closing record, though the outcome 5 written between them is valid, the file stays lost and its loss is reported;
+  no swap brings it back, since its finding is cleared. A rebuild that lost the record lists a file that verifies
   live again and holds one in quarantine, with no loss restated (Q-7027, Q-7310). Binaries up to train 15 differ by
   parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
   refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their

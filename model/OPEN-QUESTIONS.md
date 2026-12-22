@@ -15030,7 +15030,10 @@ any publish of a retired file, so nothing could say that the file is live.
 description, while the latest record naming it lost is above its latest listing and below its retirement. The file is
 lost no more once its latest listing is above every record naming it lost, also after a later merge retires it; one
 recorded lost and not yet retired, with no such listing, is still lost. A reader at an epoch between the retirement
-and the listing does not see it. The model's `FileBack` is that record; before it a copy never ended a loss of files in the model.
+and the listing does not see it. The other files of its period may have been merged meanwhile, so it may be listed
+beside a file whose range spans its own and holds none of its positions; reads, the counts and the next merge take it
+as any other live file (`a_file_back_beside_a_merge_of_its_neighbours_is_served_counted_and_merged_again`).
+The model's `FileBack` is that record; before it a copy never ended a loss of files in the model.
 A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
 **Settle by.** The store's swap of a recorded lost file, with its crash tests.
 
@@ -15088,4 +15091,5 @@ measured). Reads of facts and the closing count are right either way.
 **Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
 rebuild after the listing reads them. Proposed: the listing marks the file's `t` range dirty for the tree and voids a
 series directory written between the two records.
-**Settle by.** Before the swap of a recorded lost file runs on a store with the tree on.
+**Settle by.** The attachment of a backup, the first step to give a store a source of copies; until then no store
+outside the tests swaps a file.
