@@ -419,14 +419,14 @@ impl Deliverer {
     }
 
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
-    /// outranked when committed and whether that rests on fewer than all its key's earlier facts; an error when the log
-    /// could not be read to `to` or no longer holds `at`.
+    /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and the generation of
+    /// the first position kept from `to` on; an error when the log could not be read to `to` or no longer holds `at`.
     pub(super) fn facts_between(
         &self,
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Result<Vec<(Stored, bool, bool)>, Unread> {
+    ) -> Result<(Vec<(Stored, bool, bool)>, Option<u32>), Unread> {
         self.slow.set(self.slow.get() + 1);
         let mut reader =
             crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
@@ -456,7 +456,7 @@ impl Deliverer {
             },
         );
         let _ = reader.close();
-        let out = read?;
+        let (out, after) = read?;
         let mut keys: Vec<Key> = out
             .iter()
             .filter(|s| s.row.changed_at.is_some())
@@ -469,21 +469,21 @@ impl Deliverer {
         } else {
             self.read_keys(&keys)
         };
-        Ok(out
-            .into_iter()
-            .map(|s| {
-                let key = (s.row.series_id, s.row.t);
-                let Some(c) = s.row.changed_at else {
-                    return (s, false, false);
-                };
-                let outranked =
-                    found.facts.get(&key).into_iter().flatten().any(|f| {
+        let facts =
+            out.into_iter()
+                .map(|s| {
+                    let key = (s.row.series_id, s.row.t);
+                    let Some(c) = s.row.changed_at else {
+                        return (s, false, false);
+                    };
+                    let outranked = found.facts.get(&key).into_iter().flatten().any(|f| {
                         f.position < s.position && f.row.changed_at.is_some_and(|d| d > c)
                     });
-                let unchecked = !outranked && found.unreadable.contains(&key);
-                (s, outranked, unchecked)
-            })
-            .collect())
+                    let unchecked = !outranked && found.unreadable.contains(&key);
+                    (s, outranked, unchecked)
+                })
+                .collect();
+        Ok((facts, after))
     }
 }
 
@@ -502,7 +502,8 @@ pub(super) enum Unread {
     Below,
 }
 
-/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`; an error
+/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
+/// generation of the first position kept from `to` on; an error
 /// if a part of the log could not be read before `to` was reached, or the first batch of `at`'s generation starts
 /// above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
 fn read_positions(
@@ -511,8 +512,9 @@ fn read_positions(
     to: LogPos,
     compacted: &dyn Fn(LogPos) -> bool,
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<Vec<Stored>, Unread> {
+) -> Result<(Vec<Stored>, Option<u32>), Unread> {
     let mut out: Vec<Stored> = Vec::new();
+    let mut after: Option<u32> = None;
     let mut generation: Option<u32> = None;
     loop {
         let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
@@ -524,8 +526,11 @@ fn read_positions(
                     if opens && starts_above(b.first, at) && compacted(at) {
                         return Err(Unread::Below);
                     }
+                    if b.last >= to {
+                        after.get_or_insert(b.first.generation);
+                    }
                     if b.first >= to {
-                        return Ok(out);
+                        return Ok((out, after));
                     }
                     if b.last < at {
                         continue;
@@ -549,13 +554,16 @@ fn read_positions(
                         }
                     }
                 }
-                ReadEvent::Void { above, .. } => out.retain(|s| s.position <= above),
+                ReadEvent::Void { above, .. } => {
+                    out.retain(|s| s.position <= above);
+                    after = after.filter(|_| above >= to);
+                }
                 ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
             }
         }
         if !more {
-            return Ok(out);
+            return Ok((out, after));
         }
     }
 }

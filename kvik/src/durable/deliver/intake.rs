@@ -176,11 +176,13 @@ impl Deliverer {
         queued: usize,
         ctx: &Ctx<'_>,
     ) -> Result<Catch, Unread> {
-        // Positions of two generations give no count: restored in place, as before the bound (Q-12517).
+        // Positions of two generations give no count, so a catch-up from an earlier one always reads the log in chunks
+        // (Q-12517).
         let held = at >= self.items_from
-            || at.generation != self.items_from.generation
-            || (self.items_from.sequence - at.sequence).saturating_add(self.items.len() as u64)
-                <= self.kept_cap() as u64;
+            || (at.generation == self.items_from.generation
+                && (self.items_from.sequence - at.sequence)
+                    .saturating_add(self.items.len() as u64)
+                    <= self.kept_cap() as u64);
         if held {
             if self.side.as_ref().is_some_and(|s| s.owner == name) {
                 self.side = None;
@@ -200,7 +202,7 @@ impl Deliverer {
             generation: at.generation,
             sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
         };
-        let facts = match self.facts_between(at, end, ctx) {
+        let (facts, after) = match self.facts_between(at, end, ctx) {
             Ok(f) => f,
             Err(e) => {
                 if e == Unread::Failed {
@@ -225,8 +227,24 @@ impl Deliverer {
             );
         }
         self.note_held(side.len());
+        // Where nothing of `at`'s generation is left from `end`, the read covers the rest of it, and the next starts at
+        // the first position of the generation that follows.
+        let entry = self.entries.range(end..).next().map(|(p, _)| p.generation);
+        let follows = after
+            .into_iter()
+            .chain(entry)
+            .min()
+            .unwrap_or(self.items_from.generation);
+        let last = if follows > at.generation {
+            LogPos {
+                generation: follows,
+                sequence: 0,
+            }
+        } else {
+            before(end)
+        };
         // Positions above the head are not taken yet: a read kept across polls covers only those it saw.
-        Ok(Catch::Side((side, before(end).min(self.head))))
+        Ok(Catch::Side((side, last.min(self.head))))
     }
 
     /// Keeps what is left of a catch-up's side read from `at` for the next poll; one wholly passed is dropped.
@@ -250,7 +268,7 @@ impl Deliverer {
             return Ok(());
         }
         let to = self.items_from;
-        let facts = match self.facts_between(at, to, ctx) {
+        let (facts, _) = match self.facts_between(at, to, ctx) {
             Ok(f) => f,
             Err(e) => {
                 if e == Unread::Failed {
