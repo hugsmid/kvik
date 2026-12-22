@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::plan::meets;
 use super::slots::Slots;
 use super::*;
 use crate::reader::spans::{Pushed, SPANS_BYTES, Sealed as Summarised, SealedSpans};
@@ -200,6 +201,17 @@ impl Caches {
             self.bytes -= old.bytes;
         }
         self.note_held(0);
+    }
+
+    /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
+    pub(super) fn rules_out(&mut self, file_id: u64, wanted: &[Wanted]) -> bool {
+        let Some(c) = self.index.get_mut(&file_id) else {
+            return false;
+        };
+        self.tick += 1;
+        c.used = self.tick;
+        let s = c.value.as_ref();
+        s.is_some_and(|s| !wanted.iter().any(|w| meets(s, w)))
     }
 
     pub(super) fn take_map(&mut self, file_id: u64) -> SegmentMap {

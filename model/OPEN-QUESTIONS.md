@@ -15111,8 +15111,10 @@ Lead, reads. Q-1066 makes every later lookup of the reader incomplete, for which
 lookup that chooses its segments by the summary of sealed segments lists nothing, but the summary still knows the series
 and the times the segment held.
 **Ruled (lead).** A lookup that could need the segment is incomplete, every time; one whose ranges or positions
-provably exclude it is answered. Pinned as `a_vanished_segment_fails_only_the_calls_that_could_need_it` and, against the
-walk, `a_lookup_through_the_spans_equals_the_walk`.
+provably exclude it is answered. A call whose ranges the segment's held index excludes does not ask whether the segment
+is still there, so it neither fails nor notices. Pinned as `a_vanished_segment_fails_only_the_calls_that_could_need_it`,
+`a_chosen_segment_its_held_index_rules_out_is_not_opened` and, against the walk,
+`a_lookup_through_the_spans_equals_the_walk`.
 **Settle by.** Settled.
 
 ## Q-12836 — The index of a sealed segment that is rewritten (lead)
@@ -15171,7 +15173,9 @@ could then differ, and a read whose facts or definitions lay in it could answer 
 **Provisional default.** `Lookup::vanished` counts the segments the reader found gone with no record of it, or may have
 passed over, since it was opened. The first pass of a read notes the count, and a later one with a higher count ends
 the read with `NotAvailable`, as before. It costs the same whatever the number of segments. Another read of the same
-reader may raise the count meanwhile, so a read may end for a segment it did not need; it is safe to make again.
+reader may raise the count meanwhile, so a read may end for a segment it did not need; it is safe to make again. So
+may one that began after the segment went: a pass that its index excludes passes over it without a count (Q-12696), and
+a later pass that could need it is the first to find it gone.
 Pinned as `a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over` and
 `a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
 **Settle by.** The change that has `at` find a series' last facts by the summary.

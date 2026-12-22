@@ -237,7 +237,8 @@ impl LogReader {
             let Some(mut n) = spans.name(slot).filter(|_| spans.is_present(slot)) else {
                 continue;
             };
-            if past_mark(&n, &mark) {
+            // Before its name: a call that cannot need it does not ask whether it is there (Q-12696).
+            if past_mark(&n, &mark) || self.caches.rules_out(n.file_id, p.wanted) {
                 continue;
             }
             let there = if self.caches.index.contains_key(&n.file_id) {
