@@ -13,6 +13,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::record::{Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_RESTORED, Publish};
 
 mod crash;
+mod merged;
 mod model_twin;
 mod pair;
 

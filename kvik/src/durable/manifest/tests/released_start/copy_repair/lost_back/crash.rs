@@ -59,6 +59,19 @@ fn a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward() {
     let n = l.positions();
     let restored = Some(LossState::Closed(Closed::Restored { positions: n }));
     let clean = l.r.fs.snapshot();
+    let whole = {
+        let run = on(&l.r, clean.snapshot());
+        let partial = facts(&open_reader(&run)).unwrap();
+        run.fs.poke(&n_path(&run, &l.f), 0, &l.plain);
+        let mut a = appender(&run);
+        for b in back_records(&l.f, epoch) {
+            a.append(b, 20).unwrap();
+        }
+        drop(a);
+        let whole = facts(&open_reader(&run)).unwrap();
+        assert!(partial.len() < whole.len());
+        whole
+    };
     let mut met = std::collections::BTreeMap::new();
     let (mut at, mut quiet, mut round) = (0, 0, 0u64);
     loop {
@@ -101,6 +114,7 @@ fn a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward() {
             assert_eq!(cleared_by(&w, &l.f, epoch), Some(5), "{at}: {got:?}");
             assert_eq!(restored_closings(&c), [(Some(n), false)], "{at}: {got:?}");
             assert!(c.file(file).unwrap().is_live(), "{at}: {got:?}");
+            assert_eq!(facts(&open_reader(&run)).unwrap(), whole, "{at}: {got:?}");
         } else {
             assert_eq!(c.closings().count(), 0, "{at}: {got:?}");
             assert_eq!(c.restorable(file), Some(epoch), "{at}: {got:?}");
@@ -116,7 +130,9 @@ fn a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward() {
         assert_eq!(state_of(&w.losses(), &l.f), restored, "{at}: {got:?}");
         assert_eq!(restored_closings(&records(&run)), [(Some(n), false)]);
         assert_eq!(run.fs.read(&n_path(&run, &l.f)), Some(l.plain.clone()));
+        assert_eq!(facts(&open_reader(&run)).unwrap(), whole, "{at}: {got:?}");
         w.shutdown().unwrap();
+        assert_eq!(facts(&open_reader(&run)).unwrap(), whole, "{at}: {got:?}");
         at += 1;
     }
 }
