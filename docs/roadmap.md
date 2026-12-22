@@ -61,9 +61,9 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 - [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
 - [x] 5.4 Live state and windowed operators over recent facts (live staleness as built; Q-16 open; funnel
   windows up to 24 hours, Q-8112)
-- [ ] 5.5 Differential tests against the model; routing and delivery benchmarks. Steps 3 (releases in the
-  crash differential) and 4 (benchmarks, [container run](measurements/5.5-delivery.md)) are recorded; open: Q-12812 and
-  Q-12814
+- [ ] 5.5 Differential tests against the model; routing and delivery benchmarks. Releases in the crash
+  differential and the delivery benchmarks ([container run](measurements/5.5-delivery.md)) are recorded; open: Q-12812
+  and Q-12814
 - [x] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
   rule 1, principle 3 and invariants 2 and 11 rewritten to keep complete flagged batches beyond the mark (Q-125)
 - [ ] 5.6 **Gate** — delivery looked at as a whole

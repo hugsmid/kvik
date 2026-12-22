@@ -122,7 +122,8 @@ pub enum ModelFault {
     Release(usize),
 }
 
-/// The highest position of the segments the in-memory store of `dir` has released, and how many there are.
+/// The highest position of the segments the in-memory store of `dir` has released, and how many there are; `None` with no
+/// such store or nothing released.
 #[doc(hidden)]
 pub fn model_released(dir: &Path) -> Option<(Position, usize)> {
     let shared = lock(&STORES).get(dir).cloned()?;
