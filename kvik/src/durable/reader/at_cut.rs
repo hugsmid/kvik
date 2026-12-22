@@ -141,14 +141,19 @@ impl DurableReader {
         })
     }
 
-    /// The facts at the positions `wanted` names, at `v`'s cut, each read from the one segment that holds it, as
-    /// [`DurableReader::lookup`] reads.
+    /// The facts at the positions `wanted` names, at `v`'s cut: those at or below C(g) from the compacted files, as
+    /// their segments may be released (Q-12874), each other from the one segment that holds it.
     pub(crate) fn lookup_at(
         &self,
         v: &View,
         wanted: &[WantedAt],
     ) -> Result<Vec<FoundFact>, QueryError> {
-        let log = self.at_cut(v, |r, lost| r.lookup_at(wanted, lost))?;
+        let above: Vec<_> = wanted
+            .iter()
+            .filter(|w| !v.chunks().compacted(w.position))
+            .copied()
+            .collect();
+        let log = self.at_cut(v, |r, lost| r.lookup_at(&above, lost))?;
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.t, w.t)).collect();
         let mut found = self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
