@@ -1,5 +1,5 @@
 //! The derived files on `kvik-maint` (`format.md` A.18): the log directory at each seal, the series directory on
-//! the byte-bounded cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is
+//! the byte- and position-bounded cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is
 //! written naming a position above the last synced mark (`spec.md` §3 Durable mark), and `through` never passes a
 //! sealed segment that is not listed (A.18 Contiguity). A failed write is counted and tried again with a growing
 //! wait; it never stops the writer, since every reader treats a missing file as absent.
@@ -12,6 +12,7 @@
 
 mod pressure;
 mod start;
+mod tail;
 
 use pressure::PressureHold;
 
@@ -157,6 +158,9 @@ pub struct DirectoryStart {
     /// The series directory's bound on uncovered sealed bytes ([`crate::directory::cadence::SERIES_BYTES`]; tests
     /// use a smaller one).
     pub series_bytes: u64,
+    /// The series directory's bound on the positions above its `through`
+    /// ([`crate::directory::cadence::SERIES_POSITIONS`]; tests use a smaller one).
+    pub series_positions: u64,
     /// The restored ends in force (`spec.md` §8 Generations), which the root carries.
     pub restored: Vec<RestoredEnd>,
 }
@@ -653,6 +657,8 @@ impl Directories {
             if self.open.segments.len() == logdir::GROUP_SEGMENTS && self.root_dirty {
                 self.write_log_directory(now, wall);
             }
+            // As in `finish`, the series directory does not wait for the log directory's start work.
+            self.write_tail(synced, now, wall);
             return Some(self.retry_in(Work::Start, now).unwrap_or(Duration::ZERO));
         }
         let mut wait: Option<Duration> = None;
@@ -678,6 +684,9 @@ impl Directories {
                     self.retry_in(Work::Series, now)
                         .map_or(RETRY, |d| d.max(RETRY)),
                 );
+            }
+            if let Some(d) = self.write_tail(synced, now, wall) {
+                soon(d);
             }
         }
         if let Some(d) = self.status(synced, now, wall) {

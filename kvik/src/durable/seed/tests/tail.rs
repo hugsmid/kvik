@@ -1,8 +1,7 @@
 //! The log above the seed after a kill under a bulk load (`format.md` A.18 Cadence, Q-12706).
 
 use super::*;
-
-const POSITIONS: u64 = 1 << 18;
+use kvik_log::directory::cadence::SERIES_POSITIONS;
 
 fn covered(w: &World) -> u64 {
     let store_id = kvik_log::store::read_descriptor(&*w.env.fs, &w.dir)
@@ -29,7 +28,7 @@ fn a_bulk_writer_killed_in_an_open_segment_leaves_a_bounded_tail_above_the_seed(
             block_on(w.store().emit(&chunk)).unwrap();
             k += CHUNK;
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while k as u64 - covered(&w).min(k as u64) > POSITIONS {
+            while k as u64 - covered(&w).min(k as u64) > SERIES_POSITIONS {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "{} positions above the directory",

@@ -14,7 +14,7 @@ use super::super::{
     CallSource, CommitError, Done, Fault, FaultOp, LogWriter, Wait, create_segment,
     seal_segment_described,
 };
-use super::{CallHandle, MaintWaits, Shared, SharedSource, lock};
+use super::{CallHandle, MaintWaits, SeriesAt, Shared, SharedSource, lock};
 
 /// Hands requests and seal jobs to `kvik-maint` and takes its results.
 fn exchange(s: &Shared, w: &mut LogWriter) {
@@ -49,9 +49,14 @@ fn exchange(s: &Shared, w: &mut LogWriter) {
         // Before `kvik-maint` can take the work: a seal renames its file into `log/` before it is described.
         lock(&s.info).en_route = true;
     }
+    let series = m.series_at.is_some_and(|a| a.reached(w.stats()));
+    if series {
+        m.series_at = None;
+        m.derived_now = true;
+    }
     let idle = m.idle;
     drop(m);
-    if work && idle {
+    if (work || series) && idle {
         s.notify_maint();
     }
 }
@@ -538,16 +543,31 @@ impl Stepper {
 /// Runs the derived files' due work; asks the writer for a mark sync when a sealed segment waits for one (`spec.md`
 /// §3 Durable mark: a write that would name a position above the last synced mark forces the next mark sync).
 fn run_directories(s: &Shared, d: &mut Directories) -> Option<Duration> {
-    let synced = lock(&s.info).stats.mark_synced;
+    let (synced, durable) = {
+        let i = lock(&s.info);
+        (i.stats.mark_synced, i.stats.durable)
+    };
     let now = s.clock.monotonic();
     let after = d.run(synced, now, s.clock.wall());
-    if d.waits_for(synced) {
-        {
-            let mut f = lock(&s.front);
-            f.mark_sync = true;
-            f.wake = true;
-        }
-        s.notify_writer();
+    // Due at the synced mark already: `d.run` gave the wait until its next try.
+    let series = d
+        .series_due_at()
+        .filter(|at| synced.sequence < *at)
+        .map(|at| {
+            if durable.sequence >= at {
+                SeriesAt::Synced(at)
+            } else {
+                SeriesAt::Durable(at)
+            }
+        });
+    let changed = std::mem::replace(&mut lock(&s.maint).series_at, series) != series;
+    let sync = d.waits_for(synced) || matches!(series, Some(SeriesAt::Synced(_)));
+    if sync {
+        lock(&s.front).mark_sync = true;
+    }
+    // The writer looks at `series_at` in its turns, and its last may have passed the sequence before it was set.
+    if sync || (changed && series.is_some()) {
+        s.wake_writer();
     }
     after.map(|a| now + a)
 }

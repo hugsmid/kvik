@@ -123,6 +123,26 @@ struct Maint {
     idle: bool,
     /// A [`MaintWake`] asked for the derived files' step now.
     derived_now: bool,
+    /// What the series directory's position rule waits for (`format.md` A.18 Cadence, Q-12706).
+    series_at: Option<SeriesAt>,
+}
+
+/// A sequence at which `kvik-maint` is woken for the series directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeriesAt {
+    /// Once durable: `kvik-maint` then asks for the mark sync the write needs.
+    Durable(u64),
+    /// Once the mark is synced past it.
+    Synced(u64),
+}
+
+impl SeriesAt {
+    fn reached(self, stats: &LogStats) -> bool {
+        match self {
+            SeriesAt::Durable(at) => stats.durable.sequence >= at,
+            SeriesAt::Synced(at) => stats.mark_synced.sequence >= at,
+        }
+    }
 }
 
 #[derive(Debug)]

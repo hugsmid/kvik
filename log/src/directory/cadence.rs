@@ -1,5 +1,6 @@
 //! When the series directory is written (`format.md` A.18 Cadence): once the sealed bytes it does not cover, plus
-//! the largest of the recent seals, would pass [`SERIES_BYTES`], and otherwise at least every [`SERIES_INTERVAL`].
+//! the largest of the recent seals, would pass [`SERIES_BYTES`], once [`SERIES_POSITIONS`] positions follow the last
+//! one, and otherwise at least every [`SERIES_INTERVAL`].
 //! So between writes the uncovered sealed bytes stay at most `SERIES_BYTES`, and while a due write waits for the
 //! mark sync at most `SERIES_BYTES` plus one seal; a reader beyond its [`READER_ALLOWANCE`] fails its call with
 //! `DirectoryUnavailable` and seeds again at its next (Q-773, Q-11173).
@@ -15,6 +16,9 @@ pub const SERIES_BYTES: u64 = 32 << 20;
 pub const READER_ALLOWANCE: u64 = 64 << 20;
 /// Positions after the last series directory's `through` above which a clean shutdown writes one through the mark.
 pub const SHUTDOWN_POSITIONS: u64 = 1 << 16;
+/// Positions after the last series directory's `through` at which the next is written, seals or not (Q-12706): far
+/// above what a home-rate store commits in [`SERIES_INTERVAL`].
+pub const SERIES_POSITIONS: u64 = 1 << 18;
 /// The longest time between two series directory writes while segments seal.
 pub const SERIES_INTERVAL: Duration = Duration::from_secs(15 * 60);
 

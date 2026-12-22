@@ -1410,17 +1410,19 @@ after which it writes no file; a reader ignores its pressure flag and its level.
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
 each seal, once the mark is synced past it. The series directory: once the sealed bytes it does not cover, plus the
-largest of the last 16 seals, would pass 32 MiB, and otherwise at least every 15 minutes, and at a clean shutdown,
-after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the last one's
-`through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is near the
-head, `spec.md` §3 Order of a start); so between writes they stay
-at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take the batches) at most 32
-MiB plus the seals since. Segments that seal by size (the default 64 MiB) are covered at every seal; small timed
-seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 MiB allowance fails its call with
-`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173).
-The allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C
-and SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of
-health or pressure (looked at once a second).
+largest of the last 16 seals, would pass 32 MiB, once 262,144 positions follow the last one's `through`, sealed or not
+(Q-12706), and otherwise at least every 15 minutes, and at a clean shutdown, after the last mark sync, through what
+the deliverer took, when more than 65,536 positions follow the last one's `through` or when the last one was written
+under another reset stamp (Q-12456; so the next start's seed is near the head, `spec.md` §3 Order of a start); so
+between writes they stay at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take
+the batches) at most 32 MiB plus the seals since. The position rule forces a mark sync once that many positions are
+durable, as a listing does, so the log a start reads above its seed stays under 262,144 positions plus what commits
+while `kvik-maint` finishes the step it is on, syncs the mark and writes the file. Segments that seal by size (the
+default 64 MiB) are covered at every seal; small timed seals at the 15-minute rule. A reader whose uncovered sealed
+bytes pass its 64 MiB allowance fails its call with `DirectoryUnavailable` and seeds again at its next call, unless it
+scans (`api.md` Scan limits; Q-773, Q-11173). The allowance is at least the longest sealed segment (Q-11321). The
+cadence holds while one seal (its read, CRC32C and SHA-256) takes less time than a segment takes to fill. The status
+file: every 60 s and at once on a change of health or pressure (looked at once a second).
 
 **Crash and rebuild.** The files are unsynced, so after a power cut the newest may be invalid or absent. The writer
 keeps the previous generation and rebuilds forward from it: a group's records are reused wherever they still match

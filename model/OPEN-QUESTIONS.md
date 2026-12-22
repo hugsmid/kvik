@@ -15057,3 +15057,22 @@ way the start gives the same answers. The loss is still reported as recorded, so
 not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
 voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+
+## Q-12706 — A bulk load killed in an open segment left millions of positions above the seed
+Lead, defaults. The series directory was due only while sealed bytes were uncovered, so a writer that filled the open
+segment (up to 64 MiB, about three million positions) in seconds and was then killed left all of it to the next start,
+whose open passed 1 s. A clean shutdown did not have this, as it writes a directory through the mark.
+**Decided.** A third cadence rule: a directory once 262,144 positions follow the last one's `through`, seals or not,
+through the synced mark. `kvik-maint` is woken when that many positions are durable, asks for the mark sync the write
+needs (as a listing does, `spec.md` §3 Durable mark) and writes once it is synced; the rule does not wait for the log
+directory's start work. The bound is on what a start replays, not a promise about time: what commits during one step
+of `kvik-maint` (a seal, a checkpoint step), the mark sync and the write adds to it. A store at a home rate meets the
+15-minute rule first (262,144 positions in 15 minutes is 291 a second) and writes no more than before while its
+segments seal at the default five minutes; one with a much longer `log.seal_interval` now writes one directory every
+262,144 positions, which its start gains from. A hook further behind the mark than the bound is asked at most every
+100 ms. No format change: a reader relies on the sealed-bytes allowance only.
+**Rejected.** Sealing earlier under load: more, smaller files for every later read, and the open segment stays
+uncovered. A cheaper replay: a constant factor, with no bound.
+**Pinned by.** `log/tests/directories_tail.rs`; `kvik/src/durable/seed/tests/tail.rs`
+`a_bulk_writer_killed_in_an_open_segment_leaves_a_bounded_tail_above_the_seed`.
+**Settle by.** Settled.

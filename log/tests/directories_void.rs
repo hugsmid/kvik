@@ -29,6 +29,7 @@ fn started_on(fs: &MemFs) -> Directories {
         segment_size: 1 << 20,
         disk_critical: 0,
         series_bytes: 1,
+        series_positions: SERIES_POSITIONS,
         restored: Vec::new(),
     };
     let opts = DirectoryOptions {

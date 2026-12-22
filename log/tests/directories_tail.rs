@@ -8,8 +8,6 @@ use std::time::Instant;
 use dirs_rig::*;
 use kvik_log::writer::{Log, SystemClock};
 
-const POSITIONS: u64 = 1 << 18;
-
 /// Entries as of the limit asked for.
 #[derive(Debug)]
 struct Current;
@@ -68,14 +66,154 @@ fn a_bulk_load_in_one_open_segment_is_covered_without_a_seal_or_a_timed_mark_syn
     };
     let log = Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap();
     let mut n = 0;
-    while n < 4 * POSITIONS {
+    while n < 4 * SERIES_POSITIONS {
         let items = (0..CALL)
             .map(|k| fact(1, (n + k) as i64, Quality::Good))
             .collect();
         log.submit(items).unwrap().wait().unwrap();
         n += CALL;
-        until("covered", || n - covered(&fs).min(n) <= POSITIONS);
+        until("covered", || n - covered(&fs).min(n) <= SERIES_POSITIONS);
     }
     assert_eq!(log.stats().sealed_segments, 0);
     log.shutdown().unwrap();
+}
+
+fn at(sequence: u64) -> Position {
+    Position {
+        generation: 0,
+        sequence,
+    }
+}
+
+fn directories(fs: &MemFs, hook: Arc<dyn SealHook>, series_positions: u64) -> Directories {
+    let start = DirectoryStart {
+        generation: 0,
+        stamp: None,
+        reset_after: None,
+        prior_stamp: None,
+        segment_size: 64 << 20,
+        disk_critical: 0,
+        series_bytes: SERIES_BYTES,
+        series_positions,
+        restored: Vec::new(),
+    };
+    let opts = DirectoryOptions {
+        hook: Some(hook),
+        status_interval: None,
+    };
+    Directories::new(Arc::new(fs.clone()), &dir(), STORE_ID, start, opts)
+}
+
+fn series_written(fs: &MemFs) -> u64 {
+    read_latest(fs, &dir(), Family::Series, |b| {
+        SeriesDirectory::decode(b, &STORE_ID)
+    })
+    .unwrap()
+    .map_or(0, |(f, _)| f.file_id)
+}
+
+/// A seal every five minutes, the default, as at any home rate.
+fn six_hours(per_second: u64, series_positions: u64) -> u64 {
+    let fs = MemFs::new();
+    let mut d = directories(&fs, Arc::new(Current), series_positions);
+    let mut sealed = 0;
+    for s in 1..=6 * 3_600u64 {
+        let synced = s * per_second;
+        if s % 300 == 0 {
+            d.sealed(SegmentRecord {
+                file_id: s,
+                generation: 0,
+                has_entries: false,
+                has_labels: false,
+                first_sequence: sealed + 1,
+                last_sequence: synced,
+                first_commit_time: T0,
+                last_commit_time: T0,
+                fact_count: synced - sealed,
+                len: 1 << 20,
+                file_crc32c: 0,
+                sha256: [0; 32],
+            });
+            sealed = synced;
+        }
+        d.run(at(synced), Duration::from_secs(s), T0);
+    }
+    series_written(&fs)
+}
+
+#[test]
+fn a_home_rate_store_writes_no_more_series_directories_than_the_time_rule_asks_for() {
+    for per_second in [38, 100, 250] {
+        let n = six_hours(per_second, SERIES_POSITIONS);
+        assert_eq!(n, six_hours(per_second, u64::MAX), "at {per_second}/s");
+        assert_eq!(n, 24, "one every fifteen minutes at {per_second}/s");
+    }
+    assert!(six_hours(2_500, SERIES_POSITIONS) > 24);
+}
+
+#[test]
+fn the_position_rule_writes_at_its_bound_and_not_before_while_the_starts_steps_are_unfinished() {
+    let fs = MemFs::new();
+    let mut d = directories(&fs, Arc::new(Current), 100);
+    assert_eq!(
+        d.series_due_at(),
+        None,
+        "the kept directory is not read yet"
+    );
+    d.run(at(99), Duration::ZERO, T0);
+    assert_eq!((covered(&fs), d.series_due_at()), (0, Some(100)));
+    d.run(at(100), MS, T0);
+    assert!(!d.started());
+    assert_eq!((covered(&fs), d.series_due_at()), (100, Some(200)));
+    let now = Duration::from_secs(1);
+    d.run(at(199), now, T0);
+    assert_eq!(covered(&fs), 100);
+    d.run(at(200), now, T0);
+    assert_eq!(covered(&fs), 200);
+}
+
+/// Entries this many positions below the limit asked for.
+#[derive(Debug)]
+struct Lagging(u64);
+
+impl SealHook for Lagging {
+    fn series(&self, limit: Position, written_at: i64) -> Option<SeriesEntries> {
+        Current.series(at(limit.sequence.saturating_sub(self.0)), written_at)
+    }
+}
+
+#[test]
+fn a_hook_behind_by_more_than_the_bound_is_written_at_most_ten_times_a_second() {
+    let fs = MemFs::new();
+    let mut d = directories(&fs, Arc::new(Lagging(500)), 100);
+    let mut waits = Vec::new();
+    for ms in 0..10_000u32 {
+        let wait = d.run(at(1_000 + u64::from(ms)), ms * MS, T0);
+        if d.started() {
+            waits.push(wait);
+        }
+    }
+    let n = series_written(&fs);
+    assert!((90..=101).contains(&n), "{n} written");
+    assert!(waits.iter().all(|w| w.is_some_and(|w| w > Duration::ZERO)));
+}
+
+/// The mark, the seals and the times between runs at random: a run leaves at most the bound above the directory, and
+/// the directory never passes the synced mark.
+#[test]
+fn positions_above_the_directory_stay_under_the_bound_at_any_rate() {
+    let steps = prop::collection::vec((0u64..400, 100u64..2_000), 1..80);
+    proptest!(|(steps in steps, bound in 1u64..300)| {
+        let fs = MemFs::new();
+        let mut d = directories(&fs, Arc::new(Current), bound);
+        d.run(at(0), Duration::ZERO, T0);
+        let (mut synced, mut now) = (0, Duration::ZERO);
+        for (n, ms) in steps {
+            synced += n;
+            now += Duration::from_millis(ms);
+            d.run(at(synced), now, T0);
+            prop_assert!(covered(&fs) <= synced);
+            prop_assert!(synced - covered(&fs) < bound);
+        }
+    });
 }
