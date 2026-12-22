@@ -2,6 +2,8 @@
 //! where the series batches block lies (A.8a).
 
 use super::*;
+use crate::reader::named::Refused;
+use crate::sealed_check::Named;
 
 /// A sealed segment's index as the lookup uses it: `None` when the segment has none that reads.
 pub(super) type SealIndex = Option<Sealed>;
@@ -17,65 +19,88 @@ pub(super) struct Sealed {
     pub(super) batch_bytes: u64,
 }
 
+type OpenTrailer = (Box<dyn crate::fs::FsFile>, Trailer, u64);
+
 impl LogReader {
-    /// A sealed segment's index, read from its seal blocks.
-    pub(super) fn read_seal_index(&self, name: SegmentName) -> SealIndex {
+    /// A sealed segment's index, read from its seal blocks once its header agrees with its name.
+    pub(super) fn read_seal_index(&self, name: SegmentName) -> Result<Sealed, Refused> {
         let (f, trailer, trailer_offset) = self.read_trailer(name)?;
-        let at = trailer.index_offset;
-        if at < HEADER_LEN as u64 || at >= trailer_offset {
-            return None;
-        }
-        let head = read_header_at(&*f, at, trailer_offset)?;
-        let mut b = vec![0u8; usize::try_from(head.block_len()).ok()?];
-        if read_at_full(&*f, &mut b, at).ok()? != b.len() {
-            return None;
-        }
-        let block = read_block(&b, 0, b.len() as u64).ok()?;
-        if block.header.block_type != block_type::SEGMENT_INDEX {
-            return None;
-        }
-        let mut records = SegmentIndex::decode(block.body).ok()?.records;
-        records.sort_by_key(|r| r.series_id);
-        let next = at + head.block_len();
-        let lists = read_header_at(&*f, next, trailer_offset)
-            .filter(|h| h.block_type == block_type::SERIES_BATCHES)
-            .map(|h| (next, h.block_len()));
-        Some(Sealed {
-            records,
-            lists,
-            batch_bytes: at - HEADER_LEN as u64,
-        })
+        index_at(&*f, trailer.index_offset, trailer_offset).ok_or(Refused::Unreadable)
     }
 
-    /// A sealed segment's trailer with the open file and the trailer's offset; `None` if it does not read.
+    /// A sealed segment's trailer with the open file and the trailer's offset. Its header is judged against its name
+    /// first (A.12): nothing is taken from another segment's trailer.
     pub(in crate::reader) fn read_trailer(
         &self,
         name: SegmentName,
-    ) -> Option<(Box<dyn crate::fs::FsFile>, Trailer, u64)> {
-        let (n, f) = self.open_segment(name).ok().flatten()?;
-        if !n.sealed {
-            return None;
+    ) -> Result<OpenTrailer, Refused> {
+        let Some((n, f)) = self
+            .open_segment(name)
+            .ok()
+            .flatten()
+            .filter(|o| o.0.sealed)
+        else {
+            return Err(Refused::Unreadable);
+        };
+        let mut head = [0u8; HEADER_LEN];
+        let got = read_at_full(&*f, &mut head, 0).map_err(|_| Refused::Unreadable)?;
+        match self.named(n, &head[..got]).map_err(Refused::Error)? {
+            Named::Own => _ = self.keep_base(n, &head[..got]),
+            Named::Copy => return Err(Refused::Copy),
+            Named::Unreadable | Named::Refused(_) => return Err(Refused::Unreadable),
         }
-        let len = f.len().ok()?;
-        let tail = (BLOCK_HEADER_LEN + TRAILER_LEN + END_MARKER_LEN) as u64;
-        let start = len.checked_sub(tail)?;
-        let mut b = vec![0u8; tail as usize];
-        if read_at_full(&*f, &mut b, start).ok()? != b.len() {
-            return None;
-        }
-        let trailer_offset = decode_end_marker(&b[b.len() - END_MARKER_LEN..])?;
-        if trailer_offset != start {
-            return None;
-        }
-        let block = read_block(&b, 0, (BLOCK_HEADER_LEN + TRAILER_LEN) as u64).ok()?;
-        if block.header.block_type != block_type::TRAILER {
-            return None;
-        }
-        let trailer = Trailer::decode(block.body).ok()?;
+        let (trailer, trailer_offset) = trailer_of(&*f).ok_or(Refused::Unreadable)?;
         self.verified
             .set_last((n.generation, n.file_id), trailer.last_sequence);
-        Some((f, trailer, trailer_offset))
+        Ok((f, trailer, trailer_offset))
     }
+}
+
+/// The index at `at`, below the trailer at `trailer_offset`; `None` if it does not read.
+fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<Sealed> {
+    if at < HEADER_LEN as u64 || at >= trailer_offset {
+        return None;
+    }
+    let head = read_header_at(f, at, trailer_offset)?;
+    let mut b = vec![0u8; usize::try_from(head.block_len()).ok()?];
+    if read_at_full(f, &mut b, at).ok()? != b.len() {
+        return None;
+    }
+    let block = read_block(&b, 0, b.len() as u64).ok()?;
+    if block.header.block_type != block_type::SEGMENT_INDEX {
+        return None;
+    }
+    let mut records = SegmentIndex::decode(block.body).ok()?.records;
+    records.sort_by_key(|r| r.series_id);
+    let next = at + head.block_len();
+    let lists = read_header_at(f, next, trailer_offset)
+        .filter(|h| h.block_type == block_type::SERIES_BATCHES)
+        .map(|h| (next, h.block_len()));
+    Some(Sealed {
+        records,
+        lists,
+        batch_bytes: at - HEADER_LEN as u64,
+    })
+}
+
+/// The trailer at the end of `f` and its offset; `None` if it does not read.
+fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
+    let len = f.len().ok()?;
+    let tail = (BLOCK_HEADER_LEN + TRAILER_LEN + END_MARKER_LEN) as u64;
+    let start = len.checked_sub(tail)?;
+    let mut b = vec![0u8; tail as usize];
+    if read_at_full(f, &mut b, start).ok()? != b.len() {
+        return None;
+    }
+    let trailer_offset = decode_end_marker(&b[b.len() - END_MARKER_LEN..])?;
+    if trailer_offset != start {
+        return None;
+    }
+    let block = read_block(&b, 0, (BLOCK_HEADER_LEN + TRAILER_LEN) as u64).ok()?;
+    if block.header.block_type != block_type::TRAILER {
+        return None;
+    }
+    Some((Trailer::decode(block.body).ok()?, trailer_offset))
 }
 
 /// The block header at `at`, if a block of that length ends by `limit`.

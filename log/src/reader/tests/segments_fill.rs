@@ -13,11 +13,11 @@ use crate::writer::SystemClock;
 /// A listing of `log/` that lacks the names in `hidden` (a rename on each side of a directory read, 3.4), and a
 /// count of opens of any name holding `counted`.
 #[derive(Debug)]
-struct Hiding {
+pub(super) struct Hiding {
     inner: Arc<MemFs>,
     hidden: Mutex<Vec<String>>,
     counted: Mutex<String>,
-    opens: AtomicU64,
+    pub(super) opens: AtomicU64,
     /// A seal (`.open` to `.kvl`) run at the first open that misses: a rename between two opens.
     seal_on_miss: Mutex<Option<(PathBuf, PathBuf)>>,
 }
@@ -60,7 +60,11 @@ impl Fs for Hiding {
     }
 }
 
-fn hiding(fs: &Arc<MemFs>, hidden: Vec<String>, counted: &str) -> (Arc<Hiding>, LogReader) {
+pub(super) fn hiding(
+    fs: &Arc<MemFs>,
+    hidden: Vec<String>,
+    counted: &str,
+) -> (Arc<Hiding>, LogReader) {
     let h = Arc::new(Hiding {
         inner: fs.clone(),
         hidden: Mutex::new(hidden),
@@ -79,7 +83,7 @@ fn hiding(fs: &Arc<MemFs>, hidden: Vec<String>, counted: &str) -> (Arc<Hiding>, 
     (h, r)
 }
 
-fn stem(n: SegmentName) -> String {
+pub(super) fn stem(n: SegmentName) -> String {
     format!("{:08x}-{:016x}.", n.generation, n.file_id)
 }
 

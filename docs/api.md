@@ -209,6 +209,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
                                    // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
+    Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
+                                   // nothing was taken from it; the call fails again until the file is put right
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again

@@ -15010,3 +15010,52 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12687 — When a reader checks a sealed segment's name (lead)
+Lead, format. A.12 had a reader compare every unlisted sealed segment's header with its name when it opens: one file
+opened for each seal the store ever made, and no protection from a file renamed after the open, whose index a lookup
+then trusted to rule the segment out.
+**Ruled (lead).** A name may be checked at first use, provided nothing is served before the check: no fact, position or
+exclusion comes from a sealed segment whose header was not compared with its name. `LogReader::named`
+(`log/src/reader/named.rs`) checks before a trailer, an index or a base sequence is used; scans and listed reads already
+refuse another identity. The open still checks every segment as well; the writer's start and a drill keep that check.
+Pinned in `log/src/reader/tests/named.rs`.
+**Settle by.** Settled; what a reader's open still checks is settled with the change that narrows it.
+
+## Q-12699 — How a call reports a segment found misnamed at first use (lead)
+Lead, API. The open reports `OpenError::Misnamed`. A read that meets such a segment later had only `Corrupt`, which says
+nothing of the name.
+**Ruled (lead).** A new `QueryError::Misnamed { file, detail }`; the enum is non-exhaustive. A newer major version or
+another kind is `UnsupportedFormat`, as at the open. Calls that treat any read error as unread (key lookups, seeded
+starts) go on doing so.
+**Settle by.** Settled.
+
+## Q-12816 — A lookup over a refused segment is an error, where a property test expected an incomplete range (lead)
+Lead, test method. `a_reader_looking_up_again_finds_what_a_fresh_reader_and_a_refresh_find` changes a header field of an
+unlisted sealed segment and then expected both readers' lookups to succeed with incomplete ranges. Under Q-12699 a fresh
+reader's lookup fails.
+**Provisional default.** Only that arm of the test changes: the fresh reader must fail naming the file, as misnamed or,
+for the kind field, as unsupported; the reader that read the segment before either fails the same way or still finds
+only what a refresh took outside the segment.
+**Settle by.** The review of the change that made it.
+
+## Q-12818 — The index of a sealed segment whose header does not decode (lead)
+Lead, durability. Such a segment is left to its own checks (Q-4161). A lookup used its index all the same, so another
+segment's bytes under this name, with a damaged header, could rule out a range the named segment held.
+**Provisional default.** Its index and trailer are not used: every range may lie in it, and its scan judges it. If its
+own batches read, the range is complete; each lookup costs one more segment read until the header is repaired. No
+existing test pinned the exclusion. Pinned as
+`a_segment_whose_header_does_not_decode_is_never_ruled_out_by_its_index`.
+**Settle by.** The review of the change that made it, or a store whose reads are slow from such a segment.
+
+## Q-12820 — Which copies a lookup may leave out (lead)
+Lead, durability. An identical copy below the mark adds nothing, but leaving it out must not hide a loss. Three cases:
+the copy is under the name the mark gives, so the mark's own segment is gone; the copy lies over a segment this reader
+took facts from; the copy has its original's file id in another generation, and a listing, which keeps one name a file
+id, shows only the copy.
+**Provisional default.** The first two leave the range incomplete. In the third the original is read in the copy's
+place. Any other copy is left out, and the gap its name leaves is judged as for an absent segment. Pinned as
+`a_copy_under_the_marks_name_is_incomplete_not_left_out`,
+`a_copy_over_a_segment_a_lookup_took_a_fact_from_leaves_its_lookups_incomplete` and
+`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
+**Settle by.** The next change to how a reader lists segments.

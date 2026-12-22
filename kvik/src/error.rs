@@ -396,6 +396,15 @@ pub enum QueryError {
         /// What was refused.
         detail: String,
     },
+    /// A sealed log segment's header disagrees with its file name (`format.md` A.12), found when the read first needed
+    /// it: nothing was taken from it.
+    #[error("{detail}")]
+    Misnamed {
+        /// The file.
+        file: PathBuf,
+        /// The field that disagrees and both values.
+        detail: String,
+    },
     /// A file is corrupt.
     #[error("{file:?} is corrupt")]
     Corrupt {

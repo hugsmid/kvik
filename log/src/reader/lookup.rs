@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::files::read_at_full;
+use super::named::Met;
 use super::{LogReader, ReaderError};
 use crate::batch::{BatchRead, Refusal, SegmentIdentity, read_batch_in, read_batch_in_unjudged};
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
@@ -645,6 +646,7 @@ impl LogReader {
         if let Some(past) = self.past {
             names.retain(|n| (n.generation, n.file_id) > past);
         }
+        self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         out.listed = names.iter().map(|n| n.file_id).collect();
         self.caches.listed = Some(out.listed.clone());
@@ -653,10 +655,19 @@ impl LogReader {
             return Ok((out, self.planned_empty(budget)));
         }
         let mut jobs = Vec::new();
-        let all = names.clone();
-        for name in names {
+        let mut all = names.clone();
+        let mut copies = HashSet::new();
+        for (k, mut name) in names.into_iter().enumerate() {
             if name.sealed && !self.caches.index.contains_key(&name.file_id) {
-                let index = self.read_seal_index(name);
+                let index = match self.meet(&mut name, mark.file_id, |n| self.read_seal_index(n))? {
+                    Met::Read(s) => Some(s),
+                    Met::Unreadable => None,
+                    Met::Copy => {
+                        copies.insert(name.file_id);
+                        continue;
+                    }
+                };
+                all[k] = name;
                 self.caches.put_index(name.file_id, index);
             }
             let candidates: Vec<usize> = match self.caches.index.get_mut(&name.file_id) {
@@ -735,6 +746,11 @@ impl LogReader {
             }
             // After each segment, so that a lookup over many segments holds at most the bound too.
             self.caches.trim();
+        }
+        if !copies.is_empty() {
+            all.retain(|n| !copies.contains(&n.file_id));
+            out.listed.retain(|id| !copies.contains(id));
+            self.caches.listed = Some(out.listed.clone());
         }
         // RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole
         // between two segments no recorded loss covers leaves every range incomplete.
