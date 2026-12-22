@@ -433,6 +433,7 @@ impl Writer {
             .as_ref()
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
+        let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
         // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
         let examine = job.as_ref().and(opening.as_ref()).map(|_| {
             super::repair::segment::Examine::new(super::repair::segment::Parts {
@@ -450,6 +451,7 @@ impl Writer {
                         // as later than every reset (Q-124 (c)).
                         stamp: Some(writer.directory_start().stamp.unwrap_or_default()),
                     },
+                    driver: driver.clone(),
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
@@ -501,6 +503,8 @@ impl Writer {
                 &latch,
                 env.clock.wall().0,
             );
+            // Q-12173: the first answer of `losses` already knows whether the store has a backup.
+            driver.note_catalogue(d.appender().catalogue());
         }
         if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone()) {
             let _ = slot_cell.0.set(slot);
@@ -582,7 +586,7 @@ impl Writer {
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
+            driver,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,

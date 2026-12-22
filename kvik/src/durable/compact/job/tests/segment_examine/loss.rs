@@ -28,7 +28,7 @@ fn losses(r: &Rig, store_id: &[u8; 16], d: &FileDescription) -> Vec<LostRange> {
 }
 
 /// The byte span and sequences of each batch of `d` that scans.
-fn batches(r: &Rig, store_id: [u8; 16], d: &FileDescription) -> Vec<(u64, u64, u64)> {
+pub(super) fn batches(r: &Rig, store_id: [u8; 16], d: &FileDescription) -> Vec<(u64, u64, u64)> {
     let bytes = r.fs.read(&segment_path(r, d)).unwrap();
     scan(&bytes, &id(store_id, d), ScanLimit::End)
         .unwrap()
@@ -59,6 +59,7 @@ fn loss_of<'a>(d: &FileDescription, spans: &'a [LostSpan]) -> SegmentLoss<'a> {
         range: d.range,
         hash: d.hash,
         spans,
+        series: None,
     }
 }
 

@@ -370,3 +370,112 @@ fn a_loss_with_no_file_is_never_guarded() {
     assert!(!w.driver.held(&l).0);
     w.shutdown().unwrap();
 }
+
+/// Appends `body` through the store's manifest slot.
+fn append(w: &Writer, body: Body) {
+    let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+    let at = w.env.clock.wall().0;
+    m.wait().unwrap().append(body, at).unwrap();
+}
+
+/// Runs `f` in the next step, between its read of the losses and its append.
+fn when_losses_read(f: impl FnOnce() + 'static) {
+    crate::durable::status::LOSSES_READ.set(Some(Box::new(f)));
+}
+
+/// How many closing records name each identity.
+fn closed(w: &Writer) -> Vec<(u64, usize)> {
+    let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+    let d = m.wait().unwrap();
+    driver::closed(d.appender().catalogue())
+        .into_iter()
+        .map(|(p, n)| (p.sequence, n))
+        .collect()
+}
+
+#[test]
+fn the_step_writes_nothing_for_a_loss_acknowledged_after_it_read_the_losses() {
+    let (r, clock) = rig_clock("ack-between", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    clock.advance(DAY);
+    let other = w.clone();
+    when_losses_read(move || other.acknowledge_losses(&[id]).unwrap());
+    assert_eq!(w.drive_repair(), 0);
+    assert_eq!(closings(&w), 1);
+    assert_eq!(state(&w), Some(LossState::Closed(Closed::Operator)));
+    w.shutdown().unwrap();
+}
+
+/// A recorded loss under the identity below `id`, which it absorbs.
+fn absorbing(w: &Writer, id: Position) -> (u64, u64) {
+    let (a, b) = (id.sequence - 1, id.sequence);
+    append(w, log_lost(a, a, b));
+    let l = data_lost(w).remove(0);
+    assert_eq!((l.identity.sequence, &l.absorbed[..]), (a, &[id][..]));
+    (a, b)
+}
+
+#[test]
+fn the_step_finishes_a_part_written_absorbing_loss_without_a_second_record() {
+    for between in [false, true] {
+        let (r, clock) = rig_clock(&format!("part-{between}"), RepairConfig::default());
+        let (w, id) = recorded_loss(&r);
+        let (a, b) = absorbing(&w, id);
+        clock.advance(DAY);
+        let other = w.clone();
+        let part = move || append(&other, acked(a, b));
+        if between {
+            when_losses_read(part);
+        } else {
+            part();
+            assert!(matches!(state(&w), Some(LossState::AwaitingResend { .. })));
+        }
+        assert_eq!(w.drive_repair(), 1, "between {between}");
+        assert_eq!(closed(&w), [(a, 1), (b, 1)], "between {between}");
+        assert!(data_lost(&w)[0].acknowledged);
+        w.shutdown().unwrap();
+    }
+}
+
+fn manual(name: &str) -> (Rig, ManualClock) {
+    let repair = RepairConfig::default().acknowledge(RepairAcknowledge::Manual);
+    rig_clock(name, repair)
+}
+
+#[test]
+fn an_operators_close_ends_repair_dones_note() {
+    let (r, _) = manual("ack-note");
+    let (w, id) = recorded_loss(&r);
+    w.repair_done(id).unwrap();
+    assert!(w.resend_requests().is_empty());
+    w.acknowledge_losses(&[id]).unwrap();
+    assert_eq!(state(&w), Some(LossState::Closed(Closed::Operator)));
+    append(&w, log_lost(id.sequence, id.sequence - 1, id.sequence));
+    let again = w.resend_requests();
+    assert_eq!(again.len(), 1, "lost again under the same identity");
+    assert_eq!(again[0].identity, id);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn an_operators_close_ends_the_note_of_absorbed_identities() {
+    let (r, _) = manual("ack-note-absorbed");
+    let (w, id) = recorded_loss(&r);
+    let l = data_lost(&w).remove(0);
+    w.repair_done(id).unwrap();
+    let (a, _) = absorbing(&w, id);
+    w.acknowledge_losses(&[Position::new(0, a)]).unwrap();
+    assert!(!w.driver.held(&l).1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_refused_acknowledgement_keeps_the_note() {
+    let (r, _) = manual("ack-refused");
+    let (w, id) = recorded_loss(&r);
+    w.repair_done(id).unwrap();
+    r.fs.fail_syncs(true);
+    assert!(w.acknowledge_losses(&[id]).is_err());
+    assert_eq!(state(&w), Some(LossState::AwaitingOperator));
+    assert!(w.resend_requests().is_empty());
+}

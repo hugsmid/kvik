@@ -175,6 +175,12 @@ impl Latch {
         self.lock().found.clone()
     }
 
+    /// Every loss found that the lost ranges `recorded` do not settle ([`Regions::unrecorded_finds`]).
+    pub(crate) fn found_unrecorded(&self, recorded: &[LostRange]) -> Vec<LossReport> {
+        let s = self.lock();
+        s.regions.unrecorded_finds(&s.found, recorded)
+    }
+
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
     pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
         let mut s = self.lock();

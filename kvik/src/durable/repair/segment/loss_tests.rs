@@ -22,7 +22,7 @@ use crate::durable::manifest::{self, Slot};
 use crate::durable::repair::copy::CopyAnswer;
 use kvik_log::header::HEADER_LEN;
 
-const ID: SegmentIdentity = SegmentIdentity {
+pub(super) const ID: SegmentIdentity = SegmentIdentity {
     store_id: STORE,
     file_id: SEG,
     generation: 1,
@@ -77,13 +77,14 @@ impl Segments for Judged {
 }
 
 /// A rig whose segment a real manifest lists.
-struct Store {
-    r: Rig,
+pub(super) struct Store {
+    pub(super) r: Rig,
     slot: Arc<Slot>,
+    pub(super) driver: Arc<RepairDriver>,
 }
 
 impl Store {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let r = Rig::new(name);
         let f =
             r.fs.open(&r.dir.join(MANIFEST), OpenMode::CreateNew)
@@ -98,18 +99,19 @@ impl Store {
         };
         let slot = opening
             .start(
-                Box::new(|| (1, 12)),
+                Box::new(|| (1, 13)),
                 Default::default(),
                 kvik_log::published::Published::new(),
                 Default::default(),
             )
             .slot
             .unwrap();
-        Self { r, slot }
+        let driver = Arc::new(RepairDriver::new(Default::default()));
+        Self { r, slot, driver }
     }
 
     /// Lists the segment as the bytes on the device are now.
-    fn list(&self) {
+    pub(super) fn list(&self) {
         let d = FileDescription {
             kind: kind::LOG_SEGMENT,
             class: FileClass::None,
@@ -127,7 +129,12 @@ impl Store {
     }
 
     /// A loss an earlier start recorded.
-    fn recorded(&self, (first, last): (u64, u64), file_id: u64, (offset, length): (u64, u64)) {
+    pub(super) fn recorded(
+        &self,
+        (first, last): (u64, u64),
+        file_id: u64,
+        (offset, length): (u64, u64),
+    ) {
         self.append(Body::LostRange(LostRange {
             identity: (1, first),
             first: (1, first),
@@ -156,10 +163,16 @@ impl Store {
             attached: gauge,
             latch: self.r.latch.clone(),
             by: Recorder::default(),
+            driver: self.driver.clone(),
         }
     }
 
-    fn examine(&self, attached: bool) -> Examine {
+    /// A new process's driver.
+    pub(super) fn forget_driver(&mut self) {
+        self.driver = Arc::new(RepairDriver::new(Default::default()));
+    }
+
+    pub(super) fn examine(&self, attached: bool) -> Examine {
         self.r.examine_over(Box::new(self.segments(attached)))
     }
 
@@ -170,7 +183,7 @@ impl Store {
     }
 
     /// One examination of the damaged segment with no backup, found by the check.
-    fn examined(&self) -> Examine {
+    pub(super) fn examined(&self) -> Examine {
         self.held_by_check();
         let mut e = self.examine(false);
         run(&mut e);
@@ -186,7 +199,7 @@ impl Store {
     }
 
     /// Every `0x23`, in order.
-    fn losses(&self) -> Vec<LostRange> {
+    pub(super) fn losses(&self) -> Vec<LostRange> {
         let of = |b: &Body| match b {
             Body::LostRange(l) => Some(l.clone()),
             _ => None,
@@ -206,7 +219,7 @@ impl Store {
             .count()
     }
 
-    fn damage(&self, batch: usize) {
+    pub(super) fn damage(&self, batch: usize) {
         self.r
             .fs
             .poke(&self.r.path(), self.r.offsets[batch] as usize, &[0; 16]);

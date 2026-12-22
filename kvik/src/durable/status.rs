@@ -5,6 +5,13 @@ use super::*;
 use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, PathStats, Waits};
 use kvik_files::appender::AcknowledgeError;
 
+#[cfg(test)]
+thread_local! {
+    /// Set by tests: run once by this thread's next repair step, between its read of the losses and its append.
+    pub(super) static LOSSES_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
     pub(super) fn held<R>(&self, f: impl FnOnce(&deliver::Deliverer) -> R) -> Option<R> {
@@ -41,14 +48,15 @@ impl Writer {
         Option<String>,
         Option<Arc<read::chunks::Chunks>>,
     ) {
-        let (read, records, chunks) = {
+        let (read, records, latched, chunks) = {
             let mut w = lock(&self.watch);
             let read = match self.catch_up(&mut w) {
                 Ok(()) => Ok(w.reports()),
                 Err(e) => Err(reader::query_error(&self.dir, e)),
             };
             let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
-            (read, loss::identities(w.recorded()), chunks)
+            let latched = self.latch.found_unrecorded(w.recorded());
+            (read, loss::identities(w.recorded()), latched, chunks)
         };
         let (read, error) = match read {
             Ok(v) => (v, None),
@@ -62,7 +70,7 @@ impl Writer {
         let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
-        loss::merge(&mut out, self.latch.found(), &records);
+        loss::merge(&mut out, latched, &records);
         lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
             self.driver.held(l)
         });
@@ -97,20 +105,28 @@ impl Writer {
         let acks = lock(&self.acks).clone();
         let held = self.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
-        let (losses, seen) = held
+        let closed: Vec<_> = held
             .iter()
             .filter(|l| {
                 ids.contains(&l.identity)
                     && l.kind == LossKind::DataLost
                     && l.state != Some(LossState::Copying)
             })
-            .map(|l| acks.acknowledging(l))
-            .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
+            .collect();
+        let (losses, seen) = closed.iter().map(|l| acks.acknowledging(l)).fold(
+            (Vec::new(), Vec::new()),
+            |(mut a, mut b), (x, y)| {
                 a.extend(x);
                 b.extend(y);
                 (a, b)
-            });
-        self.acknowledge(losses, seen)
+            },
+        );
+        self.acknowledge(losses, seen)?;
+        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        for l in closed {
+            self.driver.forget(l);
+        }
+        Ok(())
     }
 
     /// The driver's step (repair-85c 2.4): under `Automatic`, closes each loss whose stage 2 ended with outcome 2;
@@ -142,13 +158,18 @@ impl Writer {
         if due.is_empty() {
             return Ok(0);
         }
+        #[cfg(test)]
+        if let Some(f) = LOSSES_READ.take() {
+            f();
+        }
         // S4: a closing another writer added after `before` was read decides; the step writes only what is left.
         let mut d = hold()?;
         let now = repair::driver::closed(d.appender().catalogue());
         let mut n = 0;
         for l in &due {
+            let left = repair::driver::standing(d.appender().catalogue(), l);
             n += repair::driver::close(&mut d, l, repair::driver::RESEND_ENDED, wall, |id| {
-                now.get(&id) > before.get(&id)
+                now.get(&id) > before.get(&id) || left.contains(&id)
             })
             .map_err(|e| unwritable(&e.to_string()))?;
             self.driver.forget(l);

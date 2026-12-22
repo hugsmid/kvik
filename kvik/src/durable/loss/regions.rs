@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::health::LossReport;
+
 /// Byte spans by segment, overlapping and touching spans merged, so that a region met later is covered when the
 /// union holds it, however many finds it took to grow.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,6 +55,27 @@ impl Regions {
             }
         }
         n
+    }
+
+    /// The reports of `found` a region stands for that no lost range of `recorded` holds whole. A find runs to the mark
+    /// where no batch follows its region in the segment, so past what the examination records of that segment (Q-12743);
+    /// it may have taken in a find of any later segment.
+    pub(crate) fn unrecorded_finds(
+        &self,
+        found: &[LossReport],
+        recorded: &[kvik_log::manifest::LostRange],
+    ) -> Vec<LossReport> {
+        let open = |from: u64| {
+            self.0.range(from..).any(|(f, spans)| {
+                let held = |(a, z): (&u64, &u64)| recorded_holds(recorded, *f, *a, *z);
+                !spans.iter().all(held)
+            })
+        };
+        found
+            .iter()
+            .filter(|l| l.file_id.is_none_or(open))
+            .cloned()
+            .collect()
     }
 
     /// Forgets every span of segment `file_id`: a device read found it whole (repair design A1.3 row 1, Q-10420).

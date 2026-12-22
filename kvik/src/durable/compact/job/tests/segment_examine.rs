@@ -10,6 +10,8 @@ use crate::durable::repair::segment::{Examine, Parts as ExamineParts, SlotSegmen
 use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
 mod loss;
+mod matrix;
+mod withdrawn;
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
     r.catalogue(store_id)
@@ -72,6 +74,7 @@ fn examine_with(r: &Rig, w: &Writer, d: &FileDescription, latch: Arc<Latch>) -> 
             attached: Default::default(),
             latch: latch.clone(),
             by: Default::default(),
+            driver: w.driver.clone(),
         }),
         latch,
         check: Some(check),
@@ -300,6 +303,7 @@ fn the_examinations_copy_answer_follows_the_attach_state() {
         attached: Default::default(),
         latch: Default::default(),
         by: Default::default(),
+        driver: w.driver.clone(),
     };
     let first = d.range.unwrap().0.1;
     let spans = [LostSpan {
@@ -317,6 +321,7 @@ fn the_examinations_copy_answer_follows_the_attach_state() {
         range: d.range,
         hash: d.hash,
         spans: &spans,
+        series: None,
     };
     let attached = s.attached.clone();
     let attach = |on| {

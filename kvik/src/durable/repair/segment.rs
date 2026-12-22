@@ -18,16 +18,19 @@ use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 
 use super::copy::{Attachment, CopyOracle};
+use super::driver::{RepairDriver, SeriesSpans};
 use crate::durable::loss::Latch;
 use crate::durable::release::DeviceReadBack;
 use crate::durable::scrub::{Handle, PIECE, SlotSource};
 use crate::env::Clock;
 
 pub(crate) mod loss;
-use loss::{LossOutcome, LostSpan, Range, Recorder, SegmentLoss, spans};
+use loss::{LossOutcome, LostSpan, Range, Recorder, SegmentLoss, series, spans};
 
 #[cfg(test)]
 mod loss_tests;
+#[cfg(test)]
+mod series_tests;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +63,8 @@ pub(crate) struct Examined {
     pub(crate) regions: Vec<InvalidRegion>,
     /// The described positions no batch of those bytes holds.
     pub(crate) lost: Vec<LostSpan>,
+    /// The segment's series, where its index lists every one.
+    pub(crate) series: Option<SeriesSpans>,
     /// The deciding read began with the file's cached pages dropped.
     pub(crate) cache_dropped: bool,
 }
@@ -112,6 +117,7 @@ pub(crate) struct SlotSegments {
     pub(crate) attached: Arc<crate::durable::backup::Gauge>,
     pub(crate) latch: Arc<Latch>,
     pub(crate) by: Recorder,
+    pub(crate) driver: Arc<RepairDriver>,
 }
 
 impl SlotSegments {
@@ -164,10 +170,14 @@ impl Segments for SlotSegments {
         let oracle = self.oracle(d.appender().catalogue());
         let copy = ask_copy.then_some(&oracle as &dyn CopyOracle);
         let marked = crate::durable::compact::job::release_holds(&self.latch);
-        Some(
-            d.record_segment_loss(l, copy, marked, self.by, now)
-                .map_err(|e| e.to_string()),
-        )
+        let r = d.record_segment_loss(l, copy, marked, self.by, now);
+        if let (Ok(LossOutcome::Recorded(_) | LossOutcome::Nothing), Some(s), Some(range)) =
+            (&r, l.series, l.range)
+        {
+            self.driver
+                .note_series(d.appender().catalogue(), range, l.spans, s);
+        }
+        Some(r.map_err(|e| e.to_string()))
     }
 
     fn findings(&mut self) -> Option<BTreeSet<u64>> {
@@ -187,6 +197,7 @@ struct Pass {
     matched: bool,
     regions: Vec<InvalidRegion>,
     lost: Vec<LostSpan>,
+    series: Option<SeriesSpans>,
     cache_dropped: bool,
 }
 
@@ -377,16 +388,19 @@ impl Examine {
         };
         // A refusal (another store, a newer version) names no region and no lost position: only the hash speaks for
         // the file, and nothing is recorded lost (Q-12739).
-        let (regions, lost) = scan(&r.bytes, &id, ScanLimit::End)
+        let (regions, lost, series) = scan(&r.bytes, &id, ScanLimit::End)
             .map(|s| {
-                let lost = r.listed.range.map(|d| spans(&s, r.bytes.len() as u64, d));
-                (s.regions, lost.unwrap_or_default())
+                let range = r.listed.range;
+                let lost = range.map(|d| spans(&s, r.bytes.len() as u64, d));
+                let series = range.and_then(|d| series(&s, d));
+                (s.regions, lost.unwrap_or_default(), series)
             })
             .unwrap_or_default();
         let pass = Pass {
             matched: rb.matched,
             regions,
             lost,
+            series,
             cache_dropped: rb.cache_dropped,
         };
         if r.first.is_none() && second_read(r.why, &pass) {
@@ -401,6 +415,7 @@ impl Examine {
             matched: pass.matched,
             regions: pass.regions,
             lost: pass.lost,
+            series: pass.series,
             cache_dropped: pass.cache_dropped,
         };
         self.decide(r.file_id, r.why, ex);
@@ -465,6 +480,7 @@ impl Examine {
             range: ex.listed.range,
             hash: ex.listed.hash,
             spans: &ex.lost,
+            series: ex.series.as_ref(),
         };
         let now = self.clock.wall().0;
         // Row 4's bytes are the described ones, so any copy holds the same (Q-10421).

@@ -2,12 +2,17 @@
 //! (self-repair A2.3 item 1), and the examination's half of recording them.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use kvik_files::desc::FileRef;
+use kvik_log::body::IndexRecord;
 use kvik_log::header::HEADER_LEN;
 use kvik_log::manifest::{LossCause, RecordPosition};
 use kvik_log::mark::ResetStamp;
 use kvik_log::scan::{LossCause as ScanCause, ScanReport, Tail};
+
+use crate::durable::repair::driver::SeriesSpans;
+use crate::{SeriesId, Timestamp};
 
 /// A segment's description range.
 pub(crate) type Range = (RecordPosition, RecordPosition);
@@ -61,6 +66,25 @@ pub(crate) fn spans(report: &ScanReport<'_>, len: u64, range: Range) -> Vec<Lost
     out
 }
 
+/// Each series of the segment with its span of `t`, from the index of `report` (Q-10258): `None` unless its seal
+/// counted every position of `range`, as the index of one sealed over a loss leaves out what was lost already.
+pub(crate) fn series(report: &ScanReport<'_>, range: Range) -> Option<SeriesSpans> {
+    let seal = report.seal.as_ref()?;
+    let index = seal.index.as_ref()?.as_ref()?;
+    let t = &seal.trailer;
+    let (first, last) = (range.0.1, range.1.1);
+    let whole = (t.first_sequence, t.last_sequence) == (first, last)
+        && last.checked_sub(first)?.checked_add(1) == Some(t.entry_count);
+    let of = |r: &IndexRecord| {
+        (
+            SeriesId(r.series_id),
+            Timestamp(r.min_t),
+            Timestamp(r.max_t),
+        )
+    };
+    whole.then(|| Arc::new(index.records.iter().map(of).collect()))
+}
+
 /// The cause the scan gave the first damage in `start..end` (A2.3 item 3).
 fn cause(report: &ScanReport<'_>, start: u64, end: u64) -> LossCause {
     let region = report
@@ -88,6 +112,8 @@ pub(crate) struct SegmentLoss<'a> {
     pub(crate) range: Option<Range>,
     pub(crate) hash: [u8; 32],
     pub(crate) spans: &'a [LostSpan],
+    /// What the segment held, if its index says.
+    pub(crate) series: Option<&'a SeriesSpans>,
 }
 
 /// What every record of this process run says of the start that wrote it.
