@@ -8,7 +8,7 @@ use kvik_sink_api::BackupSink;
 
 use crate::DriverFuture;
 use crate::envelope::Envelope;
-use crate::fetch::{FetchState, Judge, Tried, Verdict, fetch};
+use crate::fetch::{FetchState, Judge, LookedUp, Tried, Verdict, fetch, look_up};
 use crate::keys::Keys;
 
 /// What one try at a file's copy gave.
@@ -33,8 +33,37 @@ pub enum Fetched {
     },
 }
 
+/// What one lookup of a file's copy gave, judged as a try is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// The bucket reports the copy's size and hash.
+    Present,
+    /// The object is absent under the thresholds: look again after `after`.
+    Retry {
+        /// No lookup before this.
+        after: Duration,
+        /// Why this one failed.
+        reason: String,
+    },
+    /// As [`Fetched::Lost`].
+    Lost,
+    /// As [`Fetched::Unreachable`].
+    Unreachable {
+        /// Why.
+        reason: String,
+    },
+}
+
 /// Fetches one file's verified copy.
 pub trait DeepSource: Send + Sync {
+    /// One lookup of `file`'s copy, without its download: what the bucket says while the download is put off. A
+    /// [`DeepSource::fetch`] looks up again by itself.
+    fn look_up<'a>(
+        &'a self,
+        file: &'a RestoredFile,
+        state: &'a mut FetchState,
+        now: Duration,
+    ) -> DriverFuture<'a, Looked>;
     /// One try at `file`'s copy, judged as a restore judges it (Q-82); `state` carries the tries of this run.
     fn fetch<'a>(
         &'a self,
@@ -69,15 +98,37 @@ impl<S: BackupSink, E: Envelope> SinkSource<S, E> {
 
 impl<S, E> SinkSource<S, E> {
     /// A fault that says nothing about the object paces the next try like a transient one (Q-10580).
-    fn back_off(&self, state: &mut FetchState, now: Duration, reason: String) -> Fetched {
+    fn back_off(&self, state: &mut FetchState, now: Duration, reason: String) -> String {
         state.transient(&self.judge, now, reason);
-        Fetched::Unreachable {
-            reason: state.reason().to_owned(),
-        }
+        state.reason().to_owned()
     }
 }
 
 impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
+    fn look_up<'a>(
+        &'a self,
+        file: &'a RestoredFile,
+        state: &'a mut FetchState,
+        now: Duration,
+    ) -> DriverFuture<'a, Looked> {
+        Box::pin(async move {
+            match look_up(&self.sink, &self.keys, &self.judge, file, state, now).await {
+                LookedUp::Present => Looked::Present,
+                LookedUp::Absent(after) => Looked::Retry {
+                    after,
+                    reason: state.reason().to_owned(),
+                },
+                LookedUp::Lost | LookedUp::OtherContent => Looked::Lost,
+                LookedUp::Unanswered => Looked::Unreachable {
+                    reason: state.reason().to_owned(),
+                },
+                LookedUp::Failed(e) => Looked::Unreachable {
+                    reason: self.back_off(state, now, e.to_string()),
+                },
+            }
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         file: &'a RestoredFile,
@@ -101,14 +152,20 @@ impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
                     after,
                     reason: state.reason().to_owned(),
                 },
-                Tried::Lost => Fetched::Lost,
+                Tried::Lost(_) => Fetched::Lost,
                 Tried::Unanswered => Fetched::Unreachable {
                     reason: state.reason().to_owned(),
                 },
-                Tried::WrongKey => {
-                    self.back_off(state, now, "the backup's key does not open the copy".into())
-                }
-                Tried::Failed(e) => self.back_off(state, now, e.to_string()),
+                Tried::WrongKey => Fetched::Unreachable {
+                    reason: self.back_off(
+                        state,
+                        now,
+                        "the backup's key does not open the copy".into(),
+                    ),
+                },
+                Tried::Failed(e) => Fetched::Unreachable {
+                    reason: self.back_off(state, now, e.to_string()),
+                },
             }
         })
     }

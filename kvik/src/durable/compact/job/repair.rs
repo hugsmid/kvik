@@ -46,7 +46,7 @@ impl Compactor {
                     && c.damaged_on_hot(*f)
                     && !marked.contains(f)
                 {
-                    self.latch.mark_damaged(
+                    self.latch.mark_known(
                         (e.description.generation, f.file_id),
                         format!("damaged on hot by manifest record {epoch} or earlier"),
                     );
@@ -86,8 +86,8 @@ impl Compactor {
         if self.repairs_tried.contains(&f) || !self.damaged_on_hot(c, f) {
             return None;
         }
-        // Spec §8 Corrupt block, I-11: the copy first; `NoCopy` or a refusal hands the file back.
-        if self.copy.as_ref().is_some_and(|s| s.candidate(c, f)) {
+        // Spec §8 Corrupt block: the copy first, while the bucket answers (Q-13025).
+        if self.copy.awaits(c, f) {
             return None;
         }
         let generations = e

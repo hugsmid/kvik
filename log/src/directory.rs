@@ -461,22 +461,34 @@ pub fn series_voided(fs: &dyn Fs, store_dir: &Path) -> bool {
     }
 }
 
-/// Removes every series directory so that no failure or crash on the way lets one be trusted again (Q-2870): the
-/// marker is made durable first, the removals next, and only then is the marker removed.
-pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
+/// Makes [`SERIES_VOID`] durable and removes nothing: until [`void_series`] has run no series directory is trusted, at
+/// a start either.
+pub fn mark_series_void(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
     let dir = store_dir.join(DERIVED_DIR);
     let marker = dir.join(SERIES_VOID);
-    let file = match fs.open(&marker, OpenMode::Read) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs.create_dir_all(&dir)?;
-            fs.open(&marker, OpenMode::CreateNew)?
+    let mut tries = 3;
+    let file = loop {
+        match fs.open(&marker, OpenMode::Read) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs.create_dir_all(&dir)?,
+            f => break f?,
         }
-        Err(e) => return Err(e),
+        match fs.open(&marker, OpenMode::CreateNew) {
+            // Another thread voids them too.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries > 0 => tries -= 1,
+            f => break f?,
+        }
     };
     // A marker left by a failed sync is not durable either, so every call syncs it.
     file.sync_all()?;
-    fs.sync_dir(&dir)?;
+    fs.sync_dir(&dir)
+}
+
+/// Removes every series directory so that no failure or crash on the way lets one be trusted again (Q-2870): the
+/// marker is made durable first, the removals next, and only then is the marker removed.
+pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
+    mark_series_void(fs, store_dir)?;
+    let dir = store_dir.join(DERIVED_DIR);
+    let marker = dir.join(SERIES_VOID);
     for (family, _, path) in list(fs, store_dir)? {
         if family == Family::Series {
             fs.remove_file(&path)?;

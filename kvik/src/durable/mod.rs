@@ -329,7 +329,7 @@ pub(crate) struct Writer {
     limits: Limits,
     /// Self-repair, read at open (repair-85c 2.4).
     repair: crate::config::RepairConfig,
-    pub(crate) driver: repair::driver::RepairDriver,
+    pub(crate) driver: Arc<repair::driver::RepairDriver>,
     log: RwLock<Option<Log>>,
     /// A fault of the start, or of a registry file write (`spec.md` §3 Write or sync failure).
     own_fault: Arc<Mutex<Option<LogFault>>>,
@@ -394,6 +394,8 @@ pub(crate) struct Writer {
     lists_segments: bool,
     /// The repair from a verified copy's state in this run (restore-83 2.4).
     copy: Arc<repair_copy::Shared>,
+    /// What a file listed again voids or owes (Q-12881).
+    made: repair_copy::MadeWithout,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.

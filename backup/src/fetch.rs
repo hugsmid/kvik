@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use kvik_files::restore::RestoredFile;
-use kvik_sink_api::{BackupSink, SinkError};
+use kvik_sink_api::{BackupSink, SinkError, Stored};
 use sha2::{Digest, Sha256};
 
 use crate::envelope::{Envelope, EnvelopeError};
@@ -113,6 +113,32 @@ impl FetchState {
     }
 }
 
+/// Why a file counts as lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LostBy {
+    /// No object under its key, by the Q-82 thresholds.
+    Absence,
+    /// The bucket reports other content, or enough downloads failed to verify.
+    Content,
+}
+
+/// The outcome of one lookup by `stat`.
+#[derive(Debug)]
+pub(crate) enum LookedUp {
+    /// The bucket reports the copy's size and hash.
+    Present,
+    /// Absent under the thresholds; look again after this.
+    Absent(Duration),
+    /// The Q-82 thresholds for an absent object are met.
+    Lost,
+    /// The bucket reports an object with other content.
+    OtherContent,
+    /// As [`Tried::Unanswered`].
+    Unanswered,
+    /// As [`Tried::Failed`].
+    Failed(SinkError),
+}
+
 /// The outcome of one try.
 #[derive(Debug)]
 pub(crate) enum Tried {
@@ -123,7 +149,7 @@ pub(crate) enum Tried {
     /// The bucket did not answer: a transient fault, or the store descriptor absent too. Never counts towards a loss.
     Unanswered,
     /// The Q-82 thresholds are met, or the bucket reports a different object.
-    Lost,
+    Lost(LostBy),
     /// The envelope's key does not open the object.
     WrongKey,
     /// A fault that is neither transient nor about the object.
@@ -137,14 +163,60 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 fn retry(v: Verdict) -> Tried {
     match v {
         Verdict::Retry(after) => Tried::Retry(after),
-        Verdict::Lost => Tried::Lost,
+        Verdict::Lost => Tried::Lost(LostBy::Content),
     }
 }
 
-fn unanswered(v: Verdict) -> Tried {
-    match v {
-        Verdict::Retry(_) => Tried::Unanswered,
-        Verdict::Lost => Tried::Lost,
+/// One lookup of `key`: what the bucket reports, or why it is no answer yet. Where the key is absent the store
+/// descriptor is looked up too, without which the absence counts for nothing (Q-82).
+pub(crate) async fn reported<S: BackupSink>(
+    sink: &S,
+    keys: &Keys,
+    cfg: &Judge,
+    key: &str,
+    state: &mut FetchState,
+    now: Duration,
+) -> Result<Stored, LookedUp> {
+    let unanswered = |state: &mut FetchState, reason: String| {
+        state.transient(cfg, now, reason);
+        LookedUp::Unanswered
+    };
+    Err(match sink.stat(key).await {
+        Err(e) if e.is_transient() => unanswered(state, e.to_string()),
+        Err(e) => LookedUp::Failed(e),
+        Ok(None) => match sink.stat(&keys.store()).await {
+            Ok(Some(_)) => match state.absent(cfg, now) {
+                Verdict::Retry(after) => LookedUp::Absent(after),
+                Verdict::Lost => LookedUp::Lost,
+            },
+            Ok(None) => unanswered(
+                state,
+                "the bucket reports the store descriptor absent too".into(),
+            ),
+            Err(e) if e.is_transient() => unanswered(state, e.to_string()),
+            Err(e) => LookedUp::Failed(e),
+        },
+        Ok(Some(s)) => return Ok(s),
+    })
+}
+
+/// One lookup of one file's copy, by [`reported`].
+pub(crate) async fn look_up<S: BackupSink>(
+    sink: &S,
+    keys: &Keys,
+    cfg: &Judge,
+    f: &RestoredFile,
+    state: &mut FetchState,
+    now: Duration,
+) -> LookedUp {
+    let key = keys.file(&f.description, f.copy.restatement);
+    match reported(sink, keys, cfg, &key, state, now).await {
+        Ok(s) if s.size != f.copy.size || s.sha256 != f.copy.sha256 => LookedUp::OtherContent,
+        Ok(_) => {
+            state.present();
+            LookedUp::Present
+        }
+        Err(l) => l,
     }
 }
 
@@ -159,25 +231,15 @@ pub(crate) async fn fetch<S: BackupSink, E: Envelope>(
     state: &mut FetchState,
     now: Duration,
 ) -> Tried {
-    let key = keys.file(&f.description, f.copy.restatement);
-    match sink.stat(&key).await {
-        Err(e) if e.is_transient() => return unanswered(state.transient(cfg, now, e.to_string())),
-        Err(e) => return Tried::Failed(e),
-        Ok(None) => {
-            return match sink.stat(&keys.store()).await {
-                Ok(Some(_)) => retry(state.absent(cfg, now)),
-                Ok(None) => unanswered(state.transient(
-                    cfg,
-                    now,
-                    "the bucket reports the store descriptor absent too".into(),
-                )),
-                Err(e) if e.is_transient() => unanswered(state.transient(cfg, now, e.to_string())),
-                Err(e) => Tried::Failed(e),
-            };
-        }
-        Ok(Some(s)) if s.size != f.copy.size || s.sha256 != f.copy.sha256 => return Tried::Lost,
-        Ok(Some(_)) => state.present(),
+    match look_up(sink, keys, cfg, f, state, now).await {
+        LookedUp::Present => {}
+        LookedUp::Absent(after) => return Tried::Retry(after),
+        LookedUp::Lost => return Tried::Lost(LostBy::Absence),
+        LookedUp::OtherContent => return Tried::Lost(LostBy::Content),
+        LookedUp::Unanswered => return Tried::Unanswered,
+        LookedUp::Failed(e) => return Tried::Failed(e),
     }
+    let key = keys.file(&f.description, f.copy.restatement);
     let bytes = match sink.get(&key, None).await {
         Ok(b) => b,
         Err(SinkError::HashMismatch { .. }) => {
@@ -188,7 +250,8 @@ pub(crate) async fn fetch<S: BackupSink, E: Envelope>(
             ));
         }
         Err(e) if e.is_transient() || matches!(e, SinkError::NotFound { .. }) => {
-            return unanswered(state.transient(cfg, now, e.to_string()));
+            state.transient(cfg, now, e.to_string());
+            return Tried::Unanswered;
         }
         Err(e) => return Tried::Failed(e),
     };

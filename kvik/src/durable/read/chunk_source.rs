@@ -313,11 +313,13 @@ impl Source for ChunkSource<'_> {
             if self.latch.damage(key).is_some() {
                 return Err(QueryError::Corrupt { file: self.path(f) });
             }
+            // Before the open: a repair after it must not be marked by what the old file held (Q-11994).
+            let repairs = self.latch.repairs(key);
             match self.read_file(f, pass, budget, &mut rows, &mut held) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Read::TooMany),
                 Err(Fail::Damaged(why)) => {
-                    self.latch.mark_damaged(key, why);
+                    self.latch.mark_damaged_at(key, repairs, why);
                     return Err(QueryError::Corrupt { file: self.path(f) });
                 }
                 Err(Fail::Unsupported(e)) => {

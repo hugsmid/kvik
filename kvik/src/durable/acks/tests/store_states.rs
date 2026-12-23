@@ -68,3 +68,41 @@ fn a_manual_writer_and_a_reader_given_its_keys_report_awaiting_operator() {
     );
     w.shutdown().unwrap();
 }
+
+/// Q-10377, from the manifest alone, so a restart and a reader read the same time.
+#[test]
+fn until_after_a_restart_counts_from_the_record_that_judged_the_copy_lost() {
+    let repair = RepairConfig::default();
+    let (r, clock) = rig_clock("store-until-judged", false, repair);
+    let w = Writer::open(&r.config).unwrap();
+    let id = w
+        .define(&SeriesSpec::new("a/b/note", Kind::Text, ""))
+        .unwrap();
+    for t in 0..10 {
+        emit(&w, id, t, "x");
+    }
+    // A record names no position above the synced mark.
+    let w = reopen(&r, w);
+    let now = clock.wall().0;
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let hour = 3_600_000_000_000;
+    {
+        let mut a = slot.wait().unwrap();
+        for (body, at) in [
+            (quarantined(&file(100)), now),
+            (file_lost(&file(100)), now),
+            (lost_in_bucket(&file(100)), now + 5 * hour),
+        ] {
+            a.append(body, at).unwrap();
+        }
+    }
+    drop(slot);
+    clock.advance(Duration::from_secs(6 * 3600));
+    let w = reopen(&r, w);
+    let want = Some(LossState::AwaitingResend {
+        until: Timestamp(now + 29 * hour),
+    });
+    assert_eq!(data_lost(&w)[0].state, want);
+    assert_eq!(reader_states(&r, repair), vec![want]);
+    w.shutdown().unwrap();
+}

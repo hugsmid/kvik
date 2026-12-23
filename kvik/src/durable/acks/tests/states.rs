@@ -261,6 +261,44 @@ fn until_counts_from_the_absorbing_record() {
     );
 }
 
+/// Q-10377: so a request is offered before the loss closes. A finding of the hot file, or of a file that is back,
+/// moves nothing.
+#[test]
+fn until_counts_from_the_record_that_judged_the_copy_lost() {
+    let (a, b) = (file(100), file(101));
+    let until = |more: Vec<Body>| {
+        let mut records = vec![
+            published(&[a.clone(), b.clone()]),
+            quarantined(&a),
+            file_lost(&a),
+        ];
+        records.extend(more);
+        match state(&records, report(Position::new(0, 1)), hour(), 0).state {
+            Some(LossState::AwaitingResend { until }) => until.0 - HOUR,
+            s => panic!("{s:?}"),
+        }
+    };
+    assert_eq!(until(vec![]), 1_002);
+    assert_eq!(until(vec![Body::Empty, lost_in_bucket(&a)]), 1_004);
+    assert_eq!(until(vec![Body::Empty, quarantined(&a)]), 1_002);
+    assert_eq!(until(vec![Body::Empty, lost_in_bucket(&b)]), 1_002);
+    let again = vec![lost_in_bucket(&a), file_lost(&a)];
+    assert_eq!(until(again), 1_004, "the later of the two");
+    let publish = |published: Vec<_>, retired: Vec<_>| {
+        Body::Publish(Publish {
+            published,
+            retired,
+            ..Publish::default()
+        })
+    };
+    let back = vec![
+        publish(vec![], vec![a.clone()]),
+        lost_in_bucket(&a),
+        publish(vec![a.clone()], vec![]),
+    ];
+    assert_eq!(until(back), 1_002);
+}
+
 /// A-8: stage 1 ending after the wait has passed leaves a loss whose stage 2 has already ended, so no request is
 /// ever offered for it and, under `Automatic`, the next step of the driver closes it.
 #[test]
@@ -315,4 +353,77 @@ fn a_loss_leaving_copying_after_the_wait_closes_unoffered() {
         ..early
     };
     assert_eq!(stage(&l, &done), Some(LossState::AwaitingOperator));
+}
+
+/// Q-249, Q-12877: a loss is copying when the process says the copy answers or when the records say every file is back
+/// and none closes it; the wait runs from a judgement of this run (Q-10377).
+#[test]
+fn a_loss_is_copying_while_its_copy_answers_or_every_file_is_back_unclosed() {
+    use crate::durable::loss::stage::Held;
+    let (a, b) = (file(100), file(101));
+    let publish = |published: Vec<_>, retired: Vec<_>| {
+        Body::Publish(Publish {
+            published,
+            retired,
+            ..Publish::default()
+        })
+    };
+    let from_copy = |f: &FileDescription, epoch| {
+        Body::Acknowledgement(Acknowledgement {
+            outcome: Some(kvik_files::record::OUTCOME_FROM_COPY),
+            seen: vec![Corruption::File {
+                file: f.file_ref(),
+                epoch,
+            }],
+            ..Default::default()
+        })
+    };
+    let mark = |records: &[Body], held: Held| {
+        let mut l = [report(Position::new(0, 1))];
+        let files = std::cell::Cell::new(0);
+        let acks = acks_of(records);
+        acks.mark_with(&mut l, &hour(), 0, &|_, lost| {
+            files.set(lost.len());
+            held
+        });
+        (l[0].state.unwrap(), files.get(), acks.any_restored())
+    };
+    let waits = |at: i64| LossState::AwaitingResend {
+        until: Timestamp(at + HOUR),
+    };
+    let none = Held::default();
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        file_lost(&a),
+        quarantined(&b),
+        file_lost(&b),
+        publish(vec![], vec![a.clone(), b.clone()]),
+    ];
+    assert_eq!(mark(&records, none), (waits(1_004), 2, false));
+    let copying = Held {
+        copying: true,
+        ..none
+    };
+    assert_eq!(mark(&records, copying).0, LossState::Copying);
+    let judged = |at| Held {
+        judged: Some(at),
+        ..none
+    };
+    assert_eq!(mark(&records, judged(2_000)).0, waits(2_000));
+    assert_eq!(mark(&records, judged(9)).0, waits(1_004), "never earlier");
+
+    records.extend([publish(vec![a.clone()], vec![]), from_copy(&a, 2)]);
+    assert_eq!(mark(&records, none), (waits(1_004), 1, false));
+    records.push(publish(vec![b.clone()], vec![]));
+    assert_eq!(
+        mark(&records, none),
+        (waits(1_004), 0, false),
+        "listed, its finding not yet cleared"
+    );
+    records.push(from_copy(&b, 4));
+    assert_eq!(mark(&records, none), (LossState::Copying, 0, true));
+    records.push(closing(1, 1, 10, OUTCOME_RESTORED, Some(20)));
+    let closed = LossState::Closed(Closed::Restored { positions: 20 });
+    assert_eq!(mark(&records, copying), (closed, 0, false));
 }

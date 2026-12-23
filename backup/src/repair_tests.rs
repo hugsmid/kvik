@@ -107,6 +107,38 @@ fn an_absent_copy_is_lost_only_after_three_tries_spanning_ten_minutes() {
 }
 
 #[test]
+fn a_lookup_downloads_nothing_and_is_judged_as_a_try_is() {
+    let r = rig();
+    let mut s = FetchState::default();
+    let look = |s: &mut FetchState, now| block_on(r.source.look_up(&r.file, s, now));
+    // Its download would be a bad one.
+    r.sink.fault(&r.key, Some(SinkFault::Corrupt));
+    let before = r.sink.ops();
+    for n in 0..5 {
+        assert_eq!(look(&mut s, n * MIN), Looked::Present);
+    }
+    assert_eq!(r.sink.ops() - before, 5, "one stat each");
+    r.sink.fault(&r.key, None);
+    r.sink.remove(&r.key);
+    let absent = Looked::Retry {
+        after: MIN,
+        reason: "the bucket reports the object absent".into(),
+    };
+    for now in [10 * MIN, 12 * MIN, 19 * MIN] {
+        assert!(matches!(look(&mut s, now), Looked::Retry { .. }), "{now:?}");
+    }
+    assert_eq!(look(&mut s, 19 * MIN), absent);
+    assert_eq!(look(&mut s, 20 * MIN), Looked::Lost, "Q-82");
+    r.sink.kill_at(Some(0));
+    let silent = look(&mut FetchState::default(), 30 * MIN);
+    assert!(matches!(silent, Looked::Unreachable { .. }), "{silent:?}");
+    r.sink.kill_at(None);
+    r.sink.set(&r.key, b"another object");
+    let other = look(&mut FetchState::default(), 30 * MIN);
+    assert_eq!(other, Looked::Lost, "other content");
+}
+
+#[test]
 fn an_absent_copy_beside_an_absent_store_descriptor_is_unreachable_and_never_lost() {
     let r = rig();
     r.sink.remove(&r.key);
@@ -294,6 +326,9 @@ fn a_wrong_key_or_a_refused_call_backs_off_doubling_and_states_its_reason() {
         (&wrong, "the backup's key does not open the copy"),
         (&refusing, "failed: credentials refused"),
     ];
+    let looked = block_on(refusing.look_up(&r.file, &mut FetchState::default(), MIN));
+    let reason = "failed: credentials refused".to_string();
+    assert_eq!(looked, Looked::Unreachable { reason });
     for (source, reason) in sources {
         let mut s = FetchState::default();
         let mut now = Duration::ZERO;

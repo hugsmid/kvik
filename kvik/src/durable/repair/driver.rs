@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::FileRef;
 
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED};
 
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
-use super::copy::{Attachment, CopyAnswer, CopyOracle};
+use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
 use crate::health::{LossKind, LossReport, LossState, ResendRequest};
 use crate::{Position, Timestamp};
 
@@ -34,27 +35,51 @@ impl RepairDriver {
     /// Reads A1.4's "the store has a backup" from the catalogue; it only ever turns on (Q-11565).
     pub(crate) fn note_catalogue(&self, c: &Catalogue) {
         if Attachment::of(c, false).has_backup {
-            self.has_backup.store(true, Ordering::SeqCst);
+            self.note_copy();
         }
+    }
+
+    /// Notes that a copy is being recorded: the store has a backup.
+    pub(crate) fn note_copy(&self) {
+        self.has_backup.store(true, Ordering::SeqCst);
+    }
+
+    /// Brings the copy answers up to `c` and to the files `judged` in this run.
+    pub(crate) fn refresh(&self, c: &Catalogue, judged: Vec<FileRef>) {
+        self.attached.answers.refresh(c, judged);
+    }
+
+    /// Whether a copy of damaged file `f` may still come (`spec.md` §8 Self-repair).
+    pub(crate) fn copy_answer(&self, f: FileRef) -> CopyAnswer {
+        Oracle {
+            attachment: Attachment {
+                attached: self.attached.attached.load(Ordering::SeqCst),
+                has_backup: self.has_backup.load(Ordering::SeqCst),
+            },
+            answers: &self.attached.answers,
+        }
+        .answer(f, 0)
     }
 
     /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
-        let a = Attachment {
-            attached: self.attached.attached.load(Ordering::SeqCst),
-            has_backup: self.has_backup.load(Ordering::SeqCst),
-        };
-        let guarded = l
-            .file_id
-            .is_some_and(|f| a.answer(f, 0) == CopyAnswer::MayCome);
+        let answers = &self.attached.answers;
+        let guarded = l.file_id.is_some_and(|f| {
+            self.copy_answer(answers.file_of(l.identity, f)) == CopyAnswer::MayCome
+        });
         (guarded, lock(&self.done).contains(&l.identity))
     }
 
     /// Drops `repair_done`'s note for every identity `l` stands for once its closing record is written (Q-12005).
     pub(crate) fn forget(&self, l: &LossReport) {
+        self.forget_all(&identities(l));
+    }
+
+    /// `forget`, for the identities themselves.
+    pub(crate) fn forget_all(&self, identities: &[Position]) {
         let mut done = lock(&self.done);
-        for id in std::iter::once(l.identity).chain(l.absorbed.iter().copied()) {
-            done.remove(&id);
+        for id in identities {
+            done.remove(id);
         }
     }
 
@@ -104,8 +129,14 @@ pub(crate) fn requests(
         .collect()
 }
 
-/// The one closing-record writer: one `0x24` per identity `l` stands for, each with exactly one field-1 entry, the
-/// outcome and no field 2 or 5 (2.4, Q-11586). Refused when a position is above the synced mark (invariant 26).
+/// Every identity `l` stands for, its own first.
+fn identities(l: &LossReport) -> Vec<Position> {
+    std::iter::once(l.identity)
+        .chain(l.absorbed.iter().copied())
+        .collect()
+}
+
+/// Closes `l` with `outcome` through [`close_with`], leaving out the identities `skip` names.
 pub(crate) fn close(
     m: &mut StoreManifest,
     l: &LossReport,
@@ -116,12 +147,25 @@ pub(crate) fn close(
     let (Some(first), Some(last)) = (l.first, l.last) else {
         return Ok(0);
     };
+    let mut ids = identities(l);
+    ids.retain(|i| !skip(*i));
+    close_with(m, &ids, (first, last), outcome, None, wall)
+}
+
+/// The one closing-record writer: one `0x24` per identity, each with exactly one field-1 entry over `first..=last`,
+/// the outcome, field 4 with outcome 1 only, and no field 2 or 5 (2.4, Q-11586). Refused when a position is above the
+/// synced mark (invariant 26).
+pub(crate) fn close_with(
+    m: &mut StoreManifest,
+    identities: &[Position],
+    (first, last): (Position, Position),
+    outcome: u8,
+    restored: Option<u64>,
+    wall: i64,
+) -> Result<usize, DriveError> {
     let pos = |p: Position| (p.generation, p.sequence);
     let mut n = 0;
-    for identity in std::iter::once(l.identity).chain(l.absorbed.iter().copied()) {
-        if skip(identity) {
-            continue;
-        }
+    for &identity in identities {
         let body = Body::Acknowledgement(Acknowledgement {
             restated: None,
             losses: vec![AckedLoss {
@@ -131,7 +175,7 @@ pub(crate) fn close(
             }],
             rebuild: None,
             outcome: Some(outcome),
-            restored: None,
+            restored,
             seen: Vec::new(),
         });
         m.append(body, wall)?;

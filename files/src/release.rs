@@ -170,6 +170,18 @@ pub struct Rules {
     pub grace: Duration,
 }
 
+/// The live files whose range meets `range`: what may hold its positions.
+pub(crate) fn live_meeting(
+    c: &Catalogue,
+    range: (RecordPosition, RecordPosition),
+) -> impl Iterator<Item = &FileEntry> {
+    c.live().filter(move |h| {
+        h.description
+            .range
+            .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
+    })
+}
+
 /// 6.1's check, with backup design 3.3's rows when `f.backup` is `Some`.
 pub fn release_check(
     c: &Catalogue,
@@ -206,14 +218,8 @@ pub fn release_check(
         return Err(Held::NotCompacted);
     }
     // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
-    let live: Vec<_> = c
-        .live()
-        .filter(|h| {
-            h.description.kind == kind::COMPACTED
-                && h.description
-                    .range
-                    .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
-        })
+    let live: Vec<_> = live_meeting(c, range)
+        .filter(|h| h.description.kind == kind::COMPACTED)
         .collect();
     // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
     let lost: Vec<FileRef> = c

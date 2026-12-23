@@ -1,8 +1,5 @@
 //! Repair of a damaged compacted file from its verified copy (restore-83 2.4 and A.4): the three-phase swap, the
 //! start's roll-forward by identity and the removal of the kept file.
-// Backup attach (roadmap 8.1d) sets the source and drives `repair_step`; until then only tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -25,22 +22,35 @@ use super::compact::run::DATA_DIR;
 use super::loss::Latch;
 use super::manifest::StoreManifest;
 use super::release::DeviceReadBack;
+use super::repair::driver::RepairDriver;
 use super::side_names::{copy_tmp, kept, kept_may_go, parse_kept};
 use super::*;
 use kvik_files::name::parse_compacted as parse_final;
 
+mod clock;
+#[cfg(test)]
+pub(crate) mod fake;
+mod lost;
+mod run;
 mod swap;
 
-/// `repair.copy_wait`'s default (A.4 S4).
+pub(crate) use lost::{MadeWithout, StillLost};
+pub(crate) use run::Repairer;
+
+/// `repair.copy_wait`'s default.
+#[cfg(test)]
 pub(crate) const COPY_WAIT: Duration = Duration::from_secs(3_600);
 
 /// Bytes one read-back piece reads.
 const PIECE: usize = 1 << 20;
 
 /// Health text for a file system that refuses `hard_link` (Q-10862).
-pub(crate) const NO_LINKS: &str = "the file system makes no second names";
+pub(crate) const NO_LINKS: &str =
+    "the file system makes no second names; on another file system the copy would replace the file";
 /// Health text for a file system whose files give no identity (Q-10862, Q-8210).
-pub(crate) const NO_IDENTITY: &str = "the file system gives files no identity";
+pub(crate) const NO_IDENTITY: &str = "the file system gives files no identity; on another file system the copy would replace the file";
+/// Health text for a file whose copy is judged lost or damaged.
+const NO_COPY: &str = "no verified copy could be fetched";
 
 /// What one repair step did (restore-83 2.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,29 +73,46 @@ pub(crate) enum CopyStep {
 #[derive(Debug, Default)]
 struct Tries {
     fetch: FetchState,
-    /// Since when the bucket has not answered; any answer clears it (Q-10860).
-    unanswered_since: Option<Duration>,
+    /// The last answer about the file, or try to swap in a kept copy (Q-13022).
+    heard: Option<Duration>,
+    /// Whether the bucket answered the last try, whatever it said (Q-12877); `None` before any.
+    answered: Option<bool>,
+    /// The copy is in place under a name whose sync failed: a read of it proves nothing until the next start.
+    unsynced: bool,
+    /// When this run judged the copy lost or damaged by Q-82's thresholds (Q-10377).
+    judged: Option<i64>,
     /// Handed back for this run: `NoCopy`, or the reason the store refuses.
     out: Option<Option<String>>,
     /// The last step's reason, for health.
     status: Option<String>,
+    /// Phase 2's result, kept until it is swapped in.
+    copy: Option<Pending>,
+    /// Local failures of the phase the file is in.
+    failures: u32,
+    /// No lookup before this, beside the judge's own.
+    look_at: Duration,
+    /// No download before this.
+    get_at: Duration,
+    /// No try of the swap before this.
+    swap_at: Duration,
 }
 
-/// Phase 2's result, swapped in by the next step (A.4 S3c).
-#[derive(Debug)]
+/// A copy written and read back.
+#[derive(Clone, Debug)]
 struct Pending {
     file: FileRef,
     epoch: u64,
     path: std::path::PathBuf,
-    tmp: Option<FileIdentity>,
+    tmp: FileIdentity,
 }
 
-#[derive(Default)]
 struct State {
     source: Option<Arc<dyn DeepSource>>,
     copy_wait: Duration,
     files: BTreeMap<FileRef, Tries>,
-    pending: Option<Pending>,
+    /// The file the step in hand works on.
+    at: Option<FileRef>,
+    attaches: clock::Attaches,
 }
 
 impl std::fmt::Debug for State {
@@ -93,22 +120,63 @@ impl std::fmt::Debug for State {
         f.debug_struct("State")
             .field("source", &self.source.is_some())
             .field("files", &self.files)
-            .field("pending", &self.pending)
             .finish()
     }
 }
 
 /// The repair's state for this process run, shared by the writer and the chunk job.
-#[derive(Debug, Default)]
-pub(crate) struct Shared(Mutex<State>);
+#[derive(Debug)]
+pub(crate) struct Shared {
+    state: Mutex<State>,
+    driver: Arc<RepairDriver>,
+    latch: Arc<Latch>,
+}
 
 impl Shared {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        lock(&self.0)
+    /// A state with no source: it fetches nothing until one is set.
+    pub(crate) fn new(copy_wait: Duration, driver: Arc<RepairDriver>, latch: Arc<Latch>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                source: None,
+                copy_wait,
+                files: BTreeMap::new(),
+                at: None,
+                attaches: Default::default(),
+            }),
+            driver,
+            latch,
+        }
     }
 
-    /// Whether `f`, taken as damaged, is a candidate: a source is set, `f` is a live compacted file with a verified
-    /// copy, and this run has not handed it back (restore-83 2.4 Which files).
+    /// [`Shared::new`] with [`COPY_WAIT`], for a job built without a store.
+    #[cfg(test)]
+    pub(crate) fn unset() -> Arc<Self> {
+        let gauge = Arc::new(super::backup::Gauge::new(Duration::MAX));
+        let driver = Arc::new(RepairDriver::new(gauge));
+        Arc::new(Self::new(COPY_WAIT, driver, Default::default()))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// From here on damaged files wait for their copies.
+    pub(crate) fn set_source(&self, source: Arc<dyn DeepSource>) {
+        self.lock().source = Some(source);
+    }
+
+    /// Nothing is fetched any more: damaged files are the chunk job's again.
+    pub(crate) fn clear_source(&self) {
+        self.lock().source = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_source(&self) -> bool {
+        self.lock().source.is_some()
+    }
+
+    /// Whether `f`, taken as damaged, is a candidate: a source is set, `f` is a compacted file with a verified copy,
+    /// live or retired under an open loss (Q-12876), and this run has not handed it back.
     pub(crate) fn candidate(&self, c: &Catalogue, f: FileRef) -> bool {
         let s = self.lock();
         s.source.is_some()
@@ -116,18 +184,34 @@ impl Shared {
             && s.files.get(&f).is_none_or(|t| t.out.is_none())
     }
 
-    /// `LostRefusal::Backup` (A.4 S4): a candidate the bucket has not left unanswered for `copy_wait` in a row.
-    pub(crate) fn refuses_loss(&self, c: &Catalogue, f: FileRef, now: Duration) -> bool {
-        if !self.candidate(c, f) {
-            return false;
-        }
+    /// Whether the chunk job leaves `f` to its copy: a candidate not yet tried, or whose last try the bucket answered
+    /// (Q-13025).
+    pub(crate) fn awaits(&self, c: &Catalogue, f: FileRef) -> bool {
+        self.candidate(c, f) && self.lock().files.get(&f).and_then(|t| t.answered) != Some(false)
+    }
+
+    /// Whether the copy of `f` is in place under a name whose sync failed.
+    pub(crate) fn unsynced(&self, f: FileRef) -> bool {
+        self.lock().files.get(&f).is_some_and(|t| t.unsynced)
+    }
+
+    /// The files whose copy this run judged lost or damaged (`NoCopy`).
+    pub(crate) fn no_copies(&self) -> Vec<FileRef> {
         let s = self.lock();
-        let waited = s
-            .files
-            .get(&f)
-            .and_then(|t| t.unanswered_since)
-            .is_some_and(|t| now.saturating_sub(t) >= s.copy_wait);
-        !waited
+        let judged = s.files.iter().filter(|(_, t)| t.out == Some(None));
+        judged.map(|(f, _)| *f).collect()
+    }
+
+    /// What the tries for `f` in this run have counted.
+    #[cfg(test)]
+    pub(crate) fn tries_for_test(&self, f: FileRef) -> String {
+        let s = self.lock();
+        format!("{:?}", s.files.get(&f).map(|t| &t.fetch))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heard_for_test(&self, f: FileRef) -> Option<Duration> {
+        self.lock().files.get(&f)?.heard
     }
 
     #[cfg(test)]
@@ -165,35 +249,15 @@ impl Shared {
             r => r,
         }
     }
-
-    /// The repair's state of `f` for health (Q-10862): why it waits or was refused, and what is left of the wait.
-    pub(crate) fn status(&self, f: FileRef, now: Duration) -> Option<String> {
-        let s = self.lock();
-        s.source.as_ref()?;
-        let t = s.files.get(&f)?;
-        let why = t.status.clone()?;
-        Some(match t.unanswered_since {
-            Some(since) => {
-                let left = s.copy_wait.saturating_sub(now.saturating_sub(since));
-                if left.is_zero() {
-                    format!("{why}; the copy wait has passed, so the file may be recorded lost")
-                } else {
-                    format!(
-                        "{why}; recording the file lost is refused for {}s more",
-                        left.as_secs()
-                    )
-                }
-            }
-            None => why,
-        })
-    }
 }
 
-/// The live compacted file `f` and its verified copy, if it has one.
+/// The compacted file `f`, live or lost and [`Catalogue::restorable`], and its verified copy, if it has one no finding
+/// says the bucket lost or damaged.
 fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
     let e = c
         .file(f)
-        .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
+        .filter(|e| f.kind == kind::COMPACTED && (e.is_live() || c.restorable(f).is_some()))
+        .filter(|_| c.bucket_finding(f).is_none())?;
     Some(RestoredFile {
         description: e.description.clone(),
         tier: e.tier,
@@ -202,94 +266,36 @@ fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
 }
 
 impl Writer {
-    /// Sets the source of verified copies and `repair.copy_wait` (until backup attach, 8.1d, sets them).
+    /// Sets the source and the wait as an attach that passes now, without its thread.
+    #[cfg(test)]
     pub(crate) fn set_copy_source(&self, source: Arc<dyn DeepSource>, copy_wait: Duration) {
-        {
-            let mut s = self.copy.lock();
-            s.source = Some(source);
-            s.copy_wait = copy_wait;
-        }
-        if let Some(j) = &self.job_task {
-            lock(j).copy = Some(self.copy.clone());
-        }
-    }
-
-    pub(crate) fn copy_shared(&self) -> &Arc<Shared> {
-        &self.copy
+        self.copy.lock().copy_wait = copy_wait;
+        self.copy.attach_tried(self.mono());
+        self.copy.attach_passed(Some(self.mono()));
+        self.backup.gauge.attached.store(true, Ordering::SeqCst);
+        self.copy.set_source(source);
     }
 
     pub(super) fn mono(&self) -> Duration {
         Duration::from_nanos(self.env.clock.monotonic().0)
     }
 
-    /// The candidates now: damaged by the latch or a quarantine record, and [`Shared::candidate`].
-    fn copy_candidates(&self, c: &Catalogue) -> Vec<FileRef> {
-        Damaged::of(self.marks(c), c)
-            .iter()
-            .copied()
-            .filter(|f| self.copy.candidate(c, *f))
-            .collect()
+    pub(crate) fn copy_shared(&self) -> &Arc<Shared> {
+        &self.copy
     }
 
-    /// One step of the repair from a copy (A.4): phase 3 for a file phase 2 fetched, else phases 1 and 2 for the
-    /// first candidate whose next try is due. Nothing runs while the store cannot write.
+    /// [`Repairer::step`], without the thread that drives it.
+    #[cfg(test)]
     pub(crate) async fn repair_step(&self) -> CopyStep {
-        if self.writable().is_err() {
-            return CopyStep::Idle;
-        }
-        let pending = self.copy.lock().pending.take();
-        if let Some(p) = pending {
-            let step = self.swap_in(p);
-            self.note(&step);
-            return step;
-        }
-        let now = self.mono();
-        let Some((file, source)) = self.next_candidate(now) else {
-            return CopyStep::Idle;
-        };
-        let step = self.fetch_copy(file, &*source, now).await;
-        self.note(&step);
-        step
+        self.repairer().step().await.0
     }
 
-    fn next_candidate(&self, now: Duration) -> Option<(RestoredFile, Arc<dyn DeepSource>)> {
-        let slot = self.manifest.as_ref()?.slot.clone()?;
-        let d = slot.wait().ok()?;
-        let c = d.appender().catalogue();
-        let s = self.copy.lock();
-        let source = s.source.clone()?;
-        drop(s);
-        let cands = self.copy_candidates(c);
-        let s = self.copy.lock();
-        let f = cands
-            .into_iter()
-            .find(|f| s.files.get(f).is_none_or(|t| t.fetch.not_before() <= now))?;
-        Some((copyable(c, f)?, source))
-    }
-
-    /// Records what a step found for its file.
-    fn note(&self, step: &CopyStep) {
-        let mut s = self.copy.lock();
-        let (file, status) = match step {
-            CopyStep::Idle | CopyStep::Swapped { .. } => return,
-            CopyStep::Fetched { file } => (*file, None),
-            CopyStep::Waiting { file, reason } => {
-                (*file, Some(format!("repair from a copy waits: {reason}")))
-            }
-            CopyStep::NoCopy { file } => {
-                (*file, Some("no verified copy could be fetched".to_string()))
-            }
-            CopyStep::Refused { file, reason } => {
-                (*file, Some(format!("no repair from a copy: {reason}")))
-            }
-        };
-        let t = s.files.entry(file).or_default();
-        t.status = status;
-        match step {
-            CopyStep::NoCopy { .. } => t.out = Some(None),
-            CopyStep::Refused { reason, .. } => t.out = Some(Some(reason.clone())),
-            _ => {}
+    /// See [`Repairer::close_restored_losses`].
+    pub(crate) fn close_restored_losses(&self) -> usize {
+        if !lock(&self.acks).any_restored() {
+            return 0;
         }
+        self.repairer().close_restored_losses()
     }
 }
 
@@ -326,6 +332,7 @@ pub(crate) fn roll_forward(
     fs: &dyn Fs,
     dir: &Path,
     latch: &Latch,
+    made: &MadeWithout,
     wall: i64,
 ) -> io::Result<()> {
     super::side_names::remove_copies(fs, dir)?;
@@ -354,7 +361,8 @@ pub(crate) fn roll_forward(
         else {
             continue;
         };
-        if c.quarantined().get(&file) != Some(&epoch) {
+        let lost = c.is_lost_file(file);
+        if !lost && c.hot_finding(file) != Some(epoch) {
             continue;
         }
         let n = final_path(dir, g, file_id);
@@ -367,6 +375,10 @@ pub(crate) fn roll_forward(
         // Q-8210: an unknown identity is never read as "different", so it never gives outcome 5.
         let swapped = n_id.is_some() && k_id.is_some() && n_id != k_id;
         let clean = reads_back(fs, &n, desc.hash, wall).is_ok_and(|m| m);
+        if lost {
+            lost::roll_forward(m, latch, made, &desc, epoch, (swapped, clean), wall)?;
+            continue;
+        }
         match (swapped, clean) {
             (true, true) => {
                 m.append(clearing(file, epoch, OUTCOME_FROM_COPY), wall)

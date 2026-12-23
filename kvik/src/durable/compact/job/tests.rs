@@ -448,6 +448,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -511,6 +512,7 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -652,6 +654,7 @@ fn a_held_manifest_makes_no_run() {
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -1125,6 +1128,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1209,6 +1213,7 @@ fn by_hand(
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))

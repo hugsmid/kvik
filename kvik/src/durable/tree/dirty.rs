@@ -82,6 +82,8 @@ struct State {
     rebuild: BTreeMap<u32, Mark>,
     key_count: HashMap<u32, u32>,
     day_count: HashMap<u32, u32>,
+    relisted: Vec<relisted::Relisted>,
+    relist_due: bool,
     /// [`KEYS_MAX`] and [`DAYS_MAX`]; smaller in tests that fold.
     #[cfg(test)]
     bounds: Option<(usize, usize)>,
@@ -532,6 +534,10 @@ impl Dirty {
             && s.days.keys().all(|d| !s.rebuild.contains_key(&d.0))
     }
 }
+
+#[path = "relisted.rs"]
+mod relisted;
+pub(crate) use relisted::Relisted;
 
 #[cfg(test)]
 #[path = "escalate_tests.rs"]

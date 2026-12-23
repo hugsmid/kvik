@@ -56,7 +56,7 @@ fn reading(rig: &ChunkRig, k: usize, t: i64, v: f64, changed_at: Option<u64>) ->
 }
 
 /// Steps the tree job until a root at the synced mark covers the quarter-hour level everywhere.
-fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
+pub(super) fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
     let job = rig.w.tree.as_ref().expect("the tree is on");
     rig.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     let synced = rig.w.log().as_ref().unwrap().sync_mark().unwrap();
@@ -77,7 +77,7 @@ fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
 
 /// Runs the releaser to rest with the process `days` old on the monotonic clock, the reader reading the latest
 /// between rounds so its lease moves past the release records; returns the segments released.
-fn release(rig: &ChunkRig, days: u64) -> u64 {
+pub(super) fn release(rig: &ChunkRig, days: u64) -> u64 {
     let rules = Rules {
         release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         grace: Duration::from_secs(3_600),

@@ -34,6 +34,7 @@ fn compactor(
         boot_id,
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,

@@ -24,6 +24,8 @@ mod rebuild_tests;
 #[cfg(test)]
 mod released_rebuild_tests;
 #[cfg(test)]
+mod relisted_store_tests;
+#[cfg(test)]
 mod reset_tests;
 #[cfg(test)]
 mod restart_tests;
@@ -39,5 +41,5 @@ pub(crate) mod stretch;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dirty::Dirty;
+pub(crate) use dirty::{Dirty, Relisted};
 pub(crate) use job::Job;

@@ -1892,6 +1892,7 @@ dependencies = [
  "kvik-backup",
  "kvik-files",
  "kvik-log",
+ "kvik-model",
  "kvik-sink",
  "kvik-sink-api",
  "proptest",

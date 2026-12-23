@@ -15,6 +15,9 @@ use kvik_log::mark::ResetStamp;
 use kvik_log::setaside::RestoredEnd;
 use proptest::prelude::*;
 
+#[path = "restore_plan/files_back.rs"]
+mod files_back;
+
 fn seg(generation: u32, file_id: u64, first: u64, last: u64) -> FileDescription {
     FileDescription {
         kind: kind::LOG_SEGMENT,

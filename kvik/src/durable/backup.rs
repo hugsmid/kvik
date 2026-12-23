@@ -2,19 +2,16 @@
 //! caller's future, the `ReleasedLog` refusal under the manifest slot, and the `kvik-backup` thread that steps the
 //! upload driver and publishes its progress for stats and health.
 
-use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread::{JoinHandle, Thread};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use kvik_backup::LocalStore;
 use kvik_backup::envelope::{ChunkedXChaCha, EnvelopeError};
 use kvik_backup::keys::Keys;
-use kvik_backup::upload::{
-    BackupDriver, Progress, Refused, Step, UploadConfig, UploadError, Uploader,
-};
+use kvik_backup::repair::SinkSource;
+use kvik_backup::upload::{BackupDriver, Progress, Refused, UploadConfig, UploadError, Uploader};
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::kind;
 use kvik_log::fs::{Fs, OpenMode};
@@ -22,16 +19,21 @@ use kvik_log::name::SegmentName;
 use kvik_log::store::LOG_DIR;
 use kvik_sink_api::{BackupSink, SinkError, VerifyError};
 
+use self::check::Checker;
+use self::run::Run;
 use super::manifest::Bell;
+use super::repair::copy::Answers;
 use super::{Writer, lock};
 use crate::env::Clock;
 use crate::error::BackupError;
-use crate::health::{BackupRefusal, BackupStats, Reason};
+use crate::health::{BackupRefusal, BackupStats, BucketCheckStats, Reason};
 use crate::time::Timestamp;
 use crate::types::Position;
 use crate::{BackupConfig, Encryption};
 
+mod check;
 pub(crate) mod port;
+mod run;
 
 /// The driver's limits and the thread's waits (Q-10245).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub(crate) struct Backup {
     /// What the release step reads of this backup (3.3).
     pub(crate) gauge: Arc<Gauge>,
     config: BackupConfig,
+    /// `scrub.period`, the schedule of the check of the bucket too.
+    period: Option<Duration>,
     pub(crate) tuning: Mutex<Tuning>,
     /// The generation a restore claimed above this store's, once seen: for the rest of the process (3.4; Q-10243).
     superseded: Arc<Mutex<Option<u32>>>,
@@ -75,6 +79,8 @@ pub(crate) struct Gauge {
     /// Set under the manifest slot by a passed attach, for the rest of the process; read by the release step under
     /// the same slot (Q-9562).
     pub(crate) attached: AtomicBool,
+    /// What the bucket has said of single files.
+    pub(crate) answers: Answers,
     shared: Mutex<Option<Arc<Mutex<Shared>>>>,
     superseded: Arc<Mutex<Option<u32>>>,
     stall_after: Duration,
@@ -157,6 +163,8 @@ pub(crate) struct Shared {
     pub(crate) steps: u64,
     /// The thread has returned or panicked: nothing more is uploaded in this process.
     pub(crate) ended: bool,
+    /// The check of the bucket; its failures never stall the uploads.
+    check: BucketCheckStats,
 }
 
 /// Why uploads count as stalled now, if they do: since when (monotonic) and the error (3.1 Health).
@@ -241,12 +249,13 @@ impl Drop for Undo<'_> {
 }
 
 impl Backup {
-    pub(crate) fn new(config: BackupConfig, gauge: Arc<Gauge>) -> Self {
+    pub(crate) fn new(config: BackupConfig, period: Option<Duration>, gauge: Arc<Gauge>) -> Self {
         Self {
             state: Mutex::new(State::Detached),
             superseded: gauge.superseded.clone(),
             gauge,
             config,
+            period,
             tuning: Mutex::new(Tuning::default()),
         }
     }
@@ -266,7 +275,10 @@ impl Backup {
         let State::Attached(h) = &*st else {
             return BackupStats::default();
         };
-        let p = lock(&h.shared).progress.clone();
+        let (p, check) = {
+            let s = lock(&h.shared);
+            (s.progress.clone(), s.check.clone())
+        };
         BackupStats {
             attached: true,
             backed_up_through: p.backed_up_through.map(|(generation, sequence)| Position {
@@ -279,6 +291,7 @@ impl Backup {
             uploaded_files: p.uploaded_files,
             uploaded_bytes: p.uploaded_bytes,
             retries: p.retries,
+            check,
         }
     }
 
@@ -369,6 +382,8 @@ pub(crate) async fn attach(
             return Err(closed(w));
         }
         precheck(false, w.fault().map(|f| w.fault_of(&f)), &st)?;
+        // Q-13024: before the first `await`, so that a call dropped in it counts.
+        w.copy.attach_tried(w.mono());
         // Q-10520: with no sealed-segment listing nothing but `STORE` would ever go up.
         if !w.lists_segments {
             return Err(BackupError::NotSupportedYet {
@@ -399,9 +414,23 @@ pub(crate) async fn attach(
         fs: w.env.fs.clone(),
         dir: w.dir.clone(),
     };
+    let envelope = ChunkedXChaCha::new(key, w.store_id);
+    let checker = Checker::new(
+        w,
+        port::StorePort::new(slot.clone(), w, m.rebuilds.clone()),
+        sink.clone(),
+        envelope.clone(),
+        &tuning,
+    );
+    let source = Arc::new(SinkSource::new(
+        sink.clone(),
+        envelope.clone(),
+        w.store_id,
+        check::judge(w, &tuning),
+    ));
     let mut driver: Box<dyn BackupDriver> = Box::new(Uploader::new(
         sink,
-        ChunkedXChaCha::new(key, w.store_id),
+        envelope,
         Keys::new(w.store_id),
         local,
         port::StorePort::new(slot.clone(), w, m.rebuilds.clone()),
@@ -431,12 +460,16 @@ pub(crate) async fn attach(
             undo.before = Some(State::Refused(BackupRefusal::ReleasedLog));
             return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
         }
+        b.gauge.answers.refresh(d.appender().catalogue(), []);
+        w.copy.attach_passed(Some(w.mono()));
         b.gauge.attached.store(true, Ordering::SeqCst);
     }
     let shared = Arc::new(Mutex::new(Shared::default()));
     *lock(&b.gauge.shared) = Some(shared.clone());
     let stop = Arc::new(AtomicBool::new(false));
     let bell = slot.moved.clone();
+    // After the probe: a refused bucket holds no copy of this store's.
+    w.repairer().begin(source, bell.clone());
     let run = Run {
         superseder: w.superseder(),
         shared: shared.clone(),
@@ -444,20 +477,21 @@ pub(crate) async fn attach(
         bell: bell.clone(),
         clock: w.env.clock.clone(),
         tuning,
+        checker: Some(checker),
+        repairer: Some(w.repairer()),
     };
-    let thread = std::thread::Builder::new()
-        .name("kvik-backup".into())
-        .spawn(move || run.go(driver))
-        .map_err(|e| {
-            // Nothing was copied in this run, so the release reads the store as it was before.
-            b.gauge.attached.store(false, Ordering::SeqCst);
-            *lock(&b.gauge.shared) = None;
-            BackupError::Io {
-                op: "spawn",
-                path: w.dir.clone(),
-                kind: e.kind(),
-            }
-        })?;
+    let thread = run.spawn(driver).map_err(|e| {
+        w.repairer().end();
+        // Nothing was copied in this run, so the release reads the store as it was before.
+        b.gauge.attached.store(false, Ordering::SeqCst);
+        w.copy.attach_passed(None);
+        *lock(&b.gauge.shared) = None;
+        BackupError::Io {
+            op: "spawn",
+            path: w.dir.clone(),
+            kind: e.kind(),
+        }
+    })?;
     undo.before = None;
     *lock(&b.state) = State::Attached(Handle {
         shared,
@@ -477,134 +511,6 @@ fn closed(w: &Writer) -> BackupError {
         op: "attach_backup",
         path: w.dir.clone(),
         kind: std::io::ErrorKind::NotConnected,
-    }
-}
-
-/// The `kvik-backup` thread.
-struct Run {
-    superseder: super::Superseder,
-    shared: Arc<Mutex<Shared>>,
-    stop: Arc<AtomicBool>,
-    bell: Arc<Bell>,
-    clock: Arc<dyn Clock>,
-    tuning: Tuning,
-}
-
-impl Run {
-    fn go(self, mut driver: Box<dyn BackupDriver>) {
-        let r = std::panic::catch_unwind(AssertUnwindSafe(|| self.steps(&mut *driver)));
-        if let Err(p) = r {
-            let text = p
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| p.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "the upload thread panicked".into());
-            lock(&self.shared).stuck = Some((mono(&*self.clock), text));
-        }
-        lock(&self.shared).ended = true;
-    }
-
-    fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
-    }
-
-    fn publish(&self, driver: &dyn BackupDriver, f: impl FnOnce(&mut Shared)) {
-        let mut s = lock(&self.shared);
-        // Q-11552: an at-once stall keeps its start until a step finds nothing to do.
-        let held = s.stuck.as_ref().and(s.progress.failing_since);
-        s.progress = driver.progress();
-        if let Some(h) = held {
-            s.progress.failing_since = Some(s.progress.failing_since.map_or(h, |f| f.min(h)));
-        }
-        s.steps += 1;
-        f(&mut s);
-    }
-
-    /// Waits `d` of real time or until stopped; a wake of the bell does not shorten it.
-    fn sleep(&self, d: Duration) {
-        let start = std::time::Instant::now();
-        loop {
-            // The count before the flag: a stop rung after it ends the wait.
-            let seen = self.bell.seen();
-            if self.stopped() || start.elapsed() >= d {
-                return;
-            }
-            self.bell.wait(seen, d.saturating_sub(start.elapsed()));
-        }
-    }
-
-    fn steps(&self, driver: &mut dyn BackupDriver) {
-        loop {
-            // The count before the flag, as in `sleep`.
-            let seen = self.bell.seen();
-            if self.stopped() {
-                break;
-            }
-            let now = mono(&*self.clock);
-            let Some(step) = block_on_until(driver.step(now), &self.stop) else {
-                break;
-            };
-            match step {
-                Step::Progress => self.publish(driver, |s| s.idle = false),
-                Step::Idle => {
-                    // An unmendable file in the queue never lets a step be idle (Q-11552).
-                    lock(&self.shared).stuck = None;
-                    self.publish(driver, |s| s.idle = true);
-                    self.bell.wait(seen, self.tuning.idle_poll);
-                }
-                Step::Held => {
-                    self.publish(driver, |s| s.idle = false);
-                    self.bell.wait(seen, self.tuning.idle_poll);
-                }
-                Step::Retry { after, .. } => {
-                    self.publish(driver, |s| s.idle = false);
-                    self.sleep(after);
-                }
-                Step::Failed(UploadError::Superseded { by }) => {
-                    self.publish(driver, |s| s.idle = false);
-                    self.superseder.supersede(by);
-                    break;
-                }
-                Step::Failed(e) => {
-                    let stuck = unmendable(&e).then(|| (now, e.to_string()));
-                    self.publish(driver, |s| {
-                        s.idle = false;
-                        if s.stuck.is_none() {
-                            s.stuck = stuck;
-                        }
-                    });
-                    self.sleep(self.tuning.fail_retry);
-                }
-                _ => {
-                    self.publish(driver, |s| s.idle = false);
-                    self.sleep(self.tuning.fail_retry);
-                }
-            }
-        }
-    }
-}
-
-struct Unpark(Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-/// Polls `f` on this thread, parking between polls; `None` once `stop` is seen, dropping `f` (E22).
-fn block_on_until<F: std::future::Future>(f: F, stop: &AtomicBool) -> Option<F::Output> {
-    let mut f = std::pin::pin!(f);
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return Some(v);
-        }
-        if stop.load(Ordering::SeqCst) {
-            return None;
-        }
-        std::thread::park();
     }
 }
 

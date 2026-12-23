@@ -89,6 +89,7 @@ fn job_for(r: &Rig, w: &Writer) -> Compactor {
         boot_id: [0; 16],
         latch: Default::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,

@@ -102,8 +102,9 @@ The keys roadmap section 4 needs; all may change between opens.
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
-| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). Durable backend only |
+| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
 | `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
+| `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -143,7 +144,8 @@ roadmap 8.5) are fixed too:
 |---|---|---|---|
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
-| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
+| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
+| `repair.copy_wait` | `Duration` | 1 h | ≥ 10 min and above `repair.lost_over`, else the open is refused; so with `lost_over` set to 1 h or more, set this too. How long the backup must have said nothing of a damaged file's copy before the file may be recorded lost (`LostRefusal::Backup`, Q-13022) |
 | `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1 |
 
 ## Core types (accepted at gate 3.3)
@@ -974,9 +976,14 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
-// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
-// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891); ResendRequest (series
+// manifest record. LossState, Closed, LossReport.state (Copying by the writer, once a copy has
+// answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
+// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. Queries of
+// facts return the rows of a loss closed as Restored at once, but a run that was opened while the file was lost may
+// record a resent fact of it once more until the next open, and `live` may miss a newest value only that file holds,
+// also after the next open (Q-13257). The engine
+// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
+// after the swap that brings the last file back, Q-249); ResendRequest (series
 // always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
 // lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
 // Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
@@ -992,15 +999,28 @@ pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
 pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
     Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
     FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }
-// Checked in this order: the generation (NotCompacted), an existing loss (its report), ManifestHeld (Backup will go
-// here), NotCompacted, RangeUnsupported or JobHolds, the read-back, the listing, then LogHolds, FileHolds, InputsHeld.
+// Checked in this order: the generation (NotCompacted), an existing loss (its report), Backup for a file known as
+// damaged, ManifestHeld, NotCompacted, RangeUnsupported or JobHolds, the read-back, Backup again, the listing, then
+// LogHolds, FileHolds, InputsHeld.
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup: a verified copy of the file in the bucket may still replace it, and the
-// bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
-// unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only
-// once backup attach sets the copy's source (roadmap 8.1d). Each repair from a copy not yet named seen keeps the
+// already lost returns the same report. Backup: a copy of the file in the bucket may still replace it. It is refused
+// so, in a store with a backup (one attached in this run, or a copy or restore record in its manifest):
+//   - with no attach tried in this run: with no end (Q-13024). A call refused by its first checks is no try;
+//   - with every attach so far failed or given up: for repair.copy_wait from the first of them, or from when the file
+//     was found damaged if that is later;
+//   - with a backup attached: until the copy is judged lost, or for repair.copy_wait from the latest of the attach,
+//     the finding, the bucket's last answer for the file and the last turn that found the manifest held (Q-13022).
+// An answer is the object absent, other or bad, or whole; also one there that is not fetched for want of disk space,
+// or that this file system cannot swap in (Q-13023). An object there whose download gets no answer, or that the key
+// does not open, is none. The times are of this run and in memory. A file already damaged in health is refused before
+// it is read; any other is read back first and refused after a mismatch or an accepted IO error, which also brings its
+// copy, so a file whose copy may come is never recorded lost by the call that finds it damaged (Q-11303).
+// lost_check reads nothing and takes the file as damaged; Reader::lost_check never answers Backup, since a reader
+// does not know what the bucket said. Accepted limits: the thread that asks also
+// uploads, so one upload longer than repair.copy_wait lets the wait pass unasked; and the command line attaches no
+// backup, so it can only be refused (Q-13259). Each repair from a copy not yet named seen keeps the
 // damaged file beside its replacement (`CorruptionReport::kept`): one more copy of the file on disk until the
 // corruption is acknowledged and the writer has run for an hour, removed within the hour after (Q-11114). Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
@@ -1069,7 +1089,13 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
-//               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+//               uploaded_bytes, retries, check: BucketCheckStats }
+// BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
+//               the latest pass found listed */, lookups, lost, corrupted /* copies judged so in this process */, sampled,
+//               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
+//               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
+//               step failed; it never counts as a stalled backup */ }
+// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
@@ -1360,6 +1386,24 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
+- **The check of the bucket** (spec §8 Hashes, Self-repair). Once per `scrub.period` the `kvik-backup` thread lists the
+  store's files, looks up each copy the listing leaves out and downloads one object to verify it. What it costs the
+  bucket: one list request per thousand objects, one lookup per missing object, repeated
+  until `repair.lost_tries` of them span `repair.lost_over`, each with one of the store descriptor beside it, and one
+  download a pass, so with the default period and segment size about 64 MiB a month at most, or one compacted file
+  where that is larger. `backup.sample_download` off saves the download, `scrub.period` `None` all of it. A copy judged
+  lost goes up again from the local file; one with other content does not, and alerts until the object is removed by
+  hand (Q-12777). Either is an `Alert::Corruption` until it is seen, also once repaired, and holds the file's release
+  until a new copy is recorded. A damaged local file with no recorded copy is asked for by its key at once, not at the
+  next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. It is asked for
+  beside the uploads, and with `scrub.period` `None` too. A local file that fails its hash at an upload is read next
+  by the local check (Q-10247).
+- **Repair from a copy** (spec §8 Self-repair, stage 1). The same thread brings back a compacted file found damaged,
+  with `scrub.period` `None` too: one lookup at a time, backed off to one every 5 minutes, then one download and the
+  swap. A store opened again repairs nothing from the bucket until the application attaches the
+  backup again. The download is held in memory whole, as sent and as decrypted: measured, 2.0 times the file's size
+  above what the sink itself holds, until the plaintext is checked, then once until it is written. While a file waits,
+  its `CompactedFileDamaged` names what it waits for and how long recording it lost is still refused.
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:
 `export_series(&reader, id, &ExportOptions, writer)` for one file, `export_partitioned(&reader, id, &ExportOptions,

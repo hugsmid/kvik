@@ -34,7 +34,7 @@ impl Scrub {
                     };
                     return;
                 }
-                Some(Look::Live(h)) => h == entry.item.hash,
+                Some(Look::Live(h)) => h == entry.item.hash && self.repairs(key) == entry.repairs,
                 Some(_) => false,
             },
             _ => false,
@@ -94,6 +94,15 @@ impl Scrub {
         self.apply(entry, why, outcome, finding);
     }
 
+    /// How often the compacted file `key` was repaired in this run.
+    pub(super) fn repairs(&self, key: Key) -> u64 {
+        if key.kind == kind::COMPACTED {
+            self.latch.repairs((key.generation, key.file_id))
+        } else {
+            0
+        }
+    }
+
     /// Counts the outcome and makes the mark, after the state that names the finding is synced.
     pub(super) fn apply(&mut self, entry: Entry, why: Why, outcome: Outcome, finding: bool) {
         let key = entry.item.key;
@@ -133,8 +142,9 @@ impl Scrub {
             let new = if key.kind == kind::COMPACTED {
                 let f = (key.generation, key.file_id);
                 let new = self.latch.damage(f).is_none();
-                self.latch.mark_damaged(
+                self.latch.mark_damaged_at(
                     f,
+                    entry.repairs,
                     "the scheduled check read a hash other than the catalogue's twice".into(),
                 );
                 new && self.latch.damage(f).is_some()

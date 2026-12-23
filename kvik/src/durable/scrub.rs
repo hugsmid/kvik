@@ -68,9 +68,9 @@ pub(crate) struct Item {
 /// What the catalogue says of a file now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Look {
-    /// Listed live with this hash and named by no uncleared quarantine record.
+    /// Listed live with this hash and named damaged on hot by no uncleared quarantine record.
     Live([u8; 32]),
-    /// A quarantine record names it.
+    /// A quarantine record names it damaged on hot (reason 1).
     Quarantined,
     /// Retired or unknown.
     Gone,
@@ -78,7 +78,7 @@ pub(crate) enum Look {
 
 /// The catalogue as the check sees it; `None` while it cannot be read now (the slot is driven).
 pub(crate) trait Source: Send {
-    /// The live local segments and compacted files with a hash and no uncleared finding, in key order.
+    /// The live local segments and compacted files with a hash and no uncleared reason 1 finding, in key order.
     fn live(&mut self) -> Option<Vec<Item>>;
     /// One file.
     fn look(&mut self, key: Key) -> Option<Look>;
@@ -107,6 +107,8 @@ struct Entry {
     len: u64,
     /// Bytes of the pass before it.
     before: u64,
+    /// The compacted file's repairs before its read (Q-11994).
+    repairs: u64,
 }
 
 #[derive(Debug)]
@@ -383,7 +385,12 @@ impl Scrub {
             .into_iter()
             .map(|item| {
                 let len = self.len_of(item.key);
-                let e = Entry { item, len, before };
+                let e = Entry {
+                    item,
+                    len,
+                    before,
+                    repairs: 0,
+                };
                 before = before.saturating_add(len);
                 e
             })
@@ -505,7 +512,9 @@ impl Scrub {
         }
     }
 
-    fn begin(&mut self, entry: Entry, why: Why, second: bool) {
+    fn begin(&mut self, mut entry: Entry, why: Why, second: bool) {
+        // Before the open: a repair after it must not be marked by what the old file held.
+        entry.repairs = self.repairs(entry.item.key);
         let path = self.path(entry.item.key);
         self.work = match DeviceReadBack::start(&*self.fs, &path, entry.item.hash, self.now()) {
             Ok(rb) => Work::Read(Box::new(Reading {
@@ -528,6 +537,7 @@ impl Scrub {
             item,
             len: self.len_of(item.key),
             before,
+            repairs: 0,
         };
         match self.source.look(item.key) {
             None => {

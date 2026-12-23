@@ -30,6 +30,7 @@ thiserror = "2"
 kvik-backup = { path = ".", features = ["test-support"] }
 # The fake bucket with injected faults.
 kvik-sink = { path = "../sink" }
+kvik-model = { path = "../model" }
 proptest = "1"
 
 [lints]

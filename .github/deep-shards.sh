@@ -124,6 +124,7 @@ backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
 backup-compacted backup upload_compacted
+backup-check    backup bucket_check_model
 backup-plan     backup restore_plan
 backup-restore  backup restore_properties
 backup-chain    backup restore_chain_properties
@@ -136,6 +137,7 @@ kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
 kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_
+kvik-copy-wait  kvik  lib         durable::manifest::tests::released_start::copy_repair::table::
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests::
 kvik-ingest     kvik  lib         durable::ingest::

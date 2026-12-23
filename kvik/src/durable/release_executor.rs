@@ -149,6 +149,18 @@ impl Releaser {
         std::mem::take(&mut self.mismatched)
     }
 
+    #[cfg(test)]
+    pub(crate) fn reading_for_test(&self) -> Option<FileRef> {
+        self.reading.as_ref().map(|(f, _, _)| *f)
+    }
+
+    /// Drops what was read of `f`, whose file was replaced.
+    pub(crate) fn forget(&mut self, f: FileRef) {
+        self.reading.take_if(|(g, _, _)| *g == f);
+        self.mismatched.retain(|(g, _)| *g != f);
+        self.evidence.device.retain(|(g, _), _| *g != f);
+    }
+
     /// One step: a piece of a read-back, or one check and the action it licenses. `leases` is the compactor's one
     /// table (Q-7095), scanned in the step that unlinks.
     pub(crate) fn step(
