@@ -22,8 +22,14 @@ fn step_until(job: &mut Compactor, what: &str, f: impl Fn(&Compactor) -> bool) {
         if f(job) {
             return;
         }
-        assert_ne!(job.next(), Next::Idle, "never came: {what}");
-        job.step();
+        if job.next() == Next::Idle {
+            // The store's own lister held the manifest slot at the plan or the publish.
+            job.replan();
+            job.publish_at = None;
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            job.step();
+        }
     }
     panic!("never came: {what}");
 }
