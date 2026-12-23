@@ -1,6 +1,7 @@
 //! Per-file verification of every store file kind against `docs/format*.md`.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
 
 use kvik_chunk::file::{

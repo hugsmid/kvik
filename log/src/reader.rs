@@ -472,7 +472,7 @@ pub struct LogReader {
     /// Per generation, the last sequence the caller serves from elsewhere ([`LogReader::serve_through`]).
     served: std::collections::BTreeMap<u32, u64>,
     closed: bool,
-    /// The update counter of the mark the last refresh read.
+    /// The update counter of the mark the last refresh read, under `state.stamp`; 0 when that refresh left some unread.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
     /// The counter of the last mark a read returned; see `files.rs` `not_older`.
@@ -624,9 +624,11 @@ impl LogReader {
     }
 
     /// Whether the mark changed since the last refresh read it, reading the mark alone: a refresh that finds it
-    /// unchanged reads no new batch. The manifest is not read, so a change to it alone is not seen.
+    /// unchanged reads no new batch. A power loss can take the counter back, so a mark under another reset stamp has
+    /// moved whatever its counter (Q-12961). The manifest is not read, so a change to it alone is not seen.
     pub fn mark_moved(&self) -> Result<bool, ReaderError> {
-        Ok(self.read_mark_held()?.counter != self.mark_counter)
+        let mark = self.read_mark_held()?;
+        Ok(mark.counter != self.mark_counter || mark.stamp != self.state.stamp)
     }
 
     /// Before the first refresh: starts the reader in the segment of the mark's generation that holds the position

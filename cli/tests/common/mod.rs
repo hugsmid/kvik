@@ -345,6 +345,7 @@ impl FillHold {
 pub struct Recording {
     inner: Arc<dyn Fs>,
     hold: Option<Arc<FillHold>>,
+    vanish: Vec<PathBuf>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -361,7 +362,16 @@ impl Recording {
         Recording {
             inner,
             hold: None,
+            vanish: Vec::new(),
             log: Arc::default(),
+        }
+    }
+
+    /// [`Recording::new`] that removes each of `vanish` once its directory has been listed.
+    pub fn vanishing(inner: Arc<dyn Fs>, vanish: Vec<PathBuf>) -> Self {
+        Recording {
+            vanish,
+            ..Recording::new(inner)
         }
     }
 
@@ -396,7 +406,11 @@ impl Fs for Recording {
         self.inner.create_dir_all(path)
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        self.inner.read_dir(path)
+        let listed = self.inner.read_dir(path)?;
+        for p in self.vanish.iter().filter(|p| p.parent() == Some(path)) {
+            self.inner.remove_file(p)?;
+        }
+        Ok(listed)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.note("rename from", from);
