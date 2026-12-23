@@ -472,6 +472,8 @@ fn operator_in(
             "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",
         ));
     }
+    // The state value's own refusal, before the kind's.
+    convert::aggregate(&op.aggregate, Some(&s.spec))?;
     crate::rules::aggregate_for(&s.spec, params(&s.def).kind, &op.aggregate).map_err(|_| {
         route_err("avg, integral, increase and time-in-state are refused on an interval series")
     })?;

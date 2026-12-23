@@ -18,7 +18,8 @@ use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
 /// Widest narrow fold: the recent window's span.
 pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
 
-/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240).
+/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240);
+/// an interval series is asked for an interval length where that is longer.
 pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
 
 /// Clean minutes a seed gathers before it merges them, so that a window of years never holds a node a minute.
@@ -180,8 +181,10 @@ impl Fold {
             let hi = minute_floor(now).saturating_add(MINUTE).max(reach);
             let mut held = Vec::new();
             let mut at = reach;
+            // A range of one interval length holds one reading at most.
+            let length = self.params.interval.map_or(0, |iv| iv.length);
             while at < hi {
-                let to = at.saturating_add(SEED_SPAN).min(hi);
+                let to = at.saturating_add(SEED_SPAN.max(length)).min(hi);
                 held.extend(rd.read(at, to).within);
                 at = to;
             }

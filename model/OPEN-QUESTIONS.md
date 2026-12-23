@@ -8400,11 +8400,12 @@ when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161
 ## Q-4163 — Readings before the first whole UTC day
 Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
 95 of them), are in no node, part or covered range: checkpoint, rebuild, the day pass and backfill all leave them
-out, and T1 and charts serve them from facts. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part
-period that is not a UTC day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never
-checkpointed), while a rebuild already left them out. Provisional because no real store holds readings within a day
-of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
-what T.8 promises. No format text changes.
+out, and T1 and charts serve them from facts. A backfill's walk down ends at the first whole day and does not
+look for them. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part period that is not a UTC
+day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never checkpointed), while
+a rebuild already left them out. Provisional because no real store holds readings within a day of `i64::MIN`
+and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes what T.8
+promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
 ## Q-4200 — Readings in the last partial UTC day
@@ -11152,7 +11153,7 @@ and takes the higher of the two; that join belongs to the reader's window calls 
 ## Q-8240 — How much a window fold asks its source for at once
 Lead, durability and memory. Open.
 A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
-**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too (one interval length where that is longer: it holds one reading at most, and an hour at a time over an interval of 146 years is 1.3 million reads), and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
 **Settle by.** The step that builds the source over `Recent` and the log is built.
 
 ## Q-8410 — How a window fold bounds its read ahead of `now`
