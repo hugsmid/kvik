@@ -1,6 +1,6 @@
 //! The log tail as a source (the query design's §2.2): every position above C(E) up to the cut, read through the
 //! key-history lookup of roadmap 11.0 (`format.md` A.8 indexes and a scan of segments without one) at the view's
-//! cut. Compaction does not exist yet, so C(E) is the origin and the tail is the whole kept log (Q-1060).
+//! cut (Q-1060). C(E) is what the compacted files cover, the origin in a store that has none.
 
 use kvik_log::reader::{Wanted, Within};
 
