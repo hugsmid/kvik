@@ -491,27 +491,31 @@ fn compare_with(
     Ok(slow)
 }
 
-/// Arbitrary, not chosen for its margin: its histories meet the Q-705 floor about as often as other seeds do.
+/// Arbitrary, not chosen for its margin.
 const SEED: u64 = 0x6b76_696b_6466_0001;
+
+/// Each history opens a durable store; a quarter of the configured cases keeps the deep run in bounds.
+fn histories() -> u32 {
+    (ProptestConfig::default().cases / 4).max(64)
+}
+
+/// Unseeded runs draw the fixed seed's histories, which meet every floor at 64, and a larger count of the same
+/// histories only adds to them. A seed from the environment is kept.
+fn seed() -> RngSeed {
+    match ProptestConfig::default().rng_seed {
+        RngSeed::Random => RngSeed::Fixed(SEED),
+        seed => seed,
+    }
+}
 
 /// Runs the differential histories, each with small windows when `small` gives true. Returns the histories run with
 /// small windows and with the default, and the readings decided by the slow path.
 fn differential(small: impl Strategy<Value = bool>) -> (u64, u64, u64) {
-    // Each case opens a durable store; a quarter of the configured cases keeps the deep run in bounds. Below 64
-    // histories the floors of the callers miss in about one run in seven.
-    let config = ProptestConfig::default();
-    let cases = (config.cases / 4).max(64);
-    // Unseeded runs draw the fixed seed's histories: 64 random histories miss the Q-705 floor in about one run in
-    // fifty, and a larger count of the same histories only adds to them. A seed from the environment is kept.
-    let rng_seed = match config.rng_seed {
-        RngSeed::Random => RngSeed::Fixed(SEED),
-        seed => seed,
-    };
     WITHIN_CALL.with(|n| n.set(0));
     BOTH_KEYED.with(|n| n.set(0));
     let mut runner = TestRunner::new(ProptestConfig {
-        cases,
-        rng_seed,
+        cases: histories(),
+        rng_seed: seed(),
         failure_persistence: None,
         ..ProptestConfig::default()
     });
@@ -537,6 +541,34 @@ fn the_durable_backend_decides_as_the_model_does() {
     let (small, default, slow) = differential(prop::bool::weighted(0.5));
     assert!(small > 0 && default > 0, "{small} small, {default} default");
     assert!(slow > 0, "some history takes the slow path");
+    // Under a fresh seed fewer histories miss a floor by chance (Q-12963): the test below meets each at any count.
+    if histories() >= REACH_FROM || seed() == RngSeed::Fixed(SEED) {
+        assert_reached();
+    }
+}
+
+/// The count of histories from which those of a fresh seed are asked to meet each keyed floor themselves.
+const REACH_FROM: u32 = 1_024;
+
+/// Each keyed floor of the property above, met by a fixed history compared as its own are.
+#[test]
+fn fixed_histories_meet_every_keyed_floor() {
+    let gauge = (0, 0, 0, 0, None, false);
+    let version = |c| (4, 0, 0, 0, Some(c), false);
+    WITHIN_CALL.with(|n| n.set(0));
+    BOTH_KEYED.with(|n| n.set(0));
+    for call in [
+        vec![version(1), version(0), version(2)],
+        vec![gauge, version(0), gauge, version(0)],
+    ] {
+        for small in [false, true] {
+            compare(&[Step::Emit(call.clone(), false)], small).unwrap();
+        }
+    }
+    assert_reached();
+}
+
+fn assert_reached() {
     eprintln!(
         "within call {}, both keyed {}",
         WITHIN_CALL.with(Cell::get),

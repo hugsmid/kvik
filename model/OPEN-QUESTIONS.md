@@ -15062,3 +15062,15 @@ fact is delivered twice for good and none is lost.
 **Proposed (provisional).** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12
 counts of facts committed, 60 each); without, 714. Pin it at the reader (same counter, new stamp) and with that history.
 **Settle by.** The next change to the reader's mark poll; the test stays as it is until then.
+
+## Q-12963 — The durable differential asserted keyed floors that a fresh seed can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `the_durable_backend_decides_as_the_model_does` failed at 64 histories under a seed from the environment:
+"some call repeats or outranks a reading of the plain gauge and one of the versioned series (Q-11384)". Of 40 seeds, 14
+miss that floor and one the Q-705 floor. An unseeded run draws the built-in seed's histories, which meet both, so only
+seeded runs below the deep run's count failed.
+**Decision.** Fixed histories, compared as the property's own are, meet each keyed floor under any seed and count. The
+generated histories are asked for both floors whenever the seed is the built-in one, as before, and under another seed
+from 1,024 histories (4,096 cases) up; the deep runs draw more. No history is dropped and what is compared is unchanged.
+Tests: `fixed_histories_meet_every_keyed_floor`, `the_durable_backend_decides_as_the_model_does`.
+**Settle by.** Settled.
