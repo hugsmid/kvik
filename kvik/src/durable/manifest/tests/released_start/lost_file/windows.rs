@@ -56,6 +56,9 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
     }
     let segments = compact_and_release(&r, &w, 2, released);
     if released {
+        // The delivery thread's lease would keep them until it has read them.
+        w.log().as_ref().unwrap().sync_mark().unwrap();
+        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
         unlink(&r, &segments);
     }
     (r, w, id, segments)
@@ -285,6 +288,33 @@ fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
         reader.latch().mark_damaged(f, "bad".into());
     }
     assert_eq!(counts(&reader, id).2, 0);
+}
+
+#[test]
+fn an_answer_kept_for_one_root_over_a_found_loss_is_not_taken_for_a_root_of_another_k() {
+    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches, read_all};
+    let (r, w, id, _) = two_files("lost-found-two-roots", false);
+    put(&w, id, 5);
+    settled(&r, &w, id);
+    w.shutdown().unwrap();
+    let reader = reader(&r);
+    let batches = fact_batches(&r.fs, &r.dir);
+    // The first is in a compacted file; the last but one is in the log alone.
+    let alone = &batches[batches.len() - 2];
+    for b in [&batches[0], alone] {
+        damage_at(&r.fs, &r.dir, b);
+    }
+    assert_eq!(read_all(&r.fs, &r.dir, reader.latch()), 2);
+    let new = root(&r);
+    let mut old = new.clone();
+    old.checkpoint.sequence = alone.first.sequence - 1;
+    let latch = reader.latch();
+    assert!(new.checkpoint >= alone.first);
+    assert!(latch.unanswered_below(&[], old.checkpoint, old.floor));
+    for (root, serves) in [(&old, true), (&new, false), (&old, true)] {
+        reader.hold_tree_root(root.clone());
+        assert_eq!(counts(&reader, id).2 > 0, serves, "{:?}", root.checkpoint);
+    }
 }
 
 fn live_compacted_files(r: &DurableReader) -> Vec<(u32, u64)> {

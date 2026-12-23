@@ -43,14 +43,17 @@ fn a_checkpoint_answers_the_losses_above_the_k_it_starts_from_alone() {
 
 #[test]
 fn a_loss_that_read_whole_after_its_discard_stands_again_when_found_again() {
-    let l = Latch::default();
-    let f = find(10, 12);
-    l.note(std::slice::from_ref(&f));
-    l.answer(l.found_ranges(), 5);
-    l.withdraw(f.file_id);
-    assert!(!l.unanswered_below(&[], at(99), 0));
-    l.note(&[f]);
-    assert!(l.unanswered_below(&[], at(99), 5));
+    for last in [12, 10] {
+        let l = Latch::default();
+        let f = find(10, last);
+        l.note(std::slice::from_ref(&f));
+        l.answer(l.found_ranges(), 5);
+        assert!(!l.unanswered_below(&[], at(99), 5));
+        l.withdraw(f.file_id);
+        assert!(!l.unanswered_below(&[], at(99), 0));
+        l.note(&[f]);
+        assert!(l.unanswered_below(&[], at(99), 5), "10 to {last}");
+    }
 }
 
 #[test]
