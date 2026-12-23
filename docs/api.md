@@ -501,9 +501,10 @@ and the replay goes on; the resync at the reset point carries `forget_above`, an
 with `at` above it (Q-1140, Q-2170). A loss recorded at or below the checkpoint since it was written, on the same boot or
 another, is a reset point too, though the consumer's cursor is past it: nothing is replayed, the gates are rebuilt from
 the facts that are left, counted `gates_reseeded`, and a resync of cause `ResetPoint` (or the `Resume` that ends the
-resume, when nothing follows the cursor) comes before the facts after the cursor, with `forget_above` below the loss. It
-comes again until it is confirmed, then not again (Q-13653 to Q-13658). The model backend replays without bound (Q-2085) and judges a reset point the
-same way.
+resume, when nothing follows the cursor) comes before the facts after the cursor, with `forget_above` below the loss.
+Its position is the cursor, or the last batch left when the tail of the log is lost and that is lower. It comes again
+until it is confirmed, then not again (Q-13653 to Q-13658). The model backend replays without bound (Q-2085) and judges
+a reset point the same way.
 ```rust
 let id = consumer.watch("bathroom-humidity", Gate::levels(Input::value(humidity), [
         Level::above(70.0).clear(65.0).hold_up(Duration::from_secs(120)),

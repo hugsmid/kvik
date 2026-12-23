@@ -15413,9 +15413,10 @@ the lost fact gave it, on the same boot and over any number of starts, and its c
 nothing in the checkpoint said whether its states stood on the fact.
 **Provisional default (recommended).** Block `0x31` holds `lost`, the number of distinct lost-range records that begin
 at or below its `through` and that its states leave out, in the four bytes that were reserved (`format.md` A.15), by the
-rule of a tree root (Q-13286) but for what live compacted files serve (Q-13655). It is the count over the records the writing process started with, not over the
-manifest at the time of the write. A start compares it for equality with the manifest's; a difference either way
-reseeds the consumer's gates. The new count reaches the file only once the consumer has confirmed the reset point.
+rule of a tree root (Q-13286) but for what live compacted files serve (Q-13655). It is the count over the records the
+writing process started with, not over the manifest at the time of the write. A start compares it for equality with the
+manifest's; a difference either way reseeds the consumer's gates. The new count reaches the file only once the consumer
+has confirmed the reset point.
 The body keeps its length, and a store with no recorded loss writes the bytes it wrote before.
 **Cost.** A build from before the field takes a block with a count other than zero as a torn one: it resumes from the
 state before that block, and from none, as with a lost cursor file, when the file holds no other. Two changes
@@ -15432,7 +15433,9 @@ is the new one.
 or below the checkpoint and end at or below the cursor. The consumer forgets more than it must, back to an old loss
 at worst, which costs it memory of ids and no fact. A loss that ends after the cursor is left to the catch-up, which
 meets it.
-**Pinned by.** `gate_losses.rs` `forget_above_is_before_the_first_loss_the_catch_up_does_not_meet`.
+**Pinned by.** `gate_losses.rs` `forget_above_is_before_the_first_loss_the_catch_up_does_not_meet`; `gates_lost.rs`
+`a_second_loss_below_a_checkpoint_that_counts_one_is_told_of_once` and
+`a_loss_above_the_cursor_and_below_the_checkpoint_ends_the_hold_it_began`.
 **Settle by.** The first consumer for which forgetting too much is dear.
 
 ## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
@@ -15441,8 +15444,9 @@ not read (Q-13410). Or live compacted files serve its positions (Q-10445): a sta
 left after a release records the released prefix as a lost range.
 **Provisional default (recommended).** The first two count all the same, and every gate of the consumer is reseeded
 once. A lost range does not say which series it held. Positions a live compacted file serves are not counted: their
-facts are still read, and a reseed, which reads the kept log alone, would take from a gate a state that still holds. A gate that stood on none of the lost facts keeps its state, but its `set_by`
-is none until it moves, and a hold in progress is seeded from history.
+facts are still read, and a reseed, which reads the kept log alone, would take from a gate a state that still holds. A
+gate that stood on none of the lost facts keeps its state, but its `set_by` is none until it moves, and a hold in
+progress is seeded from history.
 **Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/model.rs`
 `a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate`; `gate_losses.rs`
 `a_loss_counts_from_its_first_position_no_live_compacted_file_serves`.
