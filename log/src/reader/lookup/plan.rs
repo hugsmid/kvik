@@ -136,7 +136,7 @@ impl LogReader {
                 self.extend_slots(&mark, &mut seen)
             };
             let gaps = match step {
-                Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, &seen)?,
+                Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, p.within.above, &seen)?,
                 Ok(Step::Again) => Gaps::Again,
                 Ok(Step::GivenUp) => Gaps::GivenUp,
                 Err(ReaderError::SegmentMissing { file_id }) => {
@@ -283,7 +283,7 @@ impl LogReader {
             }
         }
         if left {
-            match self.judge_slots(&mark, p.lost, 0, seen)? {
+            match self.judge_slots(&mark, p.lost, 0, above, seen)? {
                 Gaps::Explained => {}
                 Gaps::Stand | Gaps::Again => p.out.complete.fill(false),
                 Gaps::GivenUp => return Ok(None),
@@ -316,7 +316,7 @@ impl LogReader {
     /// RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole between
     /// two segments no recorded loss covers leaves every range incomplete.
     fn judge_range(&mut self, all: &[SegmentName], p: &mut Plan<'_>) -> Result<(), ReaderError> {
-        match self.range_hole(all, p.lost) {
+        match self.range_hole(all, p.within.above, p.lost) {
             Ok(None) => {}
             Ok(Some(_)) => p.out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {

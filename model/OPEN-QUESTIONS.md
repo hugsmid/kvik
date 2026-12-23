@@ -355,6 +355,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 | Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
+| Q-13724 | §7 Readers; Q-7517, Q-12942 | What is missing at or below the positions a lookup asks for (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15416,5 +15417,21 @@ compacts, its assertions unchanged, and pins that beside
 `at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The other half is pinned as
 `a_segment_the_compacted_files_cover_gone_between_passes_leaves_the_answer_the_models` and
 `a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted`. Without a summary (Q-12829) a lookup
-compares lists of segments, and such a read still ends; it is safe to make again.
+compares lists of segments, and such a read still ends; it is safe to make again. Q-13724 amends that last sentence:
+such a lookup too passes over what lies at or below its lower bound.
 **Settle by.** Settled.
+
+## Q-13724 — What is missing at or below the positions a lookup asks for (lead)
+Lead, reads. A hole between two sealed segments left every range of every lookup incomplete, and so did a segment gone
+that facts were taken from, once the summary was built anew or without one. Below the positions that the compacted
+files cover, neither can hide a fact from a read that asks the log only above them.
+**Provisional default.** A lookup with a lower bound passes over a hole whose last position is at or below it, and a
+segment gone, that facts were taken from, whose file id is below the newest sealed segment that ends at or below the
+bound. The summary and the walk do the same, which amends Q-12942 for the walk. A hole with any position above the
+bound is judged as before: the range is incomplete unless recorded losses, a release or the caller answer for it.
+Damage is not absence: a damaged segment above the floor is read whole and judged by its regions, and a summary that
+begins lower still reads one below the bound. What was released is said by the bound as before (Q-12937). Pinned as
+`a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
+`a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
+`what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`.
+**Settle by.** With Q-13723.

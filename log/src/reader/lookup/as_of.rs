@@ -97,7 +97,7 @@ impl LogReader {
         }
         // A segment missing above the one that decides may hold a later position.
         let above = from.map_or(0, |n| n.file_id);
-        match self.judge_slots(&mark, asked.lost, above, &seen)? {
+        match self.judge_slots(&mark, asked.lost, above, None, &seen)? {
             Gaps::Explained => {}
             Gaps::Stand => out.complete = false,
             Gaps::Again => {

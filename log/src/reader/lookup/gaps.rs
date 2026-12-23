@@ -6,7 +6,7 @@ use super::plan::{Plan, meets};
 use super::slots::{Seen, TRIED};
 use super::*;
 use crate::mark::MarkSlot;
-use crate::reader::continuity::Judged;
+use crate::reader::continuity::{Judged, passed_over};
 use crate::reader::spans::{Hole, SealedSpans};
 
 /// What became of a slot whose segment is absent by name.
@@ -200,13 +200,14 @@ impl LogReader {
     }
 
     /// Judges the gaps between neighbouring slots, and the one from the last slot to the first segment of the tail, as
-    /// [`LogReader::range_hole`] does, but for those below segment `from`. One that recorded losses cover is dropped for
-    /// good.
+    /// [`LogReader::range_hole`] does with `above`, but for those below segment `from`. One that recorded losses cover is
+    /// dropped for good.
     pub(super) fn judge_slots(
         &mut self,
         mark: &MarkSlot,
         lost: &dyn Fn(u64, u64, u64) -> bool,
         from: u64,
+        above: Option<Position>,
         seen: &Seen,
     ) -> Result<Gaps, ReaderError> {
         let next = match seen.tail.first() {
@@ -227,7 +228,7 @@ impl LogReader {
                 return Ok(Gaps::Explained);
             };
             let past = hole.generation == mark.generation && hole.file_id > mark.file_id;
-            if past || hole.prev < from {
+            if past || hole.prev < from || passed_over(hole.generation, hole.last, above) {
                 k += 1;
                 continue;
             }
