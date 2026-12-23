@@ -2,7 +2,7 @@
 //! and C(g). A catalogue that cannot be judged gives C(g) = origin, so the reader reads the log alone, which is whole
 //! while nothing is released (Q-4040); one that cannot be read is the caller's to judge (RC-6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -32,11 +32,13 @@ pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
     files: Vec<LiveFile>,
-    /// Log segments whose every position is at or below C(g) of their generation: `file_id` to generation (Q-10447).
-    below: BTreeMap<u64, u32>,
+    /// Log segments whose every position is at or below C(g) of their generation (Q-10447).
+    below: BTreeSet<u64>,
     /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
     /// C-1) and compacted files recorded lost.
     withheld: Vec<(LogPos, LogPos)>,
+    /// The ranges of log segments with an uncleared finding of damage, each with the wall time of its record.
+    findings: Vec<((LogPos, LogPos), i64)>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -72,8 +74,12 @@ impl Chunks {
     /// The view of `c`, a catalogue replayed to `epoch` and no further; a live compacted file without a layout or
     /// range while C(g) covers it is [`Unreadable`], not a dropped file (reader-cuts design 3.1, Q-7440).
     pub(crate) fn of(c: &Catalogue, epoch: u64) -> Result<Self, Unreadable> {
+        let findings = crate::durable::manifest::segment_findings(c);
         if !matches!(judge(c), Judgement::Holds) {
-            return Ok(Self::origin(epoch));
+            return Ok(Chunks {
+                findings,
+                ..Self::origin(epoch)
+            });
         }
         let through = compacted_through(c);
         let described = c
@@ -100,7 +106,7 @@ impl Chunks {
                     g == g2 && through.get(&g).is_some_and(|&t| b <= t)
                 })
             })
-            .map(|e| (e.description.file_id, e.description.generation))
+            .map(|e| e.description.file_id)
             .collect();
         let left_out = c
             .files()
@@ -128,6 +134,7 @@ impl Chunks {
                 .chain(lost)
                 .map(|(a, b)| (pos(a), pos(b)))
                 .collect(),
+            findings,
             witness: None,
         })
     }
@@ -284,6 +291,15 @@ impl Chunks {
         &self.withheld
     }
 
+    /// When the first record that a segment holding a position of `first..=last` is damaged or gone was written.
+    pub(crate) fn found_at(&self, first: LogPos, last: LogPos) -> Option<i64> {
+        self.findings
+            .iter()
+            .filter(|((a, z), _)| *a <= last && first <= *z)
+            .map(|(_, at)| *at)
+            .min()
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
@@ -293,12 +309,7 @@ impl Chunks {
 
     /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
     pub(crate) fn below(&self, file_id: u64) -> bool {
-        self.below.contains_key(&file_id)
-    }
-
-    /// The generation of log segment `file_id` when it lies wholly at or below C(g).
-    pub(crate) fn below_in(&self, file_id: u64) -> Option<u32> {
-        self.below.get(&file_id).copied()
+        self.below.contains(&file_id)
     }
 
     /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower

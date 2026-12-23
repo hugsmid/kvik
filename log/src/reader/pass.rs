@@ -187,7 +187,15 @@ impl LogReader {
                             continue 'pass;
                         }
                     }
-                    pending = self.judge_gap(gap, n, prev, first != 0)?;
+                    pending = match self.judge_gap(gap, n, prev, first != 0) {
+                        // What lies below it is this part's; the next part fails.
+                        Err(ReaderError::SegmentMissing { .. })
+                            if budget.is_some() && !events.is_empty() =>
+                        {
+                            return Ok(End::Budget);
+                        }
+                        r => r?,
+                    };
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).

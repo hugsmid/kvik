@@ -127,7 +127,7 @@ impl Deliverer {
                 return;
             };
             let Some(mut at) = rt.behind else { return };
-            if rt.paused || rt.dormant {
+            if rt.paused || rt.dormant || rt.owed.is_some_and(|t| ctx.mono < t) {
                 return;
             }
             let limit = rt.resume.unwrap_or(self.head);
@@ -135,9 +135,17 @@ impl Deliverer {
             let side = match self.records_from(name, at, queued, ctx) {
                 Ok(Catch::Held) => None,
                 Ok(Catch::Side(s)) => Some(s),
-                Ok(Catch::Wait) | Err(Unread::Failed) => return,
+                Ok(Catch::Wait) | Err(Unread::Failed(_)) => return,
                 Err(Unread::Below) => {
                     self.behind_log(name, ctx);
+                    return;
+                }
+                Err(Unread::Owed { last, found_at }) => {
+                    if self.wait_over(last, found_at, ctx) {
+                        self.behind_log(name, ctx);
+                    } else {
+                        self.wait_at_hole(name, ctx);
+                    }
                     return;
                 }
             };
@@ -269,8 +277,8 @@ impl Deliverer {
         }
     }
 
-    /// A consumer whose position is in a released segment: a resync at the head with the state now, never a replay
-    /// from a later position (chunk track design §6.2 C3e1, X-7).
+    /// A consumer whose position only the compacted files hold, or that waited long enough at a hole (Q-13016,
+    /// Q-13017): a resync at the head with the state now, never a replay from a later position (X-7).
     fn behind_log(&mut self, name: &str, ctx: &Ctx<'_>) {
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
@@ -280,6 +288,7 @@ impl Deliverer {
             .behind
             .and_then(|b| self.resets.range(b..).map(|(_, f)| *f).min());
         rt.behind = None;
+        rt.owed = None;
         rt.view = None;
         rt.reset_open = false;
         let at = self.head;

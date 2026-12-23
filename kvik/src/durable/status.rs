@@ -77,7 +77,7 @@ impl Writer {
         (out, error, chunks)
     }
 
-    /// Catches the loss watch up, passing over a missing segment that lies wholly at or below C(g) as the key lookups
+    /// Catches the loss watch up, passing over missing segments that lie wholly at or below C(g) as the key lookups
     /// pass over damage there (Q-11333).
     fn catch_up(&self, w: &mut loss::Watch) -> Result<(), kvik_log::reader::ReaderError> {
         loop {
@@ -85,15 +85,11 @@ impl Writer {
                 Err(kvik_log::reader::ReaderError::SegmentMissing { file_id }) => file_id,
                 r => return r,
             };
-            let gone = kvik_log::reader::ReaderError::SegmentMissing { file_id: missing };
-            let Some(g) = w
-                .chunks(&*self.env.fs, &self.dir, &self.store_id)
-                .and_then(|c| c.below_in(missing))
-            else {
-                return Err(gone);
-            };
-            if !w.pass_over(start::log_reader(&self.dir, &self.env)?, g, missing)? {
-                return Err(gone);
+            let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
+            let chunks = chunks.unwrap_or_default();
+            let reader = start::log_reader(&self.dir, &self.env)?;
+            if !w.pass_over(reader, missing, &chunks, &self.latch)? {
+                return Err(kvik_log::reader::ReaderError::SegmentMissing { file_id: missing });
             }
         }
     }

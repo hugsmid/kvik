@@ -25,6 +25,7 @@ use kvik_log::registry::RegistryFile;
 use kvik_log::writer::Position as LogPos;
 use kvik_model as km;
 
+use super::chunks::Chunks;
 use super::pmap::PMap;
 use super::view::View;
 use crate::durable::derived::state::{Kept, State};
@@ -77,6 +78,8 @@ pub(crate) struct Latest {
     /// Seeded after a pass-over (Q-11661): facts at or below it are in the compacted files only, so no series' live
     /// fact is known from the state (Q-11920).
     passed_over: bool,
+    /// Holes met and not judged yet ([`Latest::judge_holes`]).
+    holes: Vec<(LogPos, LogPos)>,
 }
 
 /// What a state tells of a series' live fact at `now`.
@@ -205,7 +208,7 @@ impl Latest {
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
                 // Damage met before the first batch above the directory may hold positions it covers (A.18).
-                ReadEvent::Hole { .. } => {}
+                ReadEvent::Hole { first, last, .. } => self.holes.push((*first, *last)),
                 ReadEvent::Corruption { region, .. }
                     if self.seeded != LogPos::default()
                         && !self.past_seed
@@ -219,6 +222,22 @@ impl Latest {
             }
         }
         found
+    }
+
+    /// Judges the holes met since the last call: one that the compacted files serve is as a released prefix, and any
+    /// other breaks the state only where the directory it continues may cover it.
+    pub(crate) fn judge_holes(&mut self, chunks: impl FnOnce() -> Chunks) {
+        if self.holes.is_empty() {
+            return;
+        }
+        let chunks = chunks();
+        for (first, last) in std::mem::take(&mut self.holes) {
+            if chunks.compacted(last) {
+                self.passed_over = true;
+            } else if first <= self.seeded {
+                self.broken = true;
+            }
+        }
     }
 
     fn fact(&mut self, s: Stored) {

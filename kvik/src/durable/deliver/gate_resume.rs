@@ -159,7 +159,7 @@ impl Deliverer {
         if facts > self.gate_config.facts || until.saturating_sub(k.now) > self.gate_config.span {
             return Err(NoReplay::Bound);
         }
-        if self.restore_items(from, ctx).is_err() {
+        if !matches!(self.restore_items(from, ctx), Ok(None)) {
             return Err(NoReplay::Unusable);
         }
         let mut view = self.view_before(from);

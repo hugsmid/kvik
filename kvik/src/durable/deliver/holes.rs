@@ -1,0 +1,283 @@
+//! Consumers whose next position is in no segment (`spec.md` §4 Resync, Overflow; Q-13016, Q-13017), and the ranges
+//! recorded lost while the store runs.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use super::*;
+use crate::durable::pass_missing::{chunks_now, file_of, pass_missing};
+use crate::durable::repair_copy::COPY_WAIT;
+
+/// How long a consumer that waits at a hole leaves the log unread.
+const LOOK_AGAIN: i64 = SECOND;
+
+/// Reads of the log that fail for this long name their segment in health.
+const NAMED_AFTER: i64 = 60 * SECOND;
+
+/// By what health's names of [`Read`]s are kept, beside those of the examination.
+const NAMES: u8 = 16;
+
+/// Whose reads fail.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Read {
+    /// The deliverer's own.
+    Own,
+    /// A consumer's catch-up.
+    CatchUp,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Holes {
+    /// Holes the deliverer's own read met, not yet reached by the batches taken.
+    met: VecDeque<(LogPos, LogPos)>,
+    /// When a consumer first waited at the hole that ends at each position, on the monotonic clock.
+    waited: BTreeMap<LogPos, i64>,
+    /// The latch's ranges taken, and those not yet reached by the batches taken.
+    seen: usize,
+    recorded: Vec<(LogPos, LogPos)>,
+    /// The deliverer's reader was started again: what it returns up to here was taken before (Q-13249).
+    again: Option<LogPos>,
+    /// When to try again to get past a segment that is gone.
+    retry: Option<i64>,
+    /// Per [`Read`], the segment that stops it and since when.
+    failing: [Option<(u64, i64)>; 2],
+}
+
+impl Deliverer {
+    /// Queues what a read of the log returned, less what was taken before the reader was started again.
+    pub(super) fn queue_events(&mut self, events: Vec<ReadEvent>) {
+        for e in events {
+            match e {
+                ReadEvent::Batch(b) => {
+                    if self.holes.again.is_some_and(|t| b.last <= t) {
+                        continue;
+                    }
+                    self.holes.again = None;
+                    self.pending.push_back(b);
+                }
+                // A start's, applied when it was first read: none is made while the store runs.
+                ReadEvent::Void { .. } if self.holes.again.is_some() => {}
+                ReadEvent::Void { above, .. } => self.void(above),
+                ReadEvent::Hole { first, last, .. } => {
+                    let taken = self.taken();
+                    if !self.loading && last > taken {
+                        self.holes.met.push_back((first.max(next(taken)), last));
+                    }
+                }
+                ReadEvent::Corruption { file_id, region } => {
+                    let (start, end) = (region.start, region.end);
+                    if self.holes.again.is_none() || !self.damaged.covers(file_id, start, end) {
+                        self.stats.corruptions += 1;
+                        self.damaged.insert(file_id, start, end);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last position read, taken or not.
+    fn taken(&self) -> LogPos {
+        self.pending
+            .back()
+            .map_or(self.head, |b| b.last)
+            .max(self.head)
+    }
+
+    /// Reads what was written since the last call, past segments that are gone where nothing of them is still needed or
+    /// the compacted files serve it. A refresh that fails changes nothing the reader holds; the next one reads it
+    /// again. It is counted.
+    pub(super) fn read_own(&mut self, ctx: &Ctx<'_>) {
+        let mut writer = ctx.watch.map(|w| w.stats().durable);
+        loop {
+            let Some(r) = self.reader.get_mut().as_mut() else {
+                return;
+            };
+            let gone = match read_new(r, writer) {
+                Ok(u) => {
+                    if let Some(u) = u {
+                        self.take_events(u.events, u.state.durable);
+                    }
+                    return self.note_read(Read::Own, None, ctx);
+                }
+                Err(
+                    ReaderError::SegmentMissing { file_id } | ReaderError::Released { file_id, .. },
+                ) if self.holes.retry.is_none_or(|t| t <= ctx.mono) => file_id,
+                Err(e) => return self.own_failed(file_of(&e), ctx),
+            };
+            if !self.pass_gone(gone, ctx) {
+                self.holes.retry = Some(ctx.mono.saturating_add(LOOK_AGAIN));
+                return self.own_failed(Some(gone), ctx);
+            }
+            // A reader opened now is at the writer's position by its mark alone.
+            writer = None;
+        }
+    }
+
+    fn own_failed(&mut self, file_id: Option<u64>, ctx: &Ctx<'_>) {
+        self.stats.refresh_errors += 1;
+        self.note_read(Read::Own, Some(file_id), ctx);
+    }
+
+    /// Replaces the reader with one started past segment `file_id`, which is gone, and those gone after it.
+    fn pass_gone(&mut self, file_id: u64, ctx: &Ctx<'_>) -> bool {
+        // First what lies below it.
+        while let Some(r) = self.reader.get_mut().as_mut() {
+            let Ok((u, more)) = r.refresh_some(LOAD_PART) else {
+                break;
+            };
+            self.take_events(u.events, u.state.durable);
+            if !more {
+                return true;
+            }
+        }
+        let taken = self.taken();
+        let Ok(mut reader) = crate::durable::start::log_reader(ctx.dir, ctx.env) else {
+            return false;
+        };
+        let chunks = chunks_now(ctx.dir, ctx.env, &reader);
+        let run = match pass_missing(&mut reader, file_id, &chunks, &self.latch) {
+            Ok(Some(p)) => {
+                let (first, last) = (p.run.first, p.run.last);
+                let on = p.served
+                    || last <= taken
+                    || self.wait_over(last, chunks.found_at(first, last), ctx);
+                on.then_some((first, last))
+            }
+            _ => None,
+        };
+        let Some((first, last)) = run else {
+            let _ = reader.close();
+            return false;
+        };
+        if let Some(old) = self.reader.get_mut().replace(reader) {
+            let _ = old.close();
+        }
+        (self.holes.retry, self.holes.again) = (None, Some(taken));
+        if last > taken {
+            self.holes.met.push_back((first.max(next(taken)), last));
+            if self.pending.is_empty() {
+                self.cross_holes(next(last));
+            }
+        }
+        true
+    }
+
+    /// Notes whether a read failed, and at which segment: one that goes on failing there is named in health.
+    pub(super) fn note_read(&mut self, by: Read, failed: Option<Option<u64>>, ctx: &Ctx<'_>) {
+        let slot = &mut self.holes.failing[by as usize];
+        let subject = (NAMES, by as u64, 0);
+        match failed.flatten() {
+            Some(f) => {
+                let since = slot.filter(|(g, _)| *g == f).map_or(ctx.mono, |(_, t)| t);
+                *slot = Some((f, since));
+                if ctx.mono.saturating_sub(since) >= NAMED_AFTER {
+                    self.latch.name_hole(subject, Some(f));
+                }
+            }
+            None if slot.take().is_some() => self.latch.name_hole(subject, None),
+            None => {}
+        }
+    }
+
+    /// Whether a consumer has waited `repair.copy_wait` at the hole that ends at `last`: since the record of the
+    /// finding, so that a restart does not begin again, or with none since a consumer first waited there (Q-13017).
+    pub(super) fn wait_over(&mut self, last: LogPos, found_at: Option<i64>, ctx: &Ctx<'_>) -> bool {
+        let met = *self.holes.waited.entry(last).or_insert(ctx.mono);
+        let waited = found_at
+            .map(|t| ctx.wall.saturating_sub(t))
+            .filter(|d| *d >= 0)
+            .unwrap_or_else(|| ctx.mono.saturating_sub(met));
+        u128::try_from(waited).is_ok_and(|d| d >= COPY_WAIT.as_nanos())
+    }
+
+    /// Consumer `name` waits at a hole.
+    pub(super) fn wait_at_hole(&mut self, name: &str, ctx: &Ctx<'_>) {
+        if let Some(rt) = self.consumers.get_mut(name) {
+            rt.owed = Some(ctx.mono.saturating_add(LOOK_AGAIN));
+        }
+    }
+
+    /// Wakes the consumers whose wait at a hole is due a look.
+    pub(super) fn wake_waiting(&mut self, ctx: &Ctx<'_>) {
+        let due = |rt: &Rt| rt.owed.is_some_and(|t| t <= ctx.mono);
+        let names = self.consumers.iter().filter(|(_, rt)| due(rt));
+        self.notify.extend(names.map(|(n, _)| n.clone()));
+    }
+
+    /// Before a batch from `first` is taken: the holes and the recorded ranges below it.
+    pub(super) fn before_batch(&mut self, first: LogPos) {
+        self.take_recorded(before(first));
+        self.cross_holes(first);
+    }
+
+    /// The deliverer's read went past the holes that end below `at`. The kept records no longer reach across them, and
+    /// a live consumer reads on from the log, which tells what each is: its positions may yet be found (Q-13253).
+    fn cross_holes(&mut self, at: LogPos) {
+        while let Some((first, last)) = self.holes.met.pop_front_if(|h| h.1 < at) {
+            self.items = self.items.split_off(&next(last));
+            self.items_from = self.items_from.max(next(last));
+            for (name, rt) in &mut self.consumers {
+                if rt.attached && !rt.dormant && rt.behind.is_none() {
+                    (rt.behind, rt.view) = (Some(first), None);
+                    self.notify.insert(name.clone());
+                }
+            }
+        }
+    }
+
+    /// Takes the ranges recorded lost since the last call that end at or below `upto`: each is a reset point for a
+    /// consumer that has not passed it, and one that has gets a plain resync (`spec.md` §4 Resync).
+    pub(super) fn take_recorded(&mut self, upto: LogPos) {
+        let new = self.latch.recorded_since(&mut self.holes.seen);
+        self.holes.recorded.extend(new);
+        if self.holes.recorded.is_empty() {
+            return;
+        }
+        let (now, later) = std::mem::take(&mut self.holes.recorded)
+            .into_iter()
+            .partition(|r| r.1 <= upto);
+        self.holes.recorded = later;
+        let now: Vec<(LogPos, LogPos)> = now;
+        for (first, last) in now {
+            let above = before(first);
+            let e = self.resets.entry(last).or_insert(above);
+            *e = (*e).min(above);
+            self.holes
+                .waited
+                .retain(|end, _| *end < first || last < *end);
+            for (name, rt) in &mut self.consumers {
+                rt.owed = None;
+                // One not taken in this run meets it in its resume.
+                if rt.dormant || !rt.attached {
+                    continue;
+                }
+                let at = rt.behind.unwrap_or(next(self.head));
+                if at <= last {
+                    rt.behind = Some(at);
+                } else if !matches!(
+                    rt.queue.back(),
+                    Some(Pend::Resync {
+                        cause: ResyncCause::ResetPoint,
+                        ..
+                    })
+                ) {
+                    rt.queue.push_back(Pend::Resync {
+                        cause: ResyncCause::ResetPoint,
+                        forget_above: None,
+                        position: before(at),
+                        funnels: Vec::new(),
+                        gates: Vec::new(),
+                        gate_frontier: None,
+                        reset: false,
+                        unchecked: false,
+                    });
+                }
+                self.notify.insert(name.clone());
+            }
+        }
+    }
+
+    /// Forgets the holes above `above`.
+    pub(super) fn void_holes(&mut self, above: LogPos) {
+        self.holes.met.retain(|h| h.0 <= above);
+    }
+}

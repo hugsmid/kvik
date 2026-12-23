@@ -19,10 +19,11 @@ use kvik_files::record::Body;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
 use kvik_log::store::{LEASES_DIR, MANIFEST};
-use kvik_log::writer::{Fault as LogFault, FaultOp};
+use kvik_log::writer::{Fault as LogFault, FaultOp, Position as LogPos};
 
 use super::compact::{Output, PublishError, clean_data, publish, retiring};
 use super::lock;
+use super::loss::Latch;
 
 /// The synced mark as `(generation, sequence)`.
 pub(crate) type MarkSource = Box<dyn Fn() -> RecordPosition + Send>;
@@ -61,6 +62,13 @@ pub(crate) enum Hold {
     CleanUp(io::Error),
 }
 
+fn log_pos((generation, sequence): RecordPosition) -> LogPos {
+    LogPos {
+        generation,
+        sequence,
+    }
+}
+
 /// The highest position `body` names, if any (M-2).
 pub(crate) fn highest_named(body: &Body) -> Option<RecordPosition> {
     let ranges = |d: &[kvik_files::desc::FileDescription]| {
@@ -97,6 +105,8 @@ pub(crate) struct StoreManifest {
     rebuilds: Arc<Mutex<Rebuilds>>,
     /// The damaged segments health names, refreshed with `acks`.
     damaged: Arc<Mutex<DamagedSegments>>,
+    /// Told of each lost range recorded.
+    latch: Arc<Latch>,
 }
 
 /// The rebuilds the catalogue holds, for health and stats (restore design Amendment 3 C.2 step 6).
@@ -137,9 +147,16 @@ impl StoreManifest {
     /// Appends `body` and syncs it; refused when it names a position above the synced mark (M-2).
     pub(crate) fn append(&mut self, body: Body, written_at: i64) -> Result<u64, DriveError> {
         self.check_mark(&body)?;
+        let lost = match &body {
+            Body::LostRange(l) => Some((log_pos(l.first), log_pos(l.last))),
+            _ => None,
+        };
         let r = self.appender.append(body, written_at);
         let epoch = self.on_result(r)?;
         self.published.announce(epoch);
+        if let Some((first, last)) = lost {
+            self.latch.note_recorded(first, last);
+        }
         Ok(epoch)
     }
 
@@ -591,6 +608,7 @@ impl Opening {
         fault: Arc<Mutex<Option<LogFault>>>,
         published: kvik_log::published::Published,
         acks: Arc<Mutex<super::acks::Acks>>,
+        latch: Arc<Latch>,
     ) -> Manifest {
         let rebuilds = Arc::new(Mutex::new(
             self.appender.as_ref().map(Rebuilds::of).unwrap_or_default(),
@@ -604,6 +622,12 @@ impl Opening {
         Manifest {
             slot: self.appender.map(|appender| {
                 *lock(&acks) = super::acks::Acks::of(appender.catalogue());
+                let losses = appender.catalogue().losses();
+                let records = losses.flat_map(|l| {
+                    let files = l.files.iter().map(|f| &f.record);
+                    l.log.iter().chain(files)
+                });
+                latch.seed_recorded(records.map(|r| (log_pos(r.first), log_pos(r.last))));
                 Slot::new(StoreManifest {
                     appender,
                     synced,
@@ -612,6 +636,7 @@ impl Opening {
                     acks,
                     rebuilds: rebuilds.clone(),
                     damaged: damaged.clone(),
+                    latch,
                 })
             }),
             hold: self.hold,
@@ -628,7 +653,7 @@ mod local_scan;
 mod sealed_losses;
 mod segment_loss;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
-pub(crate) use segment_loss::{DamagedSegments, findings};
+pub(crate) use segment_loss::{DamagedSegments, findings, segment_findings};
 
 #[cfg(test)]
 mod tests;

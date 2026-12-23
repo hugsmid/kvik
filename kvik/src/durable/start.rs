@@ -25,6 +25,7 @@ use super::index::Index;
 use super::ingest::Decider;
 use super::keys::{LocalFacts, LogFacts};
 use super::loss::{Finder, Latch, Regions, Watch, recorded_holds};
+use super::pass_missing::{chunks_now, pass_missing};
 use super::seed::Seed;
 use crate::env::Env;
 use crate::health::SeriesStats;
@@ -125,12 +126,14 @@ pub(crate) fn read_origin(
             None => log_reader(dir, env)?,
         };
         if let Some(&(generation, file_id)) = past.last() {
-            through = reader.start_past(generation, file_id)?;
-            if through.is_none() {
+            let chunks = chunks_now(dir, env, &reader);
+            let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch)? else {
                 return Err(ReaderError::SegmentMissing {
                     file_id: file_id + 1,
                 });
-            }
+            };
+            past.extend((file_id + 1..=p.run.file_id).map(|f| (generation, f)));
+            through = Some(p.run.last);
         }
         let generation = reader.state().generation;
         let last = past.last().copied();

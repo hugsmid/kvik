@@ -1,7 +1,8 @@
 //! The deliverer's intake of the log: refreshes, the losses they find (Q-930), and the batches taken once
 //! acknowledged.
 
-use super::recent::Unread;
+use super::holes::Read;
+use super::recent::{ReadSpan, Span, Unread};
 use super::*;
 
 impl Deliverer {
@@ -13,35 +14,21 @@ impl Deliverer {
         if !found.is_empty() {
             self.latch.note(&found);
         }
-        for e in events {
-            match e {
-                ReadEvent::Batch(b) => self.pending.push_back(b),
-                ReadEvent::Void { above, .. } => self.void(above),
-                // A region below the mark: the writer's next start records the loss; positions in it are never
-                // delivered.
-                ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { file_id, region } => {
-                    self.stats.corruptions += 1;
-                    self.damaged.insert(file_id, region.start, region.end);
-                }
-            }
-        }
+        self.queue_events(events);
     }
 
     /// Takes the batches acknowledged since the last call.
     pub(crate) fn pump(&mut self, ctx: &Ctx<'_>) {
         // Ranges found lost before the batches are taken apply to them, wherever and whenever they are read back.
         self.forget_latched();
-        let Some(r) = self.reader.get_mut().as_mut() else {
+        if self.reader.get_mut().is_none() {
             return;
-        };
-        // A refresh that fails changes nothing the reader holds; the next one reads it again. It is counted.
-        match read_new(r, ctx.watch.map(|w| w.stats().durable)) {
-            Ok(Some(u)) => self.take_events(u.events, u.state.durable),
-            Ok(None) => {}
-            Err(_) => self.stats.refresh_errors += 1,
         }
+        self.take_recorded(self.head);
+        self.read_own(ctx);
         self.take_pending(ctx);
+        self.take_recorded(self.head);
+        self.wake_waiting(ctx);
         self.forget_latched();
         self.gate_timers(ctx);
         self.keep_window_budget();
@@ -189,7 +176,9 @@ impl Deliverer {
             if self.side.as_ref().is_some_and(|s| s.owner == name) {
                 self.side = None;
             }
-            return self.restore_items(at, ctx).map(|()| Catch::Held);
+            return Ok(self
+                .restore_items(at, ctx)?
+                .map_or(Catch::Held, Catch::Side));
         }
         if let Some(s) = self.side.take_if(|s| s.from <= at && at <= s.read.1) {
             self.note_held(s.read.0.len());
@@ -204,31 +193,11 @@ impl Deliverer {
             generation: at.generation,
             sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
         };
-        let (facts, after) = match self.facts_between(at, end, ctx) {
-            Ok(f) => f,
-            Err(e) => {
-                if e == Unread::Failed {
-                    self.stats.refresh_errors += 1;
-                }
-                return Err(e);
-            }
-        };
-        let mut side: BTreeMap<LogPos, Rec> = self
-            .entries
-            .range(at..end)
-            .map(|(p, e)| (*p, Rec::Entry(e.clone())))
-            .collect();
-        for (stored, outranked, unchecked) in facts {
-            side.insert(
-                stored.position,
-                Rec::Fact(Arc::new(FactRec {
-                    stored,
-                    outranked,
-                    unchecked,
-                })),
-            );
-        }
+        let (side, after, until) = self.read_records(at, end, ctx)?;
         self.note_held(side.len());
+        if let Some(hole) = until {
+            return Ok(Catch::Side((side, before(hole))));
+        }
         // Where nothing of `at`'s generation is left from `end`, the read covers the rest of it, and the next starts at
         // the first position of the generation that follows.
         let entry = self.entries.range(end..).next().map(|(p, _)| p.generation);
@@ -264,26 +233,56 @@ impl Deliverer {
 
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
     /// log that fails changes nothing and is counted (`refresh_errors`): the consumer stays behind and the next
-    /// call that catches it up reads again. Returns whether the records from `at` are held, or why not.
-    pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> Result<(), Unread> {
+    /// call that catches it up reads again. Returns why the records from `at` are not held, or, where a hole lies
+    /// between, the records below it alone.
+    pub(super) fn restore_items(
+        &mut self,
+        at: LogPos,
+        ctx: &Ctx<'_>,
+    ) -> Result<Option<SideRead>, Unread> {
         if at >= self.items_from {
-            return Ok(());
+            return Ok(None);
         }
-        let to = self.items_from;
-        let (facts, _) = match self.facts_between(at, to, ctx) {
-            Ok(f) => f,
-            Err(e) => {
-                if e == Unread::Failed {
-                    self.stats.refresh_errors += 1;
-                }
-                return Err(e);
+        let (read, _, until) = self.read_records(at, self.items_from, ctx)?;
+        if let Some(hole) = until {
+            self.note_held(read.len());
+            return Ok(Some((read, before(hole).min(self.head))));
+        }
+        self.items.extend(read);
+        self.items_from = at;
+        self.note_held(0);
+        Ok(None)
+    }
+
+    /// The records from `at` up to `to` (not included) as [`Deliverer::facts_between`] reads them, a read that failed
+    /// counted.
+    fn read_records(
+        &mut self,
+        at: LogPos,
+        to: LogPos,
+        ctx: &Ctx<'_>,
+    ) -> ReadSpan<BTreeMap<LogPos, Rec>> {
+        let read = self.facts_between(at, to, ctx);
+        let failed = match &read {
+            Err(Unread::Failed(file_id)) => {
+                self.stats.refresh_errors += 1;
+                Some(*file_id)
             }
+            _ => None,
         };
-        for (p, e) in self.entries.range(at..to) {
-            self.items.insert(*p, Rec::Entry(e.clone()));
-        }
+        self.note_read(Read::CatchUp, failed, ctx);
+        let Span {
+            facts,
+            after,
+            until,
+        } = read?;
+        let mut records: BTreeMap<LogPos, Rec> = self
+            .entries
+            .range(at..until.unwrap_or(to))
+            .map(|(p, e)| (*p, Rec::Entry(e.clone())))
+            .collect();
         for (stored, outranked, unchecked) in facts {
-            self.items.insert(
+            records.insert(
                 stored.position,
                 Rec::Fact(Arc::new(FactRec {
                     stored,
@@ -292,13 +291,12 @@ impl Deliverer {
                 })),
             );
         }
-        self.items_from = at;
-        self.note_held(0);
-        Ok(())
+        Ok((records, after, until))
     }
 
     pub(super) fn void(&mut self, above: LogPos) {
         self.pending.retain(|b| b.last <= above);
+        self.void_holes(above);
         self.index.apply(
             &[ReadEvent::Void {
                 above,
@@ -330,6 +328,7 @@ impl Deliverer {
         ctx: &Ctx<'_>,
         read: &mut HashMap<crate::durable::history::Key, (Vec<kvik_log::reader::FoundFact>, bool)>,
     ) {
+        self.before_batch(b.first);
         self.index.batch(&b);
         // Versioned facts below the recent window: their keys' earlier facts are read from the log, once per pass.
         let mut keys: Vec<crate::durable::history::Key> = b

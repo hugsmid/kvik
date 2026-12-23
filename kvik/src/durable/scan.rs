@@ -19,6 +19,7 @@ use kvik_log::reader::{ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
 use super::loss::{Finder, Latch, Regions, recorded_holds};
+use super::pass_missing::{chunks_now, pass_missing};
 use super::start::{PART, log_reader};
 use crate::env::Env;
 
@@ -119,6 +120,17 @@ pub(crate) fn scan_below(
         }
         let (u, more) = match reader.refresh_upto(PART, through) {
             Ok(r) => r,
+            // Served or not, what lies above is scanned; an unserved one is noted.
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                let chunks = chunks_now(dir, env, &reader);
+                reader.restart();
+                match pass_missing(&mut reader, file_id, &chunks, latch) {
+                    Ok(Some(p)) if p.run.last < through => continue,
+                    Ok(Some(_)) => break Ok(Some(())),
+                    Ok(None) => break Err(ReaderError::SegmentMissing { file_id }),
+                    Err(e) => break Err(e),
+                }
+            }
             Err(e) => break Err(e),
         };
         let mut found = finder.apply(&u.events, u.state.durable);

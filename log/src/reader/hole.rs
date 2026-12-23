@@ -132,7 +132,7 @@ impl LogReader {
     }
 
     /// The base of `n`, read from its header once.
-    fn base_held(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+    pub(super) fn base_held(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         if let Some(b) = self.verified.base((n.generation, n.file_id)) {
             return Ok(Some(b));
         }
@@ -185,7 +185,7 @@ impl LogReader {
     /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it), or where that
     /// does not read from the last scan of it. A segment whose header does not decode still gives its trailer's, not
     /// kept, so that a hole after it is seen (Q-12818).
-    fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+    pub(super) fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         let key = (n.generation, n.file_id);
         if let Some(last) = self.verified.last(key) {
             return Ok(Some(last));

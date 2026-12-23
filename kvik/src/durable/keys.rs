@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use kvik_log::reader::{FoundFact, LogReader, Wanted, Within};
+use kvik_log::reader::{FoundFact, LogReader, Lookup, ReaderError, Wanted, Within};
 use kvik_log::writer::Position as LogPos;
 
 use super::history::Key;
@@ -139,6 +139,20 @@ impl LocalFacts for OnLog<'_> {
 }
 
 impl OnLog<'_> {
+    /// One lookup of the log, the hole it meets noted.
+    fn look(
+        &mut self,
+        wanted: &[Wanted],
+        skipped: &dyn Fn(u64, u64, u64) -> bool,
+        within: Within,
+    ) -> Result<Lookup, ReaderError> {
+        let l = self.reader.lookup_within(wanted, skipped, within)?;
+        if let Some(h) = l.hole {
+            self.latch.note_hole(h.into());
+        }
+        Ok(l)
+    }
+
     /// A lookup within `within` that also passes over any region of a segment `below` names: compacted files serve
     /// its positions (Q-10447).
     fn at_within(&mut self, keys: &[Key], within: Within, below: &dyn Fn(u64) -> bool) -> Found {
@@ -153,7 +167,7 @@ impl OnLog<'_> {
         let mut out = Found::default();
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
+        match self.look(&wanted, &skipped, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -190,7 +204,7 @@ impl OnLog<'_> {
         }];
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
+        match self.look(&wanted, &skipped, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -224,7 +238,7 @@ impl OnLog<'_> {
         };
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        let l = self.reader.lookup_within(&wanted, &skipped, within).ok()?;
+        let l = self.look(&wanted, &skipped, within).ok()?;
         let mut facts = l.facts;
         facts.sort_by_key(|f| f.position);
         (l.complete[0] && !l.overflowed).then_some(facts)
@@ -252,7 +266,7 @@ impl OnLog<'_> {
         };
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
+        match self.look(&wanted, &skipped, within) {
             Ok(l) => l.overflowed || !l.complete[0] || !l.facts.is_empty(),
             Err(_) => true,
         }

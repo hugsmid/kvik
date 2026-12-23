@@ -4,6 +4,7 @@
 
 mod finder;
 mod holes;
+mod recorded;
 mod regions;
 mod served;
 pub(crate) mod stage;
@@ -45,6 +46,7 @@ struct State {
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
     holes: holes::Holes,
+    recorded: recorded::Recorded,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage

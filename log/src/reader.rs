@@ -662,54 +662,6 @@ impl LogReader {
         Ok(false)
     }
 
-    /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
-    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645), for its
-    /// lookups too (Q-11700); returns the last position passed over. `None`, changing nothing, when that is not the
-    /// mark's generation, there is no later segment or its header cannot be read.
-    pub fn start_past(
-        &mut self,
-        generation: u32,
-        file_id: u64,
-    ) -> Result<Option<Position>, ReaderError> {
-        if self.view.generation.is_some() || self.view.taken != Position::default() {
-            return Ok(None);
-        }
-        let mark = self.read_mark()?;
-        let next = file_id.saturating_add(1);
-        if generation != mark.generation || next > mark.file_id {
-            return Ok(None);
-        }
-        let name = SegmentName {
-            generation: mark.generation,
-            file_id: next,
-            sealed: next < mark.file_id,
-        };
-        // An invalid header answers `None` here, as documented, not the search's error (Q-10842).
-        let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base(found, &*f)?,
-            None => None,
-        };
-        let Some(base) = base else {
-            return Ok(None);
-        };
-        let after = Position {
-            generation: mark.generation,
-            sequence: base - 1,
-        };
-        self.view = View {
-            generation: Some(mark.generation),
-            file_id: next,
-            segment_generation: mark.generation,
-            taken: after,
-            floor: after,
-            ..View::default()
-        };
-        self.past = Some((generation, file_id));
-        self.past_through = after.sequence;
-        self.caches.drop_slots();
-        Ok(Some(after))
-    }
-
     /// Reads the mark and the manifest again before the first refresh, so that what a caller judges against
     /// [`LogReader::state`] and [`LogReader::lost_ranges`] before it starts (a series directory to start after,
     /// `format.md` A.18) is judged against the files as they are now. `false`, reading nothing, once a refresh or a
@@ -933,6 +885,7 @@ mod lookup_at;
 mod manifest;
 mod named;
 mod pass;
+mod past;
 mod released;
 mod segments;
 mod spans;
@@ -946,3 +899,4 @@ pub use lookup::{
 };
 pub use lookup_at::WantedAt;
 pub use manifest::{ManifestWitness, manifest_moved};
+pub use past::GoneRun;

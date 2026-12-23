@@ -22,6 +22,7 @@ use kvik_log::writer::Position as LogPos;
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
 use super::loss::Latch;
+use super::pass_missing::{Passed, chunks_now, pass_missing};
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
 use super::read::chunk_source::ChunkSource;
 use super::read::chunks::Chunks;
@@ -556,30 +557,38 @@ impl DurableReader {
         Ok(kvik_log::manifest::released_prefix(&bytes, &read).and_then(|p| p.through))
     }
 
+    /// What the readers of this process found lost and met missing.
+    pub(crate) fn latch(&self) -> &Latch {
+        &self.latch
+    }
+
+    /// The catalogue as it stands now, for `log`.
+    pub(crate) fn chunks_now(&self, log: &LogReader) -> Chunks {
+        chunks_now(&self.dir, &self.env, log)
+    }
+
     /// A log reader's error as a query error on this store.
     pub(crate) fn log_error(&self, e: ReaderError) -> QueryError {
         query_error(&self.dir, e)
     }
 
-    /// Q-11661: restarts `log` past sealed segment `file_id` of the mark's generation, which is missing, when the
-    /// live compacted files cover every position through it (C(g), spec §3 Recovery, as the start's Q-7770); the
-    /// next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted, `true`
-    /// whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
+    /// Q-11661: restarts `log` past segment `file_id` of the mark's generation, which is missing, and those missing after
+    /// it, when the live compacted files cover every position through them (C(g), spec §3 Recovery, as the start's
+    /// Q-7770); the next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted,
+    /// `true` whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
     fn pass_over(&self, log: &mut LogReader, file_id: u64) -> bool {
         let generation = log.state().generation;
         let Ok(mut probe) = self.second_reader() else {
             return false;
         };
-        let through = probe.start_past(generation, file_id);
+        let chunks = chunks_now(&self.dir, &self.env, &probe);
+        let passed = pass_missing(&mut probe, file_id, &chunks, &self.latch);
         let _ = probe.close();
-        let Ok(Some(through)) = through else {
+        let Ok(Some(Passed { run, served: true })) = passed else {
             return false;
         };
-        if !super::open::released::covers(&*self.env.fs, &self.dir, self.store_id, through) {
-            return false;
-        }
         log.restart();
-        if !matches!(log.start_past(generation, file_id), Ok(Some(t)) if t == through) {
+        if !matches!(log.start_past(generation, run.file_id), Ok(Some(t)) if t == run.last) {
             log.restart();
         }
         true
@@ -638,11 +647,12 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
-        let mut passed_over = false;
+        // Each pass over goes further up the log.
+        let mut past = 0;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
                 let (mut l, stamp) = self.seed(log).map_err(failed)?;
-                if passed_over {
+                if past > 0 {
                     l.mark_passed_over();
                 }
                 w.latest = Some(l);
@@ -682,16 +692,17 @@ impl DurableReader {
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
                 }
                 Err(ReaderError::SegmentMissing { file_id })
-                    if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
+                    if file_id > past && self.pass_over(log, file_id) =>
                 {
                     abandon(tail, Arc::new(QueryError::CutExpired));
                     w.latest = None;
-                    passed_over = true;
+                    past = file_id;
                 }
                 taken => break (own, tail, taken),
             }
         };
         let latest = w.latest.as_mut().expect("seeded above");
+        latest.judge_holes(|| chunks_now(&self.dir, &self.env, log));
         // A renewal that found the lease gone or changed ended every cut, the current view's among them.
         if let Some(v) = &current
             && let Err(ReaderError::CutEnded(CutEnd::LeaseLost)) = cut::check(log, v.cut())
@@ -745,7 +756,7 @@ impl DurableReader {
             });
         }
         if let Some(f) = w.facts.as_mut() {
-            let mut passed = false;
+            let mut past = 0;
             let indexed = loop {
                 let index = &mut f.index;
                 index.follow(&self.latch);
@@ -760,9 +771,9 @@ impl DurableReader {
                 );
                 match indexed {
                     Err(ReaderError::SegmentMissing { file_id })
-                        if !std::mem::replace(&mut passed, true)
-                            && self.pass_over(&mut f.log, file_id) =>
+                        if file_id > past && self.pass_over(&mut f.log, file_id) =>
                     {
+                        past = file_id;
                         f.index = Index::default();
                     }
                     indexed => break indexed,

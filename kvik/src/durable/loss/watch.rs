@@ -9,6 +9,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, ReaderError};
 
 use super::{Finder, Latch};
+use crate::durable::pass_missing::{Passed, pass_missing};
 use crate::durable::read::chunks::Chunks;
 use crate::health::LossReport;
 
@@ -78,21 +79,22 @@ impl Watch {
         }
     }
 
-    /// Q-11333: continues with `reader` started past sealed segment `file_id` of `generation`, which is missing and
-    /// lies wholly at or below C(g); `false`, keeping the reader it has, when `reader` cannot start there.
+    /// Q-11333: continues with `reader` started past segment `file_id`, which is gone, and those gone after it, where
+    /// `chunks` serve them; `false`, keeping the reader it has, otherwise.
     pub(crate) fn pass_over(
         &mut self,
         mut reader: LogReader,
-        generation: u32,
         file_id: u64,
+        chunks: &Chunks,
+        latch: &Latch,
     ) -> Result<bool, ReaderError> {
-        let started = match self.reader {
-            Some(_) => reader.start_past(generation, file_id),
+        let passed = match self.reader {
+            Some(_) => pass_missing(&mut reader, file_id, chunks, latch),
             None => Ok(None),
         };
-        if !matches!(started, Ok(Some(_))) {
+        if !matches!(passed, Ok(Some(Passed { served: true, .. }))) {
             let _ = reader.close();
-            return started.map(|_| false);
+            return passed.map(|_| false);
         }
         if let Some(old) = self.reader.replace(reader) {
             let _ = old.close();

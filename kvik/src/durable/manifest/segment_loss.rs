@@ -7,6 +7,7 @@ use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::covering;
 use kvik_log::manifest::{LostRange, extend_recorded};
+use kvik_log::writer::Position as LogPos;
 
 use super::super::compact::gap::Gaps;
 use super::super::loss::Latch;
@@ -151,6 +152,21 @@ pub(crate) fn findings(c: &Catalogue) -> impl Iterator<Item = &FileEntry> {
         .keys()
         .filter(|f| f.kind == kind::LOG_SEGMENT && c.damaged_on_hot(**f))
         .filter_map(|f| listed(c, f.file_id))
+}
+
+/// The position ranges of [`findings`], each with the wall time of its latest record.
+pub(crate) fn segment_findings(c: &Catalogue) -> Vec<((LogPos, LogPos), i64)> {
+    let pos = |(generation, sequence)| LogPos {
+        generation,
+        sequence,
+    };
+    findings(c)
+        .filter_map(|e| {
+            let d = &e.description;
+            let at = c.found_at(*c.quarantined().get(&d.file_ref())?)?;
+            d.range.map(|(a, z)| ((pos(a), pos(z)), at))
+        })
+        .collect()
 }
 
 #[cfg(test)]

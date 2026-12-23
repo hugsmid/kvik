@@ -103,6 +103,7 @@ impl Store {
                 Default::default(),
                 kvik_log::published::Published::new(),
                 Default::default(),
+                Default::default(),
             )
             .slot
             .unwrap();

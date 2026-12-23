@@ -21,7 +21,7 @@ pub(crate) struct Hole {
 }
 
 impl Hole {
-    fn of(next: u64, first: LogPos, last: LogPos) -> Hole {
+    pub(crate) fn of(next: u64, first: LogPos, last: LogPos) -> Hole {
         Hole {
             generation: first.generation,
             first: first.sequence,

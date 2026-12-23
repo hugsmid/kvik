@@ -480,6 +480,7 @@ impl Writer {
                 own_fault.clone(),
                 published.clone(),
                 acks.clone(),
+                latch.clone(),
             )
         });
         // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.

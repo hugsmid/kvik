@@ -11,13 +11,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use kvik_log::content::Item;
-use kvik_log::reader::{FoundFact, ReadEvent};
+use kvik_log::reader::{FoundFact, ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::{Ctx, Deliverer, FactRec};
+use super::{Ctx, Deliverer, FactRec, next};
 use crate::durable::history::{Key, WINDOW_FACTS};
 use crate::durable::index::Stored;
 use crate::durable::keys::{Found, LocalFacts, OnLog};
+use crate::durable::loss::Latch;
+use crate::durable::pass_missing::{file_of, pass_missing};
+use crate::durable::read::chunks::Chunks;
 
 /// Items a read of the log for a consumer behind takes at a time.
 const PART: usize = 1 << 16;
@@ -420,29 +423,29 @@ impl Deliverer {
 
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
     /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and the generation of
-    /// the first position kept from `to` on; an error when the log could not be read to `to` or no longer holds `at`.
+    /// the first position kept from `to` on, up to a hole on the way; an error when the log could not be read to there
+    /// or does not hold `at`.
     pub(super) fn facts_between(
         &self,
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Result<(Vec<ReadFact>, Option<u32>), Unread> {
+    ) -> Result<Span, Unread> {
         self.slow.set(self.slow.get() + 1);
-        let mut reader =
-            crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
+        let mut reader = crate::durable::start::log_reader(ctx.dir, ctx.env)
+            .map_err(|e| Unread::Failed(file_of(&e)))?;
         let chunks = crate::durable::read::chunks::Chunks::try_read(
             &*ctx.env.fs,
             ctx.dir,
             &self.store_id,
             u64::MAX,
         )
-        .map_err(|_| Unread::Failed)?;
-        let compacted = |p: LogPos| chunks.compacted(p);
+        .map_err(|_| Unread::Failed(None))?;
         let read = read_positions(
             &mut reader,
             at,
             to,
-            &compacted,
+            (&chunks, &self.latch),
             &mut |file_id, start, end| {
                 // A region the open did not pass over: the consumer misses what it held (Q-750). Health counts it while
                 // no scanning reader of the process has reported it (Q-929).
@@ -456,7 +459,7 @@ impl Deliverer {
             },
         );
         let _ = reader.close();
-        let (out, after) = read?;
+        let (out, after, until) = read?;
         let mut keys: Vec<Key> = out
             .iter()
             .filter(|s| s.row.changed_at.is_some())
@@ -483,7 +486,11 @@ impl Deliverer {
                     (s, outranked, unchecked)
                 })
                 .collect();
-        Ok((facts, after))
+        Ok(Span {
+            facts,
+            after,
+            until,
+        })
     }
 }
 
@@ -499,41 +506,96 @@ pub(super) type ReadFact = (Stored, bool, bool);
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unread {
-    /// A part of it could not be read.
-    Failed,
-    /// Its first position is in a segment no longer kept (chunk track design §6.2 C3e1).
+    /// A part of it could not be read, of this segment where it is known.
+    Failed(Option<u64>),
+    /// Its first position is in no segment, and at or below C(g).
     Below,
+    /// Its first position is in a hole, up to `last`, that no record explains and no compacted file serves; and when a
+    /// finding of the segment it was in was recorded.
+    Owed { last: LogPos, found_at: Option<i64> },
 }
 
-/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
-/// generation of the first position kept from `to` on; an error
-/// if a part of the log could not be read before `to` was reached, or the first batch of `at`'s generation starts
-/// above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
+/// What a read of a span of the log found, with a [`Span`]'s `after` and `until`.
+pub(super) type ReadSpan<T> = Result<(T, Option<u32>, Option<LogPos>), Unread>;
+
+/// What a read of a span of the log gave.
+#[derive(Debug)]
+pub(super) struct Span {
+    pub(super) facts: Vec<ReadFact>,
+    /// The generation of the first position kept from the span's end on.
+    pub(super) after: Option<u32>,
+    /// The first position of a hole that ended the read before the span's end.
+    pub(super) until: Option<LogPos>,
+}
+
+/// What the log holds of `first..=last`, a hole met on the way from `at` to `to`: `None` when it lies below, and the
+/// read goes on; else where the read ends, `None` for at `to`.
+fn hole_ends(
+    (first, last): (LogPos, LogPos),
+    (at, to): (LogPos, LogPos),
+    chunks: &Chunks,
+) -> Option<Result<Option<LogPos>, Unread>> {
+    if last < at {
+        None
+    } else if first >= to {
+        Some(Ok(None))
+    } else if first > at {
+        Some(Ok(Some(first)))
+    } else if chunks.compacted(at) {
+        Some(Err(Unread::Below))
+    } else {
+        let found_at = chunks.found_at(first, last);
+        Some(Err(Unread::Owed { last, found_at }))
+    }
+}
+
+/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, the
+/// generation of the first position kept from `to` on, and the first position of a hole that ended the read; an error
+/// if a part of the log could not be read before `to` was reached, or `at` is in a hole or below the first batch of its
+/// generation. Every hole met is noted.
 fn read_positions(
     reader: &mut kvik_log::reader::LogReader,
     at: LogPos,
     to: LogPos,
-    compacted: &dyn Fn(LogPos) -> bool,
+    (chunks, latch): (&Chunks, &Latch),
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<(Vec<Stored>, Option<u32>), Unread> {
+) -> ReadSpan<Vec<Stored>> {
     let mut out: Vec<Stored> = Vec::new();
     let mut after: Option<u32> = None;
     let mut generation: Option<u32> = None;
+    let mut read = LogPos::default();
     loop {
-        let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
+        let (u, more) = match reader.refresh_some(PART) {
+            Ok(r) => r,
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                reader.restart();
+                let run = match pass_missing(reader, file_id, chunks, latch) {
+                    Ok(Some(p)) => p.run,
+                    _ => return Err(Unread::Failed(Some(file_id))),
+                };
+                let first = run.first.max(next(read));
+                match hole_ends((first, run.last), (at, to), chunks) {
+                    None => continue,
+                    Some(end) => return end.map(|until| (out, after, until)),
+                }
+            }
+            Err(e) => return Err(Unread::Failed(file_of(&e))),
+        };
+        latch.note_holes(&u.events);
         for e in u.events {
             match e {
                 ReadEvent::Batch(b) => {
                     // X-7: a position in a released segment is never replayed from a later one.
                     let opens = generation.replace(b.first.generation) != Some(b.first.generation);
-                    if opens && starts_above(b.first, at) && compacted(at) {
+                    read = b.last;
+                    if opens && starts_above(b.first, at) && chunks.compacted(at) {
                         return Err(Unread::Below);
                     }
                     if b.last >= to {
                         after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok((out, after));
+                        return Ok((out, after, None));
                     }
                     if b.last < at {
                         continue;
@@ -561,12 +623,16 @@ fn read_positions(
                     out.retain(|s| s.position <= above);
                     after = after.filter(|_| above >= to);
                 }
-                ReadEvent::Hole { .. } => {}
+                ReadEvent::Hole { first, last, .. } => {
+                    if let Some(end) = hole_ends((first, last), (at, to), chunks) {
+                        return end.map(|until| (out, after, until));
+                    }
+                }
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
             }
         }
         if !more {
-            return Ok((out, after));
+            return Ok((out, after, None));
         }
     }
 }

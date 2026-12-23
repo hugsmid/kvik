@@ -26,6 +26,7 @@ mod gate_resume;
 pub(crate) use gate_resume::GateConfig;
 mod gates;
 mod held;
+mod holes;
 mod hub;
 mod intake;
 mod recent;
@@ -243,6 +244,8 @@ struct Rt {
     gate: Option<u32>,
     /// Reading from the log from this position (a resume or a catch-up).
     behind: Option<LogPos>,
+    /// `behind` is in a hole not yet settled: when to read the log again, on the monotonic clock.
+    owed: Option<i64>,
     /// The routes and registry as of the position before `behind`, while behind.
     view: Option<(LogPos, View)>,
     /// A resume replays up to this position, then sends its resync.
@@ -330,6 +333,7 @@ pub(crate) struct Deliverer {
     entries: BTreeMap<LogPos, Entry>,
     /// Batches read and not yet taken.
     pending: VecDeque<ReadBatch>,
+    holes: holes::Holes,
     /// When emits were acknowledged, by the last position of each call: a batch is taken as of the earliest
     /// acknowledgement inside it, wherever and whenever it is read back.
     stamps: BTreeMap<LogPos, Stamp>,
@@ -565,6 +569,7 @@ impl Deliverer {
             items_cap: intake::cap_of(crate::config::DELIVERY_MEMORY_DEFAULT),
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
+            holes: holes::Holes::default(),
             stamps: BTreeMap::new(),
             stamped: Stamp::default(),
             last_arrival: crate::durable::by_id::ById::default(),
