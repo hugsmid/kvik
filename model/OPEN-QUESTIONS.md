@@ -3498,8 +3498,8 @@ Recorded by the flush-pacing change. For the owner.
 1/`sync_interval_floor` per second over time (500 at the default), 1/`min_sync_interval` (100) on a device whose
 sync takes 1.25 ms or more, and at most about an eighth of the device's time in between. On the writer core, 4,000
 staggered calls a second at a 0.13 ms sync make 504 batch syncs in a second (500 plus the burst), 800 at 1.1 ms make
-118 (113 plus the burst), 1,000 at 5 ms make 104, all with the burst of four of the time. Slow devices keep the fixed
-schedule's 100 a second at 1.25, 5 and 10 ms.
+118 (113 plus the burst), 1,000 at 5 ms make 104, all with the burst of four of the time; with eight the same loads
+make 508, 122 and 108 (simulated). Slow devices keep the fixed schedule's 100 a second at 1.25, 5 and 10 ms.
 **What remains.** (1) The stated bound gains a burst: any window holds up to eight batch syncs more than its length
 over the interval (Q-985), which the Q-710 ruling did not cover. (2) The cost of the `8 × d` term to loads above the
 budget's rate. Under the budget a lone writer that waits for each acknowledgement, or several such writers, run at one
@@ -16093,10 +16093,23 @@ fall. Simulated on the reference schedule, 100 sets of phases of 60 s each, jitt
 | 10 | 0 | 0.23 | 1 |
 | 12 | 0 | 0 | 0 |
 
-So about one set of phases in seven is still held more often than every ten seconds.
+So about one set of phases in seven is still held more often than every ten seconds. What that costs, simulated on the
+same 100 sets: write p99 of each set, from arrival to acknowledgement, against 5.5 ms, the most the change to eight was
+to leave at a sync of 2 ms:
+
+| Sync | Burst | Median set, ms | Worst set, ms | Sets above 5.5 ms |
+|---:|---:|---:|---:|---:|
+| 2 ms | 4 | 9.37 | 11.19 | 100 |
+| 2 ms | 8 | 3.87 | 8.31 | 3 |
+| 2 ms | 10 | 3.87 | 3.92 | 0 |
+| 2.3 ms | 4 | 9.57 | 11.47 | 100 |
+| 2.3 ms | 8 | 4.47 | 7.80 | 2 |
+| 2.3 ms | 10 | 4.47 | 4.52 | 0 |
+
+The measured runs of Q-985 (4.65 to 4.79 ms) are one set of phases.
 **Provisional default (recommended).** Keep eight: every further sync of burst loosens the window bound for every load
 (Q-985). The test pins the run of sets (median, the sets above 0.1 and the worst), not one set. The alternative is ten,
-8 KiB more in any window.
+8 KiB more in any window, which leaves no set above 5.5 ms.
 **Settle by.** Roadmap 10.1, on the holds the target run reports.
 
 ## Q-13704 — How many batch syncs run closely after a stall begins (lead)
