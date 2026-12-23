@@ -7,7 +7,8 @@ use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
-    Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, Publish, Rebuild, Record, Restated,
+    AckedLoss, Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, OUTCOME_RESTORED, Publish, Rebuild,
+    Record, Restated,
 };
 use kvik_files::residence::{RELEASED_NO_COPY, RESIDES_COLD, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
@@ -105,6 +106,11 @@ pub enum Op {
     Reside(usize, bool),
     LoseRange(usize),
     LoseFile(usize),
+    /// An uncovered segment, whole.
+    LoseSegment(usize),
+    /// Closes the loss of an uncovered segment as restored in full.
+    RestoreSegment(usize),
+    Withdraw(usize),
     Quarantine(usize),
     TierGone,
     Rebuild(u64),
@@ -148,6 +154,9 @@ pub fn unusual() -> BoxedStrategy<Op> {
         1 => i.prop_map(Op::RetireListed),
         1 => any::<bool>().prop_map(Op::RetireUnlisted),
         1 => i.prop_map(Op::Republish),
+        3 => i.prop_map(Op::LoseSegment),
+        1 => i.prop_map(Op::RestoreSegment),
+        2 => i.prop_map(Op::Withdraw),
         2 => (i, any::<bool>()).prop_map(|(i, b)| Op::Restate(i, b)),
     ]
     .boxed()
@@ -509,6 +518,31 @@ impl World<'_> {
                 file_id: seg_id + i as u64 % 3,
                 ..lost(at, at, at + 1, LossCause::Corruption, false)
             }),
+            Op::LoseSegment(i) => {
+                let d = pick(&self.uncovered(usize::MAX, true), i)?;
+                let (first, last) = d.range?;
+                Body::LostRange(LostRange {
+                    file_id: d.file_id,
+                    identity: first,
+                    first,
+                    last,
+                    ..lost(0, 0, 0, LossCause::Corruption, false)
+                })
+            }
+            Op::RestoreSegment(i) => {
+                let (first, last) = pick(&self.uncovered(usize::MAX, true), i)?.range?;
+                Body::Acknowledgement(Acknowledgement {
+                    losses: vec![AckedLoss {
+                        identity: first,
+                        first,
+                        last,
+                    }],
+                    outcome: Some(OUTCOME_RESTORED),
+                    restored: Some(last.1 - first.1 + 1),
+                    ..Default::default()
+                })
+            }
+            Op::Withdraw(i) => withdraw(pick(&self.uncovered(usize::MAX, true), i)?),
             Op::LoseFile(i) => {
                 let d = pick(&self.live(kind::COMPACTED), i)?;
                 let ((_, first), (_, last)) = d.range?;

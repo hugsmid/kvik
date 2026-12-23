@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::prefix;
+use crate::catalogue::Catalogue;
 use crate::desc::{FileRef, kind};
 
 fn seg(file_id: u64) -> FileRef {
@@ -14,8 +15,8 @@ fn prefix_of(segs: &[(u64, u64, u64)], named: &[u64]) -> (Option<u64>, Option<u6
     let segs: Vec<_> = segs.iter().map(|&(a, b, id)| (a, b, seg(id))).collect();
     assert!(segs.is_sorted());
     let named: BTreeSet<_> = named.iter().copied().map(seg).collect();
-    let (end, gap) = prefix(&segs, &named);
-    (end, gap.map(|f| f.file_id))
+    let p = prefix(&Catalogue::new(), &segs, &named);
+    (p.end, p.skipped.map(|f| f.file_id))
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use kvik_files::appender::{AppendError, Appender, Opened};
 use kvik_files::catalogue::{Catalogue, CatalogueError, RestoredLoss};
-use kvik_files::compaction::{Breach, JudgedCatalogue};
+use kvik_files::compaction::{Breach, Change, JudgedCatalogue};
 use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::layout::CompactedLayout;
@@ -189,7 +189,8 @@ fn the_verdict_kept_over_a_file_listed_again_equals_the_full_judge_after_every_r
     for history in [records(bodies()), carried] {
         let mut j = JudgedCatalogue::new(Catalogue::new());
         for r in &history {
-            j.apply(r).unwrap();
+            let change = j.apply(r).unwrap();
+            assert_eq!(r.epoch == LISTED, change == Change::JudgedInFull);
             let whole = JudgedCatalogue::new(j.catalogue().clone());
             assert!(j == whole, "after epoch {}", r.epoch);
         }

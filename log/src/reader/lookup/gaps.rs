@@ -243,7 +243,7 @@ impl LogReader {
                     }
                     continue;
                 }
-                Ok(None | Some(Judged::Covered | Judged::Released)) => {
+                Ok(None | Some(Judged::Covered | Judged::Released { .. })) => {
                     k += 1;
                     continue;
                 }

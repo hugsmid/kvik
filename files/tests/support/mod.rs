@@ -18,6 +18,7 @@ use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Rec
 use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone, tier_of};
+use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::header::{FileHeader, kind as file_kind};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
@@ -141,6 +142,15 @@ pub fn local(d: &FileDescription, place: Place) -> LocalFile {
         verified: true,
         layout: None,
     }
+}
+
+/// The record that withdraws `d`, clearing no finding.
+pub fn withdraw(d: FileDescription) -> Body {
+    SegmentWithdrawn {
+        file: d,
+        finding: None,
+    }
+    .to_body()
 }
 
 /// A verifier that accepts an output given every one of its inputs, unless its id is listed as bad.
@@ -553,14 +563,21 @@ pub fn body() -> impl Strategy<Value = Body> {
                 })
             ),
         (
-            prop_oneof![Just(0x26u8), 0x2Bu8..0x7F],
+            prop_oneof![Just(0x26u8), 0x2Cu8..0x7F],
             proptest::collection::vec(
                 (1u16..0x9000, proptest::collection::vec(any::<u8>(), 0..20)),
                 0..4
             ),
         )
             .prop_map(|(t, f)| {
-                let mut fields: Vec<_> = f.into_iter().filter(|(id, _)| *id != 100).collect();
+                let mut fields: Vec<_> = f
+                    .into_iter()
+                    .filter(|(id, _)| *id != 100)
+                    .map(|(id, v)| match t {
+                        0x26 if id < 0x8000 => (1 + id % 3, v),
+                        _ => (id, v),
+                    })
+                    .collect();
                 fields.sort_by_key(|(id, _)| *id);
                 Body::Other {
                     record_type: t,
@@ -588,6 +605,23 @@ pub fn body() -> impl Strategy<Value = Body> {
                 .to_body()
             }),
         restore_record().prop_map(|r| r.to_body()),
+        (
+            description(kind::LOG_SEGMENT),
+            ordered_pair(),
+            proptest::option::of(any::<u64>())
+        )
+            .prop_map(|(mut file, ((_, a), (_, b)), epoch)| {
+                let g = file.generation;
+                file.range = Some(((g, a.min(b)), (g, a.max(b))));
+                SegmentWithdrawn {
+                    finding: epoch.map(|epoch| Corruption::File {
+                        file: file.file_ref(),
+                        epoch,
+                    }),
+                    file,
+                }
+                .to_body()
+            }),
     ]
 }
 
@@ -663,6 +697,8 @@ pub enum Step {
     Cold(usize),
     /// The cold tier's path is declared gone (TIER GONE through the last epoch).
     ColdGone,
+    /// A sealed segment no run has taken, chosen by index among those on hot, is recorded lost whole and withdrawn.
+    Withdraw(usize),
 }
 
 pub fn step() -> impl Strategy<Value = Step> {
@@ -678,6 +714,7 @@ pub fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::RemoveRetired),
         2 => any::<usize>().prop_map(Step::Cold),
         1 => Just(Step::ColdGone),
+        2 => any::<usize>().prop_map(Step::Withdraw),
     ]
 }
 
@@ -945,6 +982,38 @@ pub fn play(steps: &[Step]) -> History {
                     .to_body(),
                 );
             }
+            Step::Withdraw(i) => {
+                let hot: Vec<usize> = (0..uncompacted.len())
+                    .filter(|k| !on_cold.contains(&uncompacted[*k].file_ref()))
+                    .collect();
+                if hot.is_empty() {
+                    continue;
+                }
+                let d = uncompacted.remove(hot[i % hot.len()]);
+                let ((_, first), (_, last)) = d.range.unwrap();
+                let mut whole = vec![(first, last)];
+                if let Some(l) = losses.iter_mut().find(|l| l.file_id == d.file_id) {
+                    l.segment_last = l.last;
+                    whole = vec![(first, l.first - 1), (l.last + 1, last)];
+                }
+                for (first, last) in whole.into_iter().filter(|(a, b)| a <= b) {
+                    let l = LostRange {
+                        file_id: d.file_id,
+                        ..lost(first, first, last, LossCause::Corruption, false)
+                    };
+                    push(&mut h, &mut epoch, &mut gap, Body::LostRange(l));
+                    losses.push(SimLoss {
+                        identity: first,
+                        first,
+                        last,
+                        segment_last: last,
+                        file_id: d.file_id,
+                        cause_given: false,
+                    });
+                }
+                h.files.retain(|f| f.description != d);
+                push(&mut h, &mut epoch, &mut gap, withdraw(d));
+            }
         }
     }
     h.losses = losses
@@ -971,7 +1040,8 @@ pub fn history() -> impl Strategy<Value = History> {
 
 // ---- A naive reference fold ----
 
-/// The files listed at `epoch` by a plain scan: published or sealed at or before it and not retired at or before it.
+/// The files listed at `epoch` by a plain scan: published or sealed at or before it and neither retired nor withdrawn
+/// at or before it.
 pub fn naive_listed_at(records: &[Record], epoch: u64) -> BTreeSet<FileRef> {
     let mut set = BTreeSet::new();
     let mut retired = BTreeSet::new();
@@ -982,10 +1052,15 @@ pub fn naive_listed_at(records: &[Record], epoch: u64) -> BTreeSet<FileRef> {
                 retired.extend(p.retired.iter().map(FileDescription::file_ref));
             }
             Body::Sealed(s) => set.extend(s.iter().map(FileDescription::file_ref)),
-            _ => {}
+            b => retired.extend(withdrawn_by(b)),
         }
     }
     set.difference(&retired).copied().collect()
+}
+
+/// The segment `b` withdraws, if it is a `0x2B`.
+pub fn withdrawn_by(b: &Body) -> Option<FileRef> {
+    SegmentWithdrawn::from_body(b).map(|w| w.unwrap().file.file_ref())
 }
 
 /// The losses by a plain scan: identity to (first, last, acknowledged).

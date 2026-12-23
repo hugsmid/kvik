@@ -9,6 +9,8 @@ mod file_copies;
 mod folds;
 #[path = "self_repair/properties.rs"]
 mod properties;
+#[path = "self_repair/withdrawn.rs"]
+mod withdrawn;
 
 use common::T0;
 use kvik_model::engine::{

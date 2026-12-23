@@ -29,6 +29,8 @@ use sha2::{Digest, Sha256};
 
 pub(crate) use kvik_log::fs::read_whole;
 #[cfg(test)]
+pub(crate) use plan::{Plan, next_run};
+#[cfg(test)]
 pub(crate) use publish::record;
 pub(crate) use publish::{
     PublishError, clean_data, describe, final_path, layout, publish, retiring,

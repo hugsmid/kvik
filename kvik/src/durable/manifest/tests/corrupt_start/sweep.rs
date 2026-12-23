@@ -41,7 +41,7 @@ fn poke_record(fs: &MemFs, dir: &Path, store_id: &[u8; 16], i: usize) {
 }
 
 /// Offsets are taken from the intact image: a corrupt record stops the image from reading.
-fn poke_records(fs: &MemFs, dir: &Path, store_id: &[u8; 16], idx: &[usize]) {
+pub(super) fn poke_records(fs: &MemFs, dir: &Path, store_id: &[u8; 16], idx: &[usize]) {
     let image = read_image(&manifest_bytes(fs, dir), store_id).unwrap();
     for &i in idx {
         fs.poke(
@@ -100,7 +100,7 @@ fn corrupt_and_check(
     }
 }
 
-fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
+pub(super) fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
     read_image(&manifest_bytes(&r.fs, &r.dir), store_id)
         .unwrap()
         .records
@@ -110,7 +110,7 @@ fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
 }
 
 /// [`corrupt_and_check`] over every record of `r` in turn; a refusal is allowed only where `refusable`.
-fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
+pub(super) fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
     let before = rows(&r.fs, r);
     assert!(!before.is_empty());
     for (i, body) in record_bodies(r, &store_id).iter().enumerate() {
@@ -129,7 +129,7 @@ fn pair_sweep(r: &Rig, store_id: [u8; 16], may_refuse: bool) {
     }
 }
 
-fn position_of(r: &Rig, store_id: &[u8; 16], f: fn(&RecordBody) -> bool) -> usize {
+pub(super) fn position_of(r: &Rig, store_id: &[u8; 16], f: fn(&RecordBody) -> bool) -> usize {
     record_bodies(r, store_id).iter().position(f).unwrap()
 }
 

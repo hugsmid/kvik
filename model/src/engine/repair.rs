@@ -614,12 +614,14 @@ impl Model {
         // An object judged lost that answers again restores its open loss in
         // full (stage 1) and is looked up again from then on; one whose loss
         // is closed stays closed and judged (Q-246, Q-600).
+        let withdrawn = self.disk.withdrawn();
         let back: Vec<FileId> = self
             .disk
             .judged_lost
             .iter()
             .copied()
-            .filter(|f| self.disk.in_bucket(*f))
+            // An object of a withdrawn segment restores nothing.
+            .filter(|f| self.disk.in_bucket(*f) && !withdrawn.contains(f))
             .collect();
         for f in back {
             if self.close_restored(f) > 0 {

@@ -14,8 +14,9 @@ use kvik_files::compaction::{
 };
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::layout::CompactedLayout;
-use kvik_files::record::{Body, Record};
+use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESTORED, Record};
 use kvik_log::fs::MemFs;
+use kvik_log::manifest::LossCause;
 use ops::*;
 use proptest::prelude::*;
 use support::*;
@@ -34,7 +35,7 @@ fn scan_segments(c: &Catalogue) -> BTreeMap<u32, Vec<(Seg, bool)>> {
     let mut by_gen: BTreeMap<u32, Vec<Seg>> = BTreeMap::new();
     for e in c
         .files()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+        .filter(|e| e.description.kind == kind::LOG_SEGMENT && e.withdrawn.is_none())
     {
         if let Some(((g, a), (g2, b))) = e.description.range
             && g == g2
@@ -56,11 +57,12 @@ fn scan_segments(c: &Catalogue) -> BTreeMap<u32, Vec<(Seg, bool)>> {
         .collect()
 }
 
-/// C(g) of each generation, and the first segment skipped below a compacted one.
+/// C(g) of each generation, and the first segment skipped below a compacted one that losses do not hold (Q-13092).
 fn scan_prefixes(c: &Catalogue) -> (BTreeMap<u32, u64>, Option<FileRef>) {
     let mut through = BTreeMap::new();
     let mut skipped = None;
-    for (g, segs) in scan_segments(c) {
+    for (g, mut segs) in scan_segments(c) {
+        segs.retain(|s| s.1 || !c.losses_hold(&c.file(s.0.2).unwrap().description));
         let end = segs.iter().take_while(|s| s.1).map(|s| s.0.1).max();
         through.extend(end.map(|e| (g, e)));
         let mut rest = segs.iter().skip_while(|s| s.1);
@@ -430,4 +432,44 @@ fn files_held_unlocated_leave_the_verdict_undecided_until_a_record_names_them() 
         .unwrap();
     let left = BTreeSet::from([comp_ref(100)]);
     assert_eq!(a.compaction(), &Judgement::Undecided(left));
+}
+
+/// Q-13092: segments 1 to 3 with a run over the first and the last.
+#[test]
+fn a_verdict_that_rests_on_a_recorded_loss_follows_the_losses() {
+    let mut j = JudgedCatalogue::new(Catalogue::new());
+    let mut epoch = 0;
+    let mut then = |body: Body| {
+        epoch += 1;
+        let change = j.apply(&Record::new(epoch, 0, T0, body)).unwrap();
+        assert_as_judged_in_full(&j);
+        let through = j.compacted_through().get(&0).copied();
+        (change, j.verdict() == &Judgement::Holds, through)
+    };
+    let run = |i: u64, file| publish(vec![output(file, i, i, &[seg_ref(i)])], Vec::new());
+    let loss = |identity, first, last| {
+        Body::LostRange(lost(identity, first, last, LossCause::Corruption, false))
+    };
+    then(Body::Sealed((1..=4).map(|i| segment(i, i, i)).collect()));
+    then(run(1, 100));
+    assert_eq!(then(loss(2, 2, 2)), (Change::Untouched, true, Some(1)));
+    assert_eq!(then(run(3, 101)), (Change::JudgedInFull, true, Some(3)));
+    let restored = Body::Acknowledgement(Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, 2),
+            first: (0, 2),
+            last: (0, 2),
+        }],
+        outcome: Some(OUTCOME_RESTORED),
+        restored: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(then(restored), (Change::JudgedInFull, false, Some(1)));
+    assert_eq!(then(loss(2, 2, 2)), (Change::JudgedInFull, true, Some(3)));
+    let gone = withdraw(segment(2, 2, 2));
+    assert_eq!(then(gone), (Change::JudgedInFull, true, Some(3)));
+    assert!(matches!(
+        then(run(4, 102)),
+        (Change::StillHolds { .. }, true, Some(4))
+    ));
 }

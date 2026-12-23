@@ -27,18 +27,20 @@ use crate::catalogue::{Catalogue, CatalogueError, Tier};
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{CorruptSpan, Image};
 use crate::layout::CompactedLayout;
-use crate::record::{Body, EncodeError, OUTCOME_RESTORED, Publish, Rebuild, Record, record_type};
+use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
 use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
 mod relisted;
 mod restated;
 mod unknown;
+mod withdrawn;
 mod write;
 
 pub use copies::{
     Answer, CopyError, CorruptStart, Decision, RebuildWait, repair_with_copy, resolve,
 };
+use unknown::Segments;
 pub use unknown::unknown_losses;
 pub use write::{
     Finality, LocalState, RebuildManifestError, WriteError, encode_manifest, rebuild_manifest,
@@ -156,8 +158,9 @@ pub struct RebuildPlan {
     /// Outputs no valid record names that do not verify against their inputs: discarded, as an unlisted output is
     /// (`spec.md` §9 row 10), once the rebuilt manifest is synced and nothing holds removals.
     pub discard: Vec<FileRef>,
-    /// Outputs no valid record names that can be neither published nor discarded (compaction design §3.5): kept,
-    /// unlisted, and held through [`crate::appender::Appender::hold_unlocated`] until a record names them (Q-2122).
+    /// Outputs no valid record names that can be neither published nor discarded (compaction design §3.5), those over a
+    /// withdrawn segment among them: kept, unlisted, and held through
+    /// [`crate::appender::Appender::hold_unlocated`] until a record names them (Q-2122).
     pub held: Vec<FileRef>,
     /// Files under `quarantine/`: never live.
     pub quarantined: Vec<FileRef>,
@@ -362,7 +365,9 @@ pub fn plan(
         .chain(gone.iter().filter_map(&describe))
         .collect();
     let mut verdicts: BTreeMap<FileRef, Verdict> = BTreeMap::new();
-    for run in runs(&candidates) {
+    let runs = runs(&candidates);
+    let over_withdrawn = withdrawn::outputs_over(&old, &runs, &local);
+    for run in runs {
         let files: Vec<&LocalFile> = run.iter().map(|r| local[r]).collect();
         let inputs_of: BTreeSet<FileRef> = files
             .iter()
@@ -423,7 +428,8 @@ pub fn plan(
             })
             .all(|i| local.contains_key(i));
         let verdict = verdicts[r];
-        if verdict == Verdict::CannotSay && at_hand {
+        // Q-13087: no record may publish an output that counts a withdrawn segment.
+        if (verdict == Verdict::CannotSay && at_hand) || over_withdrawn.contains(r) {
             held.push(*r);
             continue;
         }
@@ -493,9 +499,12 @@ pub fn plan(
                 .is_none_or(|b| b.saturating_sub(s.after_epoch) > 2)
         });
     let mut restated: Vec<LostRange> = Vec::new();
+    // Before the scan's: it sees a withdrawn segment as one gap, whatever identities its losses had.
+    unknown::restate_acknowledged(&old, &valid, &found, Segments::Withdrawn, &mut restated);
     let mut identities_rebuilt = 0u32;
     for l in input.losses {
         if held_elsewhere(l)
+            || unknown::held_over_withdrawn(&old, l, &restated)
             || old
                 .losses()
                 .filter_map(|v| v.log.as_ref())
@@ -551,71 +560,9 @@ pub fn plan(
         });
     }
 
-    let mut described: BTreeMap<FileRef, Vec<&FileDescription>> = BTreeMap::new();
-    for r in &valid {
-        let listed: &[FileDescription] = match &r.body {
-            Body::Sealed(s) => s,
-            Body::Publish(p) => &p.published,
-            _ => &[],
-        };
-        let restated = match &r.body {
-            Body::Acknowledgement(a) => a.restated.as_ref().map(|rs| &rs.description),
-            _ => None,
-        };
-        for d in listed.iter().chain(restated) {
-            described.entry(d.file_ref()).or_default().push(d);
-        }
-    }
-    // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
-    // valid `0x24`; restate it from there, acknowledged, with no byte span.
-    // An outcome-1 entry's positions hold their facts again: nothing is restated from it (Q-11741).
-    let restatable = old
-        .closings()
-        .filter(|(_, c)| c.outcome != OUTCOME_RESTORED)
-        .map(|(id, c)| (id, c.first, c.last));
-    for (identity, first, last) in restatable {
-        let covered = |a: RecordPosition, b: RecordPosition| a <= first && last <= b;
-        if old
-            .losses()
-            .filter_map(|v| v.log.as_ref())
-            .any(|v| covered(v.first, v.last))
-            || restated.iter().any(|r| covered(r.first, r.last))
-        {
-            continue;
-        }
-        // Q-10937: by the loss's file, which held both ends under some description a valid record gave it; a rebuild
-        // in place may since have cut them off its range.
-        let Some(segment) = old.files().find(|e| {
-            let d = &e.description;
-            d.kind == kind::LOG_SEGMENT
-                && old.released().contains_key(&d.file_ref())
-                && !found.contains(&d.file_ref())
-                && described
-                    .get(&d.file_ref())
-                    .is_some_and(|ds| ds.iter().any(|d| d.holds(first) && d.holds(last)))
-        }) else {
-            continue;
-        };
-        restated.push(LostRange {
-            positions: None,
-            identity,
-            first,
-            last,
-            file_id: segment.description.file_id,
-            offset: 0,
-            length: 0,
-            cause: LossCause::Unknown,
-            boot_id: [0; 16],
-            id_floor: 0,
-            time_before: None,
-            time_after: None,
-            // Q-9831: a valid record of the identity is in the catalogue; this one widens it.
-            extends: old.loss(identity).is_some_and(|v| v.log.is_some()),
-            stamp: None,
-        });
-    }
-
-    let unknown = unknown_losses(&old, &found, &restated);
+    unknown::restate_acknowledged(&old, &valid, &found, Segments::Released, &mut restated);
+    let mut unknown = unknown_losses(&old, &found, &restated);
+    unknown.extend(unknown::withdrawn_losses(&old, &restated));
     if several {
         identities_rebuilt += unknown.len() as u32;
     }

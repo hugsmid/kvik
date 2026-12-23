@@ -126,8 +126,16 @@ pub fn judge(c: &Catalogue) -> Judgement {
     judge_whole(c).err().unwrap_or(Judgement::Holds)
 }
 
-/// [`judge`], giving the replaced files of a state that holds.
-fn judge_whole(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
+/// What [`judge_whole`] finds in a state that holds.
+struct Held {
+    /// The replaced files.
+    replaced: BTreeSet<FileRef>,
+    /// Whether a [`Prefix`] passed a segment recorded lost.
+    passed: bool,
+}
+
+/// [`judge`], with more of a state that holds.
+fn judge_whole(c: &Catalogue) -> Result<Held, Judgement> {
     let mut s = State {
         c,
         unknown: BTreeSet::new(),
@@ -160,7 +168,7 @@ fn judge_whole(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
             ));
         }
     }
-    prefixes(&mut s)?;
+    let passed = prefixes(&mut s)?;
     for (_, x) in compacted(c).filter(|(_, x)| names_segments(x.d) == Some(true)) {
         let spans: Vec<_> = x.d.inputs.iter().map(|i| s.segment_range(*i)).collect();
         let Some(spans) = spans.into_iter().collect::<Option<Vec<_>>>() else {
@@ -177,7 +185,7 @@ fn judge_whole(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
     let replaced = replacements(c)?;
     runs(&mut s, &replaced)?;
     if s.unknown.is_empty() {
-        Ok(replaced)
+        Ok(Held { replaced, passed })
     } else {
         Err(Judgement::Undecided(s.unknown))
     }
@@ -193,10 +201,12 @@ fn segment_of(d: &FileDescription) -> Option<(u32, Segment)> {
         .map(|((g, a), (_, b))| (g, (a, b, d.file_ref())))
 }
 
-/// The listed log segments of each generation, each with its first and last sequence, in position order.
+/// The listed log segments of each generation, less those withdrawn, each with its first and last sequence, in
+/// position order.
 fn segments(c: &Catalogue) -> BTreeMap<u32, Vec<Segment>> {
     let mut by_gen: BTreeMap<u32, Vec<Segment>> = BTreeMap::new();
-    for (g, s) in c.files().filter_map(|e| segment_of(&e.description)) {
+    let listed = c.files().filter(|e| e.withdrawn.is_none());
+    for (g, s) in listed.filter_map(|e| segment_of(&e.description)) {
         by_gen.entry(g).or_default().push(s);
     }
     for segs in by_gen.values_mut() {
@@ -205,28 +215,44 @@ fn segments(c: &Catalogue) -> BTreeMap<u32, Vec<Segment>> {
     by_gen
 }
 
-/// The end of the named prefix of one generation's segments, and the first segment skipped below a named one. A
-/// segment inside a named one's range counts as named (§3.4 rule 2: a copy that replaced it).
-fn prefix(segs: &[Segment], named: &BTreeSet<FileRef>) -> (Option<u64>, Option<FileRef>) {
+/// The named prefix of one generation's segments.
+#[derive(Default)]
+struct Prefix {
+    /// Its end.
+    end: Option<u64>,
+    /// The first segment skipped below a named one.
+    skipped: Option<FileRef>,
+    /// Whether it holds only because recorded losses hold a segment below a named one.
+    passed: bool,
+}
+
+/// The [`Prefix`] of one generation's segments up to the first that is skipped. A
+/// segment inside a named one's range counts as named (§3.4 rule 2: a copy that replaced it). One whose whole range
+/// recorded losses hold is passed: a rebuild that lost the record withdrawing it lists it again (Q-13092).
+fn prefix(c: &Catalogue, segs: &[Segment], named: &BTreeSet<FileRef>) -> Prefix {
     let mut spans = segs.iter().filter(|x| named.contains(&x.2)).peekable();
     // The furthest end of the named segments that start at or before `a`, those listed after it at `a` included.
     let mut reach = None;
-    let mut end = None;
-    let mut gap = None;
+    let recorded_lost = |f: &FileRef| c.file(*f).is_some_and(|e| c.losses_hold(&e.description));
+    let mut out = Prefix::default();
+    let mut skipped: Vec<FileRef> = Vec::new();
     for (a, b, f) in segs {
         while let Some(x) = spans.next_if(|x| x.0 <= *a) {
             reach = reach.max(Some(x.1));
         }
         if named.contains(f) || reach.is_some_and(|y| *b <= y) {
-            if gap.is_some() {
-                return (end, gap);
+            if let Some(s) = skipped.iter().find(|s| !recorded_lost(s)) {
+                out.skipped = Some(*s);
+                return out;
             }
-            end = Some(end.map_or(*b, |e: u64| e.max(*b)));
+            out.passed |= !skipped.is_empty();
+            skipped.clear();
+            out.end = out.end.max(Some(*b));
         } else {
-            gap.get_or_insert(*f);
+            skipped.push(*f);
         }
     }
-    (end, None)
+    out
 }
 
 /// The log segments compacted files name as inputs, with a layout or without: a file a restated retirement names
@@ -238,14 +264,18 @@ fn named_segments(c: &Catalogue) -> BTreeSet<FileRef> {
         .collect()
 }
 
-/// Rule 2: per generation, the named segments are a prefix of the listed ones.
-fn prefixes(s: &mut State<'_>) -> Result<(), Judgement> {
+/// Rule 2: per generation, the named segments are a prefix of the listed ones. Whether one passed a segment recorded
+/// lost.
+fn prefixes(s: &mut State<'_>) -> Result<bool, Judgement> {
     let named = named_segments(s.c);
     for seg in &named {
         s.segment_range(*seg);
     }
+    let mut passed = false;
     for segs in segments(s.c).values() {
-        if let (_, Some(skipped)) = prefix(segs, &named) {
+        let p = prefix(s.c, segs, &named);
+        passed |= p.passed;
+        if let Some(skipped) = p.skipped {
             return Err(breach(
                 2,
                 skipped,
@@ -253,7 +283,7 @@ fn prefixes(s: &mut State<'_>) -> Result<(), Judgement> {
             ));
         }
     }
-    Ok(())
+    Ok(passed)
 }
 
 /// Rule 3 for a replacement (`spec.md` §8 Corrupt block): each compacted file retired by the record that publishes
@@ -390,7 +420,7 @@ pub fn compacted_through(c: &Catalogue) -> BTreeMap<u32, u64> {
     let named = named_segments(c);
     segments(c)
         .into_iter()
-        .filter_map(|(g, segs)| prefix(&segs, &named).0.map(|e| (g, e)))
+        .filter_map(|(g, segs)| prefix(c, &segs, &named).end.map(|e| (g, e)))
         .collect()
 }
 

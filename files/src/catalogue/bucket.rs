@@ -41,6 +41,9 @@ impl Catalogue {
     }
 
     fn latest_finding(&self, f: FileRef, of: impl Fn(Reason) -> bool) -> Option<(u64, Reason)> {
+        if self.is_withdrawn(f) {
+            return None;
+        }
         self.findings.get(&f)?.iter().rev().find_map(|e| {
             let r = *self.finding_reasons.get(e)?;
             let open = of(r)

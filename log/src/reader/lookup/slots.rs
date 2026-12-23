@@ -213,7 +213,7 @@ impl LogReader {
             || self.past == Some((n.generation, n.file_id - 1))
             || matches!(
                 self.judge(None, n, 1, base - 1),
-                Ok(Judged::Covered | Judged::Released)
+                Ok(Judged::Covered | Judged::Released { .. })
             )
     }
 

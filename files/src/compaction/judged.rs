@@ -41,7 +41,7 @@ pub enum Change {
 pub struct JudgedCatalogue {
     catalogue: Catalogue,
     verdict: Judgement,
-    /// Present exactly while the verdict is [`Judgement::Holds`].
+    /// Present exactly while the verdict is [`Judgement::Holds`] and rests on no recorded loss (Q-13092).
     holding: Option<Holding>,
     visited: AtomicU64,
 }
@@ -207,6 +207,16 @@ impl JudgedCatalogue {
                 record_type: record_type::RESTORE,
                 ..
             } => Step::Full,
+            // A withdrawn segment leaves rule 2.
+            Body::Other { record_type: t, .. } if *t == record_type::SEGMENT_WITHDRAWN => {
+                Step::Full
+            }
+            // What the recorded losses hold may decide rule 2 (Q-13092).
+            Body::LostRange(_) | Body::Acknowledgement(_) | Body::Rebuild(_)
+                if self.holding.is_none() =>
+            {
+                Step::Full
+            }
             // These enter no file and describe none anew.
             Body::Empty
             | Body::LostRange(_)
@@ -226,7 +236,10 @@ impl JudgedCatalogue {
     fn judge_in_full(&mut self) {
         let c = &self.catalogue;
         (self.verdict, self.holding) = match judge_whole(c) {
-            Ok(replaced) => (Judgement::Holds, Some(Holding::of(c, &replaced))),
+            Ok(held) => (
+                Judgement::Holds,
+                (!held.passed).then(|| Holding::of(c, &held.replaced)),
+            ),
             Err(j) => (j, None),
         };
         *self.visited.get_mut() += c.files().count() as u64;
@@ -240,7 +253,7 @@ impl Holding {
         let generations = segments(c)
             .into_iter()
             .map(|(g, mut segs)| {
-                let through = prefix(&segs, &named).0;
+                let through = prefix(c, &segs, &named).end;
                 let covered = segs.partition_point(|s| through.is_some_and(|e| s.1 <= e));
                 let uncovered = segs.split_off(covered).into_iter().collect();
                 let last = segs.last().copied();
