@@ -1105,18 +1105,17 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
   18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
-  Field 19, part i of n, is kept for a later version (above). Two
-  ignorable fields say what the restore found, each written only when there is something to say, and nothing rules on
-  them (Q-13170): `0x8001` the files of the source generation in the bucket that no record read names, their count
-  `u64`; `0x8002` an earlier last-uploaded marker checked in place of the latest (A.17): 0 its generation `u32`, 4
-  reserved, 8 the sequence of the marker checked `u64`, 16 the count of later markers passed over `u64`. One that is
-  repeated or of another length is read as absent. In every range
-  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
-  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
-  field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
-  type, so it is carried unchanged; canonical writing puts them in ascending id order.
-  A record must fit one block (A.2 sizes), which bounds a restore at
-  131,071 log segments at most, fewer with compacted files; field 19 is kept for a longer list (Q-292).
+  Field 19, part i of n, is kept for a later version (above). Two ignorable fields say what the restore found, each
+  written only when there is something to say, and nothing rules on them (Q-13170): `0x8001` the files of the source
+  generation in the bucket that no record read names, their count `u64`; `0x8002` an earlier last-uploaded marker
+  checked in place of the latest (A.17): 0 its generation `u32`, 4 reserved, 8 the sequence of the marker checked
+  `u64`, 16 the count of later markers passed over `u64`. One that is repeated or of another length is read as absent.
+  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or
+  in a nested lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is
+  refused so, field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read,
+  as for a reserved type, so it is carried unchanged; canonical writing puts them in ascending id order.
+  A record must fit one block (A.2 sizes), which bounds a restore at 131,071 log segments at most, fewer with
+  compacted files; field 19 is kept for a longer list (Q-292).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
   `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id

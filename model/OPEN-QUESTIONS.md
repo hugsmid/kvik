@@ -12113,7 +12113,8 @@ Lead, durability. **Ruled** (backup design A1.2, V-3; D-3 of A1.3). A restored s
 taken before its restore has no pending copy-verified record to check (its restore record marks every file verified),
 so its new records would go up beside no claim and a later restore would read them as the source generation. At
 cursor open a store of generation 1 or later whose claim the bucket does not report stops with
-`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything. One `stat` per open.
+`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything (but for its source's restore
+record, Q-13541). One `stat` per open.
 
 ## Q-10411 — `Diverged` is kept for the life of the process
 Lead, durability. **Ruled** (A1.3). A bucket record above the manifest's last (D-1), a bucket record unlike the
@@ -17011,10 +17012,16 @@ Anything else wrong with the record is left to the read after the claim, which s
 drill claims nothing and a retry has its claim, so neither looks.
 **What stays.** Other version refusals still come only after the claim: a snapshot or a joined file in a later record,
 or any record of generation 0. The reason given in Q-10410, that a restore puts its claim before it reads anything, no
-longer holds to the letter; its rule does, since the claim is still put before any record of the new generation.
+longer holds to the letter; its rule does, since the claim is still put before any record of the new generation. The
+look is at epoch 1 also where a whole rebuilt manifest follows it; the read after the claim decodes every record listed,
+that one included, so it would fail there too. The record, up to 16 MiB, is fetched twice, once here and once after the
+claim; whether to keep the first copy is settled with Q-615.
 Pinned in `backup/tests/restore_guards.rs` as
 `a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim`,
-`a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim` and
+`a_split_restore_record_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim`,
+`a_split_restore_record_below_the_generation_read_does_not_refuse_a_restore`,
+`a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim`,
+`a_restore_record_that_does_not_open_or_decode_fails_the_restore_after_its_claim` and
 `a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores`.
 **Settle by.** With Q-615.
 
