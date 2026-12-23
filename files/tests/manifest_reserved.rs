@@ -3,7 +3,7 @@
 
 mod support;
 
-use kvik_files::appender::Appender;
+use kvik_files::appender::{Appender, OpenError};
 use kvik_files::desc::FileClass;
 use kvik_files::image::{ReadError, read};
 use kvik_files::rebuild::{Finality, RebuildManifestError, rebuild_manifest};
@@ -188,7 +188,12 @@ fn assert_not_rebuilt(bytes: &[u8], h: &History, refused: Element) {
         }))) => assert_eq!(element, refused),
         other => panic!("{refused}: {:?}", other.err()),
     }
-    assert!(Appender::open(&fs, &dir(), STORE_ID, 0).is_err());
+    match Appender::open(&fs, &dir(), STORE_ID, 0) {
+        Err(OpenError::Read(ReadError::Unsupported(FormatError::Unsupported {
+            element, ..
+        }))) => assert_eq!(element, refused),
+        other => panic!("{refused}: {:?}", other.err()),
+    }
     assert_eq!(fs.read(&manifest_path()).unwrap(), bytes);
     assert_eq!(fs.paths(), paths);
 }
