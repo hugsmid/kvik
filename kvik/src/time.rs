@@ -15,9 +15,20 @@ impl Timestamp {
     /// The Unix epoch.
     pub const EPOCH: Timestamp = Timestamp(0);
 
+    /// The least time: a parameter change effective from it holds for the
+    /// whole series (`Store::set_parameters`).
+    pub const MIN: Timestamp = Timestamp(i64::MIN);
+
     /// Whole seconds since the epoch.
+    ///
+    /// # Panics
+    /// Panics on overflow: a time more than 292 years from the epoch.
     pub const fn from_secs(secs: i64) -> Self {
-        Timestamp(secs * 1_000_000_000)
+        // Q-13444.
+        match secs.checked_mul(1_000_000_000) {
+            Some(n) => Timestamp(n),
+            None => panic!("timestamp within range"),
+        }
     }
 
     /// Nanoseconds since the epoch.
@@ -51,8 +62,10 @@ impl Add<Duration> for Timestamp {
 
 impl Sub for Timestamp {
     type Output = Span;
+    /// # Panics
+    /// Panics on overflow: times more than 292 years apart.
     fn sub(self, rhs: Timestamp) -> Span {
-        Span(self.0 - rhs.0)
+        Span(self.0.checked_sub(rhs.0).expect("span within range"))
     }
 }
 
@@ -91,8 +104,14 @@ impl Span {
     pub const ZERO: Span = Span(0);
 
     /// Whole seconds, either sign.
+    ///
+    /// # Panics
+    /// Panics on overflow: a span longer than 292 years.
     pub const fn from_secs(secs: i64) -> Self {
-        Span(secs * 1_000_000_000)
+        match secs.checked_mul(1_000_000_000) {
+            Some(n) => Span(n),
+            None => panic!("span within range"),
+        }
     }
 
     /// The span's absolute length.
@@ -103,8 +122,10 @@ impl Span {
 
 impl std::ops::Neg for Span {
     type Output = Span;
+    /// # Panics
+    /// Panics on the least span, `Span(i64::MIN)`, which has no opposite.
     fn neg(self) -> Span {
-        Span(-self.0)
+        Span(self.0.checked_neg().expect("span within range"))
     }
 }
 
@@ -295,6 +316,51 @@ mod tests {
         assert_eq!(t + Span::from_secs(-60) + Duration::from_secs(60), t);
         assert_eq!((t + Span::from_secs(5)) - t, Span::from_secs(5));
         assert!("yesterday".parse::<Timestamp>().is_err());
+    }
+
+    #[test]
+    fn spans_between_times_and_their_opposites() {
+        let (a, b) = (Timestamp::from_secs(3), Timestamp::from_secs(8));
+        assert_eq!(a - b, Span::from_secs(-5));
+        assert_eq!(-(a - b), Span::from_secs(5));
+        assert_eq!(-Span::ZERO, Span::ZERO);
+        assert_eq!(Timestamp::MIN - Timestamp::EPOCH, Span(i64::MIN));
+        assert_eq!(-Span(i64::MAX), Span(-i64::MAX));
+    }
+
+    #[test]
+    #[should_panic(expected = "span within range")]
+    fn subtracting_beyond_the_range_panics() {
+        let _ = Timestamp::EPOCH - Timestamp::MIN;
+    }
+
+    #[test]
+    #[should_panic(expected = "span within range")]
+    fn negating_the_least_span_panics() {
+        let _ = -Span(i64::MIN);
+    }
+
+    /// The most whole seconds a time or a span holds.
+    const SECS: i64 = i64::MAX / 1_000_000_000;
+
+    #[test]
+    fn whole_seconds_reach_both_ends_of_the_range() {
+        for s in [SECS, -SECS] {
+            assert_eq!(Timestamp::from_secs(s), Timestamp(s * 1_000_000_000));
+            assert_eq!(Span::from_secs(s), Span(s * 1_000_000_000));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "timestamp within range")]
+    fn a_timestamp_of_seconds_past_the_range_panics() {
+        let _ = Timestamp::from_secs(SECS + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "span within range")]
+    fn a_span_of_seconds_past_the_range_panics() {
+        let _ = Span::from_secs(-SECS - 1);
     }
 
     #[test]

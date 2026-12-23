@@ -469,6 +469,20 @@ fn an_interval_seed_asks_for_no_range_wider_than_the_seed_span_below_now() {
     assert!(wide.is_empty(), "{wide:?}");
 }
 
+/// A range of one interval length holds one reading at most, so a long interval needs no range an hour.
+#[test]
+fn an_interval_seed_reads_a_long_interval_in_a_few_ranges() {
+    for length in [HOUR + 1, i64::MAX / 2, i64::MAX] {
+        let mut p = Params::interval(HOUR, 0);
+        p.interval.as_mut().unwrap().length = length;
+        let mut s = Store::default();
+        s.facts.insert(0, g(1.0));
+        let e = Fold::new(1, p, 1).node(T0, &mut s);
+        assert_eq!(e.node, oracle(&p, &s.all(), 1, T0));
+        assert!(e.reopened <= 4, "{length}: {}", e.reopened);
+    }
+}
+
 #[test]
 fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
     let mut s = Store::default();
@@ -483,6 +497,41 @@ fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
     assert_eq!(e.node, oracle(&gauge(), &s.all(), CAP, now));
     let span = usize::try_from(super::SEED_SPAN / SECOND).unwrap();
     assert!(f.seed_peak() <= 2 * span + 2 * 60, "{}", f.seed_peak());
+}
+
+#[test]
+fn a_wide_seed_holds_about_an_hour_node_an_hour() {
+    let mut s = Store::default();
+    let width = 100 * CAP;
+    // The seed's ranges end at 52 minutes past, so that each merge meets three quarters of an hour not yet whole.
+    let now = T0 + 2 * width + 52 * MINUTE + SECOND;
+    for i in 0..2_000 {
+        s.facts.insert(now - i * 71 * MINUTE, g(i as f64));
+    }
+    let mut f = Fold::new(1, gauge(), width);
+    let e = f.node(now, &mut s);
+    assert_eq!(e.node, oracle(&gauge(), &s.all(), width, now));
+    let hours = usize::try_from(width / HOUR).unwrap();
+    let most = hours + super::SEED_UNITS + 60;
+    assert!(f.unit_peak() <= most, "{} {most}", f.unit_peak());
+    assert!(f.units_held() <= hours + 100, "{}", f.units_held());
+}
+
+/// Widths about eight hours, where the last range of the seed is the one that would fill a merge.
+#[test]
+fn a_seed_that_ends_as_its_minutes_fill_a_merge_equals_the_window() {
+    for minutes in 418..=602 {
+        for past in [0, 7 * MINUTE + SECOND] {
+            let (width, now) = (minutes * MINUTE, T0 + 2 * CAP + past);
+            let mut s = Store::default();
+            for i in 0..90 {
+                s.facts.insert(now - i * 7 * MINUTE - 1, g(i as f64));
+            }
+            let e = Fold::new(1, gauge(), width).node(now, &mut s);
+            let want = oracle(&gauge(), &s.all(), width, now);
+            assert_eq!(e.node, want, "{minutes} min");
+        }
+    }
 }
 
 #[test]

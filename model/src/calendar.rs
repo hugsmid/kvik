@@ -25,7 +25,7 @@ use jiff::tz::TimeZone;
 
 use crate::summary::{Node, merge_all};
 use crate::tree::{SeriesTree, TreeError};
-use crate::types::{MINUTE, Nanos, QUARTER, floor_to};
+use crate::types::{MINUTE, Nanos, QUARTER, floor_to, span_of};
 
 /// Identity of a zone after resolving IANA links (§5.7: zones are compared by
 /// canonical name). The bundled database exposes no link table, but a link
@@ -172,12 +172,21 @@ impl Fnv {
     }
 }
 
-fn nanos(ts: Timestamp) -> Nanos {
-    i64::try_from(ts.as_nanosecond()).expect("instant in range")
+fn nanos(ts: Timestamp) -> Result<Nanos, TreeError> {
+    i64::try_from(ts.as_nanosecond())
+        .map_err(|_| TreeError::Calendar(format!("{ts} is outside the time range")))
 }
 
 fn cal(e: jiff::Error) -> TreeError {
     TreeError::Calendar(e.to_string())
+}
+
+/// `None` for a day or month that has no place in the time range, or in the calendar: it has no calendar node.
+fn placed<T>(r: Result<T, TreeError>) -> Result<Option<T>, TreeError> {
+    match r {
+        Err(TreeError::Calendar(_)) => Ok(None),
+        r => r.map(Some),
+    }
 }
 
 /// UTC span `[start, end)` of local `date` in `zone`, wherever its edges fall.
@@ -186,7 +195,7 @@ fn cal(e: jiff::Error) -> TreeError {
 /// 31 March 1919 went from 23:30 to 00:30). A skipped date has an empty span.
 /// A day whose midnight occurs twice starts at the earlier (Q-77).
 pub fn day_span(zone: &TimeZone, date: Date) -> Result<(Nanos, Nanos), TreeError> {
-    let at = |d: Date| -> Result<Nanos, TreeError> { Ok(nanos(day_start(zone, d)?)) };
+    let at = |d: Date| -> Result<Nanos, TreeError> { nanos(day_start(zone, d)?) };
     let start = at(date)?;
     let end = at(date.tomorrow().map_err(cal)?)?;
     Ok((start, end.max(start)))
@@ -253,7 +262,7 @@ impl Month {
         let first = Date::new(self.year, self.month, 1).map_err(cal)?;
         Ok(Month::of(
             first
-                .checked_add(jiff::Span::new().months(k))
+                .checked_add(jiff::Span::new().try_months(k).map_err(cal)?)
                 .map_err(cal)?,
         ))
     }
@@ -358,15 +367,20 @@ impl Zoning {
     pub fn date_at(&self, db: &Tzdb, x: Nanos) -> Result<Date, TreeError> {
         let mut best = None;
         for d in self.candidates(db, x)? {
-            if self.day(db, d)?.start <= x {
-                best = Some(d);
+            match placed(self.day(db, d))? {
+                Some(day) if day.start <= x => best = Some(day),
+                Some(_) => {}
+                // The last day of the time range, which ends past it, may be the one that holds `x`.
+                None => best = best.filter(|b| x < b.end),
             }
         }
-        best.ok_or_else(|| TreeError::Calendar(format!("no local date at {x}")))
+        best.map(|b| b.date)
+            .ok_or_else(|| TreeError::Calendar(format!("no local date at {x}")))
     }
 
     /// The local days whose spans overlap `[from, to)`, searched around both
-    /// ends (spans longer than a few days do not occur).
+    /// ends (spans longer than a few days do not occur). A day that does not
+    /// lie whole in [`Nanos`] is left out.
     pub fn days_overlapping(
         &self,
         db: &Tzdb,
@@ -375,13 +389,10 @@ impl Zoning {
     ) -> Result<Vec<Day>, TreeError> {
         let mut dates: BTreeSet<Date> = BTreeSet::new();
         dates.extend(self.candidates(db, from)?);
-        dates.extend(self.candidates(db, to.max(from + 1) - 1)?);
+        dates.extend(self.candidates(db, to.max(from.saturating_add(1)) - 1)?);
         let mut out = Vec::new();
         for d in dates {
-            let day = self.day(db, d)?;
-            if day.start < to && from < day.end {
-                out.push(day);
-            }
+            out.extend(placed(self.day(db, d))?.filter(|day| day.start < to && from < day.end));
         }
         Ok(out)
     }
@@ -462,9 +473,11 @@ impl CalendarFile {
         if !tree.stores(1) {
             return Ok(());
         }
-        let q = floor_to(minute, QUARTER);
+        let Some((q, end)) = span_of(minute, QUARTER) else {
+            return Ok(());
+        };
         let mut months = BTreeSet::new();
-        for d in zoning.days_overlapping(db, q, q + QUARTER)? {
+        for d in zoning.days_overlapping(db, q, end)? {
             self.refresh_day(tree, zoning, db, d.date)?;
             months.insert(Month::of(d.date));
         }
@@ -481,7 +494,7 @@ impl CalendarFile {
         db: &Tzdb,
         date: Date,
     ) -> Result<(), TreeError> {
-        match day_node(tree, &zoning.day(db, date)?) {
+        match placed(zoning.day(db, date))?.and_then(|d| day_node(tree, &d)) {
             Some(n) if !n.node.is_empty() => {
                 self.days.insert(date, n);
             }
@@ -499,7 +512,10 @@ impl CalendarFile {
         db: &Tzdb,
         month: Month,
     ) -> Result<(), TreeError> {
-        let days = zoning.month(db, month)?;
+        let Some(days) = placed(zoning.month(db, month))? else {
+            self.months.remove(&month);
+            return Ok(());
+        };
         let contiguous = days.windows(2).all(|w| w[0].end == w[1].start);
         let nodes: Option<Vec<StoredNode>> = days.iter().map(|d| day_node(tree, d)).collect();
         match nodes {
@@ -599,7 +615,7 @@ pub fn window_span(
         CalendarWindow::Period(Period::Month(m)) => whole(zoning.month(db, m)?),
         CalendarWindow::Day(k) => {
             let d = today()?
-                .checked_add(jiff::Span::new().days(k))
+                .checked_add(jiff::Span::new().try_days(k).map_err(cal)?)
                 .map_err(cal)?;
             whole(vec![zoning.day(db, d)?])
         }
@@ -670,4 +686,61 @@ pub fn evaluate(tree: &SeriesTree, from: Nanos, to: Nanos, now: Nanos, inputs: &
 /// Whether a span's edges fall on minute boundaries.
 pub fn on_minutes(from: Nanos, to: Nanos) -> bool {
     floor_to(from, MINUTE) == from && floor_to(to, MINUTE) == to
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::summary::Params;
+    use crate::types::{DAY, Kind, SECOND, Value};
+
+    fn site() -> Zoning {
+        Zoning::Site {
+            // Local mean time, in force before a named zone's first rule, starts days off 15-minute boundaries.
+            initial: "UTC".into(),
+            entries: BTreeMap::from([(0, "Pacific/Auckland".to_string())]),
+        }
+    }
+
+    #[test]
+    fn a_reading_at_either_end_of_time_refreshes_the_file_without_a_day_that_runs_past_it() {
+        let db = Tzdb::bundled();
+        let p = Params {
+            expected_interval: Some(5 * SECOND),
+            ..Params::new(Kind::Gauge, 600 * SECOND)
+        };
+        for end in [Nanos::MIN, Nanos::MAX] {
+            let inward = if end < 0 { 1 } else { -1 };
+            let mut tree = SeriesTree::new(p);
+            let mut file = CalendarFile::new(&db);
+            let ts: Vec<Nanos> = (0..5).map(|k| end + inward * k * DAY).collect();
+            for t in &ts {
+                let m = floor_to(*t, MINUTE);
+                tree.update_minute(m, &[(*t, Value::Num(1.0))]);
+                file.refresh(&tree, &site(), &db, m).unwrap();
+            }
+            assert_eq!(file, CalendarFile::build(&tree, &site(), &db).unwrap());
+            // The day that holds the end has no node; those inward of it have.
+            assert_eq!(file.days.len(), 4, "{:?}", file.days.keys());
+            assert!(file.days.values().all(|d| d.node.count == 1));
+        }
+    }
+
+    #[test]
+    fn a_window_outside_the_time_range_is_an_error() {
+        let db = Tzdb::bundled();
+        let span = |w, now| window_span(&site(), &db, w, now).map(|(s, e, _)| (s, e));
+        for k in [i32::MIN, -200_000, 200_000, i32::MAX] {
+            for w in [CalendarWindow::Day(k), CalendarWindow::Month(k)] {
+                assert!(matches!(span(w, 0), Err(TreeError::Calendar(_))), "{w:?}");
+            }
+        }
+        for now in [Nanos::MIN, Nanos::MAX] {
+            let got = span(CalendarWindow::SinceMidnight, now);
+            assert!(matches!(got, Err(TreeError::Calendar(_))), "{got:?}");
+        }
+        let now = Nanos::MAX - 2 * DAY;
+        let (start, end) = span(CalendarWindow::SinceMidnight, now).unwrap();
+        assert!(end == now && now - start < DAY);
+    }
 }

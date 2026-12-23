@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use kvik_log::entries::{
     CounterRules as LogCounter, Definition, Entry, IntervalLength as LogInterval, Kind as LogKind,
-    Retention, Timing as LogTiming, Versioning,
+    ParameterChange, Retention, Timing as LogTiming, Versioning,
 };
 use kvik_log::facts::ValueType as LogType;
 use kvik_model as km;
@@ -30,17 +30,63 @@ const MAX_STATE_NAME: usize = 63;
 /// One series as the registry holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Series {
-    /// The definition entry, with the retention class in force.
+    /// The definition entry, with the retention class and staleness limit in force. Its expected interval stays the
+    /// definition's: it is read only to say which tree levels are stored, which are fixed for life (spec §5.1).
     pub(crate) def: Definition,
-    /// The definition as the interface shows it.
+    /// The definition as the interface shows it, with the parameters in force.
     pub(crate) spec: SeriesSpec,
     /// Names in the order given; the last is the display name.
     pub(crate) names: Vec<String>,
     /// The effective time of its retirement.
     pub(crate) retired_at: Option<i64>,
+    /// Lateness bounds set by parameter changes, by effective time.
+    pub(crate) lateness: BTreeMap<i64, i64>,
 }
 
 impl Series {
+    /// The definition with the parameters in force, which a definition given again is compared with.
+    pub(crate) fn in_force(&self) -> Definition {
+        Definition {
+            expected_interval: self
+                .spec
+                .expected_interval
+                .and_then(|d| i64::try_from(d.as_nanos()).ok()),
+            lateness_bound: self.lateness_bound_at(i64::MAX),
+            ..self.def.clone()
+        }
+    }
+
+    /// The lateness bound in force for a reading at `t` (spec §2.1, §2.2).
+    pub(crate) fn lateness_bound_at(&self, t: i64) -> i64 {
+        self.lateness
+            .range(..=t)
+            .next_back()
+            .map_or(self.def.lateness_bound, |(_, l)| *l)
+    }
+
+    fn change(&mut self, p: &ParameterChange) {
+        match (p.retention_class, p.retention_period) {
+            (Some(0), _) => self.def.retention = Retention::LongTerm,
+            (Some(1), Some(period)) => self.def.retention = Retention::Diagnostic { period },
+            _ => {}
+        }
+        self.spec.retention = retention_out(self.def.retention);
+        if let Some(e) = p.expected_interval {
+            self.spec.expected_interval = e.map(dur);
+        }
+        if let Some((limit, set)) = p.staleness {
+            self.def.staleness = limit;
+            self.def.staleness_set = set;
+            self.spec.staleness = limit.filter(|_| set).map(dur);
+        }
+        if let (Some(bound), Some(from)) = (p.lateness_bound, p.effective) {
+            // Q-13267: the later entry holds from its time on.
+            self.lateness.split_off(&from);
+            self.lateness.insert(from, bound);
+            self.spec.lateness_bound = Some(dur(bound));
+        }
+    }
+
     /// Whether the series is retired: it then leaves name resolution (spec §2.1).
     pub(crate) fn retired(&self) -> bool {
         self.retired_at.is_some()
@@ -71,6 +117,7 @@ impl Registry {
                         spec: spec_of(d),
                         names: vec![d.name.clone()],
                         retired_at: None,
+                        lateness: BTreeMap::new(),
                         def: (**d).clone(),
                     }),
                 );
@@ -87,15 +134,7 @@ impl Registry {
             }
             Entry::ParameterChange(p) => {
                 if let Some(s) = self.series.get_mut(&p.id) {
-                    let s = Arc::make_mut(s);
-                    match (p.retention_class, p.retention_period) {
-                        (Some(0), _) => s.def.retention = Retention::LongTerm,
-                        (Some(1), Some(period)) => {
-                            s.def.retention = Retention::Diagnostic { period }
-                        }
-                        _ => {}
-                    }
-                    s.spec.retention = retention_out(s.def.retention);
+                    Arc::make_mut(s).change(p);
                 }
             }
             Entry::SiteZone { zone, effective } => {
@@ -167,10 +206,6 @@ impl Registry {
     pub(crate) fn tzdata<'a>(&'a self, created: &'a str) -> &'a str {
         self.tzdata.as_deref().unwrap_or(created)
     }
-}
-
-fn nanos(d: Duration) -> Result<i64, Error> {
-    convert::dur_nanos(d)
 }
 
 fn dur(n: i64) -> Duration {
@@ -247,8 +282,8 @@ pub(crate) fn definition_of(
                 LogType::F64,
                 Vec::new(),
                 Some(LogInterval::Fixed {
-                    length: nanos(*d)?,
-                    phase: nanos(*phase)?,
+                    length: convert::dur_nanos(*d, "kind")?,
+                    phase: convert::dur_nanos(*phase, "kind")?,
                 }),
             )
         }
@@ -274,7 +309,7 @@ pub(crate) fn definition_of(
         counter,
         lateness_bound: match d.options.lateness_bound {
             Some(l) => l,
-            None => nanos(default_lateness)?,
+            None => convert::dur_nanos(default_lateness, "limits.default_lateness_bound")?,
         },
         state_names,
         versioning: match spec.versioned {
@@ -312,7 +347,7 @@ pub(crate) fn retention_out(r: Retention) -> RetentionClass {
 pub(crate) fn spec_of(d: &Definition) -> SeriesSpec {
     let number = || match (d.value_type, d.scale) {
         (LogType::Decimal, Some(scale)) => ValueType::Decimal { scale },
-        (LogType::Decimal, None) => ValueType::decimal(),
+        (LogType::Decimal, None) => ValueType::Decimal { scale: 4 },
         _ => ValueType::F64,
     };
     let kind = match d.kind {
@@ -378,9 +413,13 @@ pub(crate) fn spec_of(d: &Definition) -> SeriesSpec {
     spec
 }
 
-/// The first field in which a resolved definition differs from a series' definition in force, or `None` when
-/// they define the same series (names aside).
-pub(crate) fn difference(new: &Definition, old: &Definition) -> Option<&'static str> {
+/// The first field in which `given`, resolved as `new`, differs from a series' definition in force, or `None` when
+/// they define the same series (names aside). A field `given` leaves unset is not compared (spec §2.1, Q-13269).
+pub(crate) fn difference(
+    given: &SeriesSpec,
+    new: &Definition,
+    old: &Definition,
+) -> Option<&'static str> {
     if new.kind != old.kind
         || new.value_type != old.value_type
         || new.scale != old.scale
@@ -390,17 +429,19 @@ pub(crate) fn difference(new: &Definition, old: &Definition) -> Option<&'static 
         Some("kind")
     } else if new.unit != old.unit {
         Some("unit")
-    } else if new.expected_interval != old.expected_interval {
+    } else if given.expected_interval.is_some() && new.expected_interval != old.expected_interval {
         Some("expected_interval")
-    } else if new.staleness != old.staleness || new.staleness_set != old.staleness_set {
+    } else if given.staleness.is_some()
+        && (new.staleness != old.staleness || new.staleness_set != old.staleness_set)
+    {
         Some("staleness")
     } else if new.versioning != old.versioning {
         Some("versioned")
     } else if new.timing != old.timing {
         Some("timing")
     } else if new.record_on_change != old.record_on_change
-        || new.counter != old.counter
-        || new.lateness_bound != old.lateness_bound
+        || (given.counter.is_some() && new.counter != old.counter)
+        || (given.lateness_bound.is_some() && new.lateness_bound != old.lateness_bound)
         || new.retention != old.retention
         || new.excess_precision != old.excess_precision
     {
@@ -442,6 +483,16 @@ mod tests {
         );
     }
 
+    /// Spec §2.1 `decimal scale`.
+    #[test]
+    fn a_decimal_entry_without_a_scale_is_shown_at_scale_4() {
+        let mut d = definition_of(&gauge(), 1, Duration::from_secs(300)).unwrap();
+        d.value_type = LogType::Decimal;
+        d.scale = None;
+        let value = ValueType::Decimal { scale: 4 };
+        assert_eq!(spec_of(&d).kind, Kind::Gauge { value });
+    }
+
     #[test]
     fn ids_go_above_every_floor() {
         let mut r = Registry::default();
@@ -455,14 +506,32 @@ mod tests {
     #[test]
     fn differences_name_the_first_field() {
         let a = definition_of(&gauge(), 1, Duration::from_secs(300)).unwrap();
-        let b = definition_of(
-            &gauge().expected_interval(Duration::from_secs(2)),
-            1,
-            Duration::from_secs(300),
-        )
-        .unwrap();
-        assert_eq!(difference(&b, &a), Some("expected_interval"));
-        assert_eq!(difference(&a, &a), None);
+        let given = gauge().expected_interval(Duration::from_secs(2));
+        let b = definition_of(&given, 1, Duration::from_secs(300)).unwrap();
+        assert_eq!(difference(&given, &b, &a), Some("expected_interval"));
+        assert_eq!(difference(&gauge(), &a, &a), None);
+    }
+
+    #[test]
+    fn a_changed_built_in_default_is_no_difference() {
+        let given = SeriesSpec::new(
+            "a/b/c",
+            Kind::Counter {
+                value: ValueType::F64,
+            },
+            "Wh",
+        );
+        let new = definition_of(&given, 1, Duration::from_secs(300)).unwrap();
+        let mut stored = new.clone();
+        stored.expected_interval = Some(30_000_000_000);
+        stored.staleness = Some(150_000_000_000);
+        stored.lateness_bound = 1;
+        if let Some(c) = &mut stored.counter {
+            c.reset_ceiling_ppm = 200_000;
+        }
+        assert_eq!(difference(&given, &new, &stored), None);
+        stored.unit = "J".into();
+        assert_eq!(difference(&given, &new, &stored), Some("unit"));
     }
 
     #[test]

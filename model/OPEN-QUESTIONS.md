@@ -550,8 +550,8 @@ at once at commit (a week of nodes, or years of them, some over detail that is n
 and results show meanwhile. Until they are, invariant 5 fails for nodes still folded under the old S unless those
 nodes are flagged, and invariant 8 (a rebuild gives the live nodes) fails as well. The same holds for any other
 parameter a node depends on: an expected interval that sets S by default, `wrap_at` and `reset_ceiling` on a counter.
-**Model.** Every parameter is fixed for the life of a series (no parameter entries), so the case does not arise (see
-"Effective-dated parameters" in the table below).
+**Model.** A staleness limit moves for the whole series only (Q-13266): its nodes are folded again at the entry, so
+the case arises for no dated change yet. This question stays open for those.
 **Needed.** How stored nodes from a past effective time are brought to the parameters now in force, and what holds
 until they are.
 **Proposal (smallest rule).** Treat the entry as late data (§5.6) for every minute from its effective time on: those
@@ -7725,7 +7725,7 @@ both modes on the in-memory file system, C-2 through a waker read inside the com
 clock, C-4 by a panic in the sync hook on the caller, shutdown, read-only, a crash at each operation, the burst and
 hold of the budget); `durable::wakes_tests` W-1 and W-2 with the key on (no writer wake);
 `durable::caller_commit_tests` (a shutdown waits for a caller's turn). The `kvik` and `kvik-log` suites run with the
-key on through the test-only feature `commit-on-caller-default`.
+key on through the test-only feature `unstable-commit-on-caller-default` (`commit-on-caller-default` in `kvik-log`).
 **Settle by.** The owner, from the bench machine's measurement, for the default.
 
 ## Q-3300 — How many turns a caller runs, and what it hands to the writer thread
@@ -8427,11 +8427,12 @@ when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161
 ## Q-4163 — Readings before the first whole UTC day
 Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
 95 of them), are in no node, part or covered range: checkpoint, rebuild, the day pass and backfill all leave them
-out, and T1 and charts serve them from facts. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part
-period that is not a UTC day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never
-checkpointed), while a rebuild already left them out. Provisional because no real store holds readings within a day
-of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
-what T.8 promises. No format text changes.
+out, and T1 and charts serve them from facts. A backfill's walk down ends at the first whole day and does not
+look for them. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part period that is not a UTC
+day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never checkpointed), while
+a rebuild already left them out. Provisional because no real store holds readings within a day of `i64::MIN`
+and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes what T.8
+promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
 ## Q-4200 — Readings in the last partial UTC day
@@ -9443,7 +9444,7 @@ finds a higher generation claimed stops uploading and stays read-only across res
 |---|---|---|---|
 | Commit time and as-of time | §2.2, §2.3 | As-of by `received_at` | — |
 | Durability levels | §2.1 `durability`, §3 Batches, Commit, Recovery rules 1–3 | The level is fixed for the life of a series (no parameter change, Q-60, Q-256), so the registry at K is read from the definitions; the queue commits as one batch, flagged only when every reading is at the `written` level (the engine cuts the queue by call into runs of one class, Q-255); `max_unsynced` is the caller's `sync_log`; batches reach the disk in order, so an invalid region before a complete flagged batch (rule 2, Q-257) and writing kept batches again are not modelled; adoption is not modelled; `Outcome`'s level and `LogStats.acknowledged` are not modelled (Q-680); a failed sync keeps its flagged batches on the same boot unless `evict_failed_write_back` drops them (Q-254); `remount_keeping` says how many unsynced flagged batches reached the disk (Q-250) | `tests/durability.rs` |
-| Effective-dated parameters | §2.1, §5.1 | Every parameter (staleness limit, expected interval, counter rules, lateness bound) is fixed for the life of a series, so neither a later change of the expected interval, which leaves the stored levels as they are (§5.1), nor a past-effective change of a parameter a node depends on (Q-83) arises | `calendar_depends_on_zone_utc_levels_do_not` |
+| Effective-dated parameters | §2.1, §5.1 | The lateness bound changes from any effective time. An expected interval, with the staleness limit that follows it, changes for the whole series only (Q-13266) and leaves the stored levels as they are (§5.1). The staleness limit itself and the counter rules are fixed for the life of a series (Q-13268), so a dated change of a parameter a node depends on (Q-83) does not arise | `calendar_depends_on_zone_utc_levels_do_not`, `a_parameter_change_refolds_the_tree_and_keeps_its_levels` |
 | Zones compared by canonical name | §5.7: "after resolving IANA links" | The bundled database has no link table, so a zone's identity is a fingerprint of its bundled rules (initial offset and abbreviation, every transition to 2200), which a link shares; two zones with identical rules would count as one. Europe/Amsterdam is a link to Europe/Brussels there | `tests/rules.rs` `s5_7_named_zone_compared_after_resolving_links` |
 | tzdata version | §5.7: recorded per calendar file | The bundled database is labelled `bundled`; a later release is the bundled data with one zone's rules replaced (`Tzdb::with_rules`) | `tests/edge_cases.rs` `row_21_tzdata_change_rebuilds_the_affected_days` |
 | Calendar files | §5.1: per-series files on hot, loaded at start | Built from the trees at every start with the tzdata version the log names, taken from the releases this process has seen (the host's database when it has not seen that version), and refreshed per changed minute at commit | `tests/invariants.rs` `inv08_calendar_rebuild_equals_live` |
@@ -11179,7 +11180,7 @@ and takes the higher of the two; that join belongs to the reader's window calls 
 ## Q-8240 — How much a window fold asks its source for at once
 Lead, durability and memory. Open.
 A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
-**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too (one interval length where that is longer: it holds one reading at most, and an hour at a time over an interval of 146 years is 1.3 million reads), and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
 **Settle by.** The step that builds the source over `Recent` and the log is built.
 
 ## Q-8410 — How a window fold bounds its read ahead of `now`
@@ -11212,12 +11213,13 @@ Lead, API. Settled provisionally.
 A gate fold takes its series' summary parameters as of the evaluation that creates it (Q-8217, Q-8218).
 **Provisional default (adopted).** `History::params` reads the routing view as of `through` (the view is reachable:
 the deliverer rebuilds it from its entries, as `matching` does), so `Define` carries no parameters. On this backend
-parameters change only at an entry's position: a definition carries them and a parameter-change entry changes
-retention only, with no effective time for fields 7 to 12. So dropping a series' folds at a definition, alias,
+the parameters a fold reads change only at an entry's position: a definition carries them, and a parameter-change
+entry that moves the staleness limit does so for the whole series (Q-13266); a lateness bound with a later effective
+time is no fold parameter. So dropping a series' folds at a definition, alias,
 retirement or parameter-change entry is exact, and no per-evaluation comparison is made. If parameter changes with a
 later effective time are admitted, the core compares the parameters in force at each evaluation with the fold's.
 `History::params` also returns the state names a named-state window needs.
-**Settle by.** The step that admits parameter changes with an effective time.
+**Settle by.** The step that admits a staleness limit or counter rules with a later effective time.
 
 ## Q-8611 — The seed's own core reads windows below its look-back
 Lead, durability. Settled provisionally.
@@ -15527,3 +15529,167 @@ The fix would be to take the last position of a loss at the end of the log as re
 `a_staleness_falling_due_after_a_start_over_a_lost_tail_waits_for_the_next_batch`; the repeat by the property of
 Q-13660.
 **Settle by.** The next change to the gate clock's floor.
+
+## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
+**Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend
+now does, but an application or a test on a manual clock turns them off (`Env::background_timers`) and needs a call
+that runs them, the model backend has no thread to run them, and the call also closes the losses whose re-send stage
+ended (Q-12045).
+**Settled.** It stays, documented as "Runs due timers now". Pinned by `tick_runs_a_due_timer_now` in
+`kvik/tests/api.rs`, on both backends.
+
+## Q-13266 — From which time a new expected interval is taken (lead)
+**Scenario.** A gauge defined at 60 s without a staleness limit (so 180 s) is slowed to one reading every 10 minutes
+from noon. A limit of 30 minutes from noon on would need stored nodes, windows, live state, gates and conditions that
+each use the limit in force at a reading's `t` (Q-83), and applying it to the whole series unasked would change
+answers about the morning.
+**Provisional default.** Where the staleness limit follows the interval, only the least effective time
+(`Timestamp::MIN`) is taken: the caller says the whole series, whose summaries are folded again. A later time is
+`NotSupportedYet`, which a later version can widen; ignoring it could not be undone. Where a limit was set, nothing
+dated depends on the interval and any time is taken. Running stale-for conditions take the new limit at the entry; one
+that has fired clears with the next reading. Pinned in `kvik/tests/parameters.rs` by
+`an_expected_interval_from_a_later_time_is_refused_and_writes_nothing`,
+`an_expected_interval_moves_a_staleness_limit_that_was_not_set` and
+`a_running_stale_for_condition_takes_the_new_staleness_limit`.
+**Settle by.** The step that admits dated staleness limits (Q-83).
+
+## Q-13267 — Two lateness bounds with different effective times (lead)
+**Scenario.** A bound of 1 s is set from 13:00, then one of 3 minutes from 12:00. A reading for 13:30 could be judged
+by either: the greater effective time, or the later entry.
+**Provisional default.** The later entry holds from its effective time on: it replaces every bound at or after it, so
+the last call always says what applies to new readings, and `series(id)` shows it. Site-zone entries (spec §5.7) go by
+effective time instead, as each names a move that happened then. Pinned by
+`a_later_bound_replaces_those_from_its_time_on` in `kvik/tests/parameters.rs`.
+**Settle by.** The 1.0 release.
+
+## Q-13268 — Changes of the staleness limit and the counter rules (lead)
+**Scenario.** `ParameterChange` has fields for both, and a caller sets one, perhaps beside a lateness bound.
+**Provisional default.** Both stay public and refused with `NotSupportedYet`, and the whole call writes nothing, the
+fields that are supported included. Pinned by `staleness_and_counter_changes_are_still_refused` in
+`kvik/tests/parameters.rs`.
+**Settle by.** The step that admits dated staleness limits (Q-83).
+
+## Q-13269 — Which unset fields a definition given again leaves out of the comparison (lead)
+**Scenario.** An application defines a series without a lateness bound while the configured default is 5 minutes, and
+runs its unchanged definition again after the default was raised to 10. The entry holds 5 minutes, so comparing the
+newly resolved value refuses the application's own definition, and it did not ask for either value.
+**Provisional default.** "Unset" means the four fields that are optional and have a default: the expected interval,
+the staleness limit, the counter rules and the lateness bound. One left unset is not compared; one that is given is
+compared with the value in force. `versioned: None` is a statement (the series is not versioned), and the timing, the
+retention class and record on change cannot say "unset", so they are always compared. A staleness limit given equal to
+the one derived still differs, as the entry records whether it was set. Pinned in `kvik/tests/define_again.rs` by
+`an_unset_lateness_bound_is_not_compared_after_the_default_changes` and its neighbours, on both backends.
+**Settle by.** The 1.0 release.
+
+## Q-13270 — How test hooks and features not finished are kept out of 1.0 (lead)
+**Scenario.** Decimal series, calendar-length interval series and partial restore can only be refused, and kvik's own
+tests use hooks that a caller could reach. Removing the code would lose work; gating a variant that a store can return
+would make a store written by a later version show its definitions falsely.
+**Provisional default.** One feature, `unstable`, with no compatibility promise. What only a caller passes in is
+behind it: `Store::raise_scale`, `Store::set_excess_precision`, `ExcessPrecision`, `SeriesSpec::excess_precision`,
+`ValueType::decimal`, `RestoreMode::Partial`, `RestoreScope`, and the hooks `ModelFault`, `model_fault`,
+`pass_rereads` and `Env::delivery_records`. What a store can return, or another crate of kvik must name, is
+`#[doc(hidden)]`: the decimal variants of `ValueType` and `Value`, `IntervalLength::Calendar`, `CalendarUnit`,
+`Refusal::ExcessPrecision`, `DefineError::ScaleNotRaised` and `ScaleOverflow`, `rounded` and `out_of_range`, and the
+counts `scale_raises` and `interval_displaced`. The two features that change what a build does,
+`unstable-tree-gauges` and `unstable-commit-on-caller-default`, carry the prefix but are not implied by `unstable`,
+which every test of kvik turns on.
+**Settle by.** The 1.0 release; each feature leaves the gate when it is built.
+
+## Q-13271 — The name of the `jiff` feature (lead)
+**Scenario.** The feature exposes types of jiff 0.2. A later major version of jiff would change those signatures.
+**Provisional default.** `jiff` keeps its name and means jiff 0.2 for the life of kvik 1.x; a later major version gets
+a feature of its own beside it.
+**Settle by.** The 1.0 release.
+
+## Q-13272 — Whether a definition given again compares the retention class (lead)
+**Scenario.** An application defines a gauge at every start and once calls `set_parameters` with a diagnostic
+retention class. Its unchanged definition is then `Conflict { field: "definition" }`, in the same run and at every
+later start, until the definition gives the new class: `SeriesSpec::retention` has no "unset", so the default,
+long-term, reads as a statement. The same trap as Q-13269's, with another cause.
+**Provisional default.** The class is compared, as before. The other choice, to leave it out of the comparison, would
+let a definition that asks for a new class be taken without effect; making the field optional would tell the two
+apart. Pinned by `a_definition_with_the_old_retention_class_is_refused_after_a_change_of_it` in
+`kvik/tests/define_again.rs`, on both backends.
+**Settle by.** The 1.0 release: a change afterwards is one of behaviour or of the field's type.
+
+## Q-13442 — A reading at any time of the range is recorded (lead)
+**Scenario.** A source sends `t = i64::MIN` or `i64::MAX`, by mistake or as a marker. The minute, quarter-hour and
+day that hold either instant do not lie whole in `i64`, so no summary node can name their span.
+**Provisional default.** The reading is recorded, not refused: the durable backend always did, and `Refusal` has no
+variant for a time. A reading near `i64::MIN` is flagged `late` and one near `i64::MAX` `future`, by the usual rules.
+In the reference model a span that does not lie whole in `i64` has no node, no calendar day or month either, and its
+readings are folded raw; the durable tree leaves out whole UTC days there (Q-4163, Q-4200). Answers are the same. A
+half-open range never holds `i64::MAX` itself: `Reader::at` and `SeriesInfo::latest_t` show such a reading, `facts`,
+windows and buckets do not. Pinned by `a_reading_at_the_first_instant_is_recorded` and
+`a_reading_at_the_last_instant_is_recorded` in `kvik/tests/edge_values.rs`, on both backends.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour. The model's nodes with Q-4163.
+
+## Q-13443 — An interval series whose length gives a staleness limit past the time range (lead)
+**Scenario.** An interval series of a fixed length over about 97 years is defined with neither an expected interval
+nor a staleness limit. Its expected interval is its length and its staleness limit 3 times that, which is over 292
+years and no time.
+**Provisional default.** Refused with `DefineError::Invalid { field: "kind", .. }`, the field that holds the length,
+as a long expected interval is refused by its own name. A staleness limit in the definition makes either valid. The
+other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
+Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
+A log is not mended: one written by an earlier build without overflow checks can hold such a definition with a wrapped,
+negative limit, and replay takes the entry as it is written.
+**Settle by.** The 1.0 release.
+
+## Q-13444 — Whole seconds past the time range (lead)
+**Scenario.** `Timestamp::from_secs` or `Span::from_secs` is given milliseconds by mistake, or a count over about
+9.2 thousand million seconds. The product is no `i64`; a build without overflow checks used to wrap it into another
+time. `Window::rolling` is given a width over 292 years, such as `Duration::MAX`, which is no `Span`.
+**Provisional default.** All three panic, in every build, as the operators beside them do. The first two are `const fn`
+without a `Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an
+unchecked count multiplies with `checked_mul` and builds `Timestamp(n)`, and one with an unchecked width converts it
+with `Span::try_from` and builds the window with `Window::between`. Pinned for the window by
+`a_rolling_window_past_292_years_panics` in `kvik/tests/edge_values.rs`.
+**Settle by.** The 1.0 release; a checked form can be added after it.
+
+## Q-13445 — The most consumers a store can be opened for (lead)
+**Scenario.** `limits.max_consumers` is set to `usize::MAX` to mean "no limit". The model backend reserves that many
+consumer slots when the store is created, and runs out of memory; the durable backend reserves none.
+**Provisional default.** Above 65,536 the open is refused on both backends with `OpenError::Config { key:
+"limits.max_consumers" }`, the number of gates a store may hold. Zero stays valid: every consumer is then refused with
+`TooManyConsumers(0)`. Pinned by `each_configuration_key_out_of_range_is_refused_by_its_key` in
+`kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; the limit can be raised after it.
+
+## Q-13446 — A reader's `lease_refresh` or `cut_max_age` above what the log reader keeps (lead)
+**Scenario.** A reader is opened with `lease_refresh` of an hour or `cut_max_age` of two. The log reader held the first
+at 30 minutes and the second at an hour, the grace period of retired files, and said nothing.
+**Provisional default.** `Reader::open` refuses both on both backends with `OpenError::Config`, naming the key: a value
+given is kept or refused, never changed. The log reader keeps its own bounds for callers of its crate. Pinned by
+`each_reader_key_out_of_range_is_refused_by_its_key` in `kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13447 — A query rate of zero (lead)
+**Scenario.** `ReaderConfig::query_budgets(0, 0)` or `light_units(0)`, meant as "off" by one caller and "nothing at all"
+by another. It was read as one byte, row or call a second.
+**Provisional default.** Refused with `OpenError::Config`, naming `query_bytes_per_sec`, `query_rows_per_sec` or
+`light_units_per_sec`, on both backends; `None` is off. Pinned as Q-13446.
+**Settle by.** The 1.0 release.
+
+## Q-13448 — A default lateness bound of zero (lead)
+**Scenario.** `limits.default_lateness_bound` is zero. A definition refuses a lateness bound of zero, so on the durable
+backend every definition that gives none was refused by the name of a field its caller never set.
+**Provisional default.** The open is refused with `OpenError::Config { key: "limits.default_lateness_bound" }`, as a
+definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
+**Settle by.** The 1.0 release.
+
+## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
+**Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
+look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
+meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
+minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
+follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
+hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
+over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
+ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
+the result.
+**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
+its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
+generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.

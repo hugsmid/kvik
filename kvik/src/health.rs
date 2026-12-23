@@ -840,8 +840,8 @@ pub struct Waits {
     pub longest: Duration,
 }
 
-impl From<kvik_log::writer::WaitTotals> for Waits {
-    fn from(t: kvik_log::writer::WaitTotals) -> Self {
+impl Waits {
+    pub(crate) fn of(t: kvik_log::writer::WaitTotals) -> Self {
         Self {
             count: t.count,
             total: t.total,
@@ -915,19 +915,23 @@ pub struct SeriesStats {
     /// Orphaned facts (spec §2.1).
     pub orphaned_facts: u64,
     /// Decimal values rounded.
+    #[doc(hidden)]
     pub rounded: u64,
     /// Scale raises.
+    #[doc(hidden)]
     pub scale_raises: u64,
     /// Readings submitted as `Value::Absent`, recorded with quality bad
     /// whatever quality was supplied (spec §2.5).
     pub absent_supplied: u64,
     /// Decimal values out of range, recorded with quality bad (spec §2.5).
+    #[doc(hidden)]
     pub out_of_range: u64,
     /// The greatest `t` over its recorded facts (an addition).
     pub latest_t: Option<Timestamp>,
     /// Counter regressions (spec §5.5; an addition).
     pub counter_regressions: u64,
     /// Calendar-length interval readings found displaced (spec §5.4).
+    #[doc(hidden)]
     pub interval_displaced: u64,
 }
 
@@ -942,4 +946,20 @@ pub struct ConsumerStats {
     pub catching_up: bool,
     /// Funnels in force.
     pub funnels: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_totals_of_a_wait_are_carried_field_by_field() {
+        let t = kvik_log::writer::WaitTotals {
+            count: 3,
+            total: Duration::from_secs(9),
+            longest: Duration::from_secs(5),
+        };
+        let w = Waits::of(t);
+        assert_eq!((w.count, w.total, w.longest), (3, t.total, t.longest));
+    }
 }

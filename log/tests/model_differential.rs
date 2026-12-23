@@ -12,7 +12,9 @@ use kvik_log::content::{BatchContent, Item};
 use kvik_log::facts::{FactFlags, FactRow, Value as LogValue};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::segment::SegmentImage;
-use kvik_model::registry::{ChangedAtKind, RegistryEvent, RetentionClass, SeriesOptions, Timing};
+use kvik_model::registry::{
+    ChangedAtKind, Parameters, RegistryEvent, RetentionClass, SeriesOptions, Timing,
+};
 use kvik_model::summary::CounterRules;
 use kvik_model::types::{Fact, IntervalSpec, Kind, Position, Quality, SeriesId, Value, ValueType};
 use proptest::prelude::*;
@@ -161,6 +163,27 @@ fn model_event() -> impl Strategy<Value = RegistryEvent> {
                 RetentionClass::Diagnostic { period }
             }),
         }),
+        (
+            1u32..9,
+            any::<i64>(),
+            prop_oneof![
+                (1i64..1 << 50, prop::option::of(1i64..1 << 50)).prop_map(|(e, l)| (Some(e), l)),
+                (1i64..1 << 50).prop_map(|l| (None, Some(l))),
+            ],
+            any::<bool>(),
+        )
+            .prop_map(|(id, effective, (interval, bound), retention)| {
+                RegistryEvent::Parameters {
+                    id: SeriesId(id),
+                    effective,
+                    change: Parameters {
+                        expected_interval: interval,
+                        staleness: interval.map(|e| 3 * e),
+                        lateness_bound: bound,
+                        retention: retention.then_some(RetentionClass::LongTerm),
+                    },
+                }
+            }),
         (1u32..9, any::<i64>()).prop_map(|(id, at)| RegistryEvent::Retire {
             id: SeriesId(id),
             at

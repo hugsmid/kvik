@@ -12,7 +12,7 @@
 //!
 //! Not supported yet, with the roadmap item that brings each: starting a consumer at a position or a time and
 //! saved points (5.3), windowed operators in funnels, stored summaries (7.x), decimal series, calendar-length
-//! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
+//! interval series and changes of the staleness limit or counter rules, compaction (6.x), backup and restore (8.x).
 
 mod acks;
 pub(crate) mod backup;
@@ -68,7 +68,7 @@ mod reader_refresh_tests;
 mod rebuild;
 #[cfg(test)]
 mod registering;
-mod registry;
+pub(crate) mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
@@ -564,8 +564,8 @@ fn interval_of(info: &SeriesInfo, t: Timestamp) -> Result<(Timestamp, Timestamp)
             ..
         } => {
             let (d, phase) = (
-                i128::from(convert::dur_nanos(d)?),
-                i128::from(convert::dur_nanos(phase)?),
+                i128::from(convert::dur_nanos(d, "kind")?),
+                i128::from(convert::dur_nanos(phase, "kind")?),
             );
             let start = (i128::from(t.0) - phase).div_euclid(d) * d + phase;
             let outside = || Error::InvalidQuery("interval outside the time range".into());

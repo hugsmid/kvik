@@ -67,8 +67,8 @@ pub enum Durability {
 }
 
 /// Definition fields beyond kind, type, unit and staleness limit (§2.1).
-/// The model fixes them for the life of a series: it has no parameter
-/// entries with an effective time (see `OPEN-QUESTIONS.md`, Q-60).
+/// [`RegistryEvent::Parameters`] changes the expected interval and the
+/// lateness bound; the others are fixed for the life of a series here.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SeriesOptions {
     /// `Some` for a versioned series, with what its `changed_at` holds.
@@ -94,7 +94,7 @@ pub struct SeriesOptions {
     /// is valid for its interval and holds nothing (§5.2, §5.4).
     pub interval: Option<IntervalSpec>,
     /// Durability level (§2.1); a parameter change in the specification,
-    /// fixed for life here like every option (Q-60).
+    /// fixed for life here (Q-60).
     pub durability: Durability,
 }
 
@@ -140,6 +140,20 @@ impl SeriesOptions {
     }
 }
 
+/// New values of a series' parameters (§2.1); `None` leaves one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Parameters {
+    /// Expected interval. The stored tree levels stay those of the
+    /// definition (§5.1 density rule).
+    pub expected_interval: Option<Nanos>,
+    /// Staleness limit after the change; given with an expected interval.
+    pub staleness: Option<Nanos>,
+    /// Lateness bound.
+    pub lateness_bound: Option<Nanos>,
+    /// Retention class.
+    pub retention: Option<RetentionClass>,
+}
+
 /// A registry event, recorded in the log.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RegistryEvent {
@@ -173,6 +187,17 @@ pub enum RegistryEvent {
         id: SeriesId,
         /// The class.
         class: RetentionClass,
+    },
+    /// A change of parameters (§2.1).
+    Parameters {
+        /// Series.
+        id: SeriesId,
+        /// Effective event time of the lateness bound; the expected interval
+        /// and staleness limit hold for the whole series (Q-13266), and the
+        /// retention class from the entry's position.
+        effective: Nanos,
+        /// What changes.
+        change: Parameters,
     },
     /// The series is hidden from name resolution and refuses facts with
     /// `t ≥ at`; its facts stay and it stays reachable by id (§2.1).
@@ -221,6 +246,10 @@ pub struct SeriesDef {
     pub retired: bool,
     /// Effective time of the retirement, if retired.
     pub retired_at: Option<Nanos>,
+    /// The expected interval last set by a parameter change.
+    pub expected_changed: Option<Nanos>,
+    /// Lateness bounds set by parameter changes, by effective time.
+    pub lateness_bounds: BTreeMap<Nanos, Nanos>,
 }
 
 /// The default expected interval of a kind (§2.1): 60 s for gauges and
@@ -235,11 +264,38 @@ pub fn default_expected_interval(kind: Kind, interval: Option<IntervalSpec>) -> 
 }
 
 impl SeriesDef {
-    /// The expected interval (§2.1): as defined, or the kind's default.
+    /// The expected interval of the definition (§2.1), or the kind's
+    /// default: it fixes the stored tree levels for life (§5.1).
     pub fn expected_interval(&self) -> Option<Nanos> {
         self.options
             .expected_interval
             .or(default_expected_interval(self.kind, self.options.interval))
+    }
+
+    /// The lateness bound in force at `t`, if the definition records one.
+    pub fn lateness_bound_at(&self, t: Nanos) -> Option<Nanos> {
+        self.lateness_bounds
+            .range(..=t)
+            .next_back()
+            .map(|(_, l)| *l)
+            .or(self.options.lateness_bound)
+    }
+
+    /// Whether a definition given again names the same options (§2.1): an
+    /// expected interval or lateness bound it leaves unset is not compared.
+    fn same_options(&self, given: &SeriesOptions) -> bool {
+        given
+            .expected_interval
+            .is_none_or(|e| self.expected_changed.or(self.expected_interval()) == Some(e))
+            && given
+                .lateness_bound
+                .is_none_or(|l| self.lateness_bound_at(Nanos::MAX) == Some(l))
+            && self.options
+                == SeriesOptions {
+                    expected_interval: self.options.expected_interval,
+                    lateness_bound: self.options.lateness_bound,
+                    ..*given
+                }
     }
 }
 
@@ -274,6 +330,10 @@ pub enum RegistryError {
     /// An expected interval or lateness bound must be positive.
     #[error("expected interval and lateness bound must be positive")]
     BadInterval,
+    /// A new staleness limit holds for the whole series, not from a time
+    /// (§2.1, Q-13266).
+    #[error("a staleness limit changes from the least time only")]
+    DatedStaleness,
     /// Interval length and phase missing on an interval series, given on
     /// another, or out of range (§2.1: d > 0, 0 ≤ phase < d).
     #[error(
@@ -297,6 +357,17 @@ pub enum RegistryError {
 /// (§2.1 `name`, Q-670).
 pub fn name_has_three_segments(name: &str) -> bool {
     name.split('/').count() == 3 && name.split('/').all(|s| !s.is_empty())
+}
+
+impl RegistryEvent {
+    /// Records the lateness bound in force in a definition that leaves it
+    /// unset, so that a later default moves no existing series (§2.1).
+    pub(crate) fn resolve_lateness(mut self, default: Nanos) -> Self {
+        if let RegistryEvent::Define { options, .. } = &mut self {
+            options.lateness_bound.get_or_insert(default);
+        }
+        self
+    }
 }
 
 /// The registry.
@@ -333,6 +404,8 @@ impl Registry {
                         retention: RetentionClass::LongTerm,
                         retired: false,
                         retired_at: None,
+                        expected_changed: None,
+                        lateness_bounds: BTreeMap::new(),
                     },
                 );
             }
@@ -344,6 +417,22 @@ impl Registry {
             RegistryEvent::Retention { id, class } => {
                 if let Some(d) = self.series.get_mut(id) {
                     d.retention = *class;
+                }
+            }
+            RegistryEvent::Parameters {
+                id,
+                effective,
+                change,
+            } => {
+                if let Some(d) = self.series.get_mut(id) {
+                    d.expected_changed = change.expected_interval.or(d.expected_changed);
+                    d.staleness = change.staleness.or(d.staleness);
+                    d.retention = change.retention.unwrap_or(d.retention);
+                    if let Some(bound) = change.lateness_bound {
+                        // Q-13267: the later entry holds from its time on.
+                        d.lateness_bounds.split_off(effective);
+                        d.lateness_bounds.insert(*effective, bound);
+                    }
                 }
             }
             RegistryEvent::Retire { id, at } => {
@@ -448,7 +537,10 @@ impl Registry {
         let expected = options
             .expected_interval
             .or(default_expected_interval(kind, options.interval));
-        let staleness = staleness.or(expected.map(|e| 3 * e));
+        let staleness = match (staleness, expected) {
+            (None, Some(e)) => Some(e.checked_mul(3).ok_or(RegistryError::BadInterval)?),
+            (set, _) => set,
+        };
         if options.timing == Timing::Forecast && options.versioned != Some(ChangedAtKind::Time) {
             return Err(RegistryError::ForecastNotVersioned);
         }
@@ -456,7 +548,7 @@ impl Registry {
             if d.kind == kind
                 && d.value_type == value_type
                 && d.unit == unit
-                && d.options == options
+                && d.same_options(&options)
             {
                 return Ok(Err(d.id));
             }

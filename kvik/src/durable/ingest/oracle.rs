@@ -17,6 +17,7 @@ use kvik_log::facts::{
     ValueType as LogType,
 };
 use kvik_log::writer::Position as LogPos;
+use kvik_model::types::in_order_until;
 
 use crate::durable::index::quality_in;
 use crate::durable::registry::Registry;
@@ -361,12 +362,12 @@ impl Decider {
                 .max(batch_reference.get(&r.series.0).copied());
             let out_of_order = match (reference, d.staleness) {
                 (Some(rf), Some(st)) => {
-                    observed && !future && r.t.0 < rf.saturating_sub(st.saturating_mul(2))
+                    observed && !future && in_order_until(r.t.0, st).is_some_and(|u| u < rf)
                 }
                 _ => false,
             };
             let late = clock.synced
-                && (out_of_order || clock.wall.saturating_sub(reach) > d.lateness_bound);
+                && (out_of_order || clock.wall.saturating_sub(reach) > s.lateness_bound_at(r.t.0));
             let row = FactRow {
                 series_id: r.series.0,
                 t: r.t.0,

@@ -11,15 +11,19 @@ mod tests;
 
 use crate::fold::{self, Reading};
 use kvik_model::summary::Params;
-use kvik_model::types::{MINUTE, Nanos};
+use kvik_model::types::{HOUR, MINUTE, Nanos};
 use kvik_tree as kt;
 use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
 
 /// Widest narrow fold: the recent window's span.
 pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
 
-/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240).
+/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240);
+/// an interval series is asked for an interval length where that is longer.
 pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
+
+/// Clean minutes a seed gathers before it merges them, so that a window of years never holds a node a minute.
+const SEED_UNITS: usize = 8 * 60;
 
 /// Where a fold gets readings it does not hold: current, not bad quality, strictly increasing `t`.
 pub(crate) trait Source {
@@ -65,6 +69,8 @@ pub(crate) struct Fold {
     last_now: Nanos,
     #[cfg(test)]
     seed_peak: usize,
+    #[cfg(test)]
+    unit_peak: usize,
 }
 
 impl Fold {
@@ -86,6 +92,8 @@ impl Fold {
             last_now: Nanos::MIN,
             #[cfg(test)]
             seed_peak: 0,
+            #[cfg(test)]
+            unit_peak: 0,
         }
     }
 
@@ -173,8 +181,10 @@ impl Fold {
             let hi = minute_floor(now).saturating_add(MINUTE).max(reach);
             let mut held = Vec::new();
             let mut at = reach;
+            // A range of one interval length holds one reading at most.
+            let length = self.params.interval.map_or(0, |iv| iv.length);
             while at < hi {
-                let to = at.saturating_add(SEED_SPAN).min(hi);
+                let to = at.saturating_add(SEED_SPAN.max(length)).min(hi);
                 held.extend(rd.read(at, to).within);
                 at = to;
             }
@@ -196,6 +206,8 @@ impl Fold {
             let wide = !self.narrow();
             let mut units: Vec<Unit> = Vec::new();
             let mut before = None;
+            // `units[merged..]` still holds minutes; `merged` lies on an hour's edge, so no hour is left split.
+            let mut merged = 1;
             let mut at = lo;
             while at < hi {
                 let to = at.saturating_add(SEED_SPAN).min(hi);
@@ -214,6 +226,7 @@ impl Fold {
                         .map(Vec::len)
                         .sum();
                     self.seed_peak = self.seed_peak.max(raw + s.within.len());
+                    self.unit_peak = self.unit_peak.max(units.len() + chunk.len());
                 }
                 // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
                 // minutes raw (Q-8240).
@@ -226,6 +239,13 @@ impl Fold {
                     }
                 }
                 units.extend(chunk);
+                if wide && to < hi && units.len() >= merged + SEED_UNITS {
+                    let mut tail = units.split_off(merged);
+                    units::coalesce(&self.np, self.coalesce, &mut tail);
+                    units.append(&mut tail);
+                    let hour = units.iter().rposition(|u| u.end - u.start == HOUR);
+                    merged = hour.map_or(merged, |i| i + 1);
+                }
                 at = to;
             }
             self.units = units;
@@ -341,6 +361,12 @@ impl Fold {
     #[cfg(test)]
     pub(crate) fn seed_peak(&self) -> usize {
         self.seed_peak
+    }
+
+    /// Most units a seed held at once.
+    #[cfg(test)]
+    pub(crate) fn unit_peak(&self) -> usize {
+        self.unit_peak
     }
 
     /// Units held, raw or as nodes.

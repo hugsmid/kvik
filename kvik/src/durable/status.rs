@@ -436,8 +436,8 @@ impl Writer {
         use std::sync::atomic::Ordering::Relaxed;
         let mut m = MaintenanceStats::default();
         if let Some((creation, seal)) = waits {
-            m.creation_waits = Waits::from(creation);
-            m.seal_waits = Waits::from(seal);
+            m.creation_waits = Waits::of(creation);
+            m.seal_waits = Waits::of(seal);
         }
         if let Some(j) = &self.job {
             let r = lock(j);

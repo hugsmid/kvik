@@ -28,8 +28,8 @@ installations and edge devices.
 >   (`compaction.enabled`). With it on, a compacted log segment is removed after `log.release_after`, 7 days by
 >   default (`None` keeps every segment), and `Store::attach_backup` can upload the store to object storage; the
 >   sink and the drivers are tested against a local fake.
-> - **Not built yet:** partial restore, moving files between storage tiers, decimal value types, labels in the
->   public interface, and durability levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists
+> - **Not built yet:** moving files between storage tiers, labels in the public interface, durability levels chosen
+>   per series, and what else the roadmap lists [after 1.0](docs/roadmap.md#after-10). [`kvik/README.md`](kvik/README.md#coverage) lists
 >   what each backend supports.
 >
 > 40 of 56 [roadmap](docs/roadmap.md) items are ticked, including 4 of 9 gates. The

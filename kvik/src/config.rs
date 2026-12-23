@@ -28,6 +28,13 @@ pub enum Backend {
 pub(crate) const DEFAULT_QUERY_SLOTS: u32 = 4;
 /// The most query slots a store or reader may have.
 pub(crate) const MAX_QUERY_SLOTS: u32 = 1_024;
+/// The most `limits.max_consumers` may be (Q-13445).
+const MAX_CONSUMERS: usize = 65_536;
+
+/// Whether `d` is over `i64::MAX` ns, which no time or sum of times holds.
+fn no_time(d: Duration) -> bool {
+    i64::try_from(d.as_nanos()).is_err()
+}
 
 /// Configuration of [`Store::open`](crate::Store::open).
 #[derive(Clone, Debug, Default)]
@@ -180,14 +187,14 @@ impl StoreConfig {
         {
             return bad("log.segment_size", "16 MiB to 1 GiB, a multiple of 4,096");
         }
-        if l.seal_interval.is_zero() {
-            return bad("log.seal_interval", "must be positive");
+        if l.seal_interval.is_zero() || no_time(l.seal_interval) {
+            return bad("log.seal_interval", "above 0 and below 292 years");
         }
         if !(64 << 10..=8 << 20).contains(&l.max_batch_bytes) {
             return bad("log.max_batch_bytes", "64 KiB to 8 MiB");
         }
-        if matches!(l.mark_sync, MarkSync::Interval(d) if d.is_zero()) {
-            return bad("log.mark_sync", "an interval must be positive");
+        if matches!(l.mark_sync, MarkSync::Interval(d) if d.is_zero() || no_time(d)) {
+            return bad("log.mark_sync", "an interval above 0 and below 292 years");
         }
         if self.limits.ingest_queue < 1_024 {
             return bad("limits.ingest_queue", "at least 1,024");
@@ -197,6 +204,19 @@ impl StoreConfig {
         }
         if !(0.0..1.0).contains(&self.limits.disk_low.fraction) {
             return bad("limits.disk_low", "a fraction below 1");
+        }
+        if no_time(self.limits.future_tolerance) {
+            return bad("limits.future_tolerance", "below 292 years");
+        }
+        let lateness = self.limits.default_lateness_bound;
+        if lateness.is_zero() || no_time(lateness) {
+            return bad(
+                "limits.default_lateness_bound",
+                "above 0 and below 292 years",
+            );
+        }
+        if self.limits.max_consumers > MAX_CONSUMERS {
+            return bad("limits.max_consumers", "at most 65,536");
         }
         if self.limits.consumer_queue == 0 {
             return bad("limits.consumer_queue", "at least 1");
@@ -210,9 +230,12 @@ impl StoreConfig {
         if self
             .scrub
             .period
-            .is_some_and(|p| p < ScrubConfig::MIN_PERIOD)
+            .is_some_and(|p| p < ScrubConfig::MIN_PERIOD || no_time(p))
         {
-            return bad("scrub.period", "at least one day, or `None` for off");
+            return bad(
+                "scrub.period",
+                "at least one day and below 292 years, or `None` for off",
+            );
         }
         if self.compaction.run_bytes == 0 {
             return bad("compaction.run_bytes", "at least 1");
@@ -223,7 +246,7 @@ impl StoreConfig {
         {
             return bad("query_slots", "1 to 1,024");
         }
-        if i64::try_from(self.repair.resend_wait.as_nanos()).is_err() {
+        if no_time(self.repair.resend_wait) {
             return bad("repair.resend_wait", "below 292 years");
         }
         let m = &self.maintenance;
@@ -237,15 +260,13 @@ impl StoreConfig {
             return bad("maintenance.memory", "at least 8 MiB");
         }
         let c = &self.conditions;
-        if c.replay_max.span.is_zero() || i64::try_from(c.replay_max.span.as_nanos()).is_err() {
+        if c.replay_max.span.is_zero() || no_time(c.replay_max.span) {
             return bad(
                 "conditions.replay_max",
                 "a span above 0 and below 292 years",
             );
         }
-        if c.checkpoint_interval.is_zero()
-            || i64::try_from(c.checkpoint_interval.as_nanos()).is_err()
-        {
+        if c.checkpoint_interval.is_zero() || no_time(c.checkpoint_interval) {
             return bad(
                 "conditions.checkpoint_interval",
                 "above 0 and below 292 years",
@@ -423,8 +444,8 @@ impl CompactionConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScrubConfig {
-    /// The time over which every live local file is read once (default 30 days, at least one day; `None` turns the
-    /// check off).
+    /// The time over which every live local file is read once (default 30 days, at least one day and at most
+    /// `i64::MAX` ns; `None` turns the check off).
     pub period: Option<Duration>,
 }
 
@@ -526,7 +547,7 @@ pub struct LogConfig {
     /// Segment size (default 64 MiB; 16 MiB to 1 GiB, a multiple of 4,096). Above the default, attaching a bucket
     /// warns (Q-970).
     pub segment_size: u64,
-    /// A segment is sealed after this long at the latest (default 5 minutes).
+    /// A segment is sealed after this long at the latest (default 5 minutes; above 0, at most `i64::MAX` ns).
     pub seal_interval: Duration,
     /// The ceiling of the batch-sync interval (default 10 ms; 0 disables the sync-rate budget; spec §3 Group
     /// commit, Q-981).
@@ -536,7 +557,7 @@ pub struct LogConfig {
     pub sync_interval_floor: Duration,
     /// Largest batch (default 1 MiB; 64 KiB to 8 MiB).
     pub max_batch_bytes: u64,
-    /// Mark sync (default every second).
+    /// Mark sync (default every second; an interval above 0 and at most `i64::MAX` ns).
     pub mark_sync: MarkSync,
     /// Commit a call on its caller's thread when no other commit runs, rather than on the writer thread (default
     /// off; spec §3 Threads, Q-3207).
@@ -622,15 +643,15 @@ pub struct Limits {
     pub disk_low: DiskLow,
     /// Critical mark: ingest waits (default 512 MiB).
     pub disk_critical: u64,
-    /// A reading further ahead than this is `future` (default 60 s).
+    /// A reading further ahead than this is `future` (default 60 s; at most `i64::MAX` ns).
     pub future_tolerance: Duration,
-    /// Lateness bound of a series that declares none (default 5 minutes).
+    /// Lateness bound of a series that declares none (default 5 minutes; above 0, at most `i64::MAX` ns, Q-13448).
     pub default_lateness_bound: Duration,
     /// Deliveries a consumer's queue holds before it switches to catch-up
     /// (default 4,096; a key of roadmap 5.2).
     pub consumer_queue: usize,
     /// Consumers a store can have; the model backend reserves this many
-    /// consumer slots when the store is created (default 64).
+    /// consumer slots when the store is created (default 64, at most 65,536, Q-13445).
     pub max_consumers: usize,
     /// Bytes the recent windows may hold in all (spec §5.1, Q-751): half for the writer's decision windows and
     /// revised-key index, half for the deliverer's windows; beyond it the oldest entries are read from the log
@@ -703,7 +724,7 @@ pub struct ReaderConfig {
     pub backend: Backend,
     /// The environment.
     pub env: Env,
-    /// How often the lease is renewed at the latest (default 30 minutes).
+    /// How often the lease is renewed at the latest (default and most 30 minutes, Q-13446).
     pub lease_refresh: Duration,
     /// The longest a read holds its cut, counted from the last check that found its epoch current (spec §7
     /// Readers; default 30 minutes, at most an hour, zero refused): a read held longer ends with
@@ -718,11 +739,12 @@ pub struct ReaderConfig {
     /// How long a heavy read waits for a slot before [`QueryError::Busy`](crate::QueryError::Busy) (default 2 s).
     pub admission_wait: Duration,
     /// Each heavy read's budget on bytes read a second after its first 16 MiB (the query design's §3.4; default
-    /// `None`, off); halved while the writer's pressure flag is in force.
+    /// `None`, off; zero is refused, Q-13447); halved while the writer's pressure flag is in force.
     pub query_bytes_per_sec: Option<u64>,
-    /// Each heavy read's budget on rows decoded a second (default `None`, off); halved under pressure.
+    /// Each heavy read's budget on rows decoded a second (default `None`, off; zero is refused); halved under
+    /// pressure.
     pub query_rows_per_sec: Option<u64>,
-    /// Light calls a second across this reader (default `None`, off); a call past the rate waits.
+    /// Light calls a second across this reader (default `None`, off; zero is refused); a call past the rate waits.
     pub light_units_per_sec: Option<u64>,
     /// Self-repair, for the loss states this reader reports; the writer's (Q-11588).
     pub repair: RepairConfig,
@@ -829,45 +851,43 @@ impl ReaderConfig {
         self.scan_uncovered = scan;
         self
     }
+
+    /// Checks every key against its limits (`docs/api.md` Reader processes).
+    pub(crate) fn validate(&self) -> Result<(), OpenError> {
+        let bad = |key, reason: &str| {
+            Err(OpenError::Config {
+                key,
+                reason: reason.into(),
+            })
+        };
+        // The log reader would shorten either (Q-13446): readers and the writer's retirement count on both bounds.
+        if self.lease_refresh > kvik_log::lease::LEASE_REFRESH {
+            return bad("lease_refresh", "at most 30 minutes");
+        }
+        if self.cut_max_age.is_zero() || self.cut_max_age > kvik_log::lease::LEASE_EXPIRY {
+            return bad("cut_max_age", "above 0 and at most an hour");
+        }
+        if !(1..=MAX_QUERY_SLOTS).contains(&self.query_slots) {
+            return bad("query_slots", "1 to 1,024");
+        }
+        if self.max_scan == Some(0) {
+            return bad("max_scan", "must be above zero");
+        }
+        if self.memory < crate::durable::LEAST_MEMORY {
+            return bad("memory", "must be at least 32 MiB");
+        }
+        for (key, rate) in [
+            ("query_bytes_per_sec", self.query_bytes_per_sec),
+            ("query_rows_per_sec", self.query_rows_per_sec),
+            ("light_units_per_sec", self.light_units_per_sec),
+        ] {
+            if rate == Some(0) {
+                return bad(key, "at least 1, or `None` for off");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bucket_warning_is_given_above_the_default_segment_size_only_and_names_the_ratio() {
-        let mut log = LogConfig::default();
-        assert_eq!(log.bucket_warning(), None);
-        log.segment_size = 16 << 20;
-        assert_eq!(log.bucket_warning(), None);
-        log.segment_size = (64 << 20) + 4_096;
-        assert!(log.bucket_warning().is_some());
-        log.segment_size = 1 << 30;
-        let w = log.bucket_warning().unwrap();
-        assert!(w.contains("1073741824 bytes, 16.0 times"), "{w}");
-    }
-
-    #[test]
-    fn a_new_reader_config_has_no_scan_limit_and_no_scan_and_the_setters_set_them() {
-        let c = ReaderConfig::new("d");
-        assert_eq!((c.max_scan, c.scan_uncovered), (None, false));
-        let c = c.max_scan(Some(7)).scan_uncovered(true);
-        assert_eq!((c.max_scan, c.scan_uncovered), (Some(7), true));
-    }
-
-    #[test]
-    fn a_delivery_memory_below_64_kib_is_refused_and_64_kib_is_accepted() {
-        let mut c = StoreConfig::new("d", "Etc/UTC");
-        c.limits.delivery_memory = (64 << 10) - 1;
-        assert!(c.validate().is_err());
-        c.limits.delivery_memory = 64 << 10;
-        assert!(c.validate().is_ok());
-    }
-
-    #[test]
-    fn a_new_store_config_has_the_tree_on() {
-        assert!(TreeConfig::default().enabled);
-        assert!(StoreConfig::new("d", "Etc/UTC").tree.enabled);
-    }
-}
+mod tests;

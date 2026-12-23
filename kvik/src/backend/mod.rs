@@ -10,9 +10,11 @@
 //! configured funnel that selects nothing, and binds consumer names to slots.
 
 pub(crate) mod convert;
+mod define;
 mod error;
 pub(crate) mod gates;
 pub(crate) mod live;
+pub(crate) mod parameters;
 pub(crate) mod reads;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -46,10 +48,9 @@ use crate::rules::{
     aggregate_for, auto_step, bucket, bucket_spans, calendar_window, chart_range, fixed_step,
     plain_span, window_result,
 };
-use crate::series::{
-    ExcessPrecision, IntervalLength, Kind, ParameterChange, RetentionClass, SeriesInfo, SeriesKey,
-    SeriesSpec, StateValues, Timing,
-};
+#[cfg(feature = "unstable")]
+use crate::series::ExcessPrecision;
+use crate::series::{IntervalLength, Kind, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing};
 use crate::time::{Span, TimeRange, Timestamp};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
 use convert::{dur, dur_nanos, fact_out, mpos, mquality, msid, mwait, nanos, pos, sid, ts};
@@ -100,7 +101,7 @@ impl Shared {
 
 /// A fault the model backend applies at the next open of a stopped store (spec §3 Recovery rule 3), so that tests
 /// can stand it beside a fault on the durable backend's file system.
-#[doc(hidden)]
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelFault {
     /// The machine loses power: what the mark had not synced is lost and the next start is a new boot.
@@ -121,7 +122,7 @@ pub enum ModelFault {
 
 /// Queues a fault for the next open of the in-memory store of `dir`. False if no such store exists or the fault
 /// names a consumer the store does not know.
-#[doc(hidden)]
+#[cfg(feature = "unstable")]
 pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
     let Some(shared) = lock(&STORES).get(dir).cloned() else {
         return false;
@@ -265,9 +266,12 @@ fn model_config(config: &StoreConfig) -> Result<km::engine::Config> {
         series_ceiling: config.limits.series_ceiling as usize,
         low_mark: config.limits.disk_low.bytes,
         critical_mark: config.limits.disk_critical,
-        seal_interval: dur_nanos(config.log.seal_interval)?,
-        future_tolerance: dur_nanos(config.limits.future_tolerance)?,
-        lateness_bound: dur_nanos(config.limits.default_lateness_bound)?,
+        seal_interval: dur_nanos(config.log.seal_interval, "log.seal_interval")?,
+        future_tolerance: dur_nanos(config.limits.future_tolerance, "limits.future_tolerance")?,
+        lateness_bound: dur_nanos(
+            config.limits.default_lateness_bound,
+            "limits.default_lateness_bound",
+        )?,
         site_zone: config.time_zone.clone(),
         ..km::engine::Config::default()
     })
@@ -288,13 +292,6 @@ fn msaved(p: crate::types::SavedPoint) -> km::recovery::SavedPoint {
             sequence: p.stamp.sequence,
             nonce: p.stamp.nonce,
         },
-    }
-}
-
-fn without_name(spec: &SeriesSpec) -> SeriesSpec {
-    SeriesSpec {
-        name: String::new(),
-        ..spec.clone()
     }
 }
 
@@ -529,71 +526,6 @@ impl Slot {
 
     // ----- series -----
 
-    pub(crate) fn define(&mut self, epoch: u64, spec: SeriesSpec) -> Result<SeriesId> {
-        self.writable(epoch)?;
-        convert::check_name(&spec.name)?;
-        let d = convert::definition(&spec)?;
-        let defined = self.model.define_with(
-            &spec.name,
-            d.kind,
-            d.value_type,
-            &spec.unit,
-            d.staleness,
-            d.options,
-        );
-        let id = match defined {
-            Ok(id) => sid(id),
-            Err(km::engine::Error::Registry(km::registry::RegistryError::NameInUse(_))) => {
-                return Err(Error::Conflict(self.conflict(&spec)));
-            }
-            Err(e) => return Err(convert::error(e)),
-        };
-        if let Some(existing) = self.specs.get(&id) {
-            if without_name(existing) == without_name(&spec) {
-                return Ok(id);
-            }
-            return Err(Error::Conflict(self.conflict(&spec)));
-        }
-        if spec.retention != RetentionClass::LongTerm {
-            self.model
-                .set_retention(msid(id), d.retention)
-                .map_err(convert::error)?;
-        }
-        self.specs.insert(id, spec);
-        self.reroute_patterns()?;
-        self.wake_all();
-        Ok(id)
-    }
-
-    /// The first field in which `spec` differs from the live series of its
-    /// name.
-    fn conflict(&self, spec: &SeriesSpec) -> &'static str {
-        let existing = self
-            .model
-            .registry()
-            .ok()
-            .and_then(|r| r.resolve(&spec.name))
-            .and_then(|d| self.specs.get(&sid(d.id)));
-        let Some(e) = existing else {
-            return "definition";
-        };
-        if e.kind != spec.kind {
-            "kind"
-        } else if e.unit != spec.unit {
-            "unit"
-        } else if e.expected_interval != spec.expected_interval {
-            "expected_interval"
-        } else if e.staleness != spec.staleness {
-            "staleness"
-        } else if e.versioned != spec.versioned {
-            "versioned"
-        } else if e.timing != spec.timing {
-            "timing"
-        } else {
-            "definition"
-        }
-    }
-
     pub(crate) fn set_site_zone(
         &mut self,
         epoch: u64,
@@ -609,6 +541,7 @@ impl Slot {
         Ok(pos(p))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn raise_scale(&mut self, epoch: u64, id: SeriesId, _scale: u8) -> Result<()> {
         self.writable(epoch)?;
         self.spec(id)?;
@@ -617,6 +550,7 @@ impl Slot {
         ))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn set_excess_precision(
         &mut self,
         epoch: u64,
@@ -628,35 +562,6 @@ impl Slot {
         Err(Error::NotSupportedYet(
             "decimal series and their excess-precision policy: the reference model has no exact decimal values",
         ))
-    }
-
-    pub(crate) fn set_parameters(
-        &mut self,
-        epoch: u64,
-        id: SeriesId,
-        _effective_from: Timestamp,
-        change: ParameterChange,
-    ) -> Result<()> {
-        self.writable(epoch)?;
-        self.spec(id)?;
-        if change.expected_interval.is_some()
-            || change.staleness.is_some()
-            || change.lateness_bound.is_some()
-            || change.counter.is_some()
-        {
-            return Err(Error::NotSupportedYet(
-                "parameter changes other than the retention class",
-            ));
-        }
-        if let Some(r) = change.retention {
-            self.model
-                .set_retention(msid(id), convert::retention(r)?)
-                .map_err(convert::error)?;
-            if let Some(s) = self.specs.get_mut(&id) {
-                s.retention = r;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn alias(&mut self, epoch: u64, id: SeriesId, name: &str) -> Result<()> {
@@ -1146,6 +1051,7 @@ impl Slot {
         {
             return Ok(*id);
         }
+        crate::rules::funnel_parameters(&funnel)?;
         let registry = self.model.registry().map_err(convert::error)?;
         let (selection, pattern_set) = match &funnel.series {
             Select::All => (Selection::All, None),
@@ -1165,23 +1071,6 @@ impl Slot {
                 (Selection::Series(set.clone()), Some(set))
             }
         };
-        // What the model does not support, before anything is recorded.
-        match (&funnel.operator, &funnel.condition) {
-            (Some(_), None) => {
-                return Err(Error::NotSupportedYet(
-                    "a funnel with an operator but no condition",
-                ));
-            }
-            (Some(_), Some(Condition::HeldFor { .. })) => {
-                return Err(Error::NotSupportedYet(
-                    "a held-for condition over an operator",
-                ));
-            }
-            (Some(op), Some(_)) if op.width.is_zero() => {
-                return Err(Error::Route("the window width is zero".into()));
-            }
-            _ => {}
-        }
         let single = match &selection {
             Selection::Series(set) if set.len() == 1 => set.iter().next().copied(),
             _ => None,
@@ -1194,23 +1083,16 @@ impl Slot {
                     Error::Route("a condition funnel selects exactly one series".into())
                 })?;
                 Some(match c {
-                    Condition::Threshold { on, clear } => {
-                        if clear > on {
-                            return Err(Error::Route(
-                                "the clear level is above the activation level".into(),
-                            ));
-                        }
-                        km::condition::Condition::Threshold {
-                            on: *on,
-                            clear: *clear,
-                        }
-                    }
+                    Condition::Threshold { on, clear } => km::condition::Condition::Threshold {
+                        on: *on,
+                        clear: *clear,
+                    },
                     Condition::OnChange { deadband } => km::condition::Condition::OnChange {
                         deadband: *deadband,
                     },
                     Condition::HeldFor { above, n } => km::condition::Condition::HeldFor {
                         above: *above,
-                        n: dur_nanos(*n)?,
+                        n: dur_nanos(*n, "n")?,
                     },
                     Condition::StaleFor { n } => {
                         let staleness =
@@ -1219,7 +1101,7 @@ impl Slot {
                             })?;
                         km::condition::Condition::StaleFor {
                             staleness,
-                            n: dur_nanos(*n)?,
+                            n: dur_nanos(*n, "n")?,
                         }
                     }
                 })
@@ -1229,7 +1111,7 @@ impl Slot {
             None => None,
             Some(op) => Some(km::engine::Operator {
                 aggregate: convert::aggregate(&op.aggregate, spec)?,
-                width: dur_nanos(op.width)?,
+                width: dur_nanos(op.width, "width")?,
             }),
         };
         let c = self.consumers.get_mut(name).ok_or(Error::Closed)?;
@@ -1516,7 +1398,7 @@ impl Slot {
             DeliveryId::Condition { funnel, sequence } => km::engine::DeliveryId::Timer {
                 generation: self.model.disk.generation,
                 funnel: km::engine::FunnelId(funnel.0),
-                sequence: sequence + self.sequence_base(name, funnel.0),
+                sequence: sequence.saturating_add(self.sequence_base(name, funnel.0)),
             },
             DeliveryId::GenerationChanged => km::engine::DeliveryId::GenerationChanged,
             DeliveryId::Transition(t) => return self.confirm_transition(name, &t),
@@ -1562,7 +1444,7 @@ impl Slot {
                 // monotonic clock since its last commit (spec §5.4).
                 Some(limit) => match self.committed_mono.get(&id) {
                     Some(m) => self.model.mono - m > limit,
-                    None => self.model.now - f.t > limit,
+                    None => self.model.now.saturating_sub(f.t) > limit,
                 },
             },
         };
@@ -1638,8 +1520,8 @@ impl Slot {
                 ..
             } => {
                 let (d, phase, t) = (
-                    i128::from(dur_nanos(*d)?),
-                    i128::from(dur_nanos(*phase)?),
+                    i128::from(dur_nanos(*d, "kind")?),
+                    i128::from(dur_nanos(*phase, "kind")?),
                     i128::from(nanos(t)),
                 );
                 let start = (t - phase).div_euclid(d) * d + phase;

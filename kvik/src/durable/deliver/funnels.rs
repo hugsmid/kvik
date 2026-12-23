@@ -52,6 +52,21 @@ impl Deliverer {
         self.sync_folds();
     }
 
+    /// Gives the running stale-for conditions over series `s` the staleness limit in force, which a parameter change
+    /// moved (spec §2.1, §6 Conditions).
+    pub(super) fn refresh_staleness(&mut self, s: u32) {
+        for (name, rt) in &mut self.consumers {
+            for (id, f) in self.view.funnels(name) {
+                if f.condition_series() == Some(s)
+                    && let Some(c) = &f.condition
+                    && let Some(r) = rt.runners.get_mut(&id)
+                {
+                    r.cond = model_condition(c, &self.view.registry, s);
+                }
+            }
+        }
+    }
+
     /// Drops the folds no runner of an attached consumer reads (D3).
     pub(super) fn sync_folds(&self) {
         let mut used = BTreeSet::new();
@@ -123,7 +138,7 @@ impl Deliverer {
             .get(s)
             .is_some_and(|x| x.spec.timing == Timing::Scheduled);
         (scheduled && matches!(c, RouteCondition::StaleFor { .. }))
-            .then(|| self.live_fact(s, now).map(|x| now - x.row.t))
+            .then(|| self.live_fact(s, now).map(|x| now.saturating_sub(x.row.t)))
     }
 
     /// Whether a funnel's live-state value may have changed since `since` without a new fact: a fact of its series
@@ -168,7 +183,7 @@ impl Deliverer {
                         false
                     }
                 });
-                h.above_for = start.map_or(0, |t| ctx.now - t);
+                h.above_for = start.map_or(0, |t| ctx.now.saturating_sub(t));
             }
             RouteCondition::StaleFor { .. } => {
                 h.since_arrival = self.last_arrival_of(s, ctx).map(|r| (ctx.wall - r).max(0));
