@@ -15369,6 +15369,30 @@ health. The maintenance thread then never closes it; a `tick`, `repair_done` or 
 closing record covers the loss.
 **Settle by.** Before self-repair is announced.
 
+## Q-13126 — How the matrix drives a backup (lead)
+Lead, test method. An attached backup uploads and checks the bucket on a thread of its own, beside which "after every
+step" means nothing.
+**Provisional default (recommended).** The matrix makes the thread's parts over a bucket in memory and steps each by
+hand. What that thread alone reports, `BackupStalled` and `BackupFailed`, is left out of the compare; the backup's own
+tests hold it.
+**Settle by.** A row whose outcome is one of those two.
+
+## Q-13127 — The model's record of a file lost beside a backup (lead)
+Lead, test method. With any object in its bucket the model records a file lost as before Q-9261's rules: it retires
+nothing and writes nothing for a file it cannot read. The store records it as on a store with no backup, once it no
+longer refuses the call.
+**Provisional default (recommended).** The matrix takes the objects from the model's bucket for the length of the call,
+and of an operator's close while the bucket is silent, which the store takes and the model does not (Q-12877).
+**Settle by.** The model learning `repair.copy_wait`.
+
+## Q-13128 — An object judged lost while the local file is damaged (lead)
+Lead, durability. The model has then lost the file's positions, and records their lost range of cause lost in the bucket
+at once. The store still has the damaged file on disk, so it records the finding alone and leaves the loss to
+`record_file_lost`, as on a store with no backup.
+**Provisional default (recommended).** The store is right: a damaged file may still be read in part, and only an operator
+gives it up. The matrix keeps the model's judgement and drops the lost ranges it wrote with it.
+**Settle by.** The next review of the model's check of the bucket.
+
 ## Q-13132 — An open reader after a released file is recorded lost (lead)
 Lead, API. A loss recorded at or below what an open reader folded breaks its state (Q-1006), and it then answers from a
 fact index it builds from the kept log. In a store that released its first segments no kept segment holds a

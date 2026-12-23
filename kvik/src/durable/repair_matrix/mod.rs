@@ -8,6 +8,8 @@
 //! [`seen`] says where the two may differ.
 
 mod base;
+mod bucket;
+mod copies;
 mod crashes;
 mod grown;
 mod histories;
@@ -16,7 +18,7 @@ mod rows;
 mod seen;
 mod twin;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -25,6 +27,7 @@ use kvik_files::desc::{FileRef, kind};
 use kvik_log::setaside::SetAside;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::{Background, Next};
+use kvik_log::writer::{Fault, FaultOp};
 use kvik_model::engine::{
     Alert as ModelAlert, Corruption, FileId, Level, Reason as ModelReason, RecordLost as ModelCall,
 };
@@ -32,6 +35,7 @@ use kvik_model::recovery::{Loss, LossState as ModelState, Outcome as ModelOutcom
 use kvik_model::types::Position as P;
 
 use self::base::{Base, Built, DIR};
+use self::bucket::{Bucket, Copies};
 use self::seen::{SeenLoss, projected, seen_loss};
 use self::twin::{Twin, Twinned};
 use super::compact::final_path;
@@ -39,6 +43,7 @@ use super::compact::job::{Compactor, Parts as JobParts, Settings};
 use super::manifest::listing::{Ctx, Handle as Listing, Lister};
 use super::reader::DurableReader;
 use super::repair::turn::{ReportsCell, Turn};
+use super::repair_copy::CopyStep;
 use super::scrub::{Handle, Parts as ScrubParts, Scrub, SlotSource};
 use super::{LogClock, Writer, lock};
 use crate::Timestamp;
@@ -51,11 +56,23 @@ use crate::lost::{CompactedFile, RecordLost};
 use crate::types::{Position, Reading, Value};
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
+const MIN: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3_600);
 const TICK: Duration = Duration::from_nanos(1);
 
 /// The defaults, with more corruptions than a case makes before the storage is suspect.
 fn quiet() -> RepairConfig {
     RepairConfig::default().suspect_after(100)
+}
+
+/// The fault of a store that can write no more.
+fn disk_gone() -> Fault {
+    Fault {
+        op: FaultOp::Sync,
+        path: DIR.into(),
+        kind: std::io::ErrorKind::Other,
+        message: "the disk is gone".into(),
+    }
 }
 
 /// The maintenance of one open store, stepped by hand.
@@ -160,6 +177,9 @@ struct Pair {
     config: StoreConfig,
     w: Arc<Writer>,
     tasks: Tasks,
+    bucket: Option<Arc<Bucket>>,
+    /// The parts of the attached backup, made again at every start.
+    copies: Option<Copies>,
     twin: Twin,
     /// The tail's texts, each alone in its batch, with their positions.
     notes: Vec<(String, Position)>,
@@ -168,7 +188,13 @@ struct Pair {
 }
 
 impl Pair {
+    /// With a backup attached on [`Base::Copied`] only.
     fn new(base: Base, repair: RepairConfig) -> Self {
+        let bucket = (base == Base::Copied).then(|| Bucket::holding(&Built::get().objects));
+        Self::with(base, repair, bucket)
+    }
+
+    fn with(base: Base, repair: RepairConfig, bucket: Option<Bucket>) -> Self {
         let built = Built::get();
         let (fs, twin) = built.copy(base);
         let clock = ManualClock::new(built.wall);
@@ -181,12 +207,23 @@ impl Pair {
             config,
             w,
             tasks,
+            bucket: bucket.map(Arc::new),
+            copies: None,
             twin,
             notes: Vec::new(),
             damaged: BTreeSet::new(),
         };
+        p.attach();
         p.opened();
         p
+    }
+
+    fn attach(&mut self) {
+        self.copies = self.bucket.clone().map(|b| {
+            let copies = Copies::new(&self.w, b);
+            copies.attach(&self.w, &mut self.tasks);
+            copies
+        });
     }
 
     /// The twin's start, and the first turn of the chunk job, which gives the damage marks back (Q-13110).
@@ -201,6 +238,8 @@ impl Pair {
             suspect_within: nanos(r.suspect_within),
             ..kvik_model::engine::RepairConfig::default()
         };
+        self.twin.forget_the_run();
+        let m = &mut self.twin.model;
         m.restart();
         m.repair().unwrap();
         // A start reads a damaged file under a loss's range (Q-11334), and every file when it has no seed (Q-7857).
@@ -232,6 +271,7 @@ impl Pair {
     fn start(&mut self) {
         self.w = base::open(&self.config);
         self.tasks = Tasks::new(&self.w, &self.config);
+        self.attach();
         self.opened();
     }
 
@@ -297,7 +337,7 @@ impl Pair {
             file: f.twin,
             abandon_sources: false,
         };
-        self.twin.model.record_file_lost(call).unwrap();
+        self.twin.record_file_lost(call);
         // No check reads a retired file.
         self.twin.model.disk.corrupt.remove(&f.twin);
         self.damaged.remove(&role);
@@ -355,7 +395,7 @@ impl Pair {
     fn repair_done(&mut self, identity: Position) {
         self.w.repair_done(identity).unwrap();
         let p = self.twin.loss(identity);
-        self.twin.model.repair_done(p).unwrap();
+        self.twin.repair_done(p);
         // The call runs the whole step, which closes every loss that is due.
         self.twin.model.repair().unwrap();
         self.compare();
@@ -364,7 +404,7 @@ impl Pair {
     fn acknowledge_losses(&mut self, ids: &[Position]) {
         self.w.acknowledge_losses(ids).unwrap();
         let ids: Vec<P> = ids.iter().map(|p| self.twin.loss(*p)).collect();
-        self.twin.model.acknowledge_losses(&ids).unwrap();
+        self.twin.acknowledge_losses(&ids);
         self.compare();
     }
 
@@ -492,6 +532,9 @@ impl Pair {
     }
 
     fn compare(&self) {
+        if let Some(c) = &self.copies {
+            c.refresh(&self.w);
+        }
         let live = base::live_files(&self.fs, &self.w.store_id);
         let lost = self.twin.model.disk.lost_files();
         for f in &self.twin.files {
@@ -525,7 +568,7 @@ impl Pair {
         // Only the writer knows a `repair_done` it wrote no record for (Q-243).
         for l in losses
             .iter_mut()
-            .filter(|l| self.w.driver.noted(l.identity))
+            .filter(|l| self.w.driver.noted(l.identity) && !self.asks_the_bucket(l))
         {
             let waits = matches!(l.state, Some(LossState::AwaitingResend { until }) if now < until);
             if waits {
@@ -537,12 +580,28 @@ impl Pair {
             v.sort_by(SeenLoss::order);
             v
         };
-        assert_eq!(
-            states(&losses),
-            states(&self.w.losses()),
-            "a reader's losses"
-        );
+        let mut writers = self.w.losses();
+        // Nor what the bucket said in the writer's run (Q-12877): the reader's state is the recorded one.
+        for l in writers.iter_mut().filter(|l| self.asks_the_bucket(l)) {
+            let recorded = std::slice::from_mut(l);
+            lock(&self.w.acks).mark(recorded, &self.config.repair, now.0);
+        }
+        assert_eq!(states(&losses), states(&writers), "a reader's losses");
         assert_eq!(attention, self.w.attention(), "a reader's attention");
+    }
+
+    /// Whether the state of `l` rests on a file still lost under it that the bucket had a copy of.
+    fn asks_the_bucket(&self, l: &LossReport) -> bool {
+        let bucket = &self.twin.model.disk.bucket;
+        let lost = self.twin.model.disk.lost_files();
+        let of = |f: u64| self.file(seen::role(&self.twin, f)).twin;
+        l.recorded
+            && !l.acknowledged
+            && l.file_id.is_some_and(|f| {
+                self.twin.files.iter().any(|x| x.file_id == f)
+                    && bucket.objects.contains_key(&of(f))
+                    && lost.iter().any(|(g, ..)| *g == of(f))
+            })
     }
 
     /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114).

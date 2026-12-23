@@ -1,9 +1,12 @@
 //! The model's side of the history: the same facts, seals and compactions, its files restated to the store's ranges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_files::desc::FileDescription;
-use kvik_model::engine::{Config, FileClass, FileId, ManifestOp, ManifestRecord, Model};
+use kvik_model::engine::{
+    Config, FileClass, FileId, ManifestOp, ManifestRecord, Model, QuarantineCause, RecordLost,
+};
+use kvik_model::recovery::{Loss, LossState};
 use kvik_model::types::{Kind, Nanos, Position as P, Reading, SECOND, SeriesId, ValueType};
 
 use crate::types::Position;
@@ -30,6 +33,18 @@ pub(super) struct Twin {
     pub(super) taken_in: BTreeMap<P, P>,
     /// Losses whose range the last start read in a live file and found damaged (Q-11334).
     pub(super) unread: u64,
+    /// Files the bucket answered the last try of, in this run (Q-12877).
+    answered: BTreeSet<FileId>,
+    /// Files whose copy this run's tries judged lost, with no record: a restart asks again.
+    no_copy: BTreeSet<FileId>,
+    /// Those of them whose object is in the bucket again: the model learns it at the next start.
+    found: BTreeSet<FileId>,
+    /// Files whose copy a record says is lost in the bucket, with no copy recorded since.
+    pub(super) judged: BTreeSet<FileId>,
+    /// The findings a swap of the copy cleared, whose damaged file is kept.
+    pub(super) kept: BTreeSet<(FileId, u64)>,
+    /// Losses whose stage 2 `repair_done` ended while their copy may still answer, in this run.
+    done: BTreeSet<P>,
 }
 
 /// The day of run 4 the model keeps in its second series.
@@ -59,6 +74,12 @@ impl Twin {
             files: Vec::new(),
             taken_in: BTreeMap::new(),
             unread: 0,
+            answered: BTreeSet::new(),
+            no_copy: BTreeSet::new(),
+            found: BTreeSet::new(),
+            judged: BTreeSet::new(),
+            kept: BTreeSet::new(),
+            done: BTreeSet::new(),
         }
     }
 
@@ -178,5 +199,154 @@ impl Twin {
     /// The role of the model's file `f`.
     pub(super) fn role_of(&self, f: FileId) -> usize {
         self.files.iter().position(|x| x.twin == f).unwrap()
+    }
+
+    /// A start asks the bucket for every file again (Q-10422).
+    pub(super) fn forget_the_run(&mut self) {
+        self.answered.clear();
+        self.done.clear();
+        let asked_again = std::mem::take(&mut self.no_copy);
+        for f in asked_again.difference(&self.judged) {
+            self.model.disk.judged_lost.remove(f);
+        }
+        for f in std::mem::take(&mut self.found) {
+            self.model.disk.bucket.missing.remove(&f);
+        }
+    }
+
+    /// `f` on the model with no object in its bucket.
+    fn without_objects<T>(&mut self, f: impl FnOnce(&mut Model) -> T) -> T {
+        let objects = std::mem::take(&mut self.model.disk.bucket.objects);
+        let out = f(&mut self.model);
+        self.model.disk.bucket.objects = objects;
+        out
+    }
+
+    /// As on a store with no backup (Q-13127).
+    pub(super) fn record_file_lost(&mut self, call: RecordLost) {
+        self.without_objects(|m| m.record_file_lost(call)).unwrap();
+    }
+
+    /// The bucket answered, or not, a try of `f`.
+    pub(super) fn tried(&mut self, f: FileId, answered: bool) {
+        if answered {
+            self.answered.insert(f);
+        } else {
+            self.answered.remove(&f);
+        }
+    }
+
+    /// This run's tries judged the copy of `f` lost.
+    pub(super) fn no_copy(&mut self, f: FileId) {
+        self.no_copy.insert(f);
+        self.model.disk.judged_lost.insert(f);
+    }
+
+    /// The object of `f` is in the bucket again. The model forgets its failed lookups only once a lookup sees it.
+    pub(super) fn find(&mut self, f: FileId) {
+        if self.no_copy.contains(&f) {
+            self.found.insert(f);
+        } else {
+            self.model.disk.bucket.missing.remove(&f);
+        }
+    }
+
+    /// Swaps the copy of `f` in; whether the model did.
+    pub(super) fn restore(&mut self, f: FileId) -> bool {
+        let of = |c: QuarantineCause| c == QuarantineCause::Damaged;
+        let finding = self.findings(f, of).last();
+        self.kept.extend(finding.map(|e| (f, e)));
+        self.answered.remove(&f);
+        self.model.restore_file(f)
+    }
+
+    /// The epochs of the findings of `f` of a cause `of` takes, oldest first.
+    pub(super) fn findings(
+        &self,
+        f: FileId,
+        of: impl Fn(QuarantineCause) -> bool,
+    ) -> impl Iterator<Item = u64> {
+        let epoch = |r: &ManifestRecord| match r.op {
+            ManifestOp::Quarantine { file, cause } if file == f && of(cause) => Some(r.epoch),
+            _ => None,
+        };
+        let epochs: Vec<u64> = self.model.disk.manifest.iter().filter_map(epoch).collect();
+        epochs.into_iter()
+    }
+
+    /// One lookup of the check of the bucket that found the object of `f` absent; whether it judged it lost. A
+    /// damaged local file is the operator's to give up (Q-13128): the lost ranges the model adds are dropped.
+    pub(super) fn looked_up_absent(&mut self, f: FileId) -> bool {
+        let d = &mut self.model.disk;
+        let before = d.manifest.len();
+        let judged_lost = &d.judged_lost;
+        let others: BTreeSet<FileId> = (d.bucket.missing.iter().copied())
+            .filter(|g| *g != f && !judged_lost.contains(g))
+            .collect();
+        d.bucket.missing.retain(|g| !others.contains(g));
+        let judged = self.model.check_bucket().unwrap();
+        let d = &mut self.model.disk;
+        d.bucket.missing.extend(others);
+        let added = d.manifest.split_off(before);
+        let kept = |r: &ManifestRecord| !matches!(r.op, ManifestOp::LostRange { .. });
+        d.manifest.extend(added.into_iter().filter(kept));
+        self.judged.extend(judged.iter().copied());
+        judged == [f]
+    }
+
+    /// The check found the object of `f`, judged lost, in the bucket again.
+    pub(super) fn answers_again(&mut self, f: FileId) {
+        self.judged.remove(&f);
+        self.model.disk.judged_lost.remove(&f);
+    }
+
+    /// The store's state of `l`, which the model calls `Copying`, unless the bucket answered the last try for a file
+    /// still lost under it (Q-12877).
+    pub(super) fn guarded(&self, l: &Loss) -> Option<LossState> {
+        if l.state != Some(LossState::Copying) {
+            return None;
+        }
+        let d = &self.model.disk;
+        let named = |id: P| l.identities().any(|i| i == id);
+        let lost = d.lost_files();
+        if lost
+            .iter()
+            .any(|(f, id, _)| named(*id) && self.answered.contains(f))
+        {
+            return None;
+        }
+        let records = d.lost_records();
+        let at = records.iter().filter(|r| named(r.identity)).map(|r| r.at);
+        let repair = self.model.config.repair;
+        let until = at.max().unwrap() + repair.resend_wait;
+        let ended =
+            repair.resend_wait == 0 || until <= self.model.wall || self.done.contains(&l.identity);
+        Some(if ended {
+            LossState::AwaitingOperator
+        } else {
+            LossState::AwaitingResend { until }
+        })
+    }
+
+    pub(super) fn repair_done(&mut self, identity: P) {
+        let losses = self.model.losses();
+        let guarded = |l: &Loss| l.identity == identity && self.guarded(l).is_some();
+        if losses.iter().any(guarded) {
+            self.done.insert(identity);
+        }
+        self.model.repair_done(identity).unwrap();
+    }
+
+    /// A loss whose copy may come and whose bucket is silent is the operator's to close, which the model leaves open.
+    pub(super) fn acknowledge_losses(&mut self, ids: &[P]) {
+        let losses = self.model.losses();
+        let guarded = |id: &P| {
+            let of = |l: &&Loss| l.identities().any(|i| i == *id);
+            losses.iter().filter(of).any(|l| self.guarded(l).is_some())
+        };
+        let (silent, other): (Vec<P>, Vec<P>) = ids.iter().partition(|id| guarded(id));
+        self.model.acknowledge_losses(&other).unwrap();
+        self.without_objects(|m| m.acknowledge_losses(&silent))
+            .unwrap();
     }
 }

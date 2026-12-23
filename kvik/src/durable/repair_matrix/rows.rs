@@ -12,13 +12,12 @@ use crate::read::View;
 use crate::time::TimeRange;
 use crate::types::Fact;
 use kvik_files::desc::FileDescription;
-use kvik_log::writer::{Fault, FaultOp};
 use std::path::PathBuf;
 use std::time::Instant;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
-    for base in [Base::Kept, Base::Released] {
+    for base in [Base::Kept, Base::Released, Base::Copied] {
         let mut p = Pair::new(base, quiet());
         let seen = p.seen();
         assert_eq!((seen.level, seen.reasons.len()), (Level::Ok, 0));
@@ -28,6 +27,14 @@ fn the_twin_and_the_store_agree_before_any_fault() {
         p.tick();
         p.advance(40 * DAY);
         p.restart_after(quiet(), |p| p.pass(DAY));
+        if base == Base::Copied {
+            // The driver first settles the record written last.
+            p.uploads();
+            let at = p.epoch();
+            p.uploads();
+            assert!(p.bucket_check().is_empty());
+            assert_eq!(p.epoch(), at);
+        }
         for role in [ONE, TWO, LOWER, UPPER] {
             let f = p.file(role);
             p.tasks.check(f.file_id);
@@ -105,7 +112,7 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
 }
 
 /// Every fact of the gauge `r` reads.
-fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
+pub(super) fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
     let all = TimeRange::new(Timestamp(0), Timestamp(i64::MAX));
     facts(r.clone(), Built::get().power, all, View::History)?.collect()
 }
@@ -390,12 +397,7 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     p.check(TWO);
     p.advance(DAY);
     p.log_settles();
-    *lock(&p.w.own_fault) = Some(Fault {
-        op: FaultOp::Sync,
-        path: DIR.into(),
-        kind: std::io::ErrorKind::Other,
-        message: "the disk is gone".into(),
-    });
+    *lock(&p.w.own_fault) = Some(disk_gone());
     let files = |p: &Pair| -> Vec<(PathBuf, Vec<u8>)> {
         let dir = Path::new(DIR);
         // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18).

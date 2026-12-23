@@ -1,6 +1,6 @@
 //! What the store and the model show, in one form, and the projection: where the two may differ.
 
-use kvik_model::engine::{CorruptionReport as ModelReport, Model};
+use kvik_model::engine::{CorruptionReport as ModelReport, ManifestOp, Model, QuarantineCause};
 
 use super::*;
 
@@ -79,12 +79,15 @@ impl Pair {
             CorruptionId::Range(p) => Name::Range(self.twin.of(*p)),
             id => panic!("no case makes {id:?}"),
         };
-        assert_eq!(c.kept, None);
+        if let Some(kept) = &c.kept {
+            assert!(self.fs.read(&Path::new(DIR).join(kept)).is_some());
+        }
         Finding {
             name,
             found_at: c.found_at.0,
             loss: c.loss.map(|p| self.twin.loss(p)),
             repaired: c.repaired,
+            kept: c.kept.is_some(),
         }
     }
 
@@ -95,6 +98,12 @@ impl Pair {
             .resend_requests()
             .iter()
             .map(|r| (r.identity, r.first, r.last, r.until))
+            .chain(m.losses().iter().filter_map(|l| {
+                let Some(ModelState::AwaitingResend { until }) = self.twin.guarded(l) else {
+                    return None;
+                };
+                Some((l.identity, l.first?, l.last?, until))
+            }))
             .collect();
         requests.sort();
         let (reports, found) = recorded(m);
@@ -112,6 +121,8 @@ impl Pair {
                 found_at: c.at.unwrap(),
                 loss: c.loss,
                 repaired: repaired(&self.twin, id),
+                kept: !c.seen
+                    && matches!(id, Corruption::File(f, Some(e)) if self.twin.kept.contains(&(f, e))),
             }
         };
         let mut corruptions: Vec<_> = reports.iter().map(|c| (finding(c.id), c.seen)).collect();
@@ -125,6 +136,8 @@ impl Pair {
                     recorded.then(|| Asks::Corruption(finding(*id)))
                 }
                 ModelAlert::StorageSuspect(n) => suspect(m, *n - found).map(Asks::StorageSuspect),
+                // The store's comes from the attached backup's thread (Q-13126).
+                ModelAlert::BackupStalled => None,
                 a => panic!("no case raises {a:?}"),
             })
             .collect();
@@ -189,6 +202,8 @@ pub(super) struct Finding {
     pub(super) found_at: i64,
     pub(super) loss: Option<P>,
     pub(super) repaired: bool,
+    /// The damaged file is kept beside its copy (Q-11113).
+    pub(super) kept: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,7 +259,14 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
         matches!(l.state, Some(ModelState::Closed(ResendEnded | Restored(_))))
     };
     let all = m.losses();
-    let mut losses: Vec<SeenLoss> = all.iter().map(seen_model_loss).collect();
+    let mut losses: Vec<SeenLoss> = all
+        .iter()
+        .map(|l| {
+            let mut seen = seen_model_loss(l);
+            seen.state = twin.guarded(l).or(seen.state);
+            seen
+        })
+        .collect();
     let mut closed = BTreeSet::new();
     for (seen, l) in losses
         .iter_mut()
@@ -268,6 +290,7 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
             ModelReason::Quarantined(f) => {
                 (!lost.contains(f)).then(|| Raised::Damaged(twin.role_of(*f)))
             }
+            ModelReason::UploadStalled => None,
             r => panic!("no rule for {r:?}"),
         })
         .filter(|r| !closed.contains(r))
@@ -294,16 +317,23 @@ fn suspect(m: &Model, n: u32) -> Option<u32> {
     (n >= m.config.repair.suspect_after).then_some(n)
 }
 
-/// Whether the model's finding `id` no longer stands: a later finding of its file took its place, or the file is
-/// neither quarantined nor recorded lost by this finding.
+/// Whether the model's finding `id` no longer stands: a later one of the same cause took its place, or the file, or
+/// its copy in the bucket, is whole again and not recorded lost by this finding.
 pub(super) fn repaired(twin: &Twin, id: Corruption) -> bool {
     let Corruption::File(f, Some(epoch)) = id else {
         return false;
     };
     let m = &twin.model;
-    let later =
-        |c: &ModelReport| matches!(c.id, Corruption::File(g, Some(e)) if g == f && e > epoch);
-    let stands = m.disk.quarantined.contains(&f) && !m.corruptions().iter().any(later);
+    let mut records = m.disk.manifest.iter().filter(|r| r.epoch == epoch);
+    let cause = records.find_map(|r| match r.op {
+        ManifestOp::Quarantine { cause, .. } => Some(cause),
+        _ => None,
+    });
+    let open = match cause.unwrap() {
+        QuarantineCause::Damaged => m.disk.quarantined.contains(&f),
+        QuarantineCause::LostInBucket => twin.judged.contains(&f),
+    };
+    let stands = open && twin.findings(f, |c| Some(c) == cause).all(|e| e <= epoch);
     let lost = m.disk.lost_files();
     !stands && !lost.iter().any(|(g, _, e)| *g == f && *e == epoch)
 }
