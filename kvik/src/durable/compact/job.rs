@@ -435,6 +435,9 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
+        if matches!(plan, Ok(Plan::Idle)) {
+            lock(&self.report).waiting_since = None;
+        }
         let backup = self.backup(catalogue);
         let run_fits = match &plan {
             Ok(Plan::Run(s)) if !self.settings.held => Some(self.room(run_output(s), backup)),
@@ -534,7 +537,6 @@ impl Compactor {
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
                 r.halt = merge_waits.then_some(Halt::OutOfSpace);
-                r.waiting_since = None;
                 drop(r);
                 // The waiting merge is itself due, so its time cannot be waited for.
                 self.wait(if merge_waits {
@@ -692,7 +694,10 @@ impl Compactor {
                 match target.checked {
                     Some((epoch, unlisted)) if epoch == c.last_epoch() => unlisted,
                     _ => match target.check(c) {
-                        Checked::Reached => return SettleStep::Reached,
+                        Checked::Reached => {
+                            self.recount_waiting(c);
+                            return SettleStep::Reached;
+                        }
                         Checked::Waits(unlisted) => unlisted,
                     },
                 }
@@ -736,6 +741,23 @@ impl Compactor {
         }
         self.step();
         SettleStep::More
+    }
+
+    /// Reports what a plan now would find waiting: the next plan is the maintenance thread's, at its share (Q-13789).
+    fn recount_waiting(&self, c: &Catalogue) {
+        if lock(&self.report).waiting_since.is_none() {
+            return;
+        }
+        let run_bytes = self.settings.run_bytes;
+        let since = match next_run(&*self.fs, &self.dir, &self.store_id, c, run_bytes) {
+            Ok(Plan::Idle) => None,
+            Ok(Plan::Run(s)) => s[0]
+                .seal
+                .as_ref()
+                .map(|(_, t)| t.last_commit_time.max(self.settings.started)),
+            Ok(Plan::Stalled(_)) | Err(_) => return,
+        };
+        lock(&self.report).waiting_since = since;
     }
 }
 

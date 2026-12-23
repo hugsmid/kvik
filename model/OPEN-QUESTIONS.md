@@ -15251,3 +15251,24 @@ removes; or it can be required to say it itself.
 **Provisional default (recommended).** A default method over `snapshot()`, which the store's port and the test ports
 override: a port written before it stays right, and is only slow.
 **Settle by.** Before 1.0.
+
+## Q-13789 — What a settle leaves in the report when newer segments wait (lead)
+Lead, API. Health and `MaintenanceStats::lag` count from the oldest waiting segment the last plan found. After the run that
+compacted it, a merge, a repair or a retirement read-back kept that time until the job next had nothing to do, so health
+could say `CompactionBehind` with nothing waiting (measured, on a clock ten hours on). A plan that finds nothing waiting
+now clears it, whatever the job does next. A `Store::settle` that ends has the same leftover until the maintenance thread
+plans again, and segments sealed after it began may still wait.
+**Provisional default (recommended), built.** A settle that reached its target reports what a plan at that moment finds:
+no lag, or the lag of the oldest segment still waiting. That costs one plan for each settle, when a lag is reported. A
+stalled or panicked job stays behind as before. Pinned in `kvik/src/durable/compact/job/tests/behind.rs`.
+**Settle by.** Before 1.0.
+
+## Q-13790 — The chunk job's plan reads every sealed segment for each run (lead)
+Lead, performance. Each plan reads the manifest and the trailer of every sealed segment in the log directory, and a run
+takes at most 1,024 segments, so a catch-up over n segments costs in part n squared. Measured in a container: the
+maintenance thread takes 3.9 s of CPU for 10,002 segments and 18.1 s for 30,001, with a longest step of 0.31 s
+(`docs/measurements/backup-attach.md`). Inferred: about 150 s for a year of seals kept for good (105,000 segments), ten
+minutes at a quarter of a core, and about a second for each plan of a store that size at rest, one plan for each seal.
+**Provisional default (recommended).** Accept it for 1.0; the figures are recorded. After it, the planner keeps the
+trailers of sealed segments, which never change, from plan to plan.
+**Settle by.** After 1.0.
