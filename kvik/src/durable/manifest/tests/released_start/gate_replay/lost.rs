@@ -86,7 +86,15 @@ enum Op {
 enum Stopped {
     Clean,
     Kill,
+    /// Another boot, with everything written kept.
+    Reboot,
     Power,
+}
+
+impl Stopped {
+    fn new_boot(self) -> bool {
+        matches!(self, Stopped::Reboot | Stopped::Power)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +127,7 @@ fn leg() -> impl Strategy<Value = Leg> {
     let stop = prop_oneof![
         Just(Stopped::Clean),
         Just(Stopped::Kill),
+        Just(Stopped::Reboot),
         Just(Stopped::Power)
     ];
     (
@@ -408,6 +417,8 @@ impl Run {
         book.check(until)?;
         if how == Stopped::Power {
             down.r.fs.power_loss();
+        }
+        if how.new_boot() {
             let boot = 2 + book.reach.starts as u8;
             down.r.config.env.boot = Arc::new(FixedBootId::new(Some([boot; 16])));
         }
@@ -487,7 +498,7 @@ impl Run {
             .retain(|p| *p > head || model_pos(*p) <= replayed_from);
         let end = book.resets.range(head..).map(|(p, _)| *p);
         book.passed_by.extend(end.filter(|p| *p > head));
-        if settled == Some(book.lost.len()) && leg.stop != Stopped::Power {
+        if settled == Some(book.lost.len()) && !leg.stop.new_boot() {
             prop_assert!(
                 !stale && book.untold.is_empty(),
                 "told again: {:?}",

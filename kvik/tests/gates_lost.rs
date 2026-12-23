@@ -13,6 +13,8 @@ use kvik::{
 };
 
 const LOST: f64 = 1_234.5;
+/// The value of a second fact to be lost.
+const SECOND: f64 = 2_345.25;
 
 type Gates = Vec<(&'static str, fn(SeriesId) -> Gate)>;
 
@@ -53,6 +55,11 @@ fn every_gate() -> Gates {
         ("value", value_gate),
         ("window", window_gate),
     ]
+}
+
+fn hold_gate(id: SeriesId) -> Gate {
+    let level = Level::above(70.0).hold_up(Duration::from_secs(3_600));
+    Gate::levels(Input::value(id), [level])
 }
 
 /// What stops the store between two starts.
@@ -205,9 +212,13 @@ impl Rig {
         }
     }
 
-    /// Turns over a bit of the lost fact's value in every segment that holds it.
     fn damage(&self) {
-        let bytes = LOST.to_le_bytes();
+        self.damage_value(LOST);
+    }
+
+    /// Turns over a bit of `v` in every segment that holds it.
+    fn damage_value(&self, v: f64) {
+        let bytes = v.to_le_bytes();
         let segment = |p: &PathBuf| p.extension().is_some_and(|e| e == "open" || e == "kvl");
         let mut hit = 0;
         for p in self.w.fs.paths().into_iter().filter(segment) {
@@ -656,4 +667,104 @@ fn a_consumer_with_no_gate_in_force_is_not_told_of_a_loss_below_its_checkpoint()
     r.start();
     let got = r.confirm_ready();
     assert!(got.iter().all(|t| !t.contains("forget")), "{got:?}");
+}
+
+/// The hold the lost fact began is in the checkpoint, above the cursor: the catch-up meets the loss (Q-13654).
+#[test]
+fn a_loss_above_the_cursor_and_below_the_checkpoint_ends_the_hold_it_began() {
+    for confirmed in [true, false] {
+        let name = format!("gates-lost-hold-{confirmed}");
+        let mut r = Rig::new(&name, &vec![("g", hold_gate)], conditions(10, 1_000_000));
+        assert_eq!(r.lost_fact(false), Vec::<String>::new());
+        for _ in 0..3 {
+            r.emit(r.other, 9.0);
+            r.pass(11);
+        }
+        let cursor = r.cursor_file().1.state.position.sequence;
+        let through = r.file_checkpoint().through.sequence;
+        r.stop(Stop::Kill);
+        r.damage();
+        r.start();
+        let before = r.before_lost();
+        assert!(cursor <= before && before < through);
+        let told = [
+            format!("ResetPoint forget {before} [0]"),
+            "Resume [0]".into(),
+        ];
+        if !confirmed {
+            assert_eq!(texts(&r.ready()), told[..1]);
+            r.stop(Stop::Kill);
+            r.start();
+        }
+        assert_eq!(r.confirm_ready(), told);
+        r.emit(r.other, 9.0);
+        r.pass(4_000);
+        assert_eq!(r.confirm_ready(), Vec::<String>::new());
+        for _ in 0..2 {
+            r.stop(Stop::Kill);
+            r.start();
+            assert_eq!(r.confirm_ready(), ["Resume [0]"]);
+            assert_eq!(r.reseeded(), 0);
+        }
+    }
+}
+
+/// Q-13654: the count does not say which loss is new, so the consumer forgets above the first.
+#[test]
+fn a_second_loss_below_a_checkpoint_that_counts_one_is_told_of_once() {
+    let mut r = below("gates-lost-second", None, true);
+    r.start();
+    let told = [
+        format!("ResetPoint forget {} [0]", r.before_lost()),
+        "Resume [0]".into(),
+    ];
+    assert_eq!(r.confirm_ready(), told);
+    r.emit(r.id, SECOND);
+    r.pass(2);
+    assert_eq!(r.confirm_ready(), ["0->1"]);
+    r.quiet_facts();
+    assert_eq!(r.file_checkpoint().lost, 1);
+    r.stop(Stop::Kill);
+    r.damage_value(SECOND);
+    r.start();
+    assert_eq!(r.confirm_ready(), told);
+    assert_eq!((r.reseeded(), r.file_checkpoint().lost), (1, 2));
+    for _ in 0..2 {
+        r.stop(Stop::Kill);
+        r.start();
+        assert_eq!(r.confirm_ready(), ["Resume [0]"]);
+        assert_eq!(r.reseeded(), 0);
+    }
+}
+
+/// A transition judged before the reset point for the first loss is confirmed holds the checkpoint before the second,
+/// which ended the log at the start.
+#[test]
+fn a_checkpoint_held_before_a_recorded_loss_does_not_count_it() {
+    let mut r = Rig::new("gates-lost-held", &vec![("g", value_gate)], None);
+    assert_eq!(r.lost_fact(true), ["0->1"]);
+    r.quiet_facts();
+    r.emit(r.id, SECOND);
+    r.stop(Stop::Kill);
+    r.damage();
+    r.damage_value(SECOND);
+    r.start();
+    r.emit(r.id, 80.0);
+    r.pass(2);
+    let first = r.ready();
+    let told = format!("ResetPoint forget {} [1+]", r.before_lost());
+    assert_eq!(texts(&first), [told]);
+    r.confirm(&first[0]);
+    let c = r.file_checkpoint();
+    let starts = r.store().losses();
+    let starts: Vec<_> = starts.iter().map(|l| l.first.unwrap().sequence).collect();
+    let [_, second] = starts[..] else {
+        panic!("{starts:?}");
+    };
+    assert_eq!((c.through.sequence, c.lost), (second - 1, 1));
+    r.stop(Stop::Kill);
+    r.start();
+    let told = format!("ResetPoint forget {} [1+]", second - 1);
+    assert_eq!(r.confirm_ready(), [told.as_str(), "0->1", "Resume [1+]"]);
+    assert_eq!(r.file_checkpoint().lost, 2);
 }

@@ -14,8 +14,8 @@ use crate::durable::saved::describes;
 use crate::env::Env;
 
 /// The first and last position of each distinct recorded loss, in order, less those live compacted files serve: their
-/// facts are not lost, and a start records a released prefix so (Q-10445, Q-13655). Fixed for the life of the process: its gates
-/// have judged the facts of a loss recorded later, so the next start must find another count (Q-13658).
+/// facts are not lost, and a start records a released prefix so (Q-10445, Q-13655). Fixed for the life of the process:
+/// its gates have judged the facts of a loss recorded later, so the next start must find another count (Q-13658).
 #[derive(Debug, Default)]
 pub(super) struct GateLosses(Box<[(LogPos, LogPos)]>);
 
@@ -64,8 +64,9 @@ impl Deliverer {
     /// Takes the manifest's lost ranges at a start. One no recovery entry describes is a reset point: `forget_above`
     /// the position before it, id its last position.
     pub(super) fn take_losses(&mut self, lost: &[LostRange], dir: &Path, env: &Env) {
-        let read = |_: &LostRange| Chunks::try_read(&*env.fs, dir, &self.store_id, u64::MAX).ok();
-        let chunks = lost.first().and_then(read);
+        let chunks = (!lost.is_empty())
+            .then(|| Chunks::try_read(&*env.fs, dir, &self.store_id, u64::MAX).ok())
+            .flatten();
         let served = chunks
             .as_ref()
             .map(|c| Served::new(c, &|f| self.latch.serves(f)));
@@ -90,8 +91,19 @@ impl Deliverer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::io;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
     use kvik_log::manifest::LossCause;
+    use kvik_log::store::MANIFEST;
+
+    use super::*;
+    use crate::durable::tests::block_on;
+    use crate::env::ManualClock;
+    use crate::time::Timestamp;
+    use crate::{Store, StoreConfig};
 
     fn p(generation: u32, sequence: u64) -> LogPos {
         LogPos {
@@ -168,5 +180,66 @@ mod tests {
         assert_eq!(at(k, 6), None);
         assert_eq!(at(p(0, 4), 20), None);
         assert_eq!(GateLosses::default().forget_above(k, p(0, 20)), None);
+    }
+    /// Fails every call, noting the files opened.
+    #[derive(Debug, Default)]
+    struct Unreadable(Mutex<Vec<PathBuf>>);
+
+    fn refused<T>() -> io::Result<T> {
+        Err(io::Error::other("unreadable"))
+    }
+
+    impl Fs for Unreadable {
+        fn open(&self, path: &Path, _: OpenMode) -> io::Result<Box<dyn FsFile>> {
+            self.0.lock().unwrap().push(path.into());
+            refused()
+        }
+        fn create_dir_all(&self, _: &Path) -> io::Result<()> {
+            refused()
+        }
+        fn read_dir(&self, _: &Path) -> io::Result<Vec<DirEntry>> {
+            refused()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+            refused()
+        }
+        fn remove_file(&self, _: &Path) -> io::Result<()> {
+            refused()
+        }
+        fn sync_dir(&self, _: &Path) -> io::Result<()> {
+            refused()
+        }
+        fn space(&self, _: &Path) -> io::Result<Space> {
+            refused()
+        }
+    }
+
+    /// The losses taken over a file system that cannot be read, and the files opened for them.
+    fn taken(lost: &[LostRange]) -> (Deliverer, Vec<PathBuf>) {
+        let mut env = Env::test(ManualClock::new(Timestamp(0)));
+        let dir = Path::new("losses");
+        let config = StoreConfig::new(dir, "Etc/UTC").create_if_missing(true);
+        let s = block_on(Store::open(config.env(env.clone()))).unwrap();
+        block_on(s.shutdown()).unwrap();
+        let latch = Arc::default();
+        let mut d = Deliverer::new(dir, &env, [1; 16], 16, 4, usize::MAX, latch, None).unwrap();
+        let fs = Arc::new(Unreadable::default());
+        env.fs = fs.clone();
+        d.take_losses(lost, dir, &env);
+        let opened = std::mem::take(&mut *fs.0.lock().unwrap());
+        (d, opened)
+    }
+
+    #[test]
+    fn a_start_with_no_recorded_loss_does_not_read_the_catalogue_again() {
+        assert_eq!(taken(&[]).1, [] as [PathBuf; 0]);
+        assert_eq!(taken(&records()).1, [Path::new("losses").join(MANIFEST)]);
+    }
+
+    #[test]
+    fn a_loss_counts_where_the_catalogue_cannot_be_read() {
+        let (d, _) = taken(&[lost((0, 5), (0, 7), 0)]);
+        assert_eq!([4, 5].map(|k| d.gate_losses.at(p(0, k))), [0, 1]);
+        assert_eq!(d.gate_losses.forget_above(p(0, 9), p(0, 9)), Some(p(0, 4)));
     }
 }
