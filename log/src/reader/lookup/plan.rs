@@ -416,6 +416,10 @@ impl LogReader {
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         let ids = |of: &[SegmentName]| of.iter().map(|n| n.file_id).collect::<Vec<_>>();
         self.caches.by_slots = false;
+        if let Some((at, floor)) = self.floor_of(&names, p.within.above, &mark)? {
+            names.drain(..at);
+            p.from = floor.file_id;
+        }
         if self.caches.keep_listed(&listed)
             && self.unreleased_gone(&listed, p.from, mark.generation)
         {

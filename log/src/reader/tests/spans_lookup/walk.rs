@@ -69,7 +69,7 @@ fn ask() -> impl Strategy<Value = Ask> {
     (
         1u8..16,
         prop::option::weighted(0.7, (index(), index())),
-        prop::option::weighted(0.2, index()),
+        prop::option::weighted(0.5, index()),
         prop::option::weighted(0.2, index()),
     )
         .prop_map(|(series, times, above, upto)| Ask {
@@ -412,8 +412,10 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
                 let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
                 let stood = l.took.iter().any(gone);
                 let hurt = !h.damaged.is_empty() && !h.removed.is_empty();
+                // The new readers begin above the damage below the bound, where a summary that begins lower reads it.
+                let below = k == 0 && !h.damaged.is_empty() && ask.above.is_some();
                 prop_assert!(
-                    stood || hurt,
+                    stood || hurt || below,
                     "reader {}: {:?} is incomplete only here",
                     k,
                     w
@@ -575,7 +577,79 @@ fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
     }
 }
 
+/// The newest whole segment that ends at or below `bound`, or 0, and whether every segment there above it is whole and
+/// none that holds a position above `bound` was removed: a new reader then has no reason to call a range incomplete.
+fn above_whole(h: &History, bound: Position) -> (u64, bool) {
+    let mut ends: BTreeMap<u64, Position> = BTreeMap::new();
+    for f in &h.facts {
+        let end = ends.entry(f.file_id).or_default();
+        *end = f.at.max(*end);
+    }
+    let there = |id: &u64| !(h.removed.contains(id) || h.released.contains(id));
+    let sound = |id: &u64| there(id) && !h.damaged.contains(id);
+    let below = ends.iter().rev();
+    let mut below = below.filter(|(id, end)| **end <= bound && sound(id));
+    let from = below.next().map_or(0, |e| *e.0);
+    let hurt = |id: &u64| *id > from && there(id) && h.damaged.contains(id);
+    let lost = |id: &u64, end: &Position| h.removed.contains(id) && *end > bound;
+    (
+        from,
+        !ends.iter().any(|(id, end)| lost(id, end) || hurt(id)),
+    )
+}
+
+/// One bound after another, against what was written above it: the walk begins at the same segment as the summary, so it
+/// is no witness here.
+fn above_bounds(
+    ops: Vec<(Op, u8, Option<u8>)>,
+    spans: (usize, Option<u32>),
+) -> Result<(), TestCaseError> {
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    lives[0].r.caches.limit_spans(spans.0);
+    lives[0].r.caches.shorten_blocks(spans.1);
+    let wanted: Vec<_> = (0..4).map(all_of).collect();
+    let mut at = 0;
+    for (op, rise, fall) in ops {
+        h = h.apply(op);
+        at = fall.map_or(at + usize::from(rise), |f| at * usize::from(f) / 256);
+        at = at.min(h.facts.len().saturating_sub(1));
+        let Some(bound) = h.facts.get(at).map(|f| f.at) else {
+            continue;
+        };
+        let within = Within {
+            above: Some(bound),
+            ..Within::default()
+        };
+        let (from, sound) = above_whole(&h, bound);
+        for mut l in [Lives::new(h.w.reader()), Lives::walks(h.w.reader())] {
+            let got = look(&h, &mut l, &wanted, within, None)?.unwrap();
+            prop_assert!(!sound || got.complete == [true; 4], "above {:?}", bound);
+        }
+        for l in &mut lives {
+            let Some(got) = look(&h, l, &wanted, within, None)? else {
+                continue;
+            };
+            // A summary that begins lower still reads the damaged segments below the bound, and with none to begin at
+            // nothing says that a segment gone lay below it.
+            let took = |of: &BTreeSet<u64>| l.took.iter().any(|id| of.contains(id));
+            let held = took(&h.dropped) || (from == 0 && took(&h.removed));
+            let sound = sound && h.damaged.is_empty() && !held;
+            prop_assert!(!sound || got.complete == [true; 4], "above {:?}", bound);
+        }
+    }
+    Ok(())
+}
+
 proptest! {
+    #[test]
+    fn lookups_above_a_rising_bound_equal_the_log_read_whole(
+        ops in prop::collection::vec((op(), any::<u8>(), prop::option::weighted(0.2, any::<u8>())), 1..16),
+        spans in spans(),
+    ) {
+        above_bounds(ops, spans)?;
+    }
+
     #[test]
     fn a_lookup_through_the_spans_equals_the_walk(
         ops in prop::collection::vec((op(), prop::option::weighted(0.8, ask())), 1..16),
