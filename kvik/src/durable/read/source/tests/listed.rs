@@ -18,7 +18,11 @@ mod released;
 /// Four series whose facts fill at least two sealed segments, the first holding under half of each: a one-series
 /// read of the first plans a job per segment.
 fn listed_store(name: &str) -> (Rig, Vec<SeriesId>) {
-    let mut rig = Rig::with_log(name, seals(Duration::from_millis(20)));
+    listed_in(Rig::with_log(name, seals(Duration::from_millis(20))))
+}
+
+/// [`listed_store`] in `rig`.
+fn listed_in(mut rig: Rig) -> (Rig, Vec<SeriesId>) {
     let mut ids = vec![rig.ids[0], rig.ids[1]];
     for name in ["h/g/two", "h/g/three"] {
         let spec = SeriesSpec::new(
@@ -58,7 +62,8 @@ fn listed_store(name: &str) -> (Rig, Vec<SeriesId>) {
 
 #[test]
 fn a_one_series_read_of_sealed_segments_reads_them_through_their_series_batches() {
-    let (mut rig, ids) = listed_store("listed");
+    // Facts that compacted files hold are not read from the log.
+    let (mut rig, ids) = listed_in(Rig::log_only("listed", seals(Duration::from_millis(20))));
     let a = ids[0];
     let reader = reader_with(&rig.env, &rig.dir, Sizes::of(LEAST_MEMORY));
     let got = collect(facts(reader.clone(), a, all(), View::History).unwrap()).unwrap();

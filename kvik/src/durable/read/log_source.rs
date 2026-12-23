@@ -17,12 +17,12 @@ const _: () = assert!(
         && std::mem::align_of::<Stored>() == std::mem::align_of::<kvik_log::reader::FoundFact>()
 );
 
-/// See the module documentation; `listed` holds the segments its last read listed.
+/// See the module documentation; `vanished` is the count its last read gave ([`kvik_log::reader::Lookup::vanished`]).
 #[derive(Debug)]
 pub(crate) struct LogTail<'a> {
     pub(crate) reader: &'a DurableReader,
     pub(crate) view: &'a View,
-    pub(crate) listed: Vec<u64>,
+    pub(crate) vanished: u64,
 }
 
 /// The lookup ranges of `pass`.
@@ -46,8 +46,8 @@ impl Source for LogTail<'_> {
             upto: Some(pass.upto),
             expect,
         };
-        let (found, listed) = self.reader.log_within(self.view, &wanted, within)?;
-        self.listed = listed;
+        let (found, vanished) = self.reader.log_within(self.view, &wanted, within)?;
+        self.vanished = vanished;
         let Some(found) = found else {
             return Ok(Read::TooMany);
         };

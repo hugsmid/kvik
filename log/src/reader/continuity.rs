@@ -37,7 +37,14 @@ pub(super) struct Verified {
 }
 
 impl Verified {
-    fn base(&self, key: (u32, u64)) -> Option<u64> {
+    /// Forgets a segment's base and last sequence.
+    pub(super) fn forget(&self, key: (u32, u64)) {
+        for of in [&self.bases, &self.lasts] {
+            of.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        }
+    }
+
+    pub(super) fn base(&self, key: (u32, u64)) -> Option<u64> {
         self.bases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -96,6 +103,17 @@ impl Verified {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert((n.generation, n.file_id), original);
+    }
+
+    /// The copies met, each with its original.
+    pub(super) fn copies_met(&self) -> Vec<(SegmentName, SegmentName)> {
+        let copies = self.copies.lock().unwrap_or_else(|p| p.into_inner());
+        let name = |&(generation, file_id)| SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        copies.iter().map(|(k, of)| (name(k), *of)).collect()
     }
 
     pub(super) fn forget_copy(&self, n: SegmentName) {
@@ -471,25 +489,37 @@ impl LogReader {
             let (Some(base), Some(last)) = (base, self.sealed_last(p)?) else {
                 continue;
             };
-            // A region at the next segment's head that the caller takes as lost starts at the missing positions
-            // (Q-951): the caller already holds them lost.
-            let head = HEADER_LEN as u64;
-            // Q-11662: the caller serves every missing position. `base > last + 1` first: `base` is read from a file.
-            let served = || {
-                self.served
-                    .get(&n.generation)
-                    .is_some_and(|&s| base - 1 <= s)
-            };
-            if base > last + 1 && !served() && !lost(n.file_id, head, head + 1) {
-                let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
-                match j {
-                    Judged::Covered => self.verified.set_covered(key),
-                    Judged::Released => {}
-                    Judged::Hole { .. } => return Ok(Some(j)),
+            // First: `base` is read from a file.
+            if base > last + 1 {
+                match self.judge_between(p.file_id, n, (last + 1, base - 1), lost)? {
+                    Some(Judged::Covered) => self.verified.set_covered(key),
+                    None | Some(Judged::Released) => {}
+                    j => return Ok(j),
                 }
             }
         }
         Ok(None)
+    }
+
+    /// Judges `first..=last`, missing between segment `prev` and segment `n`; `None` if the caller answers for them.
+    pub(super) fn judge_between(
+        &self,
+        prev: u64,
+        n: SegmentName,
+        (first, last): (u64, u64),
+        lost: &dyn Fn(u64, u64, u64) -> bool,
+    ) -> Result<Option<Judged>, ReaderError> {
+        // Q-11662: the caller serves every missing position.
+        if self.served.get(&n.generation).is_some_and(|&s| last <= s) {
+            return Ok(None);
+        }
+        // A region at the next segment's head that the caller takes as lost starts at the missing positions (Q-951):
+        // the caller already holds them lost.
+        let head = HEADER_LEN as u64;
+        if lost(n.file_id, head, head + 1) {
+            return Ok(None);
+        }
+        self.judge(Some(prev), n, first, last).map(Some)
     }
 }
 

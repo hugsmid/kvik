@@ -722,6 +722,7 @@ impl LogReader {
             ..View::default()
         };
         self.past = Some((generation, file_id));
+        self.caches.drop_slots();
         Ok(Some(after))
     }
 
@@ -950,10 +951,6 @@ mod named;
 mod pass;
 mod released;
 mod segments;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "lookups do not choose their segments by it yet")
-)]
 mod spans;
 mod start_at;
 #[cfg(test)]

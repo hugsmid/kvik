@@ -206,7 +206,11 @@ impl Reader {
                         })
                         .map_err(|e| e.query())
                     },
-                    |r| r.with_latest(|v| r.position_at(v, before).map(crate::durable::index_pos)),
+                    |r| {
+                        r.with_latest_again(|v| {
+                            r.position_at(v, before).map(crate::durable::index_pos)
+                        })
+                    },
                 )?
             }
         };

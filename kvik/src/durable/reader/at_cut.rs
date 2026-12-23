@@ -17,6 +17,20 @@ use crate::durable::read::source::{Pass, Read, Source};
 use crate::durable::read::view::View;
 use crate::error::QueryError;
 
+/// Why a read by the lookups' log reader gave no answer.
+#[derive(Debug)]
+enum Ended {
+    /// A segment it needs was released by a record the view's cut is not older than.
+    Released(ReaderError),
+    With(QueryError),
+}
+
+impl From<QueryError> for Ended {
+    fn from(e: QueryError) -> Self {
+        Ended::With(e)
+    }
+}
+
 impl DurableReader {
     /// The facts in the `wanted` ranges at `v`'s cut, read from the log: the regions the manifest records or the
     /// process found are lost, any other damage or a segment that cannot be read is `NotAvailable`, and a mark under
@@ -29,28 +43,34 @@ impl DurableReader {
             .expect("an unbounded budget"))
     }
 
-    /// [`DurableReader::lookup`] within `within`, with the segments listed; no facts when they would pass its
-    /// budget. Facts at or below C(g) come from the compacted files (chunk design 5.1 C2e).
+    /// [`DurableReader::lookup`] within `within`, with the count of [`Lookup::vanished`]; no facts when they would pass
+    /// its budget. Facts at or below C(g) come from the compacted files (chunk design 5.1 C2e).
     pub(crate) fn lookup_within(
         &self,
         v: &View,
         wanted: &[Wanted],
         within: Within,
-    ) -> Result<(Option<Vec<FoundFact>>, Vec<u64>), QueryError> {
-        let (found, listed) = self.log_within(v, wanted, within)?;
+    ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
+        let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
+        // Below C(g) the log is not asked, so that a segment gone from there is not missed (Q-12942).
+        let mut log = within;
+        if !v.chunks().files().is_empty() {
+            let spans = v.chunks().tail_spans(within.above, upto);
+            log.above = spans.first().map_or(Some(upto), |s| s.0);
+        }
+        let (found, vanished) = self.log_within(v, wanted, log)?;
         if v.chunks().files().is_empty() {
-            return Ok((found, listed));
+            return Ok((found, vanished));
         }
         let Some(found) = found else {
-            return Ok((None, listed));
+            return Ok((None, vanished));
         };
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
-        let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
         let Some(mut found) = self.split(v, &ranges, upto, found, within.budget)? else {
-            return Ok((None, listed));
+            return Ok((None, vanished));
         };
         found.retain(|f| within.above.is_none_or(|a| f.position > a));
-        Ok((Some(found), listed))
+        Ok((Some(found), vanished))
     }
 
     /// [`DurableReader::lookup_within`] from the log alone.
@@ -59,12 +79,21 @@ impl DurableReader {
         v: &View,
         wanted: &[Wanted],
         within: Within,
-    ) -> Result<(Option<Vec<FoundFact>>, Vec<u64>), QueryError> {
+    ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
+        self.once_more(|| self.log_once(v, wanted, within))
+    }
+
+    fn log_once(
+        &self,
+        v: &View,
+        wanted: &[Wanted],
+        within: Within,
+    ) -> Result<(Option<Vec<FoundFact>>, u64), Ended> {
         // Segments read through their series batches are read without the lookups' lock (Q-1150).
         let (mut l, planned) = self.read_at_cut(
             v,
             |r, lost| r.lookup_planned(wanted, lost, within),
-            |(l, _)| (l.stamp, l.durable),
+            |(l, _)| (l.stamp, l.durable, l.released),
         )?;
         #[cfg(test)]
         if let Some(hook) = self
@@ -90,17 +119,17 @@ impl DurableReader {
         }
         #[cfg(test)]
         self.listed.fetch_add(l.segments_listed, Ordering::Relaxed);
-        let listed = std::mem::take(&mut l.listed);
         if l.overflowed {
             #[cfg(test)]
             self.overflows.fetch_add(1, Ordering::Relaxed);
-            return Ok((None, listed));
+            return Ok((None, l.vanished));
         }
-        Ok((Some(complete(l, v)?), listed))
+        let vanished = l.vanished;
+        Ok((Some(complete(l, v)?), vanished))
     }
 
     /// About how many facts a lookup of `wanted` would find ([`LogReader::estimate`]); `None` before the lookups' log
-    /// reader has listed the segments.
+    /// reader has met the segments.
     pub(crate) fn estimate(&self, wanted: &[Wanted]) -> Option<u64> {
         let g = self.lookups.lock().unwrap_or_else(PoisonError::into_inner);
         g.as_ref()?.estimate(wanted)
@@ -109,11 +138,13 @@ impl DurableReader {
     /// The last position at or below `v`'s cut whose batch was committed at or before `at` (`spec.md` §2.3 As-of
     /// time); the origin when there is none.
     pub(crate) fn position_at(&self, v: &View, at: i64) -> Result<LogPos, QueryError> {
-        let f = self.read_at_cut(
-            v,
-            |r, lost| r.position_at(at, lost),
-            |f| (f.stamp, f.durable),
-        )?;
+        let f = self.once_more(|| {
+            self.read_at_cut(
+                v,
+                |r, lost| r.position_at(at, lost),
+                |f| (f.stamp, f.durable, f.released),
+            )
+        })?;
         if !f.complete {
             return Err(unreadable());
         }
@@ -163,7 +194,7 @@ impl DurableReader {
 
     /// `log`'s facts above C(g) with the compacted files' facts at or below it and at or below `upto` in the
     /// `ranges` (series, from, to), in log order (chunk design 5.1 C2e, V-2); `None` when the files' facts would
-    /// pass `budget` bytes. The log is still read below C(g) (Q-4046); its rows there are dropped and the dedup
+    /// pass `budget` bytes. What the log was still read for below C(g) (Q-4046) is dropped, and the dedup
     /// joins ranges that overlap.
     fn split(
         &self,
@@ -212,10 +243,27 @@ impl DurableReader {
     fn at_cut(
         &self,
         v: &View,
-        read: impl FnOnce(&mut LogReader, &dyn Fn(u64, u64, u64) -> bool) -> Result<Lookup, ReaderError>,
+        mut read: impl FnMut(
+            &mut LogReader,
+            &dyn Fn(u64, u64, u64) -> bool,
+        ) -> Result<Lookup, ReaderError>,
     ) -> Result<Vec<FoundFact>, QueryError> {
-        let l = self.read_at_cut(v, read, |l| (l.stamp, l.durable))?;
+        let l = self
+            .once_more(|| self.read_at_cut(v, &mut read, |l| (l.stamp, l.durable, l.released)))?;
         complete(l, v)
+    }
+
+    /// `read`, once more if it met a segment released by a record its view's cut knows of: that lookup let the
+    /// segment go, and the compacted files the view holds serve its facts (Q-12837).
+    fn once_more<T>(&self, mut read: impl FnMut() -> Result<T, Ended>) -> Result<T, QueryError> {
+        let got = match read() {
+            Err(Ended::Released(_)) => read(),
+            got => got,
+        };
+        got.map_err(|e| match e {
+            Ended::Released(e) => query_error(&self.dir, e),
+            Ended::With(e) => e,
+        })
     }
 
     /// `read` on the lookups' log reader, opened at the first, with the regions taken as lost at `v`: those the
@@ -224,7 +272,7 @@ impl DurableReader {
         &self,
         v: &View,
         read: impl FnOnce(&mut LogReader, &dyn Fn(u64, u64, u64) -> bool) -> Result<T, ReaderError>,
-    ) -> Result<T, QueryError> {
+    ) -> Result<T, Ended> {
         let mut g = self.lookups.lock().unwrap_or_else(PoisonError::into_inner);
         if g.is_none() {
             *g = Some(
@@ -243,33 +291,40 @@ impl DurableReader {
             };
             self.latch.judge(in_recorded, file_id, start, end)
         };
-        read(reader, &skip).map_err(|e| query_error_at(&self.dir, e, v.cut().epoch))
+        let epoch = v.cut().epoch;
+        read(reader, &skip).map_err(|e| match e {
+            ReaderError::Released { record, .. } if record <= epoch => Ended::Released(e),
+            e => Ended::With(query_error_at(&self.dir, e, epoch)),
+        })
     }
 
+    /// [`DurableReader::with_lookups`], ended when `mark`, what the read says of the stamp and position it read up to and
+    /// of what was released (Q-12937), does not hold `v`'s cut.
     fn read_at_cut<T>(
         &self,
         v: &View,
         read: impl FnOnce(&mut LogReader, &dyn Fn(u64, u64, u64) -> bool) -> Result<T, ReaderError>,
-        mark: impl FnOnce(&T) -> (LogStamp, LogPos),
-    ) -> Result<T, QueryError> {
+        mark: impl FnOnce(&T) -> (LogStamp, LogPos, Option<u64>),
+    ) -> Result<T, Ended> {
         #[cfg(test)]
         self.lookups_made.fetch_add(1, Ordering::Relaxed);
         let l = self.with_lookups(v, read)?;
         let cut = v.cut();
-        let (stamp, durable) = mark(&l);
+        let (stamp, durable, released) = mark(&l);
         #[cfg(test)]
         if self
             .expire_lookups
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok()
         {
-            return Err(QueryError::CutExpired);
+            return Err(QueryError::CutExpired.into());
         }
         if stamp != cut.stamp
             || durable.generation != cut.durable.generation
             || durable < cut.durable
+            || released.is_some_and(|record| cut.epoch < record)
         {
-            return Err(QueryError::CutExpired);
+            return Err(QueryError::CutExpired.into());
         }
         Ok(l)
     }

@@ -725,7 +725,8 @@ fn at_ends_not_available_when_a_segment_its_first_span_listed_is_gone_before_the
 /// fact (Q-1066).
 #[test]
 fn at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span() {
-    let mut rig = Rig::with_log("at-span-gone", seals(Duration::from_millis(20)));
+    // A compacted copy would answer for the segment removed (Q-12942).
+    let mut rig = Rig::log_only("at-span-gone", seals(Duration::from_millis(20)));
     let id = rig.ids[2];
     let now = rig.clock.wall().0;
     let hour = 3_600_000_000_000i64;
@@ -773,6 +774,7 @@ fn at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_late
 
 mod listed;
 mod shelves;
+mod vanished;
 mod windows;
 
 /// The longest a seal and the series directory it triggers are waited for.
