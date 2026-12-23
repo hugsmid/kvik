@@ -569,8 +569,8 @@ fn damage_in_the_tail_reads_the_same_through_chunks_as_through_the_log() {
     differential(&rig, &times).unwrap();
 }
 
-/// Damage in a log segment under compacted files: reads and lookups through chunks stay whole, though the
-/// lookups still read the log there (Q-4046) and the log alone does not.
+/// Damage in a log segment under compacted files: reads and lookups through chunks stay whole, and the log alone does
+/// not. A lookup needs no read before it that met the damage (Q-13724).
 #[test]
 fn damage_in_a_compacted_log_segment_leaves_chunk_reads_and_lookups_whole() {
     let (rig, _) = revised("compacted-damage");
@@ -584,6 +584,9 @@ fn damage_in_a_compacted_log_segment_leaves_chunk_reads_and_lookups_whole() {
     }];
     let looked = r.lookup(&r.snapshot().unwrap(), &wanted).unwrap();
     flip_middle(&rig, &segments(&rig)[0]);
+    let (first, _) = readers(&rig);
+    let got = first.lookup(&first.snapshot().unwrap(), &wanted);
+    assert_eq!(got.unwrap(), looked);
     let (r, oracle) = readers(&rig);
     assert_eq!(read(&r, &rig, all, ReadView::History), before);
     assert_ne!(read(&oracle, &rig, all, ReadView::History), before);

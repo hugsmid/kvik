@@ -8337,7 +8337,8 @@ Open, lead. **Scenario.** The lookups of `latest` and the empty probe of `search
 from the compacted files and drop the log's there, but the log reader's lookups take no position span, so they still
 read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
 `lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041. The empty
-probe of `search_back` asks the log above C(g) only (Q-12942).
+probe of `search_back` asks the log above C(g) only (Q-12942), and so do the lookups of `latest` (Q-13724); `lookup_at`
+asks it for no position at or below C(g).
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -15464,6 +15465,10 @@ begins lower still reads one below the bound. What was released is said by the b
 `a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
 `a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
 `what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`.
+A read of a range no longer meets damage below what the compacted files cover, and it was that meeting that let a later
+lookup of `latest`, which asked the log with no bound, take the damage as lost. Those lookups ask above C(g) too
+(Q-4046), so they are whole whether a read came first or not. Pinned as
+`damage_in_a_compacted_log_segment_leaves_chunk_reads_and_lookups_whole`.
 **Settle by.** With Q-13723.
 
 ## Q-13725 — An estimate over a summary that begins at a lower bound (lead)
