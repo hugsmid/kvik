@@ -13,6 +13,7 @@ mod copies;
 mod crashes;
 mod grown;
 mod histories;
+mod objects;
 mod restarts;
 mod rows;
 mod seen;
