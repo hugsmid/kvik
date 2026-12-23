@@ -16904,3 +16904,89 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13106 — What a twin's compacted file holds in the self-repair matrix (lead)
+Lead, test method. The store writes a file a period, the model a file a series, so their files' ranges differ, and with
+them the range of the loss when one is recorded lost.
+**Provisional default (recommended).** The matrix pairs each compacted file with one of the model's and restates the
+model's to hold every position of the store's range. It compares losses, not which positions a file serves.
+Where two such files overlap, the model gives a loss the latest finding of either, so no generated case writes the
+lower file a finding after the upper one's.
+The model does not learn to make a compacted file again from its inputs: that writes new content under a new file, and
+the chunk job's own tests hold the content. The matrix asserts by hand, with no twin, the two rows in which a damaged
+file is made again.
+**Settle by.** A row whose outcome turns on a position inside a file's range that the file does not hold.
+
+## Q-13107 — A quarantined compacted file in health (lead)
+Lead, test method. The model raises its fatal `Quarantined` for a damaged compacted file and keeps it once the file is
+recorded lost; the store raises `CompactedFileDamaged`, which only degrades, and drops it at `record_file_lost`.
+**Provisional default (recommended).** The matrix reads the first as the second, and as nothing once the file is lost.
+**Settle by.** The next review of the model's health reasons.
+
+## Q-13108 — A damaged batch of the open segment that only a read has found (lead)
+Lead, durability. In a store with no backup only such a batch gives a loss in `Found`: a reader of the store's process
+meets it, and the next start records it. By `spec.md` §8 Attention it is no corruption until then; the model lists it at
+once, undated. `acknowledge_losses` may name it (§8 Acknowledging a loss). The model then also names its corruption
+seen; the store has no record to name, so the start that records the loss, by then closed by the operator, raises an
+alert nobody has seen.
+**Provisional default (recommended).** The matrix damages the batch while the store runs, between two whole ones, and
+leaves the model's undated corruption out of the compare. It pins the late alert. An operator's close should cover the
+corruption the loss is recorded with later.
+**Settle by.** Before self-repair is announced.
+
+## Q-13109 — A loss that grows by a second lost file (lead)
+Lead, durability. Two files of one run have overlapping ranges. The second one's lost-range record takes the file's own
+first position as its identity, not that of the loss it meets (the model's rule, and that of `spec.md` §3 Order of a
+start, step 4), and the reports fold the two under the lower. So: (a) if the first loss starts lower, `record_file_lost`
+records and retires the second file and still answers `OutcomeUnknown`, at every later call too; (b) if it starts
+higher, the loss the application knows changes its identity: `repair_done` under the old one does nothing, and one made
+before is forgotten; (c) the second finding's `loss` names an identity no report has.
+**Provisional default (recommended).** The matrix pins each and compares the two losses as one. The record should
+take the lowest identity its range meets. A loss of the log that grows after it closed is made by one record on each
+side, since no call writes one.
+**Settle by.** Before self-repair is announced.
+
+## Q-13110 — When a restarted store shows a damage mark again (lead)
+Lead, test method. A start from the seed files does not mark the live files its quarantine records name; the chunk
+job's plan does.
+**Provisional default (recommended).** The matrix takes one turn of the chunk job after a start before it compares.
+**Settle by.** A start that gives the marks back.
+
+## Q-13111 — A file's loss the engine closed while its finding is not seen (lead)
+Lead, test method. `spec.md` §8 Self-repair: closed, a loss no longer degrades health, and its alert stays. The store
+does so (Q-10425). The model, and the in-memory backend over it, still hold such a loss unacknowledged, and health
+degraded, until the finding is seen (Q-7030).
+**Provisional default (recommended).** The specification and the store are right; the matrix reads a loss the model
+closed as re-send ended or restored in full as acknowledged. The model then takes an `acknowledge_losses` naming it as
+the operator's close, which the store does not, so no case names one.
+**Settle by.** The model following Q-10425.
+
+## Q-13112 — A damage mark made while the chunk job waits (lead)
+Lead, scheduling. A read or the scheduled check marks a compacted file damaged; its quarantine record and its repair
+are the chunk job's, whose wait ends with the next listed segment or its own deadline, not with a mark. In a store that
+seals nothing the finding stays unrecorded, raises no alert, and a restart forgets it.
+**Provisional default (recommended).** The matrix steps the job by hand and pins the wait. A new mark should wake it.
+**Settle by.** Before self-repair is announced.
+
+## Q-13113 — What says that a compacted file was made again (lead)
+Lead, API. A compacted file made again from its inputs is retired with its finding uncleared, so by Q-7341 its alert
+never says `repaired`. Its damage mark lasts for the process run (Q-7857), so `CompactedFileDamaged` names the retired
+file until a restart, although its replacement serves every read.
+**Provisional default (recommended).** The matrix pins both. A finding whose file is retired and not lost should read as
+repaired, and the publish that retires a marked file should drop its mark.
+**Settle by.** With Q-13112.
+
+## Q-13114 — A new reader over a damaged file that is not recorded lost (lead)
+Lead, API. A recorded loss voids the series directory, so the next reader seeds its definitions from the compacted
+files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost or the store writes its next
+series directory, no new reader reads anything, the losses included.
+**Provisional default (recommended).** The matrix allows that refusal, naming a file it damaged, and no other.
+**Settle by.** The next review of a reader's start.
+
+## Q-13115 — The repair turn and a loss whose finding is already seen (lead)
+Lead, durability. Naming a lost file's finding seen acknowledges its part of the loss in the catalogue (Q-7030,
+Q-10425), so `Acks::due` leaves the loss out, although it has no closing record, reads `AwaitingResend` and degrades
+health. The maintenance thread then never closes it; a `tick`, `repair_done` or an open does.
+**Provisional default (recommended).** The matrix pins it. `Acks::due` should ask what the reports ask, whether a
+closing record covers the loss.
+**Settle by.** Before self-repair is announced.
