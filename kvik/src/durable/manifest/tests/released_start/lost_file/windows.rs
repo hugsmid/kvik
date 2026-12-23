@@ -5,9 +5,12 @@ use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
+use crate::SeriesKey;
+use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
+use crate::durable::tree::job::latest_t;
 use crate::durable::windows::{nodes::NODES_USED, window_of};
 use crate::read::{Aggregate, Window};
 use crate::series::ValueType;
@@ -297,6 +300,18 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     let again = root(&r);
     assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
     w.shutdown().unwrap();
+    // Q-13299: a reader that continues the directory this start wrote has the same latest state.
+    let after = reader(&r);
+    let _ = counts(&after, id);
+    assert!(after.seeded());
+    let (state, newest) = after
+        .with_latest(|v| {
+            let state = latest::series(v, &SeriesKey::Id(id))?.latest_t;
+            Ok((state, latest_t(&after, v, u64::from(id.0)).unwrap()))
+        })
+        .unwrap();
+    assert!(state.map(|t| t.0) < Some(2 * WEEK), "of the kept log alone");
+    assert!(newest >= Some(2 * WEEK));
 }
 
 /// Q-11597: the start after a recorded loss folds the kept log alone, whose facts end two weeks before the newest

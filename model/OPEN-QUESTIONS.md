@@ -16770,10 +16770,10 @@ cursor file: one that returns a fault writes none, not even one already due whil
 Lead, reads. Found with Q-13286, not caused by it. After a loss is recorded no series directory of before it is kept, and
 the next start's latest state folds the kept log alone. A series whose newest facts are all in released segments then
 has an older live value and `latest_t`, or none, while `facts` and windows read the compacted files (inferred from the
-code; the state's newest time is measured).
+code; the state's newest time is measured). The series directory that start writes carries the same state to the next.
 **Provisional default (recommended).** Left as it is here. Such a state should be unsure of every series, as one that
-passed over a segment is (Q-11661), so that the live value is searched for in both; `latest_t` takes the greater, as the
-tree's rebuild does.
+passed over a segment is (Q-11661), and its directory void for the next start, so that the live value is searched for
+in both; `latest_t` takes the greater, as the tree's rebuild does.
 **Settle by.** Before a release that offers `record_file_lost` on a store with released segments, with Q-13289.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)

@@ -373,12 +373,11 @@ impl Fill {
 
 /// No fact of series `id` is above it: a released one may be newer than the state's latest, and what the walk takes as
 /// empty is published as covered.
-fn latest_t(r: &DurableReader, v: &View, id: u64) -> Result<Option<i64>, String> {
+pub(crate) fn latest_t(r: &DurableReader, v: &View, id: u64) -> Result<Option<i64>, String> {
     let id = u32::try_from(id).map_err(|e| e.to_string())?;
     let info = latest::series(v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
     let compacted = r.compacted_latest(v)?;
-    let released = compacted.and_then(|c| c.get(&id).copied());
-    Ok(info.latest_t.map(|t| t.0).max(released))
+    Ok(info.latest_t.map(|t| t.0).max(compacted.get(&id).copied()))
 }
 
 /// Series `id`'s facts with `t` in `[a, b)` at `v`'s cut; `None` for a series no longer in the registry.

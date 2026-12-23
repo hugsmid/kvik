@@ -851,18 +851,15 @@ impl DurableReader {
         self.lock().part = part;
     }
 
-    /// The greatest `t` of each series the compacted files hold, where `v`'s latest state may lack a released fact
-    /// (Q-11597); `None` where it does not.
-    pub(crate) fn compacted_latest(&self, v: &View) -> Result<Option<NewestTimes>, String> {
-        if !v.latest().kept_only() && !v.latest().broken() {
-            return Ok(None);
-        }
+    /// The greatest `t` of each series the compacted files hold at `v`'s cut. The latest state may lack a released
+    /// fact (Q-11597), also one that continues a series directory: a start over the kept log alone writes such.
+    pub(crate) fn compacted_latest(&self, v: &View) -> Result<NewestTimes, String> {
         let epoch = v.chunks().epoch();
         let mut kept = super::lock(&self.compacted_latest);
         if let Some((e, held)) = &*kept
             && *e == epoch
         {
-            return Ok(Some(held.clone()));
+            return Ok(held.clone());
         }
         let read = super::read::chunk_source::latest_by_series(
             &*self.env.fs,
@@ -873,7 +870,7 @@ impl DurableReader {
         .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
         let read = Arc::new(read);
         *kept = Some((epoch, read.clone()));
-        Ok(Some(read))
+        Ok(read)
     }
 
     /// Live values found in the log because a state could not tell.
