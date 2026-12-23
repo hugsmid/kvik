@@ -3,9 +3,12 @@
 //! each series' size; then passes over the inputs take the rows of one group of series (in name order) for at most
 //! 16 partitions. Count passes come first, since a file's description precedes its data and names its positions
 //! (Q-1535); a run of one pass counts and writes from the same rows. Each file is written through its writer's
-//! sink in 128 KiB pieces and synced every 1 MiB, then verified a block at a time.
+//! sink in 128 KiB pieces and synced every 1 MiB, then verified a block at a time. A merge of compacted files takes
+//! the same stages (Q-7672).
 
 mod census;
+mod file_source;
+mod merge;
 mod passes;
 mod verification;
 
@@ -16,6 +19,7 @@ use kvik_chunk::file::Position;
 use kvik_log::entries::Entry;
 use kvik_log::writer::share::{Background, Next};
 
+use super::merge::Merge;
 use super::plan::Candidate;
 use super::run::{OwnedInput, RunInput, Src};
 use super::segment::{PIECE, Segment};
@@ -25,6 +29,7 @@ use super::{Cause, Output, RunError, Stall};
 #[cfg(test)]
 pub(super) use census::window;
 use census::{Census, Plan};
+use file_source::FileSource;
 use passes::{Open, Rows, pending};
 
 /// Bytes written to an output between its syncs (compaction design §4).
@@ -32,15 +37,61 @@ pub(super) const SYNC_EVERY: u64 = 1 << 20;
 /// The compression context and other fixed costs, counted whole (compaction design §4 Memory).
 pub(super) const FIXED: u64 = 2 << 20;
 
+/// What the task reads: a run's log segments, or a merge's compacted files.
+enum Feed {
+    Segments(Vec<Candidate>),
+    Files(Merge),
+}
+
+impl Feed {
+    fn len(&self) -> usize {
+        match self {
+            Feed::Segments(s) => s.len(),
+            Feed::Files(m) => m.files.len(),
+        }
+    }
+
+    /// Opens input `i`, if there is one.
+    fn open(&self, input: &RunInput<'_>, i: usize) -> Result<Option<Source>, RunError> {
+        Ok(match self {
+            Feed::Segments(s) => match s.get(i) {
+                Some(c) => Some(Source::Segment(Box::new(Segment::open(input.fs, c)?))),
+                None => None,
+            },
+            Feed::Files(m) => match m.files.get(i) {
+                Some(f) => Some(Source::File(Box::new(FileSource::open(input, *f)?))),
+                None => None,
+            },
+        })
+    }
+}
+
+/// One input being read.
+enum Source {
+    Segment(Box<Segment>),
+    File(Box<FileSource>),
+}
+
+impl Source {
+    fn held(&self) -> u64 {
+        match self {
+            Source::Segment(s) => s.held(),
+            Source::File(f) => f.held(),
+        }
+    }
+
+    fn next(&self) -> Next {
+        match self {
+            Source::Segment(s) => s.reading(),
+            Source::File(f) => f.reading(),
+        }
+        .map_or(Next::Cpu, Next::Device)
+    }
+}
+
 enum Stage {
-    Census {
-        seg: usize,
-        segment: Option<Segment>,
-    },
-    Pass {
-        k: usize,
-        rows: Rows,
-    },
+    Census { seg: usize, source: Option<Source> },
+    Pass { k: usize, rows: Rows },
     Verify(Box<Check>),
     Done,
 }
@@ -48,7 +99,7 @@ enum Stage {
 /// The stepped run.
 pub(crate) struct RunTask<'a> {
     src: Src<'a>,
-    segments: Vec<Candidate>,
+    feed: Feed,
     cap: u64,
     census: Census,
     plan: Option<Plan>,
@@ -65,10 +116,20 @@ pub(crate) struct RunTask<'a> {
 impl<'a> RunTask<'a> {
     /// A run over `segments` (from [`super::plan`]) that holds at most about `memory` bytes.
     pub(crate) fn new(input: RunInput<'a>, segments: Vec<Candidate>, memory: u64) -> Self {
-        Self::from_src(Src::Borrowed(input), segments, memory)
+        Self::from_src(Src::Borrowed(input), Feed::Segments(segments), memory)
     }
 
-    fn from_src(src: Src<'a>, segments: Vec<Candidate>, memory: u64) -> Self {
+    /// A merge that holds at most about `memory` bytes.
+    pub(crate) fn merging(input: RunInput<'a>, merge: Merge, memory: u64) -> Self {
+        Self::from_src(Src::Borrowed(input), Feed::Files(merge), memory)
+    }
+
+    fn from_src(src: Src<'a>, feed: Feed, memory: u64) -> Self {
+        // A merge's ranges are those of the positions its files hold, met in the census.
+        let segments = match &feed {
+            Feed::Segments(s) => s.as_slice(),
+            Feed::Files(_) => &[],
+        };
         let ranges = segments
             .iter()
             .map(|c| {
@@ -88,7 +149,7 @@ impl<'a> RunTask<'a> {
             .collect();
         Self {
             src,
-            segments,
+            feed,
             cap: memory,
             census: Census {
                 ranges,
@@ -102,7 +163,7 @@ impl<'a> RunTask<'a> {
             data_dir: false,
             stage: Stage::Census {
                 seg: 0,
-                segment: None,
+                source: None,
             },
             peak: 0,
             outcome: None,
@@ -133,8 +194,14 @@ impl<'a> RunTask<'a> {
 
     fn held(&self) -> u64 {
         let segment = match &self.stage {
-            Stage::Census { segment, .. } => segment.as_ref().map_or(0, Segment::held),
-            Stage::Pass { rows, .. } => rows.segment.as_ref().map_or(0, Segment::held) + rows.bytes,
+            Stage::Census { source, .. } => source.as_ref().map_or(0, Source::held),
+            // A file read for a pass keeps at most what the census read of it.
+            Stage::Pass { rows, .. } => {
+                rows.source
+                    .as_ref()
+                    .map_or(0, |s| s.held().max(self.census.source))
+                    + rows.bytes
+            }
             Stage::Verify(c) => c.held(),
             Stage::Done => 0,
         };
@@ -207,7 +274,16 @@ impl<'a> RunTask<'a> {
 impl RunTask<'static> {
     /// A run that owns its input, for the store's job.
     pub(crate) fn owned(input: OwnedInput, segments: Vec<Candidate>, memory: u64) -> Self {
-        Self::from_src(Src::Owned(Box::new(input)), segments, memory)
+        Self::from_src(
+            Src::Owned(Box::new(input)),
+            Feed::Segments(segments),
+            memory,
+        )
+    }
+
+    /// A merge that owns its input, for the store's job.
+    pub(crate) fn owned_merge(input: OwnedInput, merge: Merge, memory: u64) -> Self {
+        Self::from_src(Src::Owned(Box::new(input)), Feed::Files(merge), memory)
     }
 }
 
@@ -215,15 +291,15 @@ impl Background for RunTask<'static> {
     fn next(&mut self) -> Next {
         match &self.stage {
             Stage::Census {
-                segment: Some(s), ..
-            } => s.reading().map_or(Next::Cpu, Next::Device),
-            Stage::Census { seg, .. } if *seg < self.segments.len() => Next::Device(0),
+                source: Some(s), ..
+            } => s.next(),
+            Stage::Census { seg, .. } if *seg < self.feed.len() => Next::Device(0),
             Stage::Pass { k, .. } if self.plan.as_ref().is_some_and(|p| *k >= p.passes.len()) => {
                 Next::Device(0)
             }
-            Stage::Pass { rows, .. } if !rows.collected => match &rows.segment {
-                Some(s) => s.reading().map_or(Next::Cpu, Next::Device),
-                None if rows.seg < self.segments.len() => Next::Device(0),
+            Stage::Pass { rows, .. } if !rows.collected => match &rows.source {
+                Some(s) => s.next(),
+                None if rows.seg < self.feed.len() => Next::Device(0),
                 None => Next::Cpu,
             },
             Stage::Pass { .. } => {

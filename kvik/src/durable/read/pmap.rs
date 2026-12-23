@@ -40,6 +40,8 @@ impl<K: Ord + Clone, V: Clone + PartialEq> PartialEq for PMap<K, V> {
     }
 }
 
+impl<K: Ord + Clone, V: Clone + Eq> Eq for PMap<K, V> {}
+
 /// What the maps of this thread have done since it started: the cost of a change to a published map and of a read.
 #[cfg(test)]
 pub(crate) mod count {
@@ -171,6 +173,53 @@ fn insert_in<K: Ord + Clone, V: Clone>(
                 right.map(|r| (r[0].0.clone(), new_node(Node::Branch(r)))),
             )
         }
+    }
+}
+
+/// Below this many entries a node a removal shrank joins a neighbour, where one node holds both with room to spare.
+const SPARSE: usize = NODE / 4;
+
+fn node_len<K, V>(n: &Node<K, V>) -> usize {
+    match n {
+        Node::Leaf(es) => es.len(),
+        Node::Branch(cs) => cs.len(),
+    }
+}
+
+/// Removes `k`, which the node holds. May leave the node empty.
+fn remove_in<K: Ord + Clone, V: Clone>(node: &mut Arc<Node<K, V>>, k: &K) -> Option<V> {
+    match make_mut(node) {
+        Node::Leaf(es) => {
+            let i = es.binary_search_by(|(e, _)| e.cmp(k)).ok()?;
+            Some(es.remove(i).1)
+        }
+        Node::Branch(cs) => {
+            let i = child(cs, k)?;
+            let old = remove_in(&mut cs[i].1, k);
+            let len = node_len(&cs[i].1);
+            if len == 0 {
+                cs.remove(i);
+                return old;
+            }
+            cs[i].0 = first_key(&cs[i].1).clone();
+            if len < SPARSE && cs.len() > 1 {
+                let left = i.saturating_sub(1);
+                if node_len(&cs[left].1) + node_len(&cs[left + 1].1) <= NODE / 2 {
+                    let (_, right) = cs.remove(left + 1);
+                    join(&mut cs[left].1, &right);
+                }
+            }
+            old
+        }
+    }
+}
+
+/// Appends the entries of `right`, a node of the same level.
+fn join<K: Clone, V: Clone>(left: &mut Arc<Node<K, V>>, right: &Node<K, V>) {
+    match (make_mut(left), right) {
+        (Node::Leaf(a), Node::Leaf(b)) => a.extend_from_slice(b),
+        (Node::Branch(a), Node::Branch(b)) => a.extend_from_slice(b),
+        _ => unreachable!("neighbours are of one level"),
     }
 }
 
@@ -466,6 +515,23 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
         old
     }
 
+    /// Removes the value under `k`; copies the nodes above it that are shared.
+    pub(crate) fn remove(&mut self, k: &K) -> Option<V> {
+        self.get(k)?;
+        let root = self.root.as_mut()?;
+        let old = remove_in(root, k);
+        self.len -= 1;
+        while let Node::Branch(cs) = &**root
+            && let [(_, only)] = &cs[..]
+        {
+            *root = only.clone();
+        }
+        if self.len == 0 {
+            self.root = None;
+        }
+        old
+    }
+
     /// The value under `k`.
     pub(crate) fn get(&self, k: &K) -> Option<&V> {
         let mut n = self.root.as_deref()?;
@@ -552,150 +618,4 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use proptest::prelude::*;
-
-    use super::*;
-
-    fn bound(b: Option<(bool, u16)>) -> Bound<u16> {
-        match b {
-            None => Bound::Unbounded,
-            Some((true, k)) => Bound::Included(k),
-            Some((false, k)) => Bound::Excluded(k),
-        }
-    }
-
-    #[derive(Clone, Debug)]
-    enum Op {
-        Insert(u16, u32),
-        Snapshot,
-        Retain(u16),
-    }
-
-    fn op() -> impl Strategy<Value = Op> {
-        prop_oneof![
-            8 => (0u16..600, any::<u32>()).prop_map(|(k, v)| Op::Insert(k, v)),
-            1 => Just(Op::Snapshot),
-            1 => (0u16..600).prop_map(Op::Retain),
-        ]
-    }
-
-    proptest! {
-        #[test]
-        fn a_map_and_its_snapshots_read_as_ordered_maps_do(
-            ops in prop::collection::vec(op(), 0..400),
-            ranges in prop::collection::vec(
-                (prop::option::of((any::<bool>(), 0u16..600)), prop::option::of((any::<bool>(), 0u16..600))),
-                1..8,
-            ),
-        ) {
-            let mut m = PMap::default();
-            let mut b = BTreeMap::new();
-            let mut snaps = Vec::new();
-            for op in ops {
-                match op {
-                    Op::Insert(k, v) => prop_assert_eq!(m.insert(k, v), b.insert(k, v)),
-                    Op::Snapshot => snaps.push((m.clone(), b.clone())),
-                    Op::Retain(above) => {
-                        m.retain(|k, _| *k <= above);
-                        b.retain(|k, _| *k <= above);
-                    }
-                }
-            }
-            snaps.push((m, b));
-            for (m, b) in &snaps {
-                prop_assert_eq!(m.len(), b.len());
-                prop_assert_eq!(m.last(), b.last_key_value());
-                for k in [0u16, 1, 299, 599] {
-                    prop_assert_eq!(m.get(&k), b.get(&k));
-                }
-                for (lo, hi) in &ranges {
-                    let (lo, hi) = (bound(*lo), bound(*hi));
-                    let empty = match (lo, hi) {
-                        (Bound::Included(a) | Bound::Excluded(a), Bound::Included(z) | Bound::Excluded(z)) => {
-                            a > z || (a == z && !matches!((lo, hi), (Bound::Included(_), Bound::Included(_))))
-                        }
-                        _ => false,
-                    };
-                    let want: Vec<_> = if empty { Vec::new() } else { b.range((lo, hi)).collect() };
-                    let got: Vec<_> = m.range(lo.as_ref(), hi.as_ref()).collect();
-                    prop_assert_eq!(&got, &want);
-                    let back: Vec<_> = m.range(lo.as_ref(), hi.as_ref()).rev().collect();
-                    prop_assert_eq!(back, want.into_iter().rev().collect::<Vec<_>>());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_change_to_a_shared_map_copies_one_node_a_level_and_leaves_the_snapshot_as_it_was() {
-        let mut m = PMap::from_sorted((0..100_000u32).map(|k| (k, k)));
-        let snap = m.clone();
-        let ((), c) = count::during(|| {
-            *m.get_mut(&50_000).unwrap() = 7;
-            m.insert(100_000, 1);
-        });
-        let levels = 3; // 64^2 < 100,000 <= 64^3
-        assert!(c.copied <= 2 * levels * NODE as u64, "{c:?}");
-        assert!(c.allocations <= 2 * 2 * levels, "{c:?}");
-        assert_eq!(snap.get(&50_000), Some(&50_000));
-        assert_eq!(snap.get(&100_000), None);
-        assert_eq!(m.get(&50_000), Some(&7));
-        assert_eq!(m.len(), 100_001);
-    }
-
-    #[test]
-    fn a_copied_node_takes_the_insert_that_follows_without_growing() {
-        let mut m = PMap::from_sorted((0..NODE as u32).map(|k| (2 * k, ())));
-        let snap = m.clone();
-        m.insert(1, ());
-        let Some(Node::Branch(cs)) = m.root.as_deref() else {
-            panic!("a full leaf split under a branch")
-        };
-        for (_, c) in cs {
-            let Node::Leaf(es) = &**c else {
-                panic!("a leaf")
-            };
-            assert_eq!(es.capacity(), NODE + 1);
-        }
-        assert_eq!(snap.len(), NODE);
-    }
-
-    #[test]
-    fn a_range_read_from_either_end_visits_a_path_not_the_map() {
-        let visits = |n: u32| {
-            let m = PMap::from_sorted((0..n).map(|k| (k, ())));
-            let mid = n / 2;
-            let (back, b) =
-                count::during(|| m.range(Bound::Unbounded, Bound::Included(&mid)).next_back());
-            let (front, f) =
-                count::during(|| m.range(Bound::Excluded(&mid), Bound::Unbounded).next());
-            assert_eq!((back, front), (Some((&mid, &())), Some((&(mid + 1), &()))));
-            (b, f)
-        };
-        let (small, large) = (visits(1_000), visits(1_000_000));
-        for (s, l) in [(small.0, large.0), (small.1, large.1)] {
-            // Both ends descend one path; one level more for a thousand times the entries.
-            assert!(
-                l.visited <= 2 * 4 && l.visited <= s.visited + 4,
-                "{s:?} {l:?}"
-            );
-            assert_eq!(l.allocations, s.allocations, "{s:?} {l:?}");
-            assert_eq!(l.allocations, 2);
-        }
-    }
-
-    #[test]
-    fn appended_keys_fill_their_nodes() {
-        let mut m = PMap::default();
-        for k in 0..(NODE * NODE) as u32 {
-            m.insert(k, ());
-        }
-        let Some(Node::Branch(cs)) = m.root.as_deref() else {
-            panic!("a branch")
-        };
-        assert_eq!(cs.len(), NODE);
-    }
-}
+mod tests;

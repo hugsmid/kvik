@@ -107,6 +107,7 @@ files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
+files-judged    files judged_catalogue
 files-cold      files cold_records
 files-restated  files restate_append
 files-release   files release_backup
@@ -153,6 +154,7 @@ kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
+kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::

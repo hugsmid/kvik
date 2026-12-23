@@ -7,19 +7,21 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use kvik_chunk::file::{
-    Batch, CHUNK_ROWS, Class, Description, Fact, FileWriter, Identity, Level, Position,
+    Batch, CHUNK_ROWS, Class, Description, Fact, FileWriter, Identity, Position,
 };
 use kvik_log::content::Item;
 use kvik_log::entries::{Definition, Entry};
 use kvik_log::fs::{FsFile, OpenMode};
 
 use super::super::run::{DATA_DIR, RunInput, info, rank, tmp_path};
-use super::super::segment::{Decoded, Event, PIECE, Segment};
+use super::super::segment::{Decoded, Event, PIECE};
 use super::super::verify::Written;
 use super::super::{Output, RunError, chunk_fact};
 
 use super::census::{Group, Plan};
-use super::{RunTask, SYNC_EVERY, Stage};
+use super::file_source::FileEvent;
+use super::merge::{Part, collect_file};
+use super::{Feed, RunTask, SYNC_EVERY, Source, Stage};
 
 pub(super) const CURRENT: u8 = 0;
 pub(super) const REVISION: u8 = 1;
@@ -49,6 +51,8 @@ pub(super) struct Meta {
     /// Its series (a series' set-aside rows counted again) and rows, so its writer's index is allocated once.
     pub(super) series: u64,
     pub(super) rows: u64,
+    /// Its first and last series with a name, by their place in name order.
+    pub(super) names: Option<((usize, u32), (usize, u32))>,
 }
 
 impl Meta {
@@ -90,7 +94,7 @@ impl Open {
 #[derive(Default)]
 pub(super) struct Rows {
     pub(super) seg: usize,
-    pub(super) segment: Option<Segment>,
+    pub(super) source: Option<Source>,
     pub(super) rows: Vec<PRow>,
     pub(super) collected: bool,
     pub(super) opened: bool,
@@ -114,10 +118,8 @@ impl RunTask<'_> {
             plan.windows[pass.window].clone(),
             plan.groups[pass.group].clone(),
         );
-        let first_of_window = pass.group == 0;
-        let last_of_window = pass.group + 1 == plan.groups.len();
         if !rows.collected {
-            if rows.seg == 0 && rows.segment.is_none() && rows.rows.capacity() == 0 {
+            if rows.seg == 0 && rows.source.is_none() && rows.rows.capacity() == 0 {
                 let want = match plan.taken.get(&(pass.window, pass.group)) {
                     Some(&n) => n as u64,
                     None => {
@@ -129,45 +131,72 @@ impl RunTask<'_> {
                 rows.rows.reserve_exact(usize::try_from(want).unwrap_or(0));
                 rows.bytes = (rows.rows.capacity() * std::mem::size_of::<PRow>()) as u64;
             }
-            let Some(c) = self.segments.get(rows.seg) else {
+            let input = self.src.view();
+            let Some(open) = &mut rows.source else {
+                rows.source = self.feed.open(&input, rows.seg)?;
+                if rows.source.is_some() {
+                    return Ok(None);
+                }
                 rows.collected = true;
                 if pass.count {
                     plan.taken
                         .insert((pass.window, pass.group), rows.rows.len());
                 }
                 place(plan, &mut rows.rows, &mut self.entries, pass.count);
-                if pass.count && pass.window + 1 == plan.windows.len() && last_of_window {
+                if pass.count && plan.passes.get(*k + 1).is_none_or(|p| !p.count) {
                     plan.files = plan.metas.keys().copied().collect();
                 }
                 if pass.write && plan.renamed {
-                    by_file_names(&self.src.view(), &self.census.defs, plan, &mut rows.rows);
+                    by_file_names(&input, &self.census.defs, plan, &mut rows.rows);
                 }
                 return Ok(None);
             };
-            let Some(s) = &mut rows.segment else {
-                rows.segment = Some(Segment::open(self.src.view().fs, c)?);
-                return Ok(None);
-            };
-            match s.step(self.src.view().store_id, self.src.view().set_aside)? {
-                Event::Pending => {}
-                Event::End => {
-                    rows.segment = None;
-                    rows.seg += 1;
-                }
-                Event::Batch(d) => {
-                    rows.text += collect(
+            let ended = match open {
+                Source::Segment(s) => match s.step(input.store_id, input.set_aside)? {
+                    Event::Pending => false,
+                    Event::End => true,
+                    Event::Batch(d) => {
+                        rows.text += collect(
+                            plan,
+                            input.weeks_merged,
+                            &window,
+                            &group,
+                            pass.first,
+                            d,
+                            &mut rows.rows,
+                            &mut self.entries,
+                        );
+                        false
+                    }
+                },
+                Source::File(f) => {
+                    let Feed::Files(m) = &self.feed else {
+                        unreachable!("a merge reads files")
+                    };
+                    let part = Part {
                         plan,
-                        self.src.view().weeks_merged,
+                        group: &group,
+                        entries: pass.first && window.start == 0,
+                        set_aside: input.set_aside,
+                    };
+                    let e = f.step(&input, m.period, &part)?;
+                    let end = matches!(e, FileEvent::End);
+                    rows.text += collect_file(
+                        plan,
                         &window,
                         &group,
-                        first_of_window,
-                        d,
+                        input.set_aside,
+                        e,
                         &mut rows.rows,
                         &mut self.entries,
                     );
-                    rows.bytes =
-                        (rows.rows.capacity() * std::mem::size_of::<PRow>()) as u64 + rows.text;
+                    end
                 }
+            };
+            rows.bytes = (rows.rows.capacity() * std::mem::size_of::<PRow>()) as u64 + rows.text;
+            if ended {
+                rows.source = None;
+                rows.seg += 1;
             }
             return Ok(None);
         }
@@ -177,7 +206,7 @@ impl RunTask<'_> {
             self.entries.clear();
             return Ok(None);
         }
-        if !rows.opened && first_of_window {
+        if !rows.opened && pass.first {
             rows.opened = true;
             for i in (0..plan.files.len()).filter(|&i| window.contains(&plan.files[i].0)) {
                 self.open.push(new_output(&self.src.view(), plan, i)?);
@@ -230,7 +259,7 @@ impl RunTask<'_> {
                 }
             }
         }
-        if !last_of_window {
+        if !pass.last {
             *k += 1;
             *rows = Rows::default();
             return Ok(None);
@@ -264,7 +293,7 @@ impl RunTask<'_> {
                     Class::Revision
                 },
                 greatest: meta.greatest,
-                part: 0,
+                part: pi,
             });
             return Ok(None);
         }
@@ -419,6 +448,11 @@ pub(super) fn place(
             if last != run {
                 m.series += 1;
                 last = run;
+                if r.order < plan.named {
+                    let s = (r.order, r.fact.series_id);
+                    let (a, z) = m.names.unwrap_or((s, s));
+                    m.names = Some((a.min(s), z.max(s)));
+                }
             }
         }
     }
@@ -485,6 +519,14 @@ pub(super) fn new_output(input: &RunInput<'_>, plan: &Plan, i: usize) -> Result<
     let key = plan.files[i];
     let meta = &plan.metas[&key];
     let (start, len) = plan.periods[key.0];
+    // Only the parts of a cut period record their ranges; a run's periods differ.
+    let part_of = |p: usize| plan.periods.get(p) == Some(&(start, len));
+    let cut = part_of(key.0 + 1) || key.0.checked_sub(1).is_some_and(part_of);
+    let name = |s: u32| (input.registry)(s).map(|d| d.name);
+    let name_range = meta
+        .names
+        .filter(|_| cut)
+        .and_then(|((_, a), (_, z))| Some((name(a)?, name(z)?)));
     let id = Identity {
         store_id: input.store_id,
         generation: input.generation,
@@ -496,30 +538,32 @@ pub(super) fn new_output(input: &RunInput<'_>, plan: &Plan, i: usize) -> Result<
         } else {
             Class::Revision
         },
-        level: Level::L0,
+        level: plan.level,
         period_start: start,
         period_len: len,
         run_id: input.run_id.unwrap_or(input.first_file_id),
         run_count: u32::try_from(plan.files.len())
             .map_err(|_| io::Error::other("too many outputs"))?,
         inputs: plan.names.clone(),
-        name_range: None,
+        name_range,
         positions: meta.positions.iter().map(|(&g, &n)| (g, n)).collect(),
         has_entries: meta.entries,
         has_set_aside: meta.set_aside,
         complete: true,
     };
-    let batches: Vec<Batch> = plan
-        .batches
-        .iter()
-        .enumerate()
-        .filter(|(b, _)| {
-            meta.used
-                .get(b / 64)
-                .is_some_and(|w| w & (1 << (b % 64)) != 0)
-        })
-        .map(|(_, b)| *b)
-        .collect();
+    let held = meta.used.iter().map(|w| w.count_ones() as usize).sum();
+    let mut batches: Vec<Batch> = Vec::with_capacity(held);
+    batches.extend(
+        plan.batches
+            .iter()
+            .enumerate()
+            .filter(|(b, _)| {
+                meta.used
+                    .get(b / 64)
+                    .is_some_and(|w| w & (1 << (b % 64)) != 0)
+            })
+            .map(|(_, b)| *b),
+    );
     let mut w = FileWriter::new(Vec::new(), id, input.created_at, &description, batches)?;
     w.reserve_index(usize::try_from(meta.series + meta.rows / CHUNK_ROWS as u64).unwrap_or(0));
     Ok(Open {

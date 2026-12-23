@@ -9,7 +9,7 @@ use std::io;
 use kvik_files::appender::{AcknowledgeError, Appender, Held, Opened};
 use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::desc::{FileClass, FileDescription};
-use kvik_files::image::read;
+use kvik_files::image::{read, read_tail};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Record};
 use kvik_log::fs::{FaultOp, Fs, MemFs};
@@ -54,6 +54,29 @@ proptest! {
         for l in c.losses() {
             let (a, b, acked) = naive[&l.log.as_ref().unwrap().identity];
             prop_assert_eq!((l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last, l.acknowledged), (a, b, acked));
+        }
+    }
+
+    #[test]
+    fn the_tail_read_from_any_record_is_what_the_whole_read_gives_and_damage_in_it_is_reported(
+        h in history(), damage in any::<prop::sample::Index>(), bit in 0u8..8,
+    ) {
+        let bytes = manifest_bytes(&h.records);
+        let whole = read(&bytes, &STORE_ID).unwrap().records;
+        for (i, p) in whole.iter().enumerate() {
+            let tail = &bytes[p.end as usize..];
+            let want: Vec<_> = whole[i + 1..].iter().map(|p| p.record.clone()).collect();
+            prop_assert_eq!(read_tail(tail, p.record.epoch), Ok(Some(want.clone())));
+            if let Some(last) = want.last() {
+                prop_assert_eq!(read_tail(tail, last.epoch), Ok(None), "epochs not above the least");
+                prop_assert_eq!(read_tail(&[tail, &[0; 8]].concat(), p.record.epoch), Ok(None));
+                prop_assert_eq!(read_tail(&tail[..tail.len() - 8], p.record.epoch), Ok(None));
+                let mut bad = tail.to_vec();
+                bad[damage.index(tail.len())] ^= 1 << bit;
+                let got = read_tail(&bad, p.record.epoch);
+                // A flip in padding changes no record.
+                prop_assert!(got == Ok(None) || got == Ok(Some(want)), "{:?}", got);
+            }
         }
     }
 

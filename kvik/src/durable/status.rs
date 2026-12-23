@@ -449,6 +449,7 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.longest_merge = r.longest_merge;
             m.repairs_failed = r.repairs_failed;
             m.repair_error = r.repair_error.clone();
             m.repairs_unavailable = r.repairs_unavailable;

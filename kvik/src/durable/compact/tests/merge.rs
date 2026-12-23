@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kvik_chunk::file::{Level, Position};
+use kvik_chunk::file::{Class, CompactedFile, Level, Position};
 use kvik_log::content::Item;
 use kvik_log::entries::Entry;
 use kvik_log::facts::{FactFlags, FactRow, Quality};
@@ -10,7 +10,8 @@ use kvik_model::compaction::Placed;
 use proptest::prelude::*;
 
 use super::super::final_path;
-use super::super::merge::{MergeInput, merge, merge_capped, take};
+use super::super::merge::{MergeInput, merge, merge_capped};
+use super::super::reference::merge::take;
 use super::super::reference::{place, verified_or_removed, write};
 use super::super::run::{RunInput, run};
 use super::super::{Output, RunError, VerifyError};
@@ -41,7 +42,7 @@ prop_compose! {
 
 prop_compose! {
     /// Two to five segments of generation 0, one to three batches each, committed within two days of the data.
-    fn segments()(shape in prop::collection::vec(prop::collection::vec(prop::collection::vec(item(), 1..6), 1..4), 2..6))
+    pub(super) fn segments()(shape in prop::collection::vec(prop::collection::vec(prop::collection::vec(item(), 1..6), 1..4), 2..6))
                  -> Vec<Vec<TestBatch>> {
         let (mut seq, mut commit) = (1u64, 31 * DAY);
         shape.into_iter().map(|batches| batches.into_iter().map(|items| {
@@ -54,7 +55,7 @@ prop_compose! {
     }
 }
 
-fn with_first<'a>(i: &RunInput<'a>, first_file_id: u64) -> RunInput<'a> {
+pub(super) fn with_first<'a>(i: &RunInput<'a>, first_file_id: u64) -> RunInput<'a> {
     RunInput {
         first_file_id,
         run_id: None,
@@ -63,7 +64,7 @@ fn with_first<'a>(i: &RunInput<'a>, first_file_id: u64) -> RunInput<'a> {
 }
 
 /// Moves `outputs` to their final names, as a publish does.
-fn settle(dir: &Path, outputs: &[Output]) -> Vec<(MergeInput, (i64, i64))> {
+pub(super) fn settle(dir: &Path, outputs: &[Output]) -> Vec<(MergeInput, (i64, i64))> {
     outputs
         .iter()
         .map(|o| {
@@ -77,9 +78,9 @@ fn settle(dir: &Path, outputs: &[Output]) -> Vec<(MergeInput, (i64, i64))> {
         .collect()
 }
 
-type Held = BTreeMap<Position, Vec<(super::Content, Placed)>>;
+pub(super) type Held = BTreeMap<Position, Vec<(super::Content, Placed)>>;
 
-fn classes(outputs: &[Output]) -> Held {
+pub(super) fn classes(outputs: &[Output]) -> Held {
     output_contents(outputs)
         .into_iter()
         .map(|(p, v)| (p, v.into_iter().map(|(c, pl)| (c, pl.class)).collect()))
@@ -164,7 +165,7 @@ proptest! {
     }
 }
 
-fn reading(series: u32, t: i64, v: u16) -> Item {
+pub(super) fn reading(series: u32, t: i64, v: u16) -> Item {
     Item::Fact(FactRow {
         series_id: series,
         t,
@@ -175,7 +176,7 @@ fn reading(series: u32, t: i64, v: u16) -> Item {
     })
 }
 
-fn batch(first: u64, commit: i64, items: Vec<Item>) -> TestBatch {
+pub(super) fn batch(first: u64, commit: i64, items: Vec<Item>) -> TestBatch {
     TestBatch {
         first,
         received_at: commit,
@@ -337,7 +338,7 @@ fn many_series(dir: &Path, base: &RunInput<'_>, n: u32) -> (Vec<MergeInput>, (i6
     (files.into_iter().map(|f| f.0).collect(), period)
 }
 
-fn named(s: u32) -> Option<kvik_log::entries::Definition> {
+pub(super) fn named(s: u32) -> Option<kvik_log::entries::Definition> {
     Some(super::gauge(&format!("s/{:04}", 1000 - s)))
 }
 
@@ -361,6 +362,13 @@ impl Drop for Dirs {
             let _ = std::fs::remove_dir_all(d);
         }
     }
+}
+
+/// The bytes of an output's chunks.
+fn output_chunk_bytes(o: &Output) -> u64 {
+    let f = CompactedFile::open(std::fs::read(&o.path).unwrap(), &o.id, None).unwrap();
+    let index = f.index().unwrap();
+    index.iter().map(|e| u64::from(e.chunk_len)).sum()
 }
 
 /// The capped merge of `n` series at a cap of a `divisor`th of the uncapped current output, beside the uncapped one.
@@ -390,8 +398,11 @@ fn a_merge_output_above_the_cap_is_split_into_parts_within_it_holding_the_same_r
     let (whole, parts, cap) = capped("merge-cap", 24, 3);
     assert_eq!(classes(&parts), classes(&whole));
     assert!(parts.len() > whole.len(), "split: {} parts", parts.len());
+    // Q-12867: the cap bounds the series' chunk bytes in the inputs, so an output is within it but for its index,
+    // description and commit times.
     for o in &parts {
-        assert!(o.len <= cap, "a part of {} bytes above {cap}", o.len);
+        let chunks = output_chunk_bytes(o);
+        assert!(chunks <= cap, "a part of {chunks} chunk bytes above {cap}");
         assert_eq!(o.layout.run_count as usize, parts.len());
         assert!(
             o.layout.fact_count > 0 || o.layout.has_entries,
@@ -405,8 +416,10 @@ fn a_merge_output_above_the_cap_is_split_into_parts_within_it_holding_the_same_r
 #[test]
 fn the_parts_of_a_split_output_carry_disjoint_name_ranges_in_name_order() {
     let (_, parts, _) = capped("merge-cap-ranges", 24, 3);
+    // A revision part's range is that of its own series, inside its current part's.
     let mut ranges: Vec<(u32, u32)> = parts
         .iter()
+        .filter(|o| o.layout.class == Class::Current)
         .map(|o| {
             let (a, b) = o
                 .layout
@@ -420,10 +433,7 @@ fn the_parts_of_a_split_output_carry_disjoint_name_ranges_in_name_order() {
     for w in ranges.windows(2) {
         assert!(w[0].0 <= w[0].1 && w[0].1 < w[1].0, "{ranges:?}");
     }
-    assert_eq!(
-        ranges,
-        [(976, 978), (979, 981), (982, 987), (988, 993), (994, 999)]
-    );
+    assert_eq!(ranges, [(976, 988), (989, 995), (996, 999)]);
 }
 
 #[test]

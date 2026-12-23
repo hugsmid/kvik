@@ -219,7 +219,12 @@ impl<S: ReadAt> CompactedFile<S> {
         usize::try_from(listed.min(room)).unwrap_or(0)
     }
 
-    pub(crate) fn index_block(&self, i: usize) -> Result<Vec<IndexEntry>, FileError> {
+    /// The entries of index block `i`, as the root lists them.
+    pub fn index_block(&self, i: usize) -> Result<Vec<IndexEntry>, FileError> {
+        if i >= self.index.records.len() {
+            let at = self.trailer.index_root_offset;
+            return Err(FileError::invalid(at, Fault::Mismatch("index root")));
+        }
         let (entries, skipped) = self.index.block(&self.src, i)?;
         self.skip(skipped);
         let at = self.index.base + self.index.records[i].offset;

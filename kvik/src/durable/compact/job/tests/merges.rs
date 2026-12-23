@@ -15,6 +15,7 @@ mod release;
 mod repair;
 mod repair_stats;
 mod served;
+mod stepped;
 use repair::{merged_holder, quarantines};
 mod unsupported;
 mod upper;
@@ -392,7 +393,7 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
 pub(super) fn drive(r: &Rig, job: &mut Compactor, minutes: u32) {
     for _ in 0..minutes {
         r.clock.advance(Duration::from_secs(60));
-        for _ in 0..20 {
+        for _ in 0..500 {
             if job.next() == Next::Idle {
                 break;
             }

@@ -128,6 +128,10 @@ pub struct Governor {
     bytes: u64,
 }
 
+/// The most work one step is charged: a longer one spans a jump of the clock, as after a suspend, rather than work
+/// (Q-11655).
+const MOST_CHARGED: Duration = Duration::from_secs(2);
+
 impl Governor {
     /// A governor whose first piece may be issued at once; an `io_rate` below the least floor is raised to it (Q-1843).
     pub fn new(cfg: ShareConfig, now: Duration) -> Self {
@@ -205,7 +209,7 @@ impl Governor {
 
     /// The step admitted at `start` ended at `end`, having issued `piece` (as [`Self::admit`] was told).
     pub fn worked(&mut self, start: Duration, end: Duration, piece: Option<u64>, w: &WriterState) {
-        let work = end.saturating_sub(start);
+        let work = end.saturating_sub(start).min(MOST_CHARGED);
         let s = self.share(w.pressure);
         let wait = (work.as_nanos() as f64 * (1.0 - s) / s).ceil();
         self.cpu_ready_at = end + Duration::from_nanos(wait as u64);

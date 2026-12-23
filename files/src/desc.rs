@@ -22,6 +22,17 @@ pub struct FileRef {
     pub file_id: u64,
 }
 
+impl FileRef {
+    pub(crate) const LEAST: Self = Self {
+        kind: 0,
+        file_id: 0,
+    };
+    pub(crate) const GREATEST: Self = Self {
+        kind: u8::MAX,
+        file_id: u64::MAX,
+    };
+}
+
 /// A compacted file's class (`spec.md` §7: current facts and revisions go to separate chunks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FileClass {

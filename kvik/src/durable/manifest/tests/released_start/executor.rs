@@ -159,7 +159,8 @@ pub(super) fn present(r: &Rig, d: &FileDescription) -> bool {
 }
 
 #[test]
-fn a_release_records_then_unlinks_each_compacted_segment_and_every_answer_stays_the_same() {
+fn a_release_records_the_compacted_segments_once_then_unlinks_each_and_every_answer_stays_the_same()
+{
     let (r, id, descs, before) = compacted("exec-release");
     let mut a = appender(&r);
     let mut rel = releaser();
@@ -170,7 +171,6 @@ fn a_release_records_then_unlinks_each_compacted_segment_and_every_answer_stays_
         vec![
             Did::Recorded((g, descs[0].file_id)),
             Did::Unlinked((g, descs[0].file_id)),
-            Did::Recorded((g, descs[1].file_id)),
             Did::Unlinked((g, descs[1].file_id)),
             Did::Held(Held::NotCompacted),
         ]
@@ -538,4 +538,42 @@ fn a_holder_refused_as_unsupported_holds_the_unlink_as_the_job_judges_it() {
         "{held:?}"
     );
     assert!(present(&r, &descs[0]));
+}
+
+/// Q-12875.
+#[test]
+fn a_residence_record_names_the_passing_prefix_and_no_segment_the_check_holds() {
+    let (r, _, descs, _) = compacted("exec-prefix");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let commit = |d: &FileDescription| {
+        let path = r.dir.join(LOG_DIR).join(
+            SegmentName {
+                generation: d.generation,
+                file_id: d.file_id,
+                sealed: true,
+            }
+            .to_string(),
+        );
+        let seal = kvik_log::directory::catalogue::read_trailer(&r.fs, &path);
+        seal.unwrap().1.last_commit_time
+    };
+    // The hold of the first has ended and the second's has not: the holder is published long before either.
+    let (first, second) = (commit(&descs[0]), commit(&descs[1]));
+    assert!(first < second);
+    let at = At {
+        now: second + 7 * DAY - 1,
+        ..later(&r)
+    };
+    let did = drive(&mut rel, &mut a, &r, &at);
+    let seg = (descs[0].generation, descs[0].file_id);
+    assert_eq!(
+        did,
+        [
+            Did::Recorded(seg),
+            Did::Unlinked(seg),
+            Did::Held(Held::Hold)
+        ]
+    );
+    assert_eq!(a.catalogue().released().len(), 1);
 }

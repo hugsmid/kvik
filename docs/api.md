@@ -929,7 +929,8 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // and no loss this process reports stands for, at every start until repaired or recorded as lost (Q-755, Q-929)
     CompactionBehind { lag: Duration, cause: CompactionCause },
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
-        // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
+        // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held,
+        // OutOfSpace, Failed, Stopped (a step panicked: no more compaction until the next open, Q-4111)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
@@ -1046,8 +1047,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
-//               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
-//               repairs_failed, repair_error: Option<String> /* quarantined files whose repair failed in this process,
+//               Duration, longest_merge: Duration /* no run starts meanwhile, Q-12872 */, creation_waits: Waits,
+//               seal_waits: Waits /* the commit path's waits on a maintenance step */, repairs_failed,
+//               repair_error: Option<String> /* quarantined files whose repair failed in this process,
 //               and why the last did, Q-7639 */, repairs_unavailable /* live quarantined files no repair can be formed
 //               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
