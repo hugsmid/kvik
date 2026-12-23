@@ -9,6 +9,7 @@
 //! [`SeriesEntry::pending_more`]) and a reader finds the fact in force instead.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_log::content::Item;
@@ -20,6 +21,7 @@ use kvik_log::reader::ReadBatch;
 use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent, Watch};
 
 use super::loss::Latch;
+use super::repair::rebuild::Lost;
 use crate::health::LossKind;
 use state::State;
 
@@ -56,6 +58,11 @@ struct Fold {
 }
 
 impl Fold {
+    fn taken(&self) -> LogPos {
+        let queued = self.queued.back();
+        queued.map_or(self.applied, |q| q.last.max(self.applied))
+    }
+
     fn take(&mut self, received_at: i64, last: LogPos, items: &[(LogPos, &Item)]) {
         self.horizon = self.horizon.max(received_at);
         for (p, item) in items {
@@ -144,12 +151,19 @@ impl SeriesFold {
         let Some(latch) = self.latch.get() else {
             return;
         };
-        let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
+        let taken = f.taken();
         for (first, _) in latch.closed_since(&mut f.closed_seen) {
             if first <= taken {
                 f.broken = true;
             }
         }
+    }
+
+    /// Breaks the fold where one of `lost` reaches what it took.
+    fn lose<'a>(&self, mut lost: impl Iterator<Item = &'a Lost>) {
+        let mut f = lock(&self.fold);
+        let taken = f.taken();
+        f.broken |= lost.any(|(first, _)| *first <= (taken.generation, taken.sequence));
     }
 
     /// The highest position of an entry taken that changes the registry.
@@ -288,6 +302,10 @@ pub(crate) struct Hook {
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
     wake: OnceLock<kvik_log::writer::MaintWake>,
+    /// The log directory is to be read again.
+    reread: AtomicBool,
+    /// The lost ranges recorded before the fold took anything.
+    recorded: OnceLock<Vec<Lost>>,
 }
 
 /// See [`Hook::registry`].
@@ -392,6 +410,23 @@ impl Hook {
     }
 }
 
+impl Hook {
+    /// Has the log directory read again (`format.md` A.18), now that `MANIFEST` describes a sealed segment anew over
+    /// the recorded losses `lost`. A loss the fold did not start with ends it: the reading counts that loss in every
+    /// series directory written later, which would vouch for facts that are gone.
+    pub(crate) fn ask_reread(&self, lost: &[Lost]) {
+        let known = self.recorded.get().map_or(&[][..], Vec::as_slice);
+        self.fold.lose(
+            lost.iter()
+                .filter(|l| !known.iter().any(|k| k.0 <= l.0 && l.1 <= k.1)),
+        );
+        self.reread.store(true, Ordering::SeqCst);
+        if let Some(w) = self.wake.get() {
+            w.wake();
+        }
+    }
+}
+
 impl SealHook for Hook {
     /// No series directory names a position the registry file is not at or above (Q-1001): a reader takes the
     /// registry from the file and the log above the directory's `through`, and a seeded start gives way to the whole
@@ -406,6 +441,10 @@ impl SealHook for Hook {
 
     fn series_void(&self) -> bool {
         self.fold.broken()
+    }
+
+    fn reread(&self) -> bool {
+        self.reread.swap(false, Ordering::SeqCst)
     }
 
     fn step(
@@ -512,6 +551,8 @@ pub(crate) fn seeded_hook(
         registry: OnceLock::new(),
         tree: OnceLock::new(),
         wake: OnceLock::new(),
+        reread: AtomicBool::new(false),
+        recorded: OnceLock::new(),
     })
 }
 
@@ -521,6 +562,9 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     if lost_since(&latch.found(), recorded, END) {
         lock(&hook.fold.fold).broken = true;
     }
+    let _ = hook
+        .recorded
+        .set(recorded.iter().map(|r| (r.first, r.last)).collect());
     hook.fold.watch_losses(latch.clone());
 }
 
@@ -542,6 +586,8 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
         registry: OnceLock::new(),
         tree: OnceLock::new(),
         wake: OnceLock::new(),
+        reread: AtomicBool::new(false),
+        recorded: OnceLock::new(),
     });
     settle(&hook, latch, recorded);
     hook

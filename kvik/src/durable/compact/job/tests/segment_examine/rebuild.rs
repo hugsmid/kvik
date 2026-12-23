@@ -56,6 +56,7 @@ fn examine_through(r: &Rig, w: &Writer, d: &FileDescription) {
         intervals: Box::new(|_| Some(HashMap::new())),
         job: None,
         report: None,
+        reread: Box::new(|_| {}),
     });
     for _ in 0..4 {
         settle(r, &mut e, d.file_id);

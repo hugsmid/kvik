@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::kind;
 use kvik_log::body::IndexRecord;
 use kvik_log::content::{BatchContent, Item as LogItem};
@@ -13,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::durable::loss::Finder;
+use crate::durable::manifest::Driver;
+use crate::durable::repair::segment::slot::Left;
 use crate::durable::scrub::{Item, Key};
 use crate::env::{ManualClock, MemFs};
 use crate::time::Timestamp;

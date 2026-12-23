@@ -462,6 +462,10 @@ impl Writer {
                     writer.generation(),
                     cover.clone(),
                     job.clone(),
+                    {
+                        let hook = hook.clone();
+                        Box::new(move |lost| hook.ask_reread(lost))
+                    },
                 )),
             })
         });

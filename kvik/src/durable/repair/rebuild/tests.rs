@@ -124,7 +124,7 @@ pub(super) fn state(s: &Store) -> State {
         restatement: e.restatement,
         losses: s.losses(),
         findings: c.findings().collect(),
-        finding: finding(&c, FILE),
+        finding: c.hot_finding(FILE),
         restated: restated_records(s),
         names,
     }
@@ -139,11 +139,11 @@ fn restated_records(s: &Store) -> usize {
         .count()
 }
 
-fn kept_path(s: &Store, epoch: u64) -> PathBuf {
+pub(super) fn kept_path(s: &Store, epoch: u64) -> PathBuf {
     kept(&s.r.path(), epoch)
 }
 
-fn planned(old: &[u8]) -> Vec<u8> {
+pub(super) fn planned(old: &[u8]) -> Vec<u8> {
     plan(old, &ID, &HashMap::new()).unwrap().bytes(old)
 }
 
@@ -258,6 +258,7 @@ fn a_file_that_keeps_an_unrecorded_byte_is_read_a_bounded_number_of_times() {
         intervals: Box::new(|_| Some(HashMap::new())),
         job: None,
         report: None,
+        reread: Box::new(|_| {}),
     });
     let mut segments = s.segments(false);
     let mut backs = 0;
@@ -426,6 +427,7 @@ fn a_rebuild_waits_until_the_interval_lengths_are_known() {
         }),
         job: None,
         report: Some(report(&s)),
+        reread: Box::new(|_| {}),
     });
     settle(&s, &mut e);
     assert_eq!(state(&s).restated, 0);
@@ -612,6 +614,7 @@ fn a_side_file_the_job_would_not_take_is_never_swapped_in() {
         intervals: Box::new(|_| Some(HashMap::new())),
         job: None,
         report: None,
+        reread: Box::new(|_| {}),
     });
     let mut segments = s.segments(false);
     r.hand(SEG);

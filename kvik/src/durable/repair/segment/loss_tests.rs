@@ -17,9 +17,15 @@ use kvik_log::store::MANIFEST;
 use super::loss::{LossOutcome, Recorder};
 use super::tests::{Rig, SEG, STORE, T0, run, sha};
 use super::*;
+use crate::durable::Ordering;
 use crate::durable::compact::gap::Gaps;
+use crate::durable::manifest::Driver;
 use crate::durable::manifest::{self, Slot};
 use crate::durable::repair::copy::CopyAnswer;
+use crate::durable::repair::copy::CopyOracle;
+use crate::durable::repair::driver::RepairDriver;
+use crate::durable::repair::segment::slot::Left;
+use crate::durable::scrub::SlotSource;
 use kvik_log::header::HEADER_LEN;
 
 pub(crate) const ID: SegmentIdentity = SegmentIdentity {
@@ -223,6 +229,7 @@ impl Store {
             intervals: Box::new(move |_| Some(intervals.clone())),
             job: None,
             report,
+            reread: Box::new(|_| {}),
         });
         e
     }

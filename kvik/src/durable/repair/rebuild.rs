@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kvik_files::catalogue::Catalogue;
-use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::desc::FileDescription;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::content::{BatchContent, Item};
 use kvik_log::entries::{Entry, IntervalLength};
 use kvik_log::fs::{FileIdentity, Fs};
+use kvik_log::manifest::RecordPosition;
 use kvik_log::reseal::{Plan, plan};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::writer::Position;
@@ -28,16 +28,21 @@ use crate::durable::compact::gap::Gaps;
 use crate::durable::compact::job::{Compactor, Halt, Reports};
 use crate::durable::compact::segment::admitted;
 use crate::durable::lock;
-use crate::durable::manifest::StoreManifest;
-use crate::durable::manifest::segment_loss::{counted, finding, listed};
 use crate::durable::release::DeviceReadBack;
 use crate::durable::release_executor::segment_path;
 use crate::durable::scrub::PIECE;
 use crate::durable::side_names::{copy_tmp, kept};
 use crate::env::Clock;
 
+mod start;
+mod view;
+pub(crate) use start::settle_kept;
+use view::View;
+
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod kept_tests;
 #[cfg(test)]
 mod properties;
 #[cfg(test)]
@@ -55,6 +60,12 @@ pub(crate) type Intervals = Box<dyn Fn((u32, u64)) -> Option<HashMap<u32, Interv
 /// What makes the registry file reach a position, set once the store's threads run.
 pub(crate) type Cover = Arc<OnceLock<Box<dyn Fn(Position) -> bool + Send + Sync>>>;
 
+/// The extent of a recorded loss.
+pub(crate) type Lost = (RecordPosition, RecordPosition);
+
+/// Asks for the log directory to be read again, given the losses a rebuilt segment's records name.
+pub(crate) type Reread = Box<dyn Fn(&[Lost]) + Send>;
+
 /// What the rebuild is built from beside the examination's own parts.
 pub(crate) struct Parts {
     pub(crate) intervals: Intervals,
@@ -62,6 +73,7 @@ pub(crate) struct Parts {
     pub(crate) job: Option<Arc<Mutex<Compactor>>>,
     /// The job's, which names the segment it is stalled at.
     pub(crate) report: Option<Reports>,
+    pub(crate) reread: Reread,
 }
 
 impl Parts {
@@ -71,6 +83,7 @@ impl Parts {
         generation: u32,
         cover: Cover,
         job: Option<Arc<Mutex<Compactor>>>,
+        reread: Reread,
     ) -> Self {
         let intervals = move |at: (u32, u64)| {
             let reached = cover.get()?(Position {
@@ -89,6 +102,7 @@ impl Parts {
             intervals: Box::new(intervals),
             report: job.as_ref().map(|j| lock(j).report()),
             job,
+            reread,
         }
     }
 }
@@ -124,85 +138,6 @@ impl Ctx<'_> {
         let d = self.segments.drive()?;
         Some(View::of(&d, file_id, &*self.segments, self.clock.wall().0))
     }
-}
-
-/// What the catalogue says of a segment that is up for a rebuild.
-struct View {
-    description: FileDescription,
-    gaps: Gaps,
-    /// The epoch of the uncleared finding of damage on hot.
-    finding: Option<u64>,
-    /// The epochs a kept name of it may carry (Q-13070).
-    epochs: Vec<u64>,
-    /// The epoch its kept name takes.
-    epoch: u64,
-    /// The covered case: a compacted file counts it.
-    counted: bool,
-    /// A copy may come that holds other bytes than the damaged file.
-    may_come: bool,
-    can_write: bool,
-    /// In a restored generation, an uncompacted segment of an earlier one lies below it: definitions no file gives.
-    open_below: bool,
-    /// Its generation is earlier than the store's.
-    older: bool,
-}
-
-impl View {
-    fn of(m: &StoreManifest, file_id: u64, s: &dyn Segments, now: i64) -> Option<Self> {
-        let c = m.appender().catalogue();
-        let e = listed(c, file_id)?;
-        let d = &e.description;
-        let f = d.file_ref();
-        let finding = finding(c, f);
-        let (mut epochs, mut first) = (Vec::from_iter(finding), None);
-        for l in c.losses() {
-            if l.log_spans.iter().any(|s| s.0 == file_id) {
-                epochs.extend(&l.epochs);
-                first = first.into_iter().chain(l.log_epoch).min();
-            }
-        }
-        epochs.push(NO_EPOCH);
-        Some(Self {
-            description: d.clone(),
-            gaps: Gaps::of(c, d.generation, file_id),
-            finding,
-            epochs,
-            epoch: finding.or(first).unwrap_or(NO_EPOCH),
-            counted: counted(c, f),
-            may_come: finding.is_some() && s.may_come(c, file_id, now),
-            can_write: m.can_write(),
-            open_below: open_below(c, d),
-            older: d.generation < c.generation(),
-        })
-    }
-
-    fn listed(&self) -> Listed {
-        Listed::of(&self.description)
-    }
-
-    /// The epoch of a kept name beside `n` that is another file than `n`: a rename happened and no record says so.
-    fn renamed(&self, fs: &dyn Fs, n: &Path) -> Option<u64> {
-        let id = |p: &Path| {
-            let f = fs.open(p, kvik_log::fs::OpenMode::Read).ok()?;
-            f.identity().ok().flatten()
-        };
-        let n_id = id(n)?;
-        let other = |e: &&u64| id(&kept(n, **e)).is_some_and(|k| k != n_id);
-        self.epochs.iter().find(other).copied()
-    }
-}
-
-fn open_below(c: &Catalogue, d: &FileDescription) -> bool {
-    let newest = c.generation();
-    let at = d.range.map(|r| r.0);
-    c.live().any(|e| {
-        let o = &e.description;
-        o.kind == kind::LOG_SEGMENT
-            && o.generation < newest
-            && o.file_id != d.file_id
-            && o.range.map(|r| r.0) < at
-            && !counted(c, o.file_ref())
-    })
 }
 
 /// A swap that is due: what it re-checks and records.
@@ -269,6 +204,7 @@ pub(super) struct Rebuild {
     intervals: Intervals,
     job: Option<Arc<Mutex<Compactor>>>,
     report: Option<Reports>,
+    reread: Reread,
     /// The files whose losses are finished, with when to try again.
     due: BTreeMap<u64, Option<Retry>>,
     work: Option<Box<Work>>,
@@ -282,6 +218,7 @@ impl Rebuild {
         Self {
             intervals: p.intervals,
             report: p.report,
+            reread: p.reread,
             job: p.job,
             due: BTreeMap::new(),
             work: None,
@@ -445,8 +382,11 @@ impl Rebuild {
             Resume::No => {}
         }
         let id = x.id(&listed, file_id);
+        let kept = self.kept_source(x, &view, file_id, &bytes);
+        let from_kept = kept.is_some();
+        let (bytes, matched) = kept.unwrap_or((bytes, matched));
         // Not "equal to its own plan": a writer's seal may carry a series batches block, a plan's never does.
-        if matched && takes(&bytes, &id, &view.gaps) {
+        if matched && !from_kept && takes(&bytes, &id, &view.gaps) {
             let _ = swap_file::remove_side(x.fs, &n);
             return self.leave(file_id);
         }
@@ -532,6 +472,27 @@ impl Rebuild {
         }
     }
 
+    /// The bytes of the kept file with whether they are the described ones, where a file renamed into place and damaged
+    /// since, its record not written, holds fewer batches than the one it replaced (Q-10919).
+    fn kept_source(
+        &self,
+        x: &Ctx<'_>,
+        view: &View,
+        file_id: u64,
+        bytes: &[u8],
+    ) -> Option<(Vec<u8>, bool)> {
+        let l = view.listed();
+        let (n, id) = (x.path(&l, file_id), x.id(&l, file_id));
+        let link = kept(&n, view.renamed(x.fs, &n)?);
+        let old = swap_file::read_back(x.fs, &link, l.hash)
+            .ok()
+            .filter(|b| b.cache_dropped && (b.matched || view.finding.is_some()))?;
+        let batches = |b: &[u8]| plan(b, &id, &HashMap::new());
+        let p = batches(&old.bytes).ok()?;
+        let fewer = batches(bytes).map_or(0, |n| n.batches.len()) < p.batches.len();
+        (fewer && held(view, &id, &old.bytes, &p)).then_some((old.bytes, old.matched))
+    }
+
     /// What `bytes`, as the examination read them, say of the rebuild; a record that is due is taken up.
     pub(super) fn ask(
         &mut self,
@@ -558,6 +519,11 @@ impl Rebuild {
         }
         if matched && takes(bytes, &x.id(listed, file_id), &view.gaps) {
             return Asked::Whole;
+        }
+        if self.kept_source(x, &view, file_id, bytes).is_some() {
+            self.due.insert(file_id, None);
+            self.go(file_id, *listed, Phase::Judge(bytes.to_vec(), matched));
+            return Asked::Resumed;
         }
         Asked::No
     }
@@ -633,7 +599,7 @@ impl Rebuild {
             listed,
             new: restated(&view.description, &plan, side.hash),
             finding: view.finding,
-            epoch: view.epoch,
+            epoch: view.renamed(x.fs, &n).unwrap_or(view.epoch),
         };
         self.go(file_id, listed, Phase::Swap(Box::new(s)))
     }
@@ -647,18 +613,18 @@ impl Rebuild {
             self.go(file_id, listed, Phase::Swap(Box::new(s)));
             return Did::Busy;
         };
-        let still = View::of(&d, file_id, &*x.segments, now).is_some_and(|v| {
+        let still = View::of(&d, file_id, &*x.segments, now).filter(|v| {
             v.listed() == s.listed
                 && v.finding == s.finding
                 && !v.counted
                 && !v.may_come
                 && v.can_write
         });
-        if !still {
+        let Some(View { lost, .. }) = still else {
             drop(d);
             let _ = swap_file::remove_side(x.fs, &n);
             return self.wait(x, file_id);
-        }
+        };
         let swapped = match s.side {
             Some(id) => swap_file::swap_in(x.fs, &n, id, s.epoch),
             // A rename whose directory sync failed, or that a stopped process left in the page cache.
@@ -698,6 +664,8 @@ impl Rebuild {
         if s.finding.is_none() && x.fs.remove_file(&kept(&n, s.epoch)).is_ok() {
             let _ = x.fs.sync_dir(n.parent().unwrap_or(x.dir));
         }
+        // `format.md` A.18: only once the record is synced.
+        (self.reread)(&lost);
         // The job's lock comes before the slot's.
         if let Some(j) = &self.job {
             lock(j).replan();
@@ -742,37 +710,4 @@ fn restated(d: &FileDescription, p: &Plan, hash: [u8; 32]) -> FileDescription {
         hash,
         ..d.clone()
     }
-}
-
-/// The start's rule for the names a rebuild left in `log/` (Q-10939, Q-13066, Q-13067), given `N`'s entry in `c`.
-pub(crate) fn settle_kept(
-    fs: &dyn Fs,
-    c: &Catalogue,
-    n: &Path,
-    (f, epoch): (FileRef, u64),
-) -> std::io::Result<()> {
-    use kvik_files::corruption::Corruption;
-    let link = kept(n, epoch);
-    let dir = n.parent().unwrap_or(Path::new(""));
-    if c.findings()
-        .any(|x| x == Corruption::File { file: f, epoch })
-    {
-        return Ok(());
-    }
-    let Some(e) = c.file(f) else {
-        return Ok(());
-    };
-    let is_described = || -> std::io::Result<bool> {
-        Ok(swap_file::read_back(fs, n, e.description.hash)?.matched)
-    };
-    let gone = !e.is_live() || c.released().contains_key(&f);
-    if gone || is_described()? || kvik_log::fs::same_file(fs, n, &link)? {
-        // Row 4b's link in the unrecorded state is the evidence the rebuild resumes by, and is another file.
-        fs.remove_file(&link)?;
-    } else if epoch == NO_EPOCH {
-        fs.rename(&link, n)?;
-    } else {
-        return Ok(());
-    }
-    fs.sync_dir(dir)
 }

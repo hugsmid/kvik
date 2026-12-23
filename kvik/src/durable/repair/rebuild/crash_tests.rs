@@ -5,9 +5,11 @@ use std::collections::BTreeSet;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Background;
 
+use super::kept_tests::copy_record;
 use super::tests::{ROWS, Row, State, report, settle, state, store, taken, turn, turns};
 use super::*;
-use crate::durable::repair::segment::loss_tests::Store;
+use crate::durable::repair::segment::Examine;
+use crate::durable::repair::segment::loss_tests::{FILE, Store};
 use crate::durable::repair::segment::tests::sha;
 
 /// What the disk keeps of the work no sync covered.
@@ -92,12 +94,32 @@ fn check_start(s: &Store, r: &Run, why: &str) {
     }
 }
 
+/// `store`, or one whose segment has a copy recorded in a bucket that has since lost it.
+fn made(row: Row, backed: bool, name: &str) -> Store {
+    let s = store(row, name);
+    if backed {
+        s.append(copy_record(&state(&s).description));
+    }
+    s
+}
+
+/// [`turn`], or that of a store with a backup attached that has judged the copy lost.
+fn go(s: &Store, backed: bool) -> Examine {
+    let mut e = turn(s);
+    if backed {
+        let segments = s.segments(true);
+        segments.attached.answers.refresh(&s.catalogue(), [FILE]);
+        e.over(Box::new(segments));
+    }
+    e
+}
+
 /// One run crashed after `n` operations, then the next start's: where the crash left it, and the end state.
 /// `None` once the run ends before the crash.
-fn crashed(row: Row, n: usize, left: Left, r: &Run) -> Option<(At, State)> {
+fn crashed((row, backed): (Row, bool), n: usize, left: Left, r: &Run) -> Option<(At, State)> {
     let why = format!("{row:?} after {n}, {left:?}");
-    let s = store(row, &format!("crash-{n}-{left:?}"));
-    let mut e = turn(&s);
+    let s = made(row, backed, &format!("crash-{n}-{left:?}"));
+    let mut e = go(&s, backed);
     s.r.fs.crash_after(n);
     settle(&s, &mut e);
     if !s.r.fs.crashed() {
@@ -114,18 +136,18 @@ fn crashed(row: Row, n: usize, left: Left, r: &Run) -> Option<(At, State)> {
     let at = at(&s, r);
     let s = s.reopen();
     check_start(&s, r, &why);
-    turns(&s);
+    settle(&s, &mut go(&s, backed));
     let end = state(&s);
     let s = s.reopen();
-    turns(&s);
+    settle(&s, &mut go(&s, backed));
     assert_eq!(state(&s), end, "{why}: a further start changes nothing");
     Some((at, end))
 }
 
-fn sweep(row: Row) {
-    let twin = store(row, "crash-twin");
+fn sweep(row: Row, backed: bool) {
+    let twin = made(row, backed, "crash-twin");
     let (old, listed) = (twin.r.bytes(), state(&twin).description.hash);
-    turns(&twin);
+    settle(&twin, &mut go(&twin, backed));
     let want = state(&twin);
     assert_eq!(want.restated, 1, "{row:?}");
     let r = Run {
@@ -138,7 +160,7 @@ fn sweep(row: Row) {
     loop {
         let mut whole = false;
         for left in LEFT {
-            match crashed(row, n, left, &r) {
+            match crashed((row, backed), n, left, &r) {
                 Some((at, end)) => {
                     reached.insert(at);
                     assert_eq!(end, want, "{row:?} after {n}, {left:?}: {at:?}");
@@ -164,22 +186,27 @@ fn sweep(row: Row) {
 
 #[test]
 fn a_crash_at_every_operation_with_damaged_seal_blocks_ends_as_the_run_without_one() {
-    sweep(Row::Seal);
+    sweep(Row::Seal, false);
 }
 
 #[test]
 fn a_crash_at_every_operation_with_a_lost_batch_ends_as_the_run_without_one() {
-    sweep(Row::Batch);
+    sweep(Row::Batch, false);
+}
+
+#[test]
+fn a_crash_at_every_operation_with_a_backup_attached_ends_as_the_run_without_one() {
+    sweep(Row::Batch, true);
 }
 
 #[test]
 fn a_crash_at_every_operation_on_a_segment_sealed_over_damage_ends_as_the_run_without_one() {
-    sweep(Row::SealedBad);
+    sweep(Row::SealedBad, false);
 }
 
 #[test]
 fn a_crash_at_every_operation_on_a_segment_listed_with_a_bad_trailer_ends_as_the_run_without_one() {
-    sweep(Row::BadTrailer);
+    sweep(Row::BadTrailer, false);
 }
 
 #[test]
@@ -229,6 +256,7 @@ fn a_renamed_file_is_not_called_damaged_while_the_interval_lengths_are_unknown()
             intervals: Box::new(move |_| k.load(Ordering::SeqCst).then(HashMap::new)),
             job: None,
             report: Some(report(&s)),
+            reread: Box::new(|_| {}),
         });
         // Each wait ends at rest, not in a turn that spins.
         settle(&s, &mut e);

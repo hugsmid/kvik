@@ -48,13 +48,6 @@ pub(crate) fn counted(c: &Catalogue, f: FileRef) -> bool {
         .any(|e| e.description.kind == kind::COMPACTED && e.description.inputs.contains(&f))
 }
 
-/// The epoch of the uncleared finding that says log segment `f` is damaged on hot.
-pub(crate) fn finding(c: &Catalogue, f: FileRef) -> Option<u64> {
-    c.damaged_on_hot(f)
-        .then(|| c.quarantined().get(&f).copied())
-        .flatten()
-}
-
 impl StoreManifest {
     /// Appends `0x24` outcome 6 giving a rebuilt segment its new `description` and clearing `finding`.
     pub(crate) fn restate_segment(
