@@ -1,6 +1,6 @@
 //! What the store and the model show, in one form, and the projection: where the two may differ.
 
-use kvik_model::engine::{CorruptionReport as ModelReport, ManifestOp, Model, QuarantineCause};
+use kvik_model::engine::{CorruptionReport as ModelReport, Model, QuarantineCause};
 
 use super::*;
 
@@ -17,6 +17,9 @@ impl Pair {
         .map(|l| seen_loss(l, &self.twin))
         .collect();
         losses.sort_by(SeenLoss::order);
+        for l in &mut losses {
+            self.restate_restored(l);
+        }
         let mut requests: Vec<_> = self
             .w
             .resend_requests()
@@ -57,6 +60,34 @@ impl Pair {
         }
     }
 
+    /// Checks the positions of a loss closed as restored against the store's own files, and gives them as the model
+    /// counts them: its two files of run 4 hold every position of their ranges, which overlap (Q-13129).
+    fn restate_restored(&self, l: &mut SeenLoss) {
+        let Some(ModelState::Closed(ModelOutcome::Restored(n))) = l.state else {
+            return;
+        };
+        let ids: Vec<P> = std::iter::once(l.identity)
+            .chain(l.absorbed.iter().copied())
+            .collect();
+        let d = &self.twin.model.disk;
+        let lost = |r: &ManifestRecord| match r.op {
+            ManifestOp::FileLost { file, identity, .. } if ids.contains(&identity) => Some(file),
+            _ => None,
+        };
+        let files: BTreeSet<FileId> = d.manifest.iter().filter_map(lost).collect();
+        let c = self.catalogue();
+        let in_store = |f: &FileId| {
+            let layout = c.layout(self.file_ref(self.twin.role_of(*f))).unwrap();
+            layout.positions.iter().map(|(_, n)| *n).sum::<u64>()
+        };
+        assert_eq!(n, files.iter().map(in_store).sum::<u64>(), "{l:?}");
+        let held = files.iter().flat_map(|f| d.files[f].entries());
+        let held: BTreeSet<P> = held.map(|e| e.position).collect();
+        l.state = Some(ModelState::Closed(
+            ModelOutcome::Restored(held.len() as u64),
+        ));
+    }
+
     /// The store's corruption `c` by its file's role and its place among that file's findings.
     fn finding(&self, c: &CorruptionReport, every: &[(CorruptionReport, bool)]) -> Finding {
         let name = match &c.id {
@@ -93,20 +124,25 @@ impl Pair {
 
     /// What the model shows.
     pub(super) fn seen_twin(&self) -> Seen {
-        let m = &self.twin.model;
+        let (m, shown) = (&self.twin.model, self.twin.shown());
+        let all = m.losses();
         let mut requests: Vec<_> = m
             .resend_requests()
             .iter()
-            .map(|r| (r.identity, r.first, r.last, r.until))
-            .chain(m.losses().iter().filter_map(|l| {
+            .map(|r| (r.identity, r.last, r.until))
+            .chain(all.iter().filter_map(|l| {
                 let Some(ModelState::AwaitingResend { until }) = self.twin.guarded(l) else {
                     return None;
                 };
-                Some((l.identity, l.first?, l.last?, until))
+                Some((l.identity, l.last?, until))
             }))
+            .map(|(id, last, until)| {
+                let l = all.iter().find(|l| l.identity == id).unwrap();
+                (id, self.twin.first(l, None).unwrap(), last, until)
+            })
             .collect();
         requests.sort();
-        let (reports, found) = recorded(m);
+        let (reports, found) = recorded(&shown);
         let finding = |id: Corruption| {
             let c = reports.iter().find(|c| c.id == id).unwrap();
             let name = match id {
@@ -119,7 +155,7 @@ impl Pair {
             Finding {
                 name,
                 found_at: c.at.unwrap(),
-                loss: c.loss,
+                loss: c.loss.filter(|_| !self.twin.replaced(id)),
                 repaired: repaired(&self.twin, id),
                 kept: !c.seen
                     && matches!(id, Corruption::File(f, Some(e)) if self.twin.kept.contains(&(f, e))),
@@ -127,7 +163,7 @@ impl Pair {
         };
         let mut corruptions: Vec<_> = reports.iter().map(|c| (finding(c.id), c.seen)).collect();
         corruptions.sort();
-        let mut attention: Vec<_> = m
+        let mut attention: Vec<_> = shown
             .attention()
             .iter()
             .filter_map(|a| match a {
@@ -135,7 +171,9 @@ impl Pair {
                     let recorded = reports.iter().any(|c| c.id == *id);
                     recorded.then(|| Asks::Corruption(finding(*id)))
                 }
-                ModelAlert::StorageSuspect(n) => suspect(m, *n - found).map(Asks::StorageSuspect),
+                ModelAlert::StorageSuspect(n) => {
+                    suspect(&shown, *n - found).map(Asks::StorageSuspect)
+                }
                 // The store's comes from the attached backup's thread (Q-13126).
                 ModelAlert::BackupStalled => None,
                 a => panic!("no case raises {a:?}"),
@@ -253,7 +291,7 @@ pub(super) fn projected(h: &Health, twin: &Twin) -> (Level, BTreeSet<Raised>) {
 /// `CompactedFileDamaged`, which only degrades, until it is recorded lost (Q-13107). A loss the engine closed is
 /// acknowledged although its file's finding is not seen (Q-13111).
 pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Raised>) {
-    let m = &twin.model;
+    let (m, shown) = (&twin.model, twin.shown());
     let engine_closed = |l: &Loss| {
         use ModelOutcome::{ResendEnded, Restored};
         matches!(l.state, Some(ModelState::Closed(ResendEnded | Restored(_))))
@@ -264,8 +302,12 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
         .map(|l| {
             let mut seen = seen_model_loss(l);
             seen.state = twin.guarded(l).or(seen.state);
+            seen.range.0 = twin.first(l, seen.state);
             seen
         })
+        .collect();
+    let from: BTreeMap<(P, P), P> = (all.iter().zip(&losses))
+        .filter_map(|(l, seen)| Some(((l.first?, l.last?), seen.range.0?)))
         .collect();
     let mut closed = BTreeSet::new();
     for (seen, l) in losses
@@ -274,18 +316,18 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
         .filter(|(_, l)| engine_closed(l))
     {
         seen.acknowledged = true;
-        closed.insert(Raised::DataLost(l.first.unwrap(), l.last.unwrap()));
+        closed.insert(Raised::DataLost(seen.range.0.unwrap(), l.last.unwrap()));
     }
     losses.sort_by(SeenLoss::order);
     let lost: BTreeSet<FileId> = m.disk.lost_files().iter().map(|l| l.0).collect();
-    let raised: BTreeSet<Raised> = m
+    let raised: BTreeSet<Raised> = shown
         .health()
         .reasons
         .iter()
         .filter_map(|r| match r {
-            ModelReason::DataLost(a, z) => Some(Raised::DataLost(*a, *z)),
+            ModelReason::DataLost(a, z) => Some(Raised::DataLost(from[&(*a, *z)], *z)),
             ModelReason::StorageSuspect(n) => {
-                suspect(m, *n - recorded(m).1).map(Raised::StorageSuspect)
+                suspect(&shown, *n - recorded(&shown).1).map(Raised::StorageSuspect)
             }
             ModelReason::Quarantined(f) => {
                 (!lost.contains(f)).then(|| Raised::Damaged(twin.role_of(*f)))

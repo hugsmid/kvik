@@ -169,6 +169,7 @@ kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_deliv
 kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
 kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
 kvik-repair-matrix kvik lib      durable::repair_matrix::histories::the_durable_store_equals_the_model_over_generated_file_faults
+kvik-repair-matrix-copies kvik lib durable::repair_matrix::copy_histories::the_durable_store_equals_the_model_over_generated_faults_with_a_bucket
 '
 
 cd "$(dirname "$0")/.."

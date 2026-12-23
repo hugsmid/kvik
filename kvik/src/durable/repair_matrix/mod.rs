@@ -10,6 +10,8 @@
 mod base;
 mod bucket;
 mod copies;
+mod copy_cases;
+mod copy_histories;
 mod crashes;
 mod grown;
 mod histories;
@@ -31,7 +33,8 @@ use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{Fault, FaultOp};
 use kvik_model::engine::{
-    Alert as ModelAlert, Corruption, FileId, Level, Reason as ModelReason, RecordLost as ModelCall,
+    Alert as ModelAlert, Corruption, FileId, Level, ManifestOp, ManifestRecord,
+    Reason as ModelReason, RecordLost as ModelCall,
 };
 use kvik_model::recovery::{Loss, LossState as ModelState, Outcome as ModelOutcome};
 use kvik_model::types::Position as P;
@@ -241,13 +244,16 @@ impl Pair {
             ..kvik_model::engine::RepairConfig::default()
         };
         self.twin.forget_the_run();
-        let m = &mut self.twin.model;
-        m.restart();
-        m.repair().unwrap();
+        self.twin.model.restart();
+        if self.copies.is_some() {
+            // The step of the open had no backup to answer for the files it guards.
+            self.w.tick();
+        }
+        self.twin.model.repair().unwrap();
         // A start reads a damaged file under a loss's range (Q-11334), and every file when it has no seed (Q-7857).
         let (under, clear): (Vec<usize>, Vec<usize>) =
             self.damaged.iter().partition(|r| self.joins(**r));
-        self.twin.unread = under.len() as u64;
+        self.twin.unread = self.unread_losses();
         let met = if lock(&self.w.counters).start_seeded {
             under
         } else {
@@ -258,6 +264,20 @@ impl Pair {
         }
         self.tasks.job_turn();
         self.compare();
+    }
+
+    /// How many recorded losses of a file a damaged one meets, those closed since too: the start reads each range on its
+    /// own (Q-11334).
+    fn unread_losses(&self) -> u64 {
+        let damaged: Vec<_> = self.damaged.iter().map(|r| self.range(*r)).collect();
+        let met = |r: &&ManifestRecord| {
+            let ManifestOp::FileLost { file, .. } = r.op else {
+                return false;
+            };
+            let (first, last) = self.range(self.twin.role_of(file));
+            damaged.iter().any(|(a, z)| first <= *z && *a <= last)
+        };
+        self.twin.model.disk.manifest.iter().filter(met).count() as u64
     }
 
     /// Stops the store, does `stopped` and opens it with `repair`.
@@ -306,6 +326,7 @@ impl Pair {
     /// The model finds the file of `role` damaged, unless it has.
     fn found_in_twin(&mut self, role: usize) {
         let twin = self.file(role).twin;
+        self.twin.damaged(twin);
         let m = &mut self.twin.model;
         if !m.disk.quarantined.contains(&twin) {
             m.corrupt_hot(twin);
@@ -334,6 +355,10 @@ impl Pair {
         let lost = self.w.record_file_lost(call);
         // Under a loss that starts lower the file is recorded lost and the call still fails (Q-13109).
         assert_eq!(lost.is_err(), below, "{lost:?}");
+        if self.twin.judged.contains(&f.twin) {
+            // The loss is by the local file's own finding, which the model takes the bucket's for.
+            self.found_in_twin(role);
+        }
         self.twin.model.corrupt_hot(f.twin);
         let call = ModelCall {
             file: f.twin,
@@ -433,16 +458,14 @@ impl Pair {
         let every = lock(&self.w.acks).every_corruption();
         let ids: Vec<CorruptionId> = every.iter().map(|(c, _)| c.id).collect();
         self.w.acknowledge_corruptions(&ids).unwrap();
-        let m = &mut self.twin.model;
         // One only found has no record to name (Q-13108).
-        let twins: Vec<Corruption> = m
-            .corruptions()
+        let twins: Vec<Corruption> = (self.twin.shown().corruptions())
             .iter()
             .filter(|c| c.at.is_some())
             .map(|c| c.id)
             .collect();
         assert_eq!(ids.len(), twins.len());
-        m.acknowledge_corruptions(&twins).unwrap();
+        self.twin.model.acknowledge_corruptions(&twins).unwrap();
         self.compare();
     }
 
@@ -584,11 +607,23 @@ impl Pair {
         };
         let mut writers = self.w.losses();
         // Nor what the bucket said in the writer's run (Q-12877): the reader's state is the recorded one.
+        let mut asked = BTreeSet::new();
         for l in writers.iter_mut().filter(|l| self.asks_the_bucket(l)) {
+            asked.insert(self.twin.loss(l.identity));
             let recorded = std::slice::from_mut(l);
             lock(&self.w.acks).mark(recorded, &self.config.repair, now.0);
         }
-        assert_eq!(states(&losses), states(&writers), "a reader's losses");
+        let mut writers = states(&writers);
+        let twins = self.twin.model.losses();
+        // It finds a listed file damaged only by reading it (Q-13129).
+        let restated = |l: &&mut SeenLoss| {
+            asked.contains(&l.identity) || l.recorded && !self.damaged.is_empty()
+        };
+        for l in writers.iter_mut().filter(restated) {
+            let twin = twins.iter().find(|t| t.identity == l.identity).unwrap();
+            l.range.0 = self.twin.first_listed(twin, l.state);
+        }
+        assert_eq!(states(&losses), writers, "a reader's losses");
         assert_eq!(attention, self.w.attention(), "a reader's attention");
     }
 
@@ -596,14 +631,13 @@ impl Pair {
     fn asks_the_bucket(&self, l: &LossReport) -> bool {
         let bucket = &self.twin.model.disk.bucket;
         let lost = self.twin.model.disk.lost_files();
-        let of = |f: u64| self.file(seen::role(&self.twin, f)).twin;
-        l.recorded
-            && !l.acknowledged
-            && l.file_id.is_some_and(|f| {
-                self.twin.files.iter().any(|x| x.file_id == f)
-                    && bucket.objects.contains_key(&of(f))
-                    && lost.iter().any(|(g, ..)| *g == of(f))
-            })
+        let ids: Vec<P> = std::iter::once(&l.identity)
+            .chain(&l.absorbed)
+            .map(|p| self.twin.loss(*p))
+            .collect();
+        let under =
+            |(f, id, _): &(FileId, P, u64)| ids.contains(id) && bucket.objects.contains_key(f);
+        l.recorded && !l.acknowledged && lost.iter().any(under)
     }
 
     /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114).

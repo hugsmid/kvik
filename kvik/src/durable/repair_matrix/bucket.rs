@@ -109,6 +109,8 @@ pub(super) struct Copies {
     check: BucketCheck<Arc<Bucket>, TestEnvelope>,
     port: StorePort,
     keys: Keys,
+    /// The role of the file whose copy the next step swaps in.
+    pub(super) fetched: Option<usize>,
 }
 
 impl Copies {
@@ -146,6 +148,7 @@ impl Copies {
             check,
             port: port(),
             keys,
+            fetched: None,
         }
     }
 
@@ -188,8 +191,9 @@ impl Copies {
         panic!("the uploads never end");
     }
 
-    /// Checks the bucket until nothing more is due; returns the files judged lost and those that answer again.
-    pub(super) fn check(&mut self, w: &Writer) -> (Vec<FileRef>, Vec<FileRef>) {
+    /// Checks the bucket until nothing more is due; returns the files judged lost, those that answer
+    /// again, and whether its pass ended.
+    pub(super) fn check(&mut self, w: &Writer) -> (Vec<FileRef>, Vec<FileRef>, bool) {
         let (fs, dir) = (w.env.fs.clone(), w.dir.clone());
         let c = self.port.snapshot();
         let local = move |f: FileRef| {
@@ -209,7 +213,8 @@ impl Copies {
                 CheckStep::Listed | CheckStep::LookedUp => {}
                 CheckStep::Judged { file, .. } => judged.push(file),
                 CheckStep::Found { file } => found.push(file),
-                CheckStep::Idle { .. } | CheckStep::Retry { .. } => return (judged, found),
+                CheckStep::Idle { .. } => return (judged, found, true),
+                CheckStep::Retry { .. } => return (judged, found, false),
                 s => panic!("{s:?}"),
             }
         }
@@ -257,7 +262,7 @@ impl Pair {
     pub(super) fn lose_object(&mut self, role: usize) {
         let key = self.copies().key(self.file_ref(role));
         self.copies().bucket.lose(&key);
-        self.twin.model.lose_object(self.file(role).twin);
+        self.twin.lose(self.file(role).twin);
         self.compare();
     }
 
@@ -269,27 +274,48 @@ impl Pair {
         self.compare();
     }
 
-    pub(super) fn uploads(&mut self) {
+    /// Uploads what is queued; returns the roles whose copy was judged lost and is there again.
+    pub(super) fn uploads(&mut self) -> Vec<usize> {
         let stopped = self.copies.as_mut().unwrap().upload(&self.w);
         let damaged = stopped.map(|f| role(&self.twin, f.file_id));
         assert!(damaged.is_none_or(|r| self.damaged.contains(&r)));
         self.twin.model.upload();
-        let held: Vec<FileId> = (0..self.twin.files.len())
-            .filter(|r| !self.damaged.contains(r) && self.live(*r))
-            .filter(|r| {
-                self.copies()
-                    .bucket
-                    .holds(&self.copies().key(self.file_ref(*r)))
-            })
-            .map(|r| self.file(r).twin)
+        let mut held: Vec<usize> = (0..self.twin.files.len())
+            .filter(|r| self.live(*r) && self.held(*r))
+            .filter(|r| self.twin.judged.contains(&self.file(*r).twin))
             .collect();
-        if stopped.is_none() && !self.copies().bucket.is_away() {
-            self.twin.judged.retain(|f| !held.contains(f));
+        if stopped.is_some() || self.copies().bucket.is_away() {
+            held.clear();
+        }
+        for r in &held {
+            self.twin.answers_again(self.file(*r).twin);
         }
         self.compare();
+        held
     }
 
-    fn live(&self, role: usize) -> bool {
+    /// Whether the store refuses to record `role`'s file lost because its copy may come; the twin is not told.
+    pub(super) fn refuses_a_copied_file(&self, role: usize) -> bool {
+        use crate::lost::{LostRefusal::Backup, RecordLostError::Refused};
+        let call = self.call(role);
+        if self.copies.is_none() || self.w.lost_check(call.file, false) != Err(Backup) {
+            return false;
+        }
+        let at = self.epoch();
+        let refused = self.w.record_file_lost(call);
+        assert!(matches!(refused, Err(Refused(Backup))), "{refused:?}");
+        assert_eq!(self.epoch(), at, "a refused call wrote a record");
+        self.compare();
+        true
+    }
+
+    /// Whether the bucket holds the object of `role`'s file.
+    pub(super) fn held(&self, role: usize) -> bool {
+        let c = self.copies();
+        c.bucket.holds(&c.key(self.file_ref(role)))
+    }
+
+    pub(super) fn live(&self, role: usize) -> bool {
         let twin = self.file(role).twin;
         let lost = self.twin.model.disk.lost_files();
         !lost.iter().any(|(f, ..)| *f == twin)
@@ -298,7 +324,7 @@ impl Pair {
     /// One look of the check at every object that is due; returns the roles judged lost.
     pub(super) fn bucket_check(&mut self) -> Vec<usize> {
         self.copies().bucket.looked_up();
-        let (judged, found) = self.copies.as_mut().unwrap().check(&self.w);
+        let (judged, found, ended) = self.copies.as_mut().unwrap().check(&self.w);
         let role_of = |f: &FileRef| role(&self.twin, f.file_id);
         let judged: Vec<usize> = judged.iter().map(role_of).collect();
         let found: Vec<usize> = found.iter().map(role_of).collect();
@@ -310,7 +336,7 @@ impl Pair {
             let twin = self.file(r).twin;
             for _ in looked_up.iter().filter(|k| **k == key) {
                 if bucket.holds(&key) {
-                    self.twin.model.find_object(twin);
+                    self.twin.looked_up_present(twin);
                 } else if self.twin.looked_up_absent(twin) {
                     twins.push(r);
                 }
@@ -322,6 +348,9 @@ impl Pair {
         );
         for r in found {
             self.twin.answers_again(self.file(r).twin);
+        }
+        if ended {
+            self.twin.pass_ended();
         }
         self.compare();
         judged
@@ -337,6 +366,7 @@ impl Pair {
     /// The one place that drives the copy; the twin follows, and nothing is compared.
     fn copy_step_alone(&mut self) -> CopyStep {
         let step = block_on(self.w.repair_step());
+        self.copies.as_mut().unwrap().fetched = None;
         let (file, answered) = match &step {
             CopyStep::Idle => return step,
             CopyStep::Waiting { file, .. } => (*file, !self.copies().bucket.is_away()),
@@ -355,8 +385,12 @@ impl Pair {
                 self.damaged.remove(&role);
             }
             CopyStep::NoCopy { .. } => {
-                assert!(self.live(role), "a lost file's copy judged by its tries");
                 self.twin.no_copy(twin);
+            }
+            CopyStep::Fetched { .. } => {
+                assert!(self.held(role), "a copy the bucket does not hold");
+                self.copies.as_mut().unwrap().fetched = Some(role);
+                self.twin.tried(twin, answered);
             }
             _ => self.twin.tried(twin, answered),
         }
@@ -368,6 +402,12 @@ impl Pair {
     pub(super) fn swap_held_open(&mut self, role: usize) {
         let file = self.file_ref(role);
         assert_eq!(self.copy_step(), CopyStep::Fetched { file });
+        self.hold_open(role);
+    }
+
+    /// The second step of [`Self::swap_held_open`].
+    pub(super) fn hold_open(&mut self, role: usize) {
+        let file = self.file_ref(role);
         let (syncs, fault) = (Arc::new(Mutex::new(0)), self.w.own_fault.clone());
         let manifest = Path::new(DIR).join(kvik_files::MANIFEST);
         let hook = move |p: &Path| {

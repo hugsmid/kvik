@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_files::desc::FileDescription;
 use kvik_model::engine::{
-    Config, FileClass, FileId, ManifestOp, ManifestRecord, Model, QuarantineCause, RecordLost,
+    Config, Corruption, FileClass, FileId, ManifestOp, ManifestRecord, Model, QuarantineCause,
+    RecordLost,
 };
 use kvik_model::recovery::{Loss, LossState};
 use kvik_model::types::{Kind, Nanos, Position as P, Reading, SECOND, SeriesId, ValueType};
@@ -31,7 +32,7 @@ pub(super) struct Twin {
     /// The identities under which the store recorded a file whose range meets a recorded loss's, each with the
     /// identity of the model's loss, which takes the file in (Q-13109).
     pub(super) taken_in: BTreeMap<P, P>,
-    /// Losses whose range the last start read in a live file and found damaged (Q-11334).
+    /// The ranges recorded lost that the last start read in a live file and found damaged (Q-11334).
     pub(super) unread: u64,
     /// Files the bucket answered the last try of, in this run (Q-12877).
     answered: BTreeSet<FileId>,
@@ -46,6 +47,9 @@ pub(super) struct Twin {
     /// Losses whose stage 2 `repair_done` ended while their copy may still answer, in this run.
     done: BTreeSet<P>,
 }
+
+/// The epoch of a judgement no record of the store's holds.
+const IN_MEMORY: u64 = 0;
 
 /// The day of run 4 the model keeps in its second series.
 const ODD_DAY: i64 = 4;
@@ -205,12 +209,30 @@ impl Twin {
     pub(super) fn forget_the_run(&mut self) {
         self.answered.clear();
         self.done.clear();
+        let d = &mut self.model.disk;
+        d.manifest.retain(|r| r.epoch != IN_MEMORY);
         let asked_again = std::mem::take(&mut self.no_copy);
         for f in asked_again.difference(&self.judged) {
-            self.model.disk.judged_lost.remove(f);
+            d.judged_lost.remove(f);
         }
-        for f in std::mem::take(&mut self.found) {
-            self.model.disk.bucket.missing.remove(&f);
+        let (kept, seen) = (self.found.iter()).partition(|f| self.judged.contains(f));
+        self.found = kept;
+        let seen: BTreeSet<FileId> = seen;
+        d.bucket.missing.retain(|f| !seen.contains(f));
+    }
+
+    /// The model without the judgements only this run's memory holds: what its records show.
+    pub(super) fn shown(&self) -> Model {
+        let mut m = self.model.clone();
+        m.disk.manifest.retain(|r| r.epoch != IN_MEMORY);
+        m
+    }
+
+    /// The local file of `f` is no longer a clean one to upload again from: a copy a record judged lost is gone.
+    pub(super) fn damaged(&mut self, f: FileId) {
+        if self.judged.contains(&f) {
+            self.model.disk.bucket.missing.insert(f);
+            self.model.disk.judged_lost.insert(f);
         }
     }
 
@@ -224,6 +246,15 @@ impl Twin {
 
     /// As on a store with no backup (Q-13127).
     pub(super) fn record_file_lost(&mut self, call: RecordLost) {
+        // A note ends with the loss it ended (Q-12005), and stays past an operator's close.
+        let losses = self.model.losses();
+        let closed = |l: &&Loss| {
+            use kvik_model::recovery::Outcome::{ResendEnded, Restored};
+            matches!(l.state, Some(LossState::Closed(ResendEnded | Restored(_))))
+        };
+        for l in losses.iter().filter(closed) {
+            self.done.remove(&l.identity);
+        }
         self.without_objects(|m| m.record_file_lost(call)).unwrap();
     }
 
@@ -236,28 +267,99 @@ impl Twin {
         }
     }
 
-    /// This run's tries judged the copy of `f` lost.
+    /// This run's tries judged the copy of `f` lost. Of a file recorded lost, the wait runs from now (Q-10377): the
+    /// model is given a finding for it, before every other record so that no loss names it.
     pub(super) fn no_copy(&mut self, f: FileId) {
         self.no_copy.insert(f);
-        self.model.disk.judged_lost.insert(f);
+        self.answered.remove(&f);
+        let d = &mut self.model.disk;
+        d.judged_lost.insert(f);
+        if d.lost_files().iter().any(|(g, ..)| *g == f) {
+            let judged = ManifestRecord {
+                epoch: IN_MEMORY,
+                at: self.model.wall,
+                op: ManifestOp::Quarantine {
+                    file: f,
+                    cause: QuarantineCause::LostInBucket,
+                },
+            };
+            d.manifest.insert(0, judged);
+        }
+        self.settle_done();
     }
 
-    /// The object of `f` is in the bucket again. The model forgets its failed lookups only once a lookup sees it.
+    /// A `repair_done` made while a copy might still come ends the wait once none does.
+    fn settle_done(&mut self) {
+        let manual = std::mem::replace(&mut self.model.config.repair.manual, true);
+        for id in self.done.clone() {
+            // Under manual the model notes the call and closes nothing.
+            self.model.repair_done(id).unwrap();
+        }
+        self.model.config.repair.manual = manual;
+    }
+
+    /// The object of `f` was taken out of the bucket.
+    pub(super) fn lose(&mut self, f: FileId) {
+        self.found.remove(&f);
+        self.model.lose_object(f);
+    }
+
+    /// A lookup of the check saw the object of `f`.
+    pub(super) fn looked_up_present(&mut self, f: FileId) {
+        let missing = self.model.disk.bucket.missing.contains(&f);
+        self.model.find_object(f);
+        if missing && self.no_copy.contains(&f) {
+            self.found.insert(f);
+            self.model.disk.bucket.missing.insert(f);
+        }
+    }
+
+    /// The check's pass ended, and with it every count of failed lookups.
+    pub(super) fn pass_ended(&mut self) {
+        let missing = self.model.disk.bucket.missing.clone();
+        for f in self.files.clone() {
+            self.model.find_object(f.twin);
+        }
+        self.model.disk.bucket.missing = missing;
+    }
+
+    /// The object of `f` is in the bucket again. The model takes a copy once its object is there; the store, where it
+    /// judged the copy lost, once a lookup sees it.
     pub(super) fn find(&mut self, f: FileId) {
-        if self.no_copy.contains(&f) {
+        if self.no_copy.contains(&f) || self.judged.contains(&f) {
             self.found.insert(f);
         } else {
             self.model.disk.bucket.missing.remove(&f);
         }
     }
 
-    /// Swaps the copy of `f` in; whether the model did.
+    /// Swaps the copy of `f` in; whether the model did. Its object may be gone since the copy was fetched.
     pub(super) fn restore(&mut self, f: FileId) -> bool {
+        let gone = self.model.disk.bucket.missing.remove(&f);
+        let swapped = self.swap(f);
+        if gone {
+            self.model.disk.bucket.missing.insert(f);
+        }
+        swapped
+    }
+
+    fn swap(&mut self, f: FileId) -> bool {
         let of = |c: QuarantineCause| c == QuarantineCause::Damaged;
         let finding = self.findings(f, of).last();
         self.kept.extend(finding.map(|e| (f, e)));
         self.answered.remove(&f);
-        self.model.restore_file(f)
+        if self.model.restore_file(f) {
+            return true;
+        }
+        // A live file whose range, restated, meets a closed loss of its sibling: it holds none of its positions
+        // (Q-13106).
+        let d = &mut self.model.disk;
+        let live = !d.lost_files().iter().any(|(g, ..)| *g == f);
+        let swapped = live && d.verified_elsewhere(f) && d.quarantined.remove(&f);
+        if swapped {
+            d.corrupt.remove(&f);
+        }
+        swapped
     }
 
     /// The epochs of the findings of `f` of a cause `of` takes, oldest first.
@@ -277,7 +379,12 @@ impl Twin {
     /// One lookup of the check of the bucket that found the object of `f` absent; whether it judged it lost. A
     /// damaged local file is the operator's to give up (Q-13128): the lost ranges the model adds are dropped.
     pub(super) fn looked_up_absent(&mut self, f: FileId) -> bool {
+        if self.judged.contains(&f) {
+            return false;
+        }
         let d = &mut self.model.disk;
+        // The check judges by its own lookups, whatever the tries of the swap said.
+        d.judged_lost.remove(&f);
         let before = d.manifest.len();
         let judged_lost = &d.judged_lost;
         let others: BTreeSet<FileId> = (d.bucket.missing.iter().copied())
@@ -290,7 +397,11 @@ impl Twin {
         let added = d.manifest.split_off(before);
         let kept = |r: &ManifestRecord| !matches!(r.op, ManifestOp::LostRange { .. });
         d.manifest.extend(added.into_iter().filter(kept));
+        if self.no_copy.contains(&f) {
+            d.judged_lost.insert(f);
+        }
         self.judged.extend(judged.iter().copied());
+        self.settle_done();
         judged == [f]
     }
 
@@ -298,6 +409,10 @@ impl Twin {
     pub(super) fn answers_again(&mut self, f: FileId) {
         self.judged.remove(&f);
         self.model.disk.judged_lost.remove(&f);
+        if !self.no_copy.contains(&f) {
+            self.found.remove(&f);
+            self.model.disk.bucket.missing.remove(&f);
+        }
     }
 
     /// The store's state of `l`, which the model calls `Copying`, unless the bucket answered the last try for a file
@@ -317,8 +432,16 @@ impl Twin {
         }
         let records = d.lost_records();
         let at = records.iter().filter(|r| named(r.identity)).map(|r| r.at);
+        let under = |f: &FileId| lost.iter().any(|(g, id, _)| g == f && named(*id));
+        let judged = d.manifest.iter().filter_map(|r| match &r.op {
+            ManifestOp::Quarantine {
+                file,
+                cause: QuarantineCause::LostInBucket,
+            } if under(file) => Some(r.at),
+            _ => None,
+        });
         let repair = self.model.config.repair;
-        let until = at.max().unwrap() + repair.resend_wait;
+        let until = at.chain(judged).max().unwrap() + repair.resend_wait;
         let ended =
             repair.resend_wait == 0 || until <= self.model.wall || self.done.contains(&l.identity);
         Some(if ended {
@@ -344,9 +467,65 @@ impl Twin {
             let of = |l: &&Loss| l.identities().any(|i| i == *id);
             losses.iter().filter(of).any(|l| self.guarded(l).is_some())
         };
+        let before = self.model.disk.manifest.len();
         let (silent, other): (Vec<P>, Vec<P>) = ids.iter().partition(|id| guarded(id));
         self.model.acknowledge_losses(&other).unwrap();
         self.without_objects(|m| m.acknowledge_losses(&silent))
             .unwrap();
+        // Nor does the store name seen a finding its loss no longer names (Q-13134).
+        let earlier: BTreeSet<Corruption> = (self.model.corruptions().iter())
+            .map(|c| c.id)
+            .filter(|c| self.replaced(*c))
+            .collect();
+        for r in self.model.disk.manifest.iter_mut().skip(before) {
+            if let ManifestOp::Acknowledge { seen, .. } = &mut r.op {
+                seen.retain(|c| !earlier.contains(c));
+            }
+        }
+    }
+
+    /// Whether finding `id` is one of a file whose latest record of a loss names another (Q-13134).
+    pub(super) fn replaced(&self, id: Corruption) -> bool {
+        let Corruption::File(f, Some(e)) = id else {
+            return false;
+        };
+        let named = |r: &ManifestRecord| match r.op {
+            ManifestOp::FileLost { file, finding, .. } if file == f => Some(finding),
+            _ => None,
+        };
+        let last = self.model.disk.manifest.iter().rev().find_map(named);
+        last.is_some_and(|finding| finding != e)
+    }
+
+    /// The first position of `l` as the store reports it: [`Self::first_listed`], unless the file holding it is found
+    /// damaged again.
+    pub(super) fn first(&self, l: &Loss, state: Option<LossState>) -> Option<P> {
+        let d = &self.model.disk;
+        let lost = d.lost_files();
+        let damaged = d.quarantined.iter().any(|f| {
+            let live = !lost.iter().any(|(g, ..)| g == f);
+            live && d.span(*f).is_some_and(|(a, _)| Some(a) == l.first)
+        });
+        if damaged {
+            l.first
+        } else {
+            self.first_listed(l, state)
+        }
+    }
+
+    /// The first position of `l` in no listed file: that of a file of run 4 swapped back in is left out while its
+    /// sibling is lost (Q-11121, Q-12880).
+    pub(super) fn first_listed(&self, l: &Loss, state: Option<LossState>) -> Option<P> {
+        use kvik_model::recovery::Outcome::Restored;
+        if let Some(LossState::Copying | LossState::Closed(Restored(_))) = state {
+            return l.first;
+        }
+        let d = &self.model.disk;
+        let lost = d.lost_files();
+        let still = lost
+            .iter()
+            .filter(|(_, id, _)| l.identities().any(|i| i == *id));
+        let from = still.filter_map(|(f, ..)| Some(d.span(*f)?.0)).min();
+        from.max(l.first)
     }
 }

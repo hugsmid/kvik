@@ -15393,6 +15393,17 @@ at once. The store still has the damaged file on disk, so it records the finding
 gives it up. The matrix keeps the model's judgement and drops the lost ranges it wrote with it.
 **Settle by.** The next review of the model's check of the bucket.
 
+## Q-13129 — The range and the count of a loss of two files that overlap (lead)
+Lead, test method. The two files of one run hold interleaved positions, and the matrix gives each of the model's every
+position of its range (Q-13106). So of their loss: (a) closed as restored, the store counts the positions its files
+hold, the model those of the files it was given, each once; (b) with one file back and the other lost, the store leaves
+out the first positions the listed file serves (Q-12880), and the model does not; (c) with the listed file damaged
+again the writer reports them once more, and a reader that has not read the file still leaves them out.
+**Provisional default (recommended).** The matrix compares the store's count with the positions its catalogue records
+for the files lost under the loss, and the model's with its own, and takes the store's first position in (b) and (c). A
+reader could take a file its manifest says is damaged as the writer does.
+**Settle by.** A model whose files hold only their own days.
+
 ## Q-13130 — `record_file_lost` on a store with copies and no source of them (lead)
 Lead, durability. By Q-7026 a store that has a backup refuses the call while a copy of the file may come. The refusal
 asks the source of copies, and one with none set answers that nothing may come: so a store whose manifest records a
@@ -15400,6 +15411,15 @@ verified copy of the file, opened with no backup attached, records it lost.
 **Provisional default (recommended).** The matrix pins it, with the attached flag set and not. The call should refuse
 until a backup is attached and its copy wait has passed.
 **Settle by.** The step that lets an attached backup give the source.
+
+## Q-13131 — One damaged file whose object is gone holds up every upload behind it (lead)
+Lead, durability. A file judged lost in the bucket is uploaded again from its local copy. When that copy is damaged its
+hash fails, and the upload queue stops at it: files queued behind it are not uploaded until it is recorded lost or
+repaired. The model uploads the others at the judgement.
+**Provisional default (recommended).** The generated histories keep at most one live file whose object is missing or
+judged lost, and lose none beside such a file. The queue should pass over a file that fails its hash and try it again
+later.
+**Settle by.** The next change of the upload queue.
 
 ## Q-13132 — An open reader after a released file is recorded lost (lead)
 Lead, API. A loss recorded at or below what an open reader folded breaks its state (Q-1006), and it then answers from a
@@ -15410,3 +15430,30 @@ compacted files and reads all that is left.
 **Provisional default (recommended).** The matrix pins both. The index should take its definitions from the compacted
 files, as a new reader's seed does.
 **Settle by.** Before self-repair is announced.
+
+## Q-13133 — The copy of one file of a loss answers for all of them (lead)
+Lead, durability. A loss is not closed by its wait while the copy of a file lost under it may still come (Q-7026). For
+a loss of two files the store asks after the copy of one alone, the file its report names. When that one's copy is
+judged lost, the wait closes the loss although the other file's copy may come once the bucket answers, and a copy under
+a closed loss is not swapped in (Q-246): the rows stay lost beside a verified copy. The model asks after every file.
+**Provisional default (recommended).** The matrix pins it, and the generated histories record no file lost whose copy,
+or that of a file under the same loss, is not there. The store should ask after each file still lost under the loss.
+**Settle by.** Before self-repair is announced.
+
+## Q-13134 — A file lost again under the same loss (lead)
+Lead, durability. Two files are lost under one loss, one comes back from its copy while the loss stays open for the
+other, and is then lost again. (a) The store's loss names the file's last finding only: the first one names no loss,
+and acknowledging the loss leaves it unseen. The model's names both. (b) If an operator closed the loss in between, the
+new record opens it again in the store; in the model the range is still acknowledged, so the loss reads closed.
+**Provisional default (recommended).** The store is right in both: a finding a copy repaired caused no loss that
+stands, and rows lost after a close are news. The matrix follows (a), and pins (b), which the histories keep clear of.
+**Settle by.** The next review of the model's losses of files.
+
+## Q-13135 — A loss whose finding was seen before it was recorded, once its copy is back (lead)
+Lead, API. Naming a file's finding seen before the file is recorded lost acknowledges its part of the loss at once
+(Q-13115). When its copy is swapped in, the loss is then not among those that wait for a closing record of outcome 1:
+none is written, every position is served, and `losses()` no longer lists the loss at all. The model lists it closed as
+restored.
+**Provisional default (recommended).** The matrix pins it, and the generated histories record no file lost whose
+finding is seen. A restored loss should get its closing record whether or not its finding was seen.
+**Settle by.** With Q-13115.
