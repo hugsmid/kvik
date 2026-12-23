@@ -88,10 +88,11 @@ impl Writer {
     fn answered(&self, f: FileRef, unanswered: Option<Duration>) {
         let mut s = self.copy.lock();
         let t = s.files.entry(f).or_default();
+        t.answered = unanswered.is_none();
         t.unanswered_since = unanswered.map(|now| t.unanswered_since.unwrap_or(now));
     }
 
-    /// S1: the epoch of the file's uncleared finding, appending a quarantine record if none names it; `None` when
+    /// S1: the epoch of the file's uncleared reason 1 finding, appending a quarantine record if none names it; `None` when
     /// the file is no longer a candidate or the record cannot be written.
     fn quarantine_for_copy(&self, desc: &FileDescription) -> Option<u64> {
         let f = desc.file_ref();
@@ -102,14 +103,15 @@ impl Writer {
         if !self.copy_candidates(c).contains(&f) {
             return None;
         }
-        let e = match c.quarantined().get(&f) {
-            Some(e) => *e,
+        let lost = c.restorable(f);
+        let e = match lost.or_else(|| c.hot_finding(f)) {
+            Some(e) => e,
             None => d
                 .append(quarantine_of(desc), self.env.clock.wall().0)
                 .ok()?,
         };
         let key = (desc.generation, desc.file_id);
-        if self.latch.damage(key).is_none() {
+        if lost.is_none() && self.latch.damage(key).is_none() {
             self.latch
                 .mark_damaged(key, format!("quarantined by manifest record {e}"));
         }
@@ -158,9 +160,12 @@ impl Writer {
             return CopyStep::Idle;
         };
         let c = d.appender().catalogue();
+        let lost = c
+            .restorable(p.file)
+            .filter(|_| self.copy.candidate(c, p.file));
         let desc = c
             .file(p.file)
-            .filter(|e| e.is_live())
+            .filter(|e| e.is_live() || lost.is_some())
             .map(|e| e.description.clone());
         let tmp = p.path;
         let Some(desc) = desc else {
@@ -168,7 +173,7 @@ impl Writer {
             return CopyStep::Idle;
         };
         let still = Damaged::of(self.marks(c), c).contains(&p.file)
-            && c.quarantined().get(&p.file) == Some(&p.epoch)
+            && lost.or_else(|| c.hot_finding(p.file)) == Some(p.epoch)
             && p.tmp.is_some()
             && identity(fs, &tmp).ok().flatten() == p.tmp;
         if !still {
@@ -176,6 +181,16 @@ impl Writer {
             return CopyStep::Idle;
         }
         let f = p.file;
+        let wall = self.env.clock.wall().0;
+        if lost.is_some()
+            && let Err(e) = lost::relist_check(&d, &desc, wall)
+        {
+            let _ = fs.remove_file(&tmp);
+            return CopyStep::Refused {
+                file: f,
+                reason: format!("the manifest cannot list the file again: {e}"),
+            };
+        }
         let n = final_path(&self.dir, desc.generation, desc.file_id);
         let data = self.dir.join(DATA_DIR);
         let waiting = |what: &str, e: io::Error| CopyStep::Waiting {
@@ -209,8 +224,12 @@ impl Writer {
         if let Err(e) = fs.sync_dir(&data) {
             return waiting("the copy's name could not be synced", e);
         }
-        let wall = self.env.clock.wall().0;
-        let epoch = match d.append(clearing(f, p.epoch, OUTCOME_FROM_COPY), wall) {
+        let recorded = if lost.is_some() {
+            lost::list_again(&mut d, &self.latch, &desc, p.epoch, wall)
+        } else {
+            d.append(clearing(f, p.epoch, OUTCOME_FROM_COPY), wall)
+        };
+        let epoch = match recorded {
             Ok(e) => e,
             Err(e) => return waiting("the repair record failed", io::Error::other(e)),
         };

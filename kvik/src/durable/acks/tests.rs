@@ -340,6 +340,15 @@ fn quarantined(d: &FileDescription) -> Body {
     .to_body()
 }
 
+fn lost_in_bucket(d: &FileDescription) -> Body {
+    Quarantine {
+        file: d.clone(),
+        reason: QReason::LostInBucket,
+        copy_tried: CopyTried::Deep,
+    }
+    .to_body()
+}
+
 fn published(files: &[FileDescription]) -> Body {
     let n = files.len() as u32;
     Body::Publish(Publish {

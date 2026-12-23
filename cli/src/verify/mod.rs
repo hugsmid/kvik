@@ -104,6 +104,7 @@ pub(crate) enum FileKind {
     RebuildMarker,
     DiskSamples,
     ScrubState,
+    BucketCheckState,
     LogSegment(SegmentName),
     LogOpen(SegmentName),
     Cursor(String),
@@ -140,6 +141,7 @@ impl FileKind {
             FileKind::RebuildMarker => "rebuild-marker",
             FileKind::DiskSamples => "disk-samples",
             FileKind::ScrubState => "scrub-state",
+            FileKind::BucketCheckState => "bucket-check-state",
             FileKind::LogSegment(_) => "log-segment",
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
@@ -589,6 +591,7 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         "derived/disk-samples" => return FileKind::DiskSamples,
         // format.md A.12: local state no reader depends on; a bad one starts a new pass.
         "SCRUB" => return FileKind::ScrubState,
+        "BUCKET-CHECK" => return FileKind::BucketCheckState,
         _ => {}
     }
 
@@ -769,6 +772,13 @@ fn parse_gen_id(stem: &str) -> Option<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checks_state_files_are_known_by_name() {
+        assert_eq!(classify_path("SCRUB").label(), "scrub-state");
+        let bucket = classify_path("BUCKET-CHECK");
+        assert_eq!(bucket.label(), "bucket-check-state");
+    }
 
     #[test]
     fn slot_files_under_leases_are_slots_and_misnamed_ones_bad_lease_names() {

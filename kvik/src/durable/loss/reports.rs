@@ -10,7 +10,7 @@ use crate::config::{RepairAcknowledge, RepairConfig};
 use crate::durable::acks::Acks;
 use crate::durable::manifest::{Busy, DriveError, Driver};
 use crate::durable::repair::driver::RepairDriver;
-use crate::durable::{ReaderSlot, deliver, lock, read, reader, repair, start};
+use crate::durable::{ReaderSlot, deliver, lock, read, reader, repair, repair_copy, start};
 use crate::env::Env;
 use crate::health::{LossKind, LossReport};
 use kvik_log::writer::Fault as LogFault;
@@ -30,6 +30,7 @@ pub(crate) struct Reports {
     pub(crate) acks: Arc<Mutex<Acks>>,
     pub(crate) repair: RepairConfig,
     pub(crate) driver: Arc<RepairDriver>,
+    pub(crate) copy: Arc<repair_copy::Shared>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) dropped: Arc<AtomicBool>,
     pub(crate) own_fault: Arc<Mutex<Option<LogFault>>>,
@@ -108,9 +109,12 @@ impl Reports {
         merge(&mut out, self.start_losses.iter().cloned(), &records);
         merge(&mut out, found, &records);
         merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
-            self.driver.held(l)
-        });
+        lock(&self.acks).mark_with(
+            &mut out,
+            &self.repair,
+            self.env.clock.wall().0,
+            &|l, lost| self.knows(l, lost),
+        );
         (out, error, chunks)
     }
 
@@ -133,6 +137,11 @@ impl Reports {
                 return Err(gone);
             }
         }
+    }
+
+    /// The whole step: [`Reports::close_restored`], then [`Reports::close_step`] (Q-249).
+    pub(crate) fn step(&self, hold: impl Fn() -> Result<Driver, Busy>) -> Result<usize, StepError> {
+        Ok(self.close_restored(&hold)? + self.close_step(&hold)?)
     }
 
     /// The driver's step (repair-85c 2.4) in a store that can write, taking the manifest with `hold`: under

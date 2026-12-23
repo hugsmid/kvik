@@ -1396,6 +1396,15 @@ count the positions again.
 restored in full with that file's count, before any re-send request is offered. It must also tell "restored in full"
 from "lost again": a lost-range record written after the closing record opens the loss again (§8 Self-repair), so a
 torn closing record must not be given again over a later re-loss.
+**Rule.** From the records alone: an open loss of files is closed as restored in full when every file it names is
+listed again above the latest record naming it lost and none has an uncleared finding of its hot copy, with the sum of
+their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
+included, under `Manual` too; until then the loss is `Copying`, so nothing requests, waits for or acknowledges it. A
+lost-range record after the listing makes the file lost again, so a torn closing record is not given over a re-loss.
+Pinned as `a_torn_restored_closing_is_given_again_with_the_same_count`,
+`a_torn_restored_closing_is_not_given_again_over_a_later_loss` and
+`a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward`.
+**Settle by.** Settled.
 
 ## Q-250 — Unsynced faster-level batches that a remount within the boot removes
 Recorded by roadmap 5.5a. **Needs the owner's ruling** (it changes what the faster level promises).
@@ -8721,7 +8730,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-321 | 8.1 | Tiers and eviction: the log start needs another anchor than position 1 before the last sealed segment leaves the log directory, or a start reports a false `data_lost` from 1; settled otherwise after the review of Q-320 |
 | Q-322 | 5.6 | Gate; recorded from the kill loop's sweep at the review of Q-320; the kill loop fails on it rarely until settled |
 | Q-243 | 8.5c | Self-repair wired; recorded by roadmap 8.5a |
-| Q-249 | 8.5d | The fault matrix with a kill loop; recorded by roadmap 8.5a |
+| Q-249 | 8.5d | Settled: told from the records alone, by the swap of a recorded lost file |
 | Q-250 | 5.5b | Unsynced faster-level batches lost to a remount; recorded by roadmap 5.5a; owner decision pending |
 | Q-251 | 5.5b | `possible_loss` for the faster level; recorded by roadmap 5.5a; decided provisionally, the clean-shutdown refinement open; owner confirmation pending |
 | Q-252 | 5.5c | A per-call sync and the `max_unsynced` default; recorded by roadmap 5.5a; owner decision pending |
@@ -12547,6 +12556,8 @@ Lead, durability. Nothing in the store yet brings a quarantined file's copy back
 **Provisional default (recommended).** No loss is reported `Copying` until the swap for a recorded loss exists; the
 stage function takes the fact as an input, false for now.
 **Ruled (lead).** The default; `copy_pending` gets its source with the swap.
+**Built** with the swap of a recorded lost file: the writer reports it by Q-12877, and Q-249's rule sets it between the
+listing and the closing record.
 
 ## Q-11588 — The repair keys a reader process reads
 Lead, API. `AwaitingOperator` and `until` depend on `repair.acknowledge` and `repair.resend_wait`, which are the
@@ -12835,7 +12846,11 @@ the first attach. **Settle by.** The attach step, which sets `attached` and may 
 ## Q-11566 — The copy answer's last three rows
 Lead, durability. `NoCopy` needs the attached handle and the bucket's judge. **Provisional default (recommended).**
 Shipped as the type and the first three rows; an attached store answers `MayCome` until the fetch from a copy is
-built, so no loss is recorded for a file whose copy may come. **Settle by.** The fetch-from-copy step.
+built, so no loss is recorded for a file whose copy may come.
+**Settled.** By the check of the bucket: a copy judged lost or damaged, by record or in this run, and a file with no
+recorded copy whose key the bucket reports absent under Q-82's thresholds, answer `NoCopy`; a missing copy record alone
+never does (`kvik/src/durable/repair/copy.rs` `Answers`; Q-12781). Segments and compacted files are asked for apart, as
+each kind has ids of its own.
 
 ## Q-11567 — The examination's memory
 Lead, defaults. One device read feeds the hash and the log scan the same bytes, and the scan reads a whole segment.
@@ -15015,6 +15030,16 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
 
+## Q-10377 — What the re-send wait runs from once a copy is judged lost (lead)
+Lead, durability. While the copy of a lost file may still answer, its loss waits for an operator. Three days on, the
+bucket's check judges the copy lost. Counted from the lost-range record the wait is long over, so the engine would
+close the loss at its next step without ever offering it for re-send.
+**Provisional default (recommended).** `until` is `repair.resend_wait` after the later of the loss's latest lost-range
+record and the latest quarantine record of cause lost in the bucket of a file still lost under it, in the model and
+in the store. A copy judged gone in memory only, with no record, counts from that judgement in this run and is judged
+again after a restart: later, never earlier.
+**Settle by.** The store's swap of a recorded lost file.
+
 ## Q-12045 — Self-repair's step without a call of the store (lead)
 Lead, durability. A store that is never ticked kept a loss past its wait open, with its release hold and its degraded
 health, until its next open (Q-11891).
@@ -15092,6 +15117,171 @@ rebuild may stand in for several.
 `ManifestRecord { epoch }` with the identity epoch `Reason::ManifestRebuilt` gives. `acknowledge_manifest_rebuild` or
 `acknowledge_corruptions` names it seen; only the former ends `ManifestRebuilt`.
 **Settle by.** The next public API review.
+
+## Q-12776 — A listing gives keys only, no size or hash (lead)
+Cost and detection. The ruling on Q-10257 has the check read sizes and hashes from listing pages, but a sink's page
+holds keys alone. One `stat` per object per pass would give them, at one request per object where the ruling allows
+about one per thousand.
+**Proposed (lead, provisional).** A listing shows presence. A key it leaves out is looked up by `stat`, and only such
+lookups count towards a loss, since a listing may lag. The reported size and hash, and the content, are checked on the
+one object a pass downloads; passes take the files in turn. An object replaced by other content is therefore found
+when its turn comes, not in the next pass. Pinned in `backup/tests/bucket_check.rs`
+(`a_pass_lists_one_page_per_thousand_objects_and_stats_no_listed_object`).
+**Settle by.** The review of the bucket check, or the first sink whose pages carry sizes and hashes.
+
+## Q-12777 — A file whose object holds other content, or whose downloads do not verify (lead)
+Format and durability. The scheduled check finds segment 5's object with another hash than its copy record (a store
+written by another tool, a damaged object). No `put` can land under the key, since no object is overwritten, so a file
+queued again would fail every upload step and stop the backup of everything after it.
+**Proposed (lead, provisional).** `0x26` reason 3 (damaged in deep): the fold ends the file's verified mark in deep,
+so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
+is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
+removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
+4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
+the check run on until a pass records it. With no local copy the
+positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
+rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
+a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
+Alternative: upload under a restated key at once, which needs a restatement with no change of content.
+**Settle by.** The review of the bucket check.
+
+## Q-12778 — A released segment, or any file with no local copy, whose object is judged lost (lead)
+Durability. Segment 5 is released and stays live in the catalogue with no local file. Its object is judged lost, so
+the fold drops its verified mark. Queued again, it fails the read of the local file at every step and stops every
+other upload.
+**Proposed (lead, provisional).** Reason 4 is recorded and alerts; no lost range is written for a released segment,
+whose positions live compacted files hold; a file with an open finding about its copy and no local file is left out of
+the upload queue; a later restore judges the object itself. A file counts as not there only when the open finds none:
+one that does not open for any other reason stays owed and is no lost range, and a loss is written only if the
+manifest has not moved on since the disk was asked. A copy record still waiting to go up when its object was
+judged lost goes up unseen, since the finding after it ends its claim; held as Q-10414 holds it, it would stop the
+new upload for good. Pinned in `backup/tests/upload_judged.rs`.
+**Settle by.** The review of the bucket check.
+
+## Q-12779 — Where the check of the bucket keeps its schedule (lead)
+Format. The scrub and the check run on one schedule, so `SCRUB` could hold both. A version 2 of it would make an
+older binary start its pass over, and a store with no backup would carry fields it never uses.
+**Proposed (lead, provisional).** A file of its own, `BUCKET-CHECK` (`format.md` A.12), written when a pass starts,
+when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified or
+judged, so a stop in the middle repeats it rather than leave a damaged object unread. The first pass starts only once
+a copy is recorded, so an empty bucket does not put the first real check off by a period.
+**Settle by.** The format freeze.
+
+## Q-12780 — A bucket that answers and has lost many objects at once (lead)
+Durability. The store descriptor answers and 400 of 500 copies are absent: a lifecycle rule, or a person, removed them.
+**Proposed (lead, provisional).** Each is judged by its own lookups and goes up again, as `spec.md` §8 Self-repair
+says of one. Release holds each until its new copy record. A bucket with no descriptor is another matter: its lookups
+count for nothing, and the upload stalls (Q-10414, Q-12412). The tension is that a wrong bucket holding this store's
+descriptor would be filled again without a question; every judged file alerts.
+**Settle by.** The review of the bucket check.
+
+## Q-12781 — An object found for a damaged file no copy record names (lead)
+Durability. Segment 5 was put, the process stopped before its `0x27`, and the local file is then damaged. The bucket
+holds the only good copy and no record says so.
+**Proposed (lead, provisional).** The check asks by the key the file's next upload would use, at once and outside the
+passes. Absent under Q-82's thresholds is `NoCopy` for this run, held in memory (Q-10422). An object there is
+downloaded; if its plaintext has the file's hash a `0x27` is written with the size and hash the bucket reports, which
+makes it an ordinary recorded copy and ends the upload's stall; three downloads that do not verify are `NoCopy`. A file
+already recorded lost, with its loss open, is asked for too: absent, the loss may close; present, it gets no record,
+as what brings such a file back judges the object itself. With `scrub.period` off nobody asks and the answer stays
+`MayCome`. Pinned in `kvik/src/durable/backup/tests/bucket_check/copy_answers.rs`.
+**Settle by.** The review of the bucket check.
+
+## Q-12782 — Objects of a restated or retired file, and of a restatement no record gives (lead)
+Observability. The check's design counts superseded objects with their bytes (Q-10998), and names the ahead ones.
+**Proposed (lead, provisional).** Counts only, in `Listing`: a page gives no sizes (Q-12776), and a `stat` for each
+would cost a request a pass for an object nothing reads.
+**Settle by.** With Q-12776.
+
+## Q-12783 — Which positions an evicted file takes with it when its object is lost (lead)
+Durability. An evicted file over positions 1 to 10 is judged lost in the bucket; compacted file 100, live, covers 4 to
+6 and is quarantined. A compacted file's description gives a range and a count, not its positions, and files of one
+run cover the same range with different series.
+**Proposed (lead, provisional).** `kvik_files::bucket_loss::lost_with` takes a live file whose range meets as holding
+that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
+file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
+hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
+the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
+is evicted before the cold tier, so only hand-built catalogues reach this.
+**Settle by.** The first step that evicts a compacted file.
+
+## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
+Durability. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
+called by tests alone, so no attach gives the repair its source and no thread steps it; the file is compacted again
+from its inputs, or stays damaged. A damaged log segment has no swap at all: the repair takes compacted files only, so
+a segment with a recorded copy answers `MayCome` with nothing to end it.
+**Proposed (lead, provisional).** Not wired by the check of the bucket. A step of its own sets the source at attach and
+steps the repair on the upload thread, before the repair matrix's rows with a backup are run.
+**Settle by.** The brief of those rows.
+
+## Q-12785 — The key that turns the sampled download off (lead)
+Defaults, cost. The ruling on Q-10257 asks for the check to be configurable and off with the scrub. The download is the
+part of it a user pays for by the byte.
+**Proposed (lead, provisional).** `backup.sample_download`, default on. Off, the check still lists and looks up; an
+object damaged in the bucket is then found only by a restore. Alternative: a period of its own for the download.
+**Settle by.** The API freeze.
+
+## Q-12876 — How a recorded lost file is listed again (lead)
+Lead, durability. A compacted file was recorded lost and retired; it is still on disk, and its copy in the bucket
+answers again before the loss is closed. The copy is swapped in under the file's own name, but the catalogue refused
+any publish of a retired file, so nothing could say that the file is live.
+**Provisional default (recommended).** A publish record that retires nothing may list the file again, with the same
+description, while the latest record naming it lost is above its latest listing and below its retirement. The file is
+lost no more once its latest listing is above every record naming it lost, also after a later merge retires it; one
+recorded lost and not yet retired, with no such listing, is still lost. A reader at an epoch between the retirement
+and the listing does not see it. The other files of its period may have been merged meanwhile, so it may be listed
+beside a file whose range spans its own and holds none of its positions; reads, the counts and the next merge take it
+as any other live file (`a_file_back_beside_a_merge_of_its_neighbours_is_served_counted_and_merged_again`).
+The model's `FileBack` is that record; before it a copy never ended a loss of files in the model.
+A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
+**Settle by.** The store's swap of a recorded lost file, with its crash tests.
+
+## Q-12877 — When a loss whose copy may answer is `Copying` (lead)
+Lead, API. `acknowledge_losses` leaves a loss that is `Copying` open (Q-248). Were every lost file with a recorded copy
+`Copying`, an operator could never close its loss while the bucket stays away.
+**Provisional default (recommended).** A loss is `Copying` once the bucket has answered the last try for a file still
+lost under it in this run, whatever it said, until the swap or until the copy is judged lost. While the bucket is
+silent it is guarded: requested, never closed by the wait, and closed by an operator who asks. The answers are the
+writer's memory, so a reader process shows the recorded state. The model says `Copying` while the bucket holds the
+object, reachable or not, so states are compared with it reachable only.
+**Settle by.** The bucket check that tells the store what became of a copy.
+
+## Q-12878 — What stays listed of a loss restored from its copies (lead)
+Lead, API. After a file's copy is swapped in, its loss is closed but live files serve the whole range the loss reports.
+**Provisional default (recommended).** The loss stays in `losses()` with its full range, closed as restored in full,
+as every closed loss does. A restore carries neither the loss nor its closing record: carried, the loss would
+withhold the file's rows in the restored store, and the closing record, which a restore reads as an operator's, would
+close a later loss of the same identity unseen.
+**Settle by.** The next review of `losses()`.
+
+## Q-12879 — A loss of files that also has a log-scoped part (lead)
+Lead, durability. One identity can hold a file lost and a region of the log lost. Closing it as restored in full when
+the file is back would also close the log's part, whose positions nothing restores.
+**Provisional default (recommended).** The file is listed again and served; the loss stays open and ends by the wait
+or an operator, as any log-scoped loss (Q-8128 stands for a segment). A loss of several files is closed once, when
+all of them are back, with the sum of their position counts.
+**Settle by.** As Q-12876.
+
+## Q-12880 — Rows of the first file back while another file of its loss is still lost (lead)
+Lead, API. Two files of one run are lost under one identity and one copy answers. The store reads by file, so the
+first file's rows are served from its listing on, while the loss is still open or if the wait later closes it. The
+model hides every position of a loss until the loss is closed as restored in full.
+**Provisional default (recommended).** The store's behaviour: rows with a verified copy are not withheld for another
+file's sake. The model keeps its simpler rule, so reads are compared with it only once every file of a loss is back
+or none is.
+**Settle by.** The store's comparison with the model over losses of files.
+
+## Q-12881 — Derived structures over rows that came back with a copy (lead)
+Lead, durability. `spec.md` §8 Self-repair says derived structures are recomputed over the positions a copy brings back,
+as for late data. The swap of a live file recomputes nothing: its rows were never left out, only refused. The swap of a
+recorded lost file matches it, but there the rows were left out from the lost-range record to the listing, so an
+aggregate tree or series directory rebuilt in that time lacks them after the file is back (inferred from the code, not
+measured). Reads of facts and the closing count are right either way.
+**Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
+rebuild after the listing reads them. Proposed: the listing marks the file's `t` range dirty for the tree and voids a
+series directory written between the two records.
+**Settle by.** The attachment of a backup, the first step to give a store a source of copies; until then no store
+outside the tests swaps a file.
 
 ## Q-13106 — What a twin's compacted file holds in the self-repair matrix (lead)
 Lead, test method. The store writes a file a period, the model a file a series, so their files' ranges differ, and with

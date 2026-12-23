@@ -1,5 +1,5 @@
-//! Self-repair's step on the maintenance thread (Q-12045): closes the losses whose re-send stage ended without a call
-//! of the store. It holds no writer, only [`Reports`], and never waits for the manifest: the chunk job of the same
+//! Self-repair's step on the maintenance thread (Q-12045): closes the losses restored from their copies (Q-249) and
+//! those whose re-send stage ended, without a call of the store. It holds no writer, only [`Reports`], and never waits for the manifest: the chunk job of the same
 //! thread may hold it between two steps.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,6 @@ use std::time::Duration;
 use kvik_log::writer::share::{Background, Next};
 
 use crate::Position;
-use crate::config::RepairAcknowledge;
 use crate::durable::lock;
 use crate::durable::loss::{Reports, StepError};
 use crate::durable::manifest::Busy;
@@ -74,7 +73,7 @@ impl Turn {
         let Some(r) = self.reports.get() else {
             return BTreeSet::new();
         };
-        if r.repair.acknowledge == RepairAcknowledge::Manual || r.stopped() {
+        if r.stopped() {
             return BTreeSet::new();
         }
         let now = r.env.clock.wall().0;
@@ -121,7 +120,7 @@ impl Background for Turn {
         };
         #[cfg(test)]
         crate::durable::pause::at(&reports.dir, crate::durable::pause::Point::RepairTurn);
-        match reports.close_step(|| slot.drive()) {
+        match reports.step(|| slot.drive()) {
             Ok(n) if n > 0 => self.back_off = None,
             Err(StepError::Busy(Busy::Driven)) => self.busy = true,
             Err(StepError::Busy(Busy::Closed)) => {}

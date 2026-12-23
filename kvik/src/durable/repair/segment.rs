@@ -16,7 +16,7 @@ use kvik_log::scan::{InvalidRegion, ScanLimit, scan};
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 
-use super::copy::{Attachment, CopyAnswer, CopyOracle};
+use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
 use crate::durable::loss::Latch;
 use crate::durable::release::DeviceReadBack;
 use crate::durable::scrub::{Handle, PIECE, SlotSource};
@@ -101,8 +101,14 @@ impl Segments for SlotSegments {
                 .map(|e| Listed {
                     generation: e.description.generation,
                     hash: e.description.hash,
-                    copy: Attachment::of(c, self.attached.attached.load(Ordering::SeqCst))
-                        .answer(e.description.file_id, 0),
+                    copy: Oracle {
+                        attachment: Attachment::of(
+                            c,
+                            self.attached.attached.load(Ordering::SeqCst),
+                        ),
+                        answers: &self.attached.answers,
+                    }
+                    .answer(f, 0),
                 }),
         )
     }

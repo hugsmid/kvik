@@ -578,6 +578,7 @@ impl Writer {
             None => None,
         };
         let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
+        let copy: Arc<super::repair_copy::Shared> = Arc::default();
         let watch = Arc::new(Mutex::new(watch));
         let reports = Arc::new(super::loss::Reports {
             dir: dir.clone(),
@@ -590,6 +591,7 @@ impl Writer {
             acks: acks.clone(),
             repair: config.repair,
             driver: driver.clone(),
+            copy: copy.clone(),
             closed: closed.clone(),
             dropped: dropped.clone(),
             own_fault: own_fault.clone(),
@@ -598,7 +600,7 @@ impl Writer {
         });
         let w = Arc::new(Writer {
             restore,
-            copy: Arc::default(),
+            copy,
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
@@ -643,7 +645,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, gauge),
+            backup: super::backup::Backup::new(config.backup, config.scrub.period, gauge),
             lists_segments,
         });
         if rebuild_owed {

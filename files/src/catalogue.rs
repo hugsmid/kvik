@@ -15,12 +15,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::manifest::{LossCause, RecordPosition};
 
+mod bucket;
 mod cold;
 mod loss;
+mod relist;
 mod restate;
 use cold::check_gone;
 
 pub use loss::{Closing, LogRecord, Loss, LostFile};
+pub use relist::RestoredLoss;
 
 use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
@@ -176,10 +179,14 @@ pub struct Catalogue {
     seen: BTreeSet<Corruption>,
     /// File findings an outcome 4 acknowledgement read back clean.
     cleared: BTreeSet<Corruption>,
+    /// The highest identity epoch that settles a file's findings about its copy in the bucket (Q-12777).
+    bucket_settled: BTreeMap<FileRef, u64>,
     /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
     found_at: BTreeMap<u64, i64>,
     /// Publish field `0x8001` by `(generation, file_id)`: never removed, as it is a fact about the segment.
     left_out: BTreeMap<(u32, u64), u64>,
+    /// Listings of files a loss names (Q-12876).
+    relisted: relist::Relisted,
     last_epoch: u64,
     generation: u32,
     /// Set only inside a replay, which refreshes the losses' states once at the end.
@@ -258,9 +265,14 @@ impl Catalogue {
                         file_id: e.file_id,
                     }));
                 }
-                self.check_publish(&p.published, &p.retired)
+                let trusted = unlisted_ok || r.old_epoch.is_some();
+                self.check_publish(
+                    &p.published,
+                    &p.retired,
+                    p.retired.is_empty().then_some(trusted),
+                )
             }
-            Body::Sealed(s) => self.check_publish(s, &[]),
+            Body::Sealed(s) => self.check_publish(s, &[], None),
             Body::Acknowledgement(a) => match &a.restated {
                 Some(rs) => self.check_restated(rs, unlisted_ok),
                 None => Ok(()),
@@ -283,7 +295,7 @@ impl Catalogue {
                 }
                 let listed: Vec<FileDescription> =
                     rr.files.iter().map(|f| f.description.clone()).collect();
-                self.check_publish(&listed, &[])
+                self.check_publish(&listed, &[], None)
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
@@ -336,10 +348,15 @@ impl Catalogue {
                     if r.old_epoch.is_none() {
                         self.marked.insert((c.file.file_ref(), c.tier), r.epoch);
                     }
+                    let (f, t) = (c.file.file_ref(), c.tier);
                     self.apply_copy(r.epoch, c, r.old_epoch.is_some());
+                    if t == Tier::Deep {
+                        self.settle_bucket(f, r.identity_epoch());
+                    }
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch(), q.reason);
+                    self.unverify_deep(q.file.file_ref(), r.identity_epoch(), q.reason);
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
                     self.apply_residence(r, &v);
@@ -349,6 +366,7 @@ impl Catalogue {
                 }
             }
             Body::Publish(p) => {
+                self.apply_listing(r.epoch, p, unlisted_ok || r.old_epoch.is_some());
                 for e in &p.left_out {
                     self.left_out.insert((e.generation, e.file_id), e.positions);
                 }
@@ -471,11 +489,13 @@ impl Catalogue {
         self.restores.push(rr);
     }
 
-    /// Checks a record that publishes `published` and retires `retired`.
+    /// Checks a record that publishes `published` and retires `retired`; `relist` is whether a listing of a file again is
+    /// trusted, `None` where the record cannot be one.
     fn check_publish(
         &self,
         published: &[FileDescription],
         retired: &[FileDescription],
+        relist: Option<bool>,
     ) -> Result<(), CatalogueError> {
         for d in published.iter().chain(retired) {
             if let Some(e) = self.files.get(&d.file_ref())
@@ -489,6 +509,7 @@ impl Catalogue {
                 .files
                 .get(&d.file_ref())
                 .is_some_and(|e| e.retired.is_some())
+                && !relist.is_some_and(|t| self.may_relist(d, t))
             {
                 return Err(CatalogueError::Republished(d.file_ref()));
             }
@@ -505,7 +526,12 @@ impl Catalogue {
                     || self.files.get(f).is_some_and(FileEntry::is_live))
         };
         // Invariant 14 as the records can show it: no live compacted file names a live compacted file as input.
-        for d in published.iter().filter(|d| d.kind == kind::COMPACTED) {
+        // A trusted listing retires its inputs itself.
+        for d in published
+            .iter()
+            .filter(|d| d.kind == kind::COMPACTED)
+            .filter(|d| relist != Some(true) || !self.lists_again(d))
+        {
             if let Some(i) = d
                 .inputs
                 .iter()
@@ -566,7 +592,7 @@ impl Catalogue {
         self.files.get(&f)
     }
 
-    /// Files a quarantine record names, each with the latest such record's epoch (`spec.md` §8 Corrupt block).
+    /// Files with an open finding of any reason, each with the latest one's epoch (`spec.md` §8 Corrupt block).
     pub fn quarantined(&self) -> &BTreeMap<FileRef, u64> {
         &self.quarantined
     }
@@ -578,7 +604,10 @@ impl Catalogue {
 
     /// The files listed at `epoch`, for a reader that took it.
     pub fn at_epoch(&self, epoch: u64) -> Vec<&FileEntry> {
-        self.files.values().filter(|e| e.live_at(epoch)).collect()
+        self.files
+            .values()
+            .filter(|e| e.live_at(epoch) && !self.absent_at(e.description.file_ref(), epoch))
+            .collect()
     }
 
     /// The files live after the last record.

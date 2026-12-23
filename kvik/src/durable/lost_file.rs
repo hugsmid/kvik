@@ -237,9 +237,10 @@ impl Writer {
         }
     }
 
-    /// Drops the mark of a file that read back clean and writes W7 if an uncleared finding names it.
+    /// Drops the mark of a file that read back clean and writes W7 if an uncleared reason 1 finding
+    /// names it.
     fn clear(&self, d: &mut StoreManifest, f: FileRef) -> Result<bool, RecordLostError> {
-        let epoch = d.appender().catalogue().quarantined().get(&f).copied();
+        let epoch = d.appender().catalogue().hot_finding(f);
         let cleared = if let Some(epoch) = epoch {
             let body = Body::Acknowledgement(Acknowledgement {
                 losses: Vec::new(),
@@ -264,7 +265,7 @@ impl Writer {
         Ok(cleared)
     }
 
-    /// The latch mark, then W1 unless an uncleared and unseen quarantine record names the file (O-1).
+    /// The latch mark, then W1 unless an uncleared and unseen reason 1 record names the file (O-1).
     fn mark_and_quarantine(
         &self,
         d: &mut StoreManifest,
@@ -277,12 +278,9 @@ impl Writer {
                 .mark_damaged((desc.generation, desc.file_id), why.to_string());
         }
         let c = d.appender().catalogue();
-        let unseen = c.quarantined().get(&f).is_some_and(|epoch| {
-            !c.seen().contains(&Corruption::File {
-                file: f,
-                epoch: *epoch,
-            })
-        });
+        let unseen = c
+            .hot_finding(f)
+            .is_some_and(|epoch| !c.seen().contains(&Corruption::File { file: f, epoch }));
         if !unseen {
             let q = Quarantine {
                 file: desc.clone(),

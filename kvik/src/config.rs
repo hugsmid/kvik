@@ -232,6 +232,9 @@ impl StoreConfig {
         if i64::try_from(self.repair.suspect_within.as_nanos()).is_err() {
             return bad("repair.suspect_within", "below 292 years");
         }
+        if self.repair.lost_tries == 0 {
+            return bad("repair.lost_tries", "at least 1");
+        }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
             return bad("maintenance.cpu_share", "above 0 and at most 1");
@@ -370,6 +373,10 @@ pub struct RepairConfig {
     pub suspect_after: u32,
     /// The window of `suspect_after`, back from now (default 30 days).
     pub suspect_within: Duration,
+    /// `repair.lost_tries`: how many lookups must find an object absent before it is judged lost (default 3, Q-82).
+    pub lost_tries: u32,
+    /// `repair.lost_over`: how long those lookups must span (default 10 minutes, Q-82).
+    pub lost_over: Duration,
 }
 
 impl Default for RepairConfig {
@@ -379,6 +386,8 @@ impl Default for RepairConfig {
             resend_wait: Duration::from_secs(24 * 60 * 60),
             suspect_after: 2,
             suspect_within: Duration::from_secs(30 * 24 * 60 * 60),
+            lost_tries: 3,
+            lost_over: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -405,6 +414,18 @@ impl RepairConfig {
     /// Sets `suspect_within`.
     pub fn suspect_within(mut self, suspect_within: Duration) -> Self {
         self.suspect_within = suspect_within;
+        self
+    }
+
+    /// Sets `lost_tries`.
+    pub fn lost_tries(mut self, lost_tries: u32) -> Self {
+        self.lost_tries = lost_tries;
+        self
+    }
+
+    /// Sets `lost_over`.
+    pub fn lost_over(mut self, lost_over: Duration) -> Self {
+        self.lost_over = lost_over;
         self
     }
 }
@@ -472,6 +493,8 @@ impl Default for ScrubConfig {
 pub struct BackupConfig {
     /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
     pub stall_after: Duration,
+    /// Whether each scheduled check of the bucket downloads and verifies one object (default on, Q-12785).
+    pub sample_download: bool,
 }
 
 impl BackupConfig {
@@ -480,12 +503,19 @@ impl BackupConfig {
         self.stall_after = stall_after;
         self
     }
+
+    /// Sets `sample_download`.
+    pub fn sample_download(mut self, sample_download: bool) -> Self {
+        self.sample_download = sample_download;
+        self
+    }
 }
 
 impl Default for BackupConfig {
     fn default() -> Self {
         Self {
             stall_after: Duration::from_secs(3_600),
+            sample_download: true,
         }
     }
 }
