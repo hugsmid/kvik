@@ -165,6 +165,21 @@ fn a_file_recorded_lost_twice_is_one_loss() {
     assert_eq!(p.w.losses(), before);
 }
 
+/// A reader open when a loss is recorded below what it read builds its registry from the kept log, where a released
+/// store has no definition left (Q-13132).
+#[test]
+fn a_reader_open_when_a_released_file_is_recorded_lost_knows_no_series_until_it_is_opened_again() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let open = |p: &Pair| Arc::new(p.reader().unwrap());
+    let before = open(&p);
+    let whole = power(&before).unwrap().len();
+    p.lose(ONE);
+    p.advance(DAY);
+    p.repair_turn();
+    assert!(matches!(power(&before), Err(QueryError::UnknownSeries)));
+    assert_eq!(power(&open(&p)).unwrap().len(), whole - 3);
+}
+
 /// The refusal of a new reader the compare allows (Q-13114). A store's next series directory ends the refusal, so the
 /// rule is asked, not a reader.
 #[test]

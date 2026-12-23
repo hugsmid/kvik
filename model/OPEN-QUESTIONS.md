@@ -15368,3 +15368,13 @@ health. The maintenance thread then never closes it; a `tick`, `repair_done` or 
 **Provisional default (recommended).** The matrix pins it. `Acks::due` should ask what the reports ask, whether a
 closing record covers the loss.
 **Settle by.** Before self-repair is announced.
+
+## Q-13132 — An open reader after a released file is recorded lost (lead)
+Lead, API. A loss recorded at or below what an open reader folded breaks its state (Q-1006), and it then answers from a
+fact index it builds from the kept log. In a store that released its first segments no kept segment holds a
+definition, so the reader answers `UnknownSeries` for every series, also those of whole files, until it is opened
+again: after the loss closes, and after the file's copy is back. A reader opened after the loss seeds from the
+compacted files and reads all that is left.
+**Provisional default (recommended).** The matrix pins both. The index should take its definitions from the compacted
+files, as a new reader's seed does.
+**Settle by.** Before self-repair is announced.
