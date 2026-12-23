@@ -256,13 +256,12 @@ moment it is recorded: it is **outranked** when a fact of higher rank for its ke
   outranked when committed, or the facts a condition or live state is evaluated over) is flagged `unchecked` and
   counted, as is an evaluation made without such data whether or not it delivers. Either holds health degraded
   (`local_data_unreadable`) until the next start. An evaluation put off only because the summary tree cannot answer
-  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not degrade health so, as it passes by
-  itself, unless the store keeps no nodes for the series at all (Q-12928). A window deferred at every evaluation for
-  more than two checkpoint intervals of the tree (30 minutes) degrades health by a reason of its own
-  (`window_deferred`), until an evaluation of it has a value (Q-13583). A damaged region the start
-  passes over, or a consumer's read of the log meets, that no lost range records also holds it degraded, at every start,
-  until the region is repaired or recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule
-  2).
+  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not hold health degraded that way: it
+  passes by itself, unless the store keeps no nodes for the series at all (Q-12928). A window deferred at every
+  evaluation for more than two checkpoint intervals of the tree (30 minutes) degrades health by a reason of its own
+  (`window_deferred`), until an evaluation of it has a value (Q-13583). A damaged region the start passes over, or a
+  consumer's read of the log meets, that no lost range records also holds it degraded, at every start, until the region
+  is repaired or recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule 2).
 
 ### 2.5 Quality, invalid values, clock
 - Bad-quality facts stay in views but are ignored by summaries and do not refresh staleness (§12 D6).
@@ -659,12 +658,14 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
   stale. A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
-  that root from then on, recorded or not, until the writer has discarded the tree for it: its answers then carry the
-  loss as answers from facts do (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no
-  discard: the next checkpoint reads without its facts. Delivery takes stored nodes by the same rule. A process that has
-  not read the damage cannot know of it, and may answer from the tree until it reads the damage or the loss is recorded;
-  so may an evaluation or a query already running when the loss is found. A loss whose facts a live compacted file
-  serves (Q-10445) keeps no reader from the tree.
+  that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
+  reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
+  (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no discard: the next checkpoint reads
+  without its facts. Delivery takes stored nodes by the same rule. A process that has not read the damage cannot know of
+  it, and may answer from the tree until it reads the damage or the loss is recorded; so may an evaluation or a query
+  already running when the loss is found. A loss whose facts a live compacted file serves (Q-10445) keeps no reader from
+  a root, but the writer's process discards the tree for it and rebuilds as for any other: until the rebuild has passed
+  them, delivery defers wide windows and readers take facts (Q-13584).
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

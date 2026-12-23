@@ -323,6 +323,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (provisional, lead) |
 | Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (provisional, lead) |
 | Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
+| Q-13584 | §5.6; Q-13287, Q-10445 | A found loss that live compacted files serve discards the tree (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -8930,6 +8931,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13581 | 9.1 | Before a release with compaction and the tree both on by default |
 | Q-13582 | 8.5 | With the next change to how a found loss is withdrawn |
 | Q-13583 | 7.4 | With a backfill measured on the target hardware |
+| Q-13584 | 7.4 | With a backfill measured on the target hardware |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15457,9 +15459,12 @@ also answers, without a discard, the losses found before its cut that lie above 
 where the tree is empty: no node has held their facts, and to refuse the new root would put wide operators off for an
 interval, then for a whole backfill. A window fold drops the nodes it holds at the first evaluation after a loss is
 found or recorded. What the nodes of a wide operator no longer give is deferred (Q-12926). A found loss whose positions
-live compacted files serve (Q-10445) is none to a reader; the deliverer has no list of those files and refuses until the
-next checkpoint.
-Limits. A process that has not read the damage cannot know. An evaluation already running when the loss is found may
+live compacted files serve (Q-10445) is none to a reader. The writer's process treats it as any other: the deliverer
+has no list of those files and refuses at once, and the next checkpoint discards the tree and rebuilds it, so delivery
+defers and readers take facts until the backfill is done, over damage that lost no fact (Q-13584).
+Limits. A process that has not read the damage cannot know. The likely one is a reader process seeded above the damage;
+what it answers is not measured: every reader opened over damage in the tests was unseeded and found it before its first
+window. An evaluation already running when the loss is found may
 finish on the nodes it has. A read of facts that passes over a range the process has found lost is complete, so a
 delivery made from facts over such a range is not flagged `unchecked`; health names the loss.
 Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
@@ -15470,7 +15475,8 @@ Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
 `a_loss_found_above_the_trees_k_costs_no_discard_and_no_refusal`,
 `a_loss_found_under_an_empty_tree_is_answered_by_the_first_checkpoint`,
 `a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts`; and
-`a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree`. Delivery, in
+`a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree` and
+`an_answer_kept_for_one_root_over_a_found_loss_is_not_taken_for_a_root_of_another_k`. Delivery, in
 `kvik/src/durable/deliver/wide_tests/losses.rs` and `kvik/src/durable/wfold_tree/tests/losses.rs`. The writer's discard:
 `a_loss_found_while_running_discards_the_tree_once`. Generated histories of losses beside the reads of facts:
 `wide_windows_over_losses_give_what_the_facts_give_or_are_deferred`.
@@ -15546,6 +15552,7 @@ lost facts. The root says how many recorded losses its nodes leave out, not whic
 that tree from the one before.
 **Provisional default (adopted).** The reader process answers from facts until the loss is recorded or the process ends:
 slower, never wrong. It lists the tree's directory at each such read, as over any root that does not fit (Q-13291).
+It also walks its list of compacted files again for each root listed, in memory: the kept answer is for one root.
 Pinned in `the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`.
 **Settle by.** The change that records a loss while the store runs.
 
@@ -15591,4 +15598,17 @@ Pinned in `kvik/src/durable/deliver/wide_tests/lasting.rs`:
 `the_reason_goes_with_the_first_evaluation_that_has_a_value`,
 `a_funnel_not_evaluated_since_the_tree_came_back_is_not_reported` and
 `a_removed_funnel_leaves_no_lasting_deferral`.
+**Settle by.** A backfill measured on the target hardware (gate 7.4).
+
+## Q-13584 — A found loss that live compacted files serve discards the tree (lead)
+Lead, reads, delivery. The writer's process finds a damaged batch below the root's K whose facts a live compacted file
+still serves (Q-10445). No fact is lost, and a reader stays on the tree. The deliverer defers the fold of a wide window
+at once, and the next checkpoint discards the tree and rebuilds it. Measured on a small store: the floor rose from 0 to
+4 and health was `Ok` throughout. Over 400 days the backfill is inferred at about a day (Q-13583), all for damage that
+cost nothing, with `WindowDeferred` after 30 minutes the only sign. The discard is older than Q-13287, which adds the
+deliverer's refusal before it.
+**Provisional default (adopted).** Unchanged: slower, never wrong.
+**Recommended.** The job judges with the compacted files of its cut, which it has at hand, discards only for what they
+do not serve, and marks what they do as answered, so that the deliverer takes the tree again at that checkpoint. It
+must then discard if such a file is later found damaged or recorded lost, so it is a change of its own.
 **Settle by.** A backfill measured on the target hardware (gate 7.4).
