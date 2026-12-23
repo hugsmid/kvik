@@ -503,7 +503,8 @@ fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
 fn a_wide_seed_holds_about_an_hour_node_an_hour() {
     let mut s = Store::default();
     let width = 100 * CAP;
-    let now = T0 + 2 * width + 7 * MINUTE + SECOND;
+    // The seed's ranges end at 52 minutes past, so that each merge meets three quarters of an hour not yet whole.
+    let now = T0 + 2 * width + 52 * MINUTE + SECOND;
     for i in 0..2_000 {
         s.facts.insert(now - i * 71 * MINUTE, g(i as f64));
     }
