@@ -202,6 +202,7 @@ fn conditions_routed_before_and_after_a_release_agree_after_each_number_of_start
             all.push(of(&power_loss, &Step::Restart, n));
         }
     }
+    let mut failed = Vec::new();
     for starts in all {
         let s = Shape {
             released: [None, None, Some(6)],
@@ -212,7 +213,9 @@ fn conditions_routed_before_and_after_a_release_agree_after_each_number_of_start
             last: (2, 0),
         };
         let (m, d) = history_on_both(&s.steps(), &Tally::default(), Compare::Lag);
-        assert_eq!(m, d, "{:?}", s.starts);
-        assert_eq!(triggers_of(&d, "c1"), 2, "{:?}: {d:?}", s.starts);
+        if m != d || triggers_of(&d, "c1") != 2 {
+            failed.push(format!("{:?}\nmodel {m:?}\ndurable {d:?}", s.starts));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
 }
