@@ -501,7 +501,9 @@ fn find(l: &mut Lives, at: i64) -> Result<CommitFind, ReaderError> {
 /// The last position committed by a time, by readers that may hold a summary, against a new one's listing.
 fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), TestCaseError> {
     let want = h.w.reader().position_at(at, &NONE).unwrap();
-    for l in lives {
+    // Q-13453: a summary cannot note the gap a lost segment leaves beside one that no longer reads.
+    let beside = h.lost.iter().any(|id| h.beside_untold(*id));
+    for (k, l) in lives.iter_mut().enumerate() {
         let stood = l.took.iter().any(|id| h.held_back(id));
         let got = match find(l, at) {
             Ok(got) => got,
@@ -515,7 +517,7 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             prop_assert!(got.released <= want.released, "at {}", at);
         }
         // A gap above the answer, which a listing passes over.
-        let told = !h.removed.is_empty() || stood;
+        let told = !h.removed.is_empty() || stood || (k == 0 && beside);
         prop_assert!(got.complete || !want.complete || told, "at {}", at);
     }
     Ok(())
@@ -682,10 +684,10 @@ fn a_segment_lost_beside_one_that_no_longer_reads_holds_back_a_reader_with_a_sum
     for at in [i64::MIN, i64::MAX] {
         check_as_of(&mut h, &mut lives, at).unwrap();
     }
-    assert!(h.w.reader().position_at(i64::MAX, &NONE).unwrap().complete);
+    assert!(h.w.reader().position_at(i64::MIN, &NONE).unwrap().complete);
     let [by_summary, by_walk] = &mut lives;
-    assert!(!find(by_summary, i64::MAX).unwrap().complete);
-    assert!(find(by_walk, i64::MAX).unwrap().complete);
+    assert!(!find(by_summary, i64::MIN).unwrap().complete);
+    assert!(find(by_walk, i64::MIN).unwrap().complete);
 }
 
 proptest! {

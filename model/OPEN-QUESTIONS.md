@@ -15414,10 +15414,15 @@ segment does not read, is a copy, or is more than 4,096 ids away; the previous o
 of an older generation; or one above it in its generation was released before a lookup met the absence, so that neither
 its end nor the released prefix's below it is known. In that last case a lookup that needs the segment ends with
 `Released` or is incomplete at each call. The alternative there is to take the bounds from the released segments'
-descriptions. Pinned as
+descriptions. Beside a neighbour whose end or base a summary knew and that no longer reads, a reader with that summary
+cannot note the gap: it stays incomplete for every range that may need the lost segment, and for the position as of a
+time, even where it took nothing from it, while a new reader is complete. Pinned as
 `two_segments_taken_away_side_by_side_are_forgotten_only_once_both_are_lost`,
 `the_lowest_segment_above_a_released_prefix_is_forgotten_once_lost`,
-`a_segment_gone_below_a_released_one_is_not_told_lost` and `a_lookup_through_the_spans_equals_the_walk`.
+`a_segment_gone_below_a_released_one_is_not_told_lost`,
+`a_lost_segment_whose_first_position_cannot_be_told_is_not_told_lost`,
+`a_segment_lost_beside_one_that_no_longer_reads_holds_back_a_reader_with_a_summary` and
+`a_lookup_through_the_spans_equals_the_walk`.
 **Settle by.** The change that takes a wholly lost segment away.
 
 ## Q-13454 — Whether a segment forgotten as lost counts as vanished between two passes (lead)
