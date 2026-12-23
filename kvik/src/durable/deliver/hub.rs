@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,11 @@ pub(crate) struct Hub {
     clocks: Arc<Clocks>,
     /// A cursor file write or sync failed: the store is read-only (`spec.md` §3 Write or sync failure).
     pub(crate) fault: Mutex<Option<LogFault>>,
+    /// The fault of the start or of a registry file write, or that the store was superseded, from the start on.
+    pub(super) own_fault: OnceLock<Arc<Mutex<Option<LogFault>>>>,
+    /// Held for the one read of the log a catch-up makes at a time. Taken with no other lock held; the deliverer's is
+    /// taken under it.
+    pub(super) reading: Mutex<()>,
     pub(crate) closed: AtomicBool,
     /// A consumer is known or being taken; never lowered. Until then an `emit` notes neither its batch nor the timers
     /// due, and the `kvik-deliver` thread alone reads batches back (Q-706). Raised at open when the start found a
@@ -96,6 +101,8 @@ impl Hub {
             dir: dir.to_path_buf(),
             clocks,
             fault: Mutex::new(None),
+            own_fault: OnceLock::new(),
+            reading: Mutex::new(()),
             closed: AtomicBool::new(false),
             last_tick: Mutex::new(Instant::now()),
             acked: Mutex::new(Vec::new()),
@@ -109,12 +116,17 @@ impl Hub {
     /// Runs `f` on the deliverer with the clocks now, then wakes the consumers waiting if something changed.
     pub(crate) fn run<R>(&self, f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> R) -> R {
         let r = self.run_quiet(f);
+        self.wake();
+        r
+    }
+
+    /// Wakes the consumers waiting that something changed for since the last call, or all of them once closed.
+    pub(super) fn wake(&self) {
         let closed = self.closed.load(Ordering::SeqCst);
         let wakers = lock(&self.deliverer).take_wakers(closed);
         for w in wakers {
             w.wake();
         }
-        r
     }
 
     /// Notes that an emit whose call ends at `last` was acknowledged now. Its batch is read back by the
@@ -314,7 +326,7 @@ impl Hub {
         *lock(&self.last_tick)
     }
 
-    /// Records a cursor file fault.
+    /// Records a cursor file fault. The run that noted it wakes every consumer ([`Deliverer::take_wakers`]).
     pub(crate) fn failed(&self, e: &io::Error) {
         let mut f = lock(&self.fault);
         if f.is_none() {
@@ -330,10 +342,16 @@ impl Hub {
     }
 
     /// Starts watching the writer and the `kvik-deliver` thread, which takes acknowledged batches when the writer
-    /// progresses, writes the cursor files that are due, and runs the timers when no call has for a second. While no
+    /// progresses, writes the cursor files that are due, runs the timers when no call has for a second, and wakes the
+    /// consumers a fault or a failed read concerns: at least once a second. While no
     /// consumer is known it sleeps through commits: only a seal, a fault, a stop, a consumer taken, shutdown or its
     /// timer wakes it (Q-3270).
-    pub(crate) fn start(self: &Arc<Self>, watch: Watch) -> io::Result<()> {
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        watch: Watch,
+        own_fault: Arc<Mutex<Option<LogFault>>>,
+    ) -> io::Result<()> {
+        let _ = self.own_fault.set(own_fault);
         *lock(&self.watch) = Some(watch.clone());
         // Before the seal count is read below: a seal published in between raises the signal.
         watch.on_change(Waker::from(self.signal.clone()));
@@ -353,6 +371,7 @@ impl Hub {
                 let mut read_at = Instant::now();
                 let mut sealed = watch.stats().sealed_segments;
                 let mut wait = None;
+                let mut faulted = false;
                 loop {
                     // The flag is read before waiting and never lowered: a take raises it before the signal, so a
                     // wait that began on the signal is ended by it, and later waits are on progress (Q-3270).
@@ -362,6 +381,11 @@ impl Hub {
                         raised = hub.signal.wait(raised, wait.unwrap_or(backstop));
                     }
                     if watch.stopped() || hub.closed.load(Ordering::SeqCst) {
+                        // The timers have no thread any more. A shutdown wakes the consumers itself, once the store's
+                        // lock is free.
+                        if watch.stopped() && hub.run_quiet(|d, _| !d.stopping) {
+                            hub.wake_all();
+                        }
                         break;
                     }
                     #[cfg(test)]
@@ -391,6 +415,8 @@ impl Hub {
                         if due && !d.ticked {
                             d.tick(c);
                         }
+                        d.retry_reads();
+                        hub.watch_fault(d, &mut faulted, c);
                         (hub.next_due(d, None, c), d.gate_wait())
                     });
                     // A gate timer due before the next second wakes the thread for it (spec §6 Gates, Clock).

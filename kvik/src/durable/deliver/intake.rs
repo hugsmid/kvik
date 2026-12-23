@@ -1,7 +1,8 @@
 //! The deliverer's intake of the log: refreshes, the losses they find (Q-930), and the batches taken once
 //! acknowledged.
 
-use super::recent::Unread;
+use super::catch_read::{Job, ReadBack};
+use super::recent::{ReadFact, Unread};
 use super::*;
 
 impl Deliverer {
@@ -157,28 +158,44 @@ impl Deliverer {
         let _ = side;
     }
 
-    /// The records from `at` for consumer `name`'s catch-up: `Held` when `items` holds them (restored there when they
-    /// fit the bound), else a read of the log of at most a chunk of positions, reused from the kept slot when it
-    /// covers `at`, or `Wait` while the queue is more than half full and a new read is needed (Q-12516, Q-12556).
+    /// The records from `at` for consumer `name`'s catch-up: `Held` when `items` holds them, else from the kept slot
+    /// when it covers `at`, else a read of the log to make: of all that is missing when it fits the bound, to be
+    /// restored to `items`, or of at most a chunk of positions. `Wait` while the queue is more than half full and a new
+    /// chunk is needed (Q-12516, Q-12556). `read` is the read this asked for last.
     pub(super) fn records_from(
         &mut self,
         name: &str,
         at: LogPos,
         queued: usize,
-        ctx: &Ctx<'_>,
+        read: Option<ReadBack>,
     ) -> Result<Catch, Unread> {
         // Positions of two generations give no count, so a catch-up from an earlier one always reads the log in chunks
         // (Q-12517).
-        let held = at >= self.items_from
+        let fits = at >= self.items_from
             || (at.generation == self.items_from.generation
                 && (self.items_from.sequence - at.sequence)
                     .saturating_add(self.items.len() as u64)
                     <= self.kept_cap() as u64);
-        if held {
-            if self.side.as_ref().is_some_and(|s| s.owner == name) {
-                self.side = None;
+        if fits && self.side.as_ref().is_some_and(|s| s.owner == name) {
+            self.side = None;
+        }
+        if at >= self.items_from {
+            return Ok(Catch::Held);
+        }
+        if let Some(ReadBack { job, got, .. }) = read {
+            // Of a log rewritten since, or no longer adjoining what is kept, it is dropped and asked for again.
+            let stands = job.at == at
+                && job.voids == self.voids
+                && (!job.restore || (fits && job.end == self.items_from));
+            match got {
+                Err(Unread::Failed) => return Err(Unread::Failed),
+                Err(e) if stands => return Err(e),
+                Ok((facts, after)) if stands => return Ok(self.install(&job, facts, after)),
+                _ => {}
             }
-            return self.restore_items(at, ctx).map(|()| Catch::Held);
+        }
+        if fits {
+            return Ok(Catch::Read(self.read_job(at, self.items_from, true)));
         }
         if let Some(s) = self.side.take_if(|s| s.from <= at && at <= s.read.1) {
             self.note_held(s.read.0.len());
@@ -193,49 +210,47 @@ impl Deliverer {
             generation: at.generation,
             sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
         };
-        let (facts, after) = match self.facts_between(at, end, ctx) {
-            Ok(f) => f,
-            Err(e) => {
-                if e == Unread::Failed {
-                    self.stats.refresh_errors += 1;
-                }
-                return Err(e);
-            }
-        };
+        Ok(Catch::Read(self.read_job(at, end, false)))
+    }
+
+    /// Takes in the records of a read: its facts, and the entries of the same positions.
+    pub(super) fn install(
+        &mut self,
+        job: &Job,
+        mut facts: Vec<ReadFact>,
+        after: Option<u32>,
+    ) -> Catch {
+        // Committed since it was asked for, so perhaps not taken yet, nor its entries: the next read covers them.
+        facts.retain(|(s, ..)| s.position <= job.head);
+        if job.restore {
+            self.restore(job.at, facts);
+            return Catch::Held;
+        }
         let mut side: BTreeMap<LogPos, Rec> = self
             .entries
-            .range(at..end)
+            .range(job.at..job.end)
             .map(|(p, e)| (*p, Rec::Entry(e.clone())))
             .collect();
-        for (stored, outranked, unchecked) in facts {
-            side.insert(
-                stored.position,
-                Rec::Fact(Arc::new(FactRec {
-                    stored,
-                    outranked,
-                    unchecked,
-                })),
-            );
-        }
+        side.extend(facts.into_iter().map(fact_rec));
         self.note_held(side.len());
         // Where nothing of `at`'s generation is left from `end`, the read covers the rest of it, and the next starts at
         // the first position of the generation that follows.
-        let entry = self.entries.range(end..).next().map(|(p, _)| p.generation);
+        let mut entries = self.entries.range(job.end..);
+        let entry = entries.next().map(|(p, _)| p.generation);
         let follows = after
             .into_iter()
             .chain(entry)
             .min()
             .unwrap_or(self.items_from.generation);
-        let last = if follows > at.generation {
+        let last = if follows > job.at.generation {
             LogPos {
                 generation: follows,
                 sequence: 0,
             }
         } else {
-            before(end)
+            before(job.end)
         };
-        // Positions above the head are not taken yet: a read kept across polls covers only those it saw.
-        Ok(Catch::Side((side, last.min(self.head))))
+        Catch::Side((side, last.min(job.head)))
     }
 
     /// Keeps what is left of a catch-up's side read from `at` for the next poll; one wholly passed is dropped.
@@ -251,42 +266,31 @@ impl Deliverer {
         }
     }
 
-    /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
-    /// log that fails changes nothing and is counted (`refresh_errors`): the consumer stays behind and the next
-    /// call that catches it up reads again. Returns whether the records from `at` are held, or why not.
+    /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts, read in the
+    /// caller's turn. A read of the log that fails changes nothing and is counted (`refresh_errors`).
     pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> Result<(), Unread> {
         if at >= self.items_from {
             return Ok(());
         }
-        let to = self.items_from;
-        let (facts, _) = match self.facts_between(at, to, ctx) {
-            Ok(f) => f,
-            Err(e) => {
-                if e == Unread::Failed {
-                    self.stats.refresh_errors += 1;
-                }
-                return Err(e);
-            }
-        };
-        for (p, e) in self.entries.range(at..to) {
-            self.items.insert(*p, Rec::Entry(e.clone()));
-        }
-        for (stored, outranked, unchecked) in facts {
-            self.items.insert(
-                stored.position,
-                Rec::Fact(Arc::new(FactRec {
-                    stored,
-                    outranked,
-                    unchecked,
-                })),
-            );
-        }
-        self.items_from = at;
-        self.note_held(0);
+        let (facts, _) = self
+            .facts_between(at, self.items_from, ctx)
+            .inspect_err(|e| self.stats.refresh_errors += u64::from(*e == Unread::Failed))?;
+        self.restore(at, facts);
         Ok(())
     }
 
+    /// Keeps the entries and `facts` from `at` up to the records kept.
+    fn restore(&mut self, at: LogPos, facts: Vec<ReadFact>) {
+        let entries = self.entries.range(at..self.items_from);
+        self.items
+            .extend(entries.map(|(p, e)| (*p, Rec::Entry(e.clone()))));
+        self.items.extend(facts.into_iter().map(fact_rec));
+        self.items_from = at;
+        self.note_held(0);
+    }
+
     pub(super) fn void(&mut self, above: LogPos) {
+        self.voids += 1;
         self.pending.retain(|b| b.last <= above);
         self.index.apply(
             &[ReadEvent::Void {
@@ -514,6 +518,18 @@ pub(super) enum Catch {
     Held,
     Side(SideRead),
     Wait,
+    /// To be read first, with the deliverer free.
+    Read(Job),
+}
+
+fn fact_rec((stored, outranked, unchecked): ReadFact) -> (LogPos, Rec) {
+    let position = stored.position;
+    let rec = FactRec {
+        stored,
+        outranked,
+        unchecked,
+    };
+    (position, Rec::Fact(Arc::new(rec)))
 }
 
 /// A side read kept across polls, by the consumer that last read it: it covers `from` to its last position.

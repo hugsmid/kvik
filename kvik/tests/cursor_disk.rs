@@ -13,6 +13,7 @@ use common::world::{World, gauge, num, ready};
 use kvik::{
     Condition, Consumer, Delivery, DeliveryKind, Funnel, Health, Select, SeriesId, Start, Store,
 };
+use kvik_log::fs::FaultOp;
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -277,5 +278,35 @@ fn a_latch_confirmation_returns_only_after_a_sync_that_covers_it() {
     w.crash(s, vec![c], true);
     let s = w.open();
     assert_eq!(s.consumer_stats("c").unwrap().cursor, trigger.position);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// The failures are met by the first read and two retries, so the retries' pace shows in how long the facts take.
+#[test]
+fn a_failed_catch_up_read_is_retried_on_an_idle_store() {
+    let (w, s, id) = world("retried");
+    let c = facts(&s, "c", id);
+    for i in 0..3 {
+        emit(&s, id, i);
+    }
+    block_on(s.shutdown()).unwrap();
+    drop((c, s));
+    let s = w.open();
+    // Behind at the open: its records are read again, with a reader whose lease cannot be created.
+    for _ in 0..3 {
+        w.fs.fail_nth(FaultOp::Create, "leases", 0, std::io::ErrorKind::Other);
+    }
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let t = Instant::now();
+    let got = on_thread(move || {
+        let d = block_on(c.next()).unwrap();
+        (c, d, t.elapsed())
+    });
+    let (c, d, took) = got.recv_timeout(LONG).expect("it was not read again");
+    assert!(matches!(d.kind, DeliveryKind::Fact(_)), "{d:?}");
+    let failed = s.stats().delivery.refresh_errors;
+    assert!((1..=3).contains(&failed), "{failed}");
+    assert!(took >= Duration::from_secs(failed), "{failed} in {took:?}");
+    drop(c);
     block_on(s.shutdown()).unwrap();
 }

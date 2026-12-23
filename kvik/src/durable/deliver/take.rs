@@ -137,6 +137,7 @@ impl Deliverer {
             rt.evaluated.clear();
             rt.reset_open = false;
             rt.paused = false;
+            rt.read_failed = None;
             rt.closing = None;
             rt.view = None;
             rt.behind = Some(next(rt.cursor));

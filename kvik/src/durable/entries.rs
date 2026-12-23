@@ -132,14 +132,21 @@ impl Writer {
         d.entry = true;
         // Free before the guard exists, which locks it again.
         drop(d);
-        let _in_progress = InProgress(self);
+        let in_progress = InProgress(self);
         #[cfg(test)]
         pause::at(&self.dir, pause::Point::EntryQueued);
-        self.entry_acknowledged(&entry, pending, rebuild)?;
+        let mut done = self.entry_acknowledged(&entry, pending, rebuild);
         if matches!(entry, Entry::Routing(_)) {
-            self.write_registry_file()?;
+            done = done.and_then(|()| self.write_registry_file());
         }
-        Ok(true)
+        drop(in_progress);
+        if done.is_err()
+            && let Some(h) = &self.hub
+        {
+            // A fault wakes every consumer: only now, as one may make a call that waits for the entry.
+            h.run(|_, _| ());
+        }
+        done.map(|()| true)
     }
 
     /// Commits an entry as it is given.

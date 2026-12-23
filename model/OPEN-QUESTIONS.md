@@ -15280,8 +15280,11 @@ of its level or flag, so the short waits of Q-13308 would first need a rule for 
 
 ## Q-13316 — Which calls may wait for the delivery's lock (lead)
 Lead, API. Delivery is one state behind one lock. A call that needs it waits for what the holder does, and some of that
-reads the disk: a window's seed, a gate's history, the replay of a consumer taken again, a catch-up read.
-**Provisional default (recommended).** That work stays in the holder's turn, and the calls that offer or only ask never
+reads the disk: a window's seed, a gate's history, the replay of a consumer taken again.
+**Provisional default (recommended).** That work stays in the holder's turn. A catch-up's read of the log, which may
+be as long as the consumer is behind, does not: the poll that needs it makes it with the lock free and goes on with
+it afterwards, dropping it for another if the log was rewritten meanwhile. One such read is made at a time, so that
+consumers behind together stay within `limits.delivery_memory` (Q-12516). The calls that offer or only ask never
 take the lock: `try_emit`, the decision of an `emit`, `consumer.try_emit`, `health`, `stats` and `consumer_stats`. The
 last four read a copy made at the end of every turn, before the lock is given up, so they show what the last turn left
 and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
@@ -15328,4 +15331,37 @@ latch, a gate transition, a resync carrying `forget_above`, a take) waits for th
 is written by the next write due, as when it comes within a second of the last write today. After a crash the
 deliveries since the file's position come again, as they do then. `Store::tick` does wait for the writes running when
 it is called, so the files due are written when it returns.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13321 — What a consumer is told after a fault, and how long its timers are waited for (lead)
+Lead, API. After a failed log sync a waiting `next` was never told, and after a failed cursor sync only a consumer
+polled by hand was: two answers to one condition. Ending every consumer at the fault would lose an alarm on silence that
+is still owed: a stale-for trigger fires when readings stop, which a fault makes certain.
+**Provisional default (recommended).** A fault wakes every consumer. Each gets what is ready, then waits for what its
+timers may still fire, then ends: `next` gives `None`, `try_next` the store's fault. The wait is bounded from the
+instant the fault was first seen, per funnel: a stale-for's staleness limit and duration, a held-for's duration, for an
+operator its width, the series' staleness limit (a last reading counts in the window until then) and the duration of
+the condition over it. A gate is waited for while it has a timer due, at most its window, cadence and longest hold, or
+its staleness limit. Each is counted from when the last fact ahead of `now` takes effect, for a threshold too, since
+such a fact can fire it. A condition that fired and has no fact ahead owes nothing. Both the monotonic clock and `now`
+must have passed the bound. If the writer's thread itself has stopped, no thread runs the timers and nothing is waited
+for. A consumer held back by its own unconfirmed deliveries is not ended while more is ready behind them. A consumer
+behind whose reads fail is not waited for beyond its timers: it gets the rest after a restart. Of the faults, only
+the read-only state of a corrupt manifest record ends no consumer, as it ends by itself.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13322 — Whether owed triggers are delivered after a cursor file fault (lead)
+Lead, durability. After a failed cursor file write the cursors are still right in memory, and a trigger still owed
+could be delivered, as after a log fault. Its confirmation could not be kept, though: no cursor file is written again, so
+after the restart the same state would be reported again as a transition.
+**Provisional default (recommended).** As before: nothing further is delivered, neither what is ready nor what is owed,
+and every consumer ends at once. The restart's `resync` carries each state.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13323 — How often a failed catch-up read is made again (lead)
+Lead, API. A consumer behind whose read of the log fails stayed behind until the next batch, confirmation or poll, so on
+an idle store for ever. Under a high commit rate every batch woke it to read again.
+**Provisional default (recommended).** A waiting `next` reads again once a second has passed, woken by the
+`kvik-deliver` thread's next pass, at most a second later; whatever else wakes it meanwhile does not make it read.
+`try_next` reads at every call, since its caller sets the pace.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.

@@ -3,10 +3,12 @@
 //! out.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use kvik_log::writer::Position as LogPos;
 use kvik_model::condition::{ConditionState as MState, Runner};
 
+use super::catch_read::{Job, ReadBack, just_failed};
 use super::confirm::{state_in, state_out};
 use super::gate_history::log_pos;
 use super::gates::{GatePoint, transition_delivery};
@@ -21,6 +23,15 @@ use crate::consume::{
 use crate::durable::index::{fact_out, pos};
 use crate::durable::routing::{View, model_condition};
 use crate::time::Timestamp;
+
+/// What a poll comes to.
+#[derive(Debug)]
+pub(crate) enum Polled {
+    Ready(Delivery),
+    Nothing,
+    /// The log is to be read first ([`Hub::read_back`](super::Hub::read_back)).
+    Read(Job),
+}
 
 impl Deliverer {
     /// Queues a resync at `position` with the state now of every funnel in force (`spec.md` §4 Resync, §6 Restart
@@ -120,28 +131,44 @@ impl Deliverer {
 
     /// Reads the log for a consumer that is behind into its queue, as far as its queue allows: replayed facts with
     /// the routes in force at each position, a resync at each reset point (consecutive ones with nothing routed
-    /// between them as one), the resync that ends a resume, and back to live at the last position taken.
-    pub(super) fn catch_up(&mut self, name: &str, ctx: &Ctx<'_>) {
+    /// between them as one), the resync that ends a resume, and back to live at the last position taken. Returns the
+    /// read of the log it needs to go on, made with the deliverer free and given to the next call as `read`; none for
+    /// one that `waits` while its last read has just failed.
+    pub(super) fn catch_up(
+        &mut self,
+        name: &str,
+        mut read: Option<ReadBack>,
+        waits: bool,
+        ctx: &Ctx<'_>,
+    ) -> Option<Job> {
         loop {
-            let Some(rt) = self.consumers.get(name) else {
-                return;
-            };
-            let Some(mut at) = rt.behind else { return };
+            let rt = self.consumers.get(name)?;
+            let mut at = rt.behind?;
             if rt.paused || rt.dormant {
-                return;
+                return None;
             }
             let limit = rt.resume.unwrap_or(self.head);
             let queued = rt.queue.len();
-            let side = match self.records_from(name, at, queued, ctx) {
+            let failed = rt.read_failed;
+            let side = match self.records_from(name, at, queued, read.take()) {
                 Ok(Catch::Held) => None,
                 Ok(Catch::Side(s)) => Some(s),
-                Ok(Catch::Wait) | Err(Unread::Failed) => return,
+                Ok(Catch::Wait) => return None,
+                Ok(Catch::Read(_)) if waits && just_failed(failed) => return None,
+                Ok(Catch::Read(job)) => return Some(job),
+                Err(Unread::Failed) => {
+                    let rt = self.consumers.get_mut(name).expect("looked up above");
+                    rt.read_failed = Some(Instant::now());
+                    return None;
+                }
                 Err(Unread::Below) => {
                     self.behind_log(name, ctx);
-                    return;
+                    return None;
                 }
             };
-            let mut view = match self.consumers.get_mut(name).and_then(|rt| rt.view.take()) {
+            let rt = self.consumers.get_mut(name).expect("looked up above");
+            rt.read_failed = None;
+            let mut view = match rt.view.take() {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
             };
@@ -210,7 +237,7 @@ impl Deliverer {
             if paused {
                 rt.behind = Some(at);
                 rt.view = Some((at, view));
-                return;
+                return None;
             }
             if reach < limit {
                 at = at.max(next(reach));
@@ -239,7 +266,7 @@ impl Deliverer {
                         }
                         _ => {
                             rt.paused = true;
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -256,7 +283,7 @@ impl Deliverer {
             }
             if rt.reset_open {
                 rt.paused = true;
-                return;
+                return None;
             }
             rt.behind = None;
             rt.view = None;
@@ -265,7 +292,7 @@ impl Deliverer {
                 self.issue_resync(name, ResyncCause::Resume, None, at, false, ctx);
             }
             self.reattach(name, ctx);
-            return;
+            return None;
         }
     }
 
@@ -317,27 +344,37 @@ impl Deliverer {
     }
 
     /// The next delivery for a bound consumer, if one is ready: the next part of a resync being handed out, else,
-    /// unless a resync awaits confirmation, the next from its queue after running timers and catch-up.
-    pub(crate) fn poll(&mut self, name: &str, ctx: &Ctx<'_>) -> Result<Option<Delivery>, Error> {
+    /// unless a resync awaits confirmation, the next from its queue after running timers and catch-up. `read` is the
+    /// read the last call asked for; `waits`, whether the caller waits to be woken rather than asking again itself.
+    pub(crate) fn poll(
+        &mut self,
+        name: &str,
+        read: Option<ReadBack>,
+        waits: bool,
+        ctx: &Ctx<'_>,
+    ) -> Result<Polled, Error> {
         self.bound(name)?;
-        self.writable()?;
         if let Some(d) = self.hand_out(name) {
-            return Ok(Some(d));
+            return Ok(Polled::Ready(d));
         }
         // Nothing further while a resync awaits confirmation or its cursor file, nor while as many deliveries as the
         // queue holds are handed out and not confirmed.
         let rt = &self.consumers[name];
         if rt.gate.is_some() || rt.closing.is_some() || rt.unconfirmed.len() >= self.capacity {
-            return Ok(None);
+            return Ok(Polled::Nothing);
         }
-        self.tick(ctx);
-        self.catch_up(name, ctx);
+        if read.is_none() {
+            self.tick(ctx);
+        }
+        if let Some(job) = self.catch_up(name, read, waits, ctx) {
+            return Ok(Polled::Read(job));
+        }
         let Some(mut p) = self
             .consumers
             .get_mut(name)
             .and_then(|rt| rt.queue.pop_front())
         else {
-            return Ok(None);
+            return Ok(Polled::Nothing);
         };
         // Gate states are those now, as the resync is handed out (spec §6 Gates, Resume).
         if let Pend::Resync {
@@ -352,7 +389,7 @@ impl Deliverer {
         let parts = self.deliveries(name, p, ctx);
         let rt = self.consumers.get_mut(name).expect("bound above");
         rt.parts.extend(parts);
-        Ok(self.hand_out(name))
+        Ok(self.hand_out(name).map_or(Polled::Nothing, Polled::Ready))
     }
 
     pub(super) fn hand_out(&mut self, name: &str) -> Option<Delivery> {

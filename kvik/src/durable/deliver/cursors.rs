@@ -196,7 +196,10 @@ impl Deliverer {
             Ok(Some(end)) => end,
             Ok(None) => return Ok(false),
             Err(e) => {
-                self.failed |= matches!(e, CursorError::File(_));
+                if matches!(e, CursorError::File(_)) {
+                    self.failed = true;
+                    self.wake_all = true;
+                }
                 return Err(e);
             }
         };
@@ -284,6 +287,12 @@ impl Drop for Waiter<'_> {
 impl Writes {
     fn runs(&self, name: &str) -> bool {
         lock(&self.state).writing.contains_key(name)
+    }
+
+    /// Whether a write of a consumer's file runs, or a call waits to make one.
+    pub(super) fn pending(&self, name: &str) -> bool {
+        let s = lock(&self.state);
+        s.writing.contains_key(name) || s.waiting.values().any(|(n, _)| n == name)
     }
 
     /// Takes a consumer's slot: under the deliverer's lock, where [`Writes::runs`] said it was free.

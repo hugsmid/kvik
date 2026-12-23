@@ -536,10 +536,11 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
-            h.start(log.watch()).map_err(|source| OpenError::Io {
-                path: dir.clone(),
-                source,
-            })?;
+            h.start(log.watch(), own_fault.clone())
+                .map_err(|source| OpenError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
         }
         let reader = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));

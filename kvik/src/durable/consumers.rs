@@ -7,7 +7,7 @@ use std::task::Waker;
 
 use kvik_log::entries::{Entry, RouteOp, Routing, Selection, consumer_name_ok};
 
-use super::deliver::{CursorError, Hub};
+use super::deliver::{Ctx, CursorError, Deliverer, Hub, Polled, ReadBack, ends_consumers};
 use super::routing::{add_change, emits_in, funnel_out};
 use super::{Decided, Emitted, Queued, Writer, lock};
 use crate::backend::Error;
@@ -94,6 +94,10 @@ impl Writer {
             |e| {
                 let f = super::open::registry_fault(&self.dir, &e);
                 *lock(&self.own_fault) = Some(f);
+                // Woken once the entry is no longer in progress ([`Writer::commit_decided`]).
+                if let Some(h) = &self.hub {
+                    h.run_quiet(|d, _| d.wake_all_next());
+                }
                 Error::ReadOnly(e.to_string())
             },
         )?;
@@ -265,18 +269,61 @@ impl Writer {
         waker: Option<&Waker>,
     ) -> Result<Option<Delivery>, Error> {
         let hub = self.hub()?;
-        let r = hub.run(|dl, c| {
+        let mut polled = hub.run(|dl, c| {
             dl.pump(c);
-            let r = dl.poll(name, c);
-            if let (Ok(None), Some(w)) = (&r, waker) {
+            self.poll_step(hub, dl, name, None, waker, c)
+        });
+        loop {
+            // Also between the reads of a long catch-up.
+            self.hub()?;
+            let job = match polled? {
+                Polled::Ready(d) => return Ok(Some(d)),
+                Polled::Nothing => return Ok(None),
+                Polled::Read(job) => job,
+            };
+            polled = hub.read_back(job, |dl, read, c| {
+                self.poll_step(hub, dl, name, Some(read), waker, c)
+            });
+        }
+    }
+
+    /// A poll in one turn of the deliverer, `read` being the read of the log the turn before asked for. On a store with
+    /// a fault, a consumer nothing is ready for and nothing owed is refused with it (Q-13321). With nothing ready,
+    /// `waker` is registered in the same turn, so that a fault set from then on wakes it.
+    fn poll_step(
+        &self,
+        hub: &Hub,
+        dl: &mut Deliverer,
+        name: &str,
+        read: Option<ReadBack>,
+        waker: Option<&Waker>,
+        c: &Ctx<'_>,
+    ) -> Result<Polled, Error> {
+        let fault = hub.fault().map(|f| self.fault_of(&f));
+        let fault = fault.filter(ends_consumers);
+        if dl.cursor_failed() && dl.is_bound(name) {
+            return Err(fault.map_or_else(
+                || Error::ReadOnly("a cursor file write failed".into()),
+                Error::Fault,
+            ));
+        }
+        dl.note_fault(fault.is_some(), c);
+        if fault.is_some() && read.is_none() {
+            // Also for a consumer whose poll stops before its timers: what is owed is judged once they have run.
+            dl.tick(c);
+        }
+        let polled = dl.poll(name, read, waker.is_some(), c)?;
+        if let Polled::Nothing = polled {
+            if let Some(f) = fault
+                && !hub.owes(dl, name, c)
+            {
+                return Err(Error::Fault(f));
+            }
+            if let Some(w) = waker {
                 dl.register(name, w);
             }
-            r
-        });
-        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(Error::Closed);
         }
-        r
+        Ok(polled)
     }
 
     /// Confirms a delivery and those handed out before it.

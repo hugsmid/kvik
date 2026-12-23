@@ -474,6 +474,7 @@ impl Writer {
         Superseder {
             superseded: self.backup.superseded_cell(),
             own_fault: self.own_fault.clone(),
+            hub: self.hub.as_ref().map(Arc::downgrade).unwrap_or_default(),
             log: self.log().as_ref().map(Log::stopper),
             dir: self.dir.clone(),
         }
@@ -732,6 +733,8 @@ mod tests {
 pub(crate) struct Superseder {
     superseded: Arc<Mutex<Option<u32>>>,
     own_fault: Arc<Mutex<Option<LogFault>>>,
+    /// Weak: the consumers are woken while the store lives, which this must not prolong.
+    hub: Weak<deliver::Hub>,
     log: Option<kvik_log::writer::Stopper>,
     dir: PathBuf,
 }
@@ -744,10 +747,14 @@ impl Superseder {
             kind: io::ErrorKind::Other,
             message: format!("generation {by} was claimed by a restore"),
         };
-        lock(&self.own_fault).get_or_insert_with(|| f.clone());
+        // The generation first, so that no call names the fault without it.
         lock(&self.superseded).get_or_insert(by);
+        lock(&self.own_fault).get_or_insert_with(|| f.clone());
         if let Some(log) = &self.log {
             log.stop_writes(f);
+        }
+        if let Some(h) = self.hub.upgrade() {
+            h.wake_all();
         }
     }
 }

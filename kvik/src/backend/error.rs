@@ -23,6 +23,9 @@ pub(crate) enum Error {
     Closed,
     #[error("read-only: {0}")]
     ReadOnly(String),
+    /// Read-only, with the fault as the interface names it.
+    #[error("read-only: {0}")]
+    Fault(Fault),
     /// backup-81d 3.4: read-only because a restore claimed this generation.
     #[error("read-only: superseded by generation {0}")]
     Superseded(u32),
@@ -118,6 +121,7 @@ impl Error {
         match self {
             Error::Closed => WriteError::Closed,
             Error::ReadOnly(_) => WriteError::ReadOnly(fault(dir)),
+            Error::Fault(f) => WriteError::ReadOnly(f),
             Error::Superseded(generation) => WriteError::ReadOnly(Fault::Superseded { generation }),
             Error::SyncFailed => WriteError::OutcomeUnknown(fault(dir)),
             other => WriteError::OutcomeUnknown(internal(dir, other.to_string())),
@@ -128,6 +132,7 @@ impl Error {
         match self {
             Error::Closed => EmitError::Closed,
             Error::ReadOnly(_) => EmitError::ReadOnly(fault(dir)),
+            Error::Fault(f) => EmitError::ReadOnly(f),
             Error::Superseded(generation) => EmitError::ReadOnly(Fault::Superseded { generation }),
             Error::SyncFailed => EmitError::OutcomeUnknown(fault(dir)),
             Error::TooLarge { readings, bytes } => EmitError::TooLarge { readings, bytes },
@@ -148,9 +153,11 @@ impl Error {
             Error::Retired(_) => DefineError::Retired,
             Error::NotSupportedYet(what) => DefineError::NotSupportedYet { what },
             Error::RouteCycle(c) => DefineError::RouteCycle(c),
-            e @ (Error::Closed | Error::ReadOnly(_) | Error::Superseded(_) | Error::SyncFailed) => {
-                DefineError::Write(e.write(dir))
-            }
+            e @ (Error::Closed
+            | Error::ReadOnly(_)
+            | Error::Fault(_)
+            | Error::Superseded(_)
+            | Error::SyncFailed) => DefineError::Write(e.write(dir)),
             other => DefineError::Invalid {
                 field: "definition",
                 reason: other.to_string(),
@@ -191,9 +198,10 @@ impl Error {
             Error::UnknownPoint => ConsumerError::UnknownPoint,
             Error::NotAvailable(reason) => ConsumerError::NotAvailable { reason },
             Error::NotSupportedYet(what) => ConsumerError::NotSupportedYet { what },
-            e @ (Error::ReadOnly(_) | Error::Superseded(_) | Error::SyncFailed) => {
-                ConsumerError::Write(e.write(dir))
-            }
+            e @ (Error::ReadOnly(_)
+            | Error::Fault(_)
+            | Error::Superseded(_)
+            | Error::SyncFailed) => ConsumerError::Write(e.write(dir)),
             other => ConsumerError::Route(other.to_string()),
         }
     }

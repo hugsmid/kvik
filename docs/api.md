@@ -24,8 +24,8 @@ the rest is filled in by the roadmap items named.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
-  5.2: routing, funnel timers, those an emit found due among them, and the cursor writes due once a second, one
-  consumer at a time), and `kvik-scan` while a seeded start scans the log below its seed
+  5.2: routing, funnel timers, those an emit found due among them, the cursor writes due once a second, one
+  consumer at a time, and waking the consumers that wait at a fault or to read the log again), and `kvik-scan` while a seeded start scans the log below its seed
   (Q-1115). A `Reader` owns no query thread: the first live session of the writer's process starts
   `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a reader whose streams hold
   query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns its
@@ -393,7 +393,7 @@ store.emit_with(&readings, Intent::Revise).await?;
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
   the call as unacknowledged (it re-sends; the duplicate rule absorbs the repeat).
 - After a fault the store is read-only; a call whose batch may or may not be stored returns `OutcomeUnknown` and is
-  never acknowledged (spec §3 Write or sync failure).
+  never acknowledged (spec §3 Write or sync failure). What consumers get is under Consuming.
 
 ## Consuming (funnels)
 ```rust
@@ -456,6 +456,22 @@ enum Live { Value(Fact), None, Unknown }
   wake it (Q-1119). The backends differ on when a consumer is woken after an `emit`: the durable backend wakes it
   shortly after, from the delivery thread; the model backend wakes it inside `emit`. Either way a `poll` always
   sees a delivery whose `emit` returned.
+- **After a fault** every waiting `next` is woken, and every consumer gets the same answer, whatever failed: first what
+  is ready, then what its timers still owe, then its end. At the end `next` gives `None` and `try_next` gives
+  `Err(ConsumerError::Write(WriteError::ReadOnly(fault)))`, the fault `health()` names; until then `next` waits and
+  `try_next` gives `Ok(None)`. No batch commits any more, so what the timers owe is bounded from when the fault was
+  first seen: a stale-for by its staleness limit and duration, a held-for by its duration, a window by its width and its
+  series' staleness limit, a gate by its longest hold, its `stale_after` and its window, each after the last fact ahead of now takes
+  effect. A consumer of facts, or of a threshold with no such fact, ends at once. A failed confirmation ends no
+  consumer by itself (Q-13321). Two exceptions: after a failed write of a cursor file nothing further is
+  delivered, owed triggers included (Q-13322), and the read-only state that ends by itself (`ManifestCorrupt`) ends no
+  consumer. What a consumer still behind did not get is delivered after a restart. The model backend gives the same answer; its faults take effect at the next open, so none meets a consumer
+  that waits.
+- A consumer that is behind reads the log again on its own thread, in `next` or `try_next`, with nothing held that another
+  consumer, `confirm` or an emit needs; one such read is made at a time, within `limits.delivery_memory`, and another
+  consumer that is behind waits for it. A read that fails is counted (`refresh_errors`) and nothing is skipped: `try_next`
+  reads again at its next call, and a waiting `next` is woken to read again after a second, at most once a second, also on
+  an idle store (Q-13323).
 - `confirm` is cheap and batched; the cursor is written at most once a second, at once when the confirmation changes
   a latch (it returns once the file is synced, Q-132), on shutdown and when a resync carrying `forget_above` is
   confirmed.

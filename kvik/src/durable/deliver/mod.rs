@@ -13,14 +13,18 @@
 //!
 //! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
 //! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
-//! acknowledged and that the timers are due ([`owed`]).
+//! acknowledged and that the timers are due ([`owed`]). Cursor files are written ([`cursors`]) and a catch-up's reads
+//! of the log made ([`catch_read`]) with the deliverer free. After a fault each consumer gets what is ready and owed,
+//! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
 //! Not here yet: starting at a time, timer sequences in the cursor file and the
 //! catch-up statistics (roadmap 5.3).
 
+mod catch_read;
 mod confirm;
 mod cursors;
+mod ending;
 mod folds;
 mod funnels;
 mod gate_history;
@@ -38,12 +42,15 @@ mod seeded;
 mod signal;
 mod take;
 
+pub(crate) use catch_read::ReadBack;
 pub(crate) use cursors::CursorError;
+pub(crate) use ending::ends_consumers;
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
 pub(crate) use hub::Hub;
 #[cfg(test)]
 pub(crate) use hub::IDLE_READ_AT_OPEN;
+pub(crate) use resync::Polled;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -51,7 +58,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::task::Waker;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kvik_log::content::Item;
 use kvik_log::cursor::{self, Latch};
@@ -264,6 +271,8 @@ struct Rt {
     resume: Option<LogPos>,
     /// A reset point's resync is queued and nothing routed has followed it yet.
     reset_open: bool,
+    /// When its last read of the log failed, until it may read again ([`catch_read`]).
+    read_failed: Option<Instant>,
     /// Reading stopped at a reset point until its resync is confirmed and its cursor file synced.
     paused: bool,
     /// The `forget_above` of a `NoCursor` resync not yet confirmed: a second take in this run sends it again.
@@ -306,6 +315,8 @@ pub(crate) struct Deliverer {
     /// Also read for facts outside the recent window, from calls that hold the deliverer shared ([`recent`]).
     reader: RefCell<Option<LogReader>>,
     store_id: [u8; 16],
+    /// The sealed segment the reader was started past, with every one before it (Q-7645).
+    past: Option<(u32, u64)>,
     /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
     index: Index,
     recent: recent::Recent,
@@ -344,6 +355,8 @@ pub(crate) struct Deliverer {
     items_from: LogPos,
     /// Records `items` and one catch-up read may hold, from `limits.delivery_memory` (Q-12516).
     items_cap: usize,
+    /// Times [`Deliverer::void`] ran: a read of the log from before one is not used.
+    voids: u64,
     /// The last catch-up read from the log, kept across polls within the bound's reserve for one read (Q-12556).
     side: Option<intake::SideSlot>,
     /// Every entry that is not a fact, by position: the routes and registry at any position.
@@ -400,6 +413,10 @@ pub(crate) struct Deliverer {
     /// The consumers something they may be waiting for changed for since their wakers were last woken: only they are
     /// woken, so a delivery or a confirm costs no wake of any other consumer.
     notify: BTreeSet<String>,
+    /// Every waker is to be woken, not only those of `notify`.
+    wake_all: bool,
+    /// When the store's fault was first seen here: what the timers still owe is bounded from then (Q-13321).
+    faulted: Option<Stamp>,
     /// A cursor file write or sync failed: no cursor file is written again and nothing further is delivered until a
     /// restart (`spec.md` §3 Write or sync failure: a failed sync is never retried).
     failed: bool,
@@ -537,6 +554,7 @@ impl Deliverer {
                 "no segment after {f} to start past"
             )));
         }
+        d.past = past;
         d.take_below(below);
         d.load(dir, env, clocks)?;
         d.finish(dir, env, generation)?;
@@ -571,6 +589,7 @@ impl Deliverer {
             restored: None,
             reader: RefCell::new(Some(reader)),
             store_id,
+            past: None,
             index: Index::without_facts(),
             recent: recent::Recent::with_limits(
                 crate::durable::history::WINDOW_FACTS,
@@ -598,6 +617,7 @@ impl Deliverer {
             items: BTreeMap::new(),
             items_from: LogPos::default(),
             items_cap: intake::cap_of(crate::config::DELIVERY_MEMORY_DEFAULT),
+            voids: 0,
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
             stamps: BTreeMap::new(),
@@ -628,6 +648,8 @@ impl Deliverer {
             max_consumers,
             wakers: BTreeMap::new(),
             notify: BTreeSet::new(),
+            wake_all: false,
+            faulted: None,
             failed: false,
             owed: owed::Owed::default(),
             ticked_at: Stamp::default(),
@@ -886,6 +908,7 @@ impl Deliverer {
     /// The wakers to wake once the lock is released: every one with `all`, else those of the consumers something
     /// changed for since they were last woken.
     pub(crate) fn take_wakers(&mut self, all: bool) -> Vec<Waker> {
+        let all = std::mem::take(&mut self.wake_all) || all;
         let notify = std::mem::take(&mut self.notify);
         if all {
             return std::mem::take(&mut self.wakers)

@@ -12,6 +12,7 @@ use crate::durable::pause::{Gate, Point};
 use crate::durable::tests::wait;
 use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock, MemFs};
+use crate::error::Fault;
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::types::{Intent, Reading, SeriesId, Value};
 
@@ -129,5 +130,10 @@ fn a_mark_sync_the_log_refuses_is_the_logs_fault_and_leaves_delivery_running() {
     assert!(hub.fault.lock().unwrap().is_none());
     assert!(w.fault().is_some());
     assert!(hub.run(|d, _| d.consumers["c"].dirty && !d.failed));
-    assert_eq!(ready(&w), (None, 0));
+    // Nothing is ready nor owed: Q-13321.
+    let end = w.poll_delivery("c", None);
+    assert!(
+        matches!(end, Err(Error::Fault(Fault::SyncFailed { .. }))),
+        "{end:?}"
+    );
 }
