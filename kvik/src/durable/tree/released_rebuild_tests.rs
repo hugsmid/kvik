@@ -10,6 +10,7 @@ use proptest::prelude::*;
 
 use kvik_files::release::Rules;
 use kvik_log::lease::LeaseTable;
+use kvik_log::writer::SYNC_BURST;
 use kvik_tree::root::Root;
 use kvik_tree::set::{self, Key, Seen};
 
@@ -178,6 +179,8 @@ enum Op {
     Ranked(i64, u64, u8),
     /// Retires the spare series, which opens a floor on it (design A1.2); a second retirement changes nothing.
     Retire,
+    /// Commits with the clock standing still until the log's batch-sync budget is spent; not generated.
+    Spend,
     /// Stops the store and opens it again on the same files.
     Restart,
     Checkpoint,
@@ -224,6 +227,13 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTr
             Op::Retire => {
                 let t_r = rig.clock.wall();
                 rig.moving(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
+            }
+            Op::Spend => {
+                rig.clock.advance(Duration::from_secs(1));
+                for k in 0..SYNC_BURST {
+                    let r = reading(rig, 0, at(70) - k as i64 * S, 1.0, None);
+                    assert!(rig.emit_still(&[r]), "each spends one batch sync");
+                }
             }
             Op::Restart => {
                 rig.w.shutdown().unwrap();
@@ -331,8 +341,8 @@ impl Drop for Watchdog {
     }
 }
 
-/// Six commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement
-/// after them blocks on its commit, so it runs while the clock moves.
+/// Commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement after
+/// them blocks on its commit, so it runs while the clock moves.
 #[test]
 fn a_retirement_after_back_to_back_commits_returns() {
     history(&[
@@ -342,6 +352,7 @@ fn a_retirement_after_back_to_back_commits_returns() {
         Op::Late(151, Some(127)),
         Op::Revise(161, 95),
         Op::Late(58, Some(185)),
+        Op::Spend,
         Op::Retire,
         Op::Revise(111, 56),
         Op::Late(104, Some(84)),

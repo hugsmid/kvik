@@ -43,8 +43,8 @@ pub(crate) struct ChunkRig {
     pub(crate) set_aside: SetAside,
 }
 
-/// Whether the emit wrote a batch to the log; one of only duplicates writes none.
-fn wait(e: Emitted, clock: &ManualClock) -> bool {
+/// Whether the emit wrote a batch to the log; one of only duplicates writes none. `clock` moves by `step` a poll.
+fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
     let ack = match e {
         Emitted::Ready(ack) => ack,
         Emitted::Queued(mut q) => {
@@ -53,7 +53,7 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
                 if let Poll::Ready(r) = q.poll(&mut cx) {
                     break q.finish(r).unwrap();
                 }
-                clock.advance(Duration::from_millis(1));
+                clock.advance(step);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -163,7 +163,11 @@ impl ChunkRig {
             .iter()
             .map(|&(k, t, v)| Reading::new(self.ids[k], Timestamp(T0 + t), Value::F64(v)))
             .collect();
-        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
+        wait(
+            self.w.emit(&rs, Intent::Normal, true).unwrap(),
+            &self.clock,
+            Duration::from_millis(1),
+        )
     }
 
     /// Defines one more series while the clock moves, as [`ChunkRig::with_tree`] does; returns its index.
@@ -188,7 +192,17 @@ impl ChunkRig {
 
     /// One batch of whole readings under `intent`; whether any was recorded.
     pub(crate) fn emit_readings(&self, rs: &[Reading], intent: Intent) -> bool {
-        wait(self.w.emit(rs, intent, true).unwrap(), &self.clock)
+        wait(
+            self.w.emit(rs, intent, true).unwrap(),
+            &self.clock,
+            Duration::from_millis(1),
+        )
+    }
+
+    /// One batch while the clock stands still: returns only if the batch-sync budget holds a sync for it.
+    pub(crate) fn emit_still(&self, rs: &[Reading]) -> bool {
+        let e = self.w.emit(rs, Intent::Normal, true).unwrap();
+        wait(e, &self.clock, Duration::ZERO)
     }
 
     fn sealed_count(&self) -> u64 {
