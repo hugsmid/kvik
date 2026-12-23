@@ -3560,8 +3560,9 @@ budget refills at 100 a second. 75 staggered 1 Hz series need about 72: the mean
 together emptied a budget of four, and the next waited up to 10 ms and then for its own sync. Measured with every sync
 made to last 2 ms, over 30 s, burst of four against eight: write p99 9.6 and 4.3 ms; holds 4.7 a second of 3.8 ms each
 and 0.08 of 2.5 ms; batch syncs a day 6.19 and 6.27 million (+1.4 %). At 1,000 calls a second both sustain 100 batch
-syncs a second (simulated). Above 100 calls a second a larger burst gains nothing (Q-983). How often the load is still
-held depends on its phases (Q-13703).
+syncs a second (simulated). Above 100 calls a second a larger burst gains nothing (Q-983). The change
+itself against its base, three 30 s runs a side in alternation: p99 9.73 to 9.85 ms against 4.65 to 4.79 ms, holds
+4.7 against 0.1 a second, batch syncs +1.8 %. How often the load is still held depends on its phases (Q-13703).
 **Tests.** `pacing.rs` `a_full_budget_lets_the_burst_through_at_once_then_one_sync_per_interval`;
 `log/tests/pacing.rs` `a_lone_writer_above_budget_runs_at_one_sync_per_interval_after_the_burst`,
 `the_writer_thread_syncs_a_lone_writer_at_once_within_the_budget_and_holds_the_next_for_its_refill`,
