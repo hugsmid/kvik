@@ -2495,7 +2495,7 @@ through the delivery reader (`pump`) and waits for the consumers it woke; before
 run the timers. With no consumer registered none of this has an observer, and leaving it to the `kvik-deliver`
 thread lets the caller decide its next call while that thread reads: a prototype measured about twice the readings
 per second at 2,000 readings per call. A consumer would see nothing different if a flag were raised before a
-consumer is taken: registering pumps under the decision lock before it sets the consumer up, so every batch
+consumer is taken: registering pumps before it sets the consumer up, so every batch
 acknowledged before the flag was read is taken before the consumer exists, as now. Two things outside delivery do
 change, both in `Health::delivery` (`DeliveryStats`):
 - `refresh_errors`: today each acknowledged emit reads, so with the delivery reader's lease write failing, n emits add
@@ -2514,8 +2514,9 @@ the read-back stays on the caller's thread until acknowledged batches are handed
 the `kvik-deliver` thread counts them shortly after, and `refresh_errors` counts reads, not calls (`api.md` Health and
 statistics). `emit` runs no timers, takes no batch and waits for no wake while the hub's consumer flag is lowered
 (`kvik/src/durable/consumers.rs`, `deliver/hub.rs`). The flag is never lowered. `take_consumer` raises it before its
-two pumps (under the decision lock, then under the deliverer's lock with the setup); an emit that read it lowered
-therefore had its batch acknowledged before both, and either takes it before the consumer's start is computed. A take refused after the raise
+two pumps (one as its change of `emits` is decided, with the decision lock free, Q-13316; one in the deliverer's
+turn that sets the consumer up); an emit that read it lowered therefore had its batch acknowledged before both, and
+either takes it before the consumer's start is computed. A take refused after the raise
 leaves the flag raised for the run, which costs only the work emits would skip. The flag also starts raised when the
 start found any consumer (named by a cursor file or the log); that is a precaution, since a consumer not taken in this
 run is neither fed nor evaluated. Tests that count the delivery reader's work take a consumer
@@ -2526,7 +2527,7 @@ thread ran at most 3,500 to 6,000 readings behind the last acknowledged position
 **Pinned by.** `with_no_consumer_an_emit_returns_without_taking_its_batch`,
 `with_no_consumer_an_emit_never_waits_for_the_deliverer`,
 `a_consumer_taken_after_an_emit_left_its_batch_starts_at_or_after_that_batch` (the pumps of a take),
-`an_emit_waits_while_a_consumer_is_set_up_instead_of_leaving_its_batch` (the raise before the setup),
+`an_emit_returns_while_a_consumer_is_set_up_and_its_batch_is_taken_once_afterwards` (Q-13317),
 `an_emit_returning_after_a_consumer_is_set_up_has_taken_its_batch`,
 `an_emit_acknowledged_before_a_take_and_returning_after_it_has_taken_its_batch`,
 `with_a_consumer_an_emit_returns_after_taking_its_batch_and_waking_it` (unit tests in
@@ -2539,8 +2540,8 @@ thread ran at most 3,500 to 6,000 readings behind the last acknowledged position
 Recorded by the deliver-idle item (Q-1387, Q-1441). Provisional.
 **Scenario.** Q-706 took the read-back off an emit's path while no consumer is known, but the `kvik-deliver` thread
 still read every batch back on each progress of the writer: about six read calls a commit, 0.37 points of a core at
-W0 and 0.6 at W0x2 in the fan-out harness, for batches nobody reads. A take pumps under the decision lock and again
-under the deliverer's lock before it computes the consumer's start, so a consumer receives the same whether the
+W0 and 0.6 at W0x2 in the fan-out harness, for batches nobody reads. A take pumps when it is decided and again
+in the turn that computes the consumer's start, so a consumer receives the same whether the
 thread read the batches or not.
 **Question.** May the thread's read-back lag the writer by up to about a second while no consumer is known?
 Four things follow: `refresh_errors` and `corruptions` lag by as much (Q-706 already lets them lag an emit's

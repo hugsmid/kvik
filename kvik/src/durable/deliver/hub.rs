@@ -37,9 +37,9 @@ pub(crate) struct Hub {
     /// A cursor file write or sync failed: the store is read-only (`spec.md` §3 Write or sync failure).
     pub(crate) fault: Mutex<Option<LogFault>>,
     pub(crate) closed: AtomicBool,
-    /// A consumer is known or being taken; never lowered. Until then an `emit` notes neither its batch nor
-    /// the timers due, and the `kvik-deliver` thread alone reads batches back (Q-706). Raised at open when the start found a consumer only as a
-    /// precaution: a consumer not taken in this run is neither fed nor evaluated.
+    /// A consumer is known or being taken; never lowered. Until then an `emit` notes neither its batch nor the timers
+    /// due, and the `kvik-deliver` thread alone reads batches back (Q-706). Raised at open when the start found a
+    /// consumer only as a precaution: a consumer not taken in this run is neither fed nor evaluated.
     consumers: AtomicBool,
     /// When the timers last ran ([`Deliverer::tick`]), on the process's clock: the `kvik-deliver` thread runs them
     /// only when no call has for a second, so calls that run them (emits, polls, `tick`) keep the order the model
