@@ -169,7 +169,7 @@ impl Released<'_> {
             self.newest(group, from)?;
             for q in group {
                 let mut st = self.state(q)?;
-                // A chunk whose last fact is kept holds a kept fact of the series.
+                // With no kept fact the last one is released, unless the kept log lost it: no row is found (Q-13622).
                 if index.latest_t(q.id).is_none() {
                     let last = self.last(q)?;
                     st.arrived(&last);

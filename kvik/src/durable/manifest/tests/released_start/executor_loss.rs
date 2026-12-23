@@ -329,11 +329,20 @@ fn an_acknowledged_log_scoped_loss_lets_the_executor_release_the_segment() {
 /// Records a log-scoped loss over the first position of `d`; returns its identity.
 fn log_loss_on(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
     let (first, _) = d.range.unwrap();
+    log_loss(a, d.file_id, (first, first))
+}
+
+/// Records a log-scoped loss over the positions `first..=last` of segment `file_id`; returns its identity.
+pub(super) fn log_loss(
+    a: &mut Appender,
+    file_id: u64,
+    (first, last): ((u32, u64), (u32, u64)),
+) -> (u32, u64) {
     let l = LostRange {
         identity: first,
         first,
-        last: first,
-        file_id: d.file_id,
+        last,
+        file_id,
         offset: 0,
         length: 0,
         cause: LossCause::Corruption,
@@ -482,25 +491,7 @@ fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
 
 /// Records a log-scoped loss over the whole of `d`; returns its identity.
 fn log_loss_over(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
-    let (first, last) = d.range.unwrap();
-    let l = LostRange {
-        identity: first,
-        first,
-        last,
-        file_id: d.file_id,
-        offset: 0,
-        length: 0,
-        cause: LossCause::Corruption,
-        boot_id: [0; 16],
-        id_floor: 0,
-        time_before: None,
-        time_after: None,
-        extends: false,
-        stamp: None,
-        positions: None,
-    };
-    a.append(Body::LostRange(l), 13).unwrap();
-    first
+    log_loss(a, d.file_id, d.range.unwrap())
 }
 
 /// Q-11331: a recorded log-scoped loss a compacted copy serves is left out of `losses()`, and acknowledging its

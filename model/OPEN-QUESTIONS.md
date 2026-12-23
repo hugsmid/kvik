@@ -15145,3 +15145,16 @@ entry that guessed would be trusted by every later start.
 segment (Q-11661): each start reads the kept log until the file reads again. The store opens, with the damage in
 health (Q-7750).
 **Settle by.** Roadmap 8.5, with self-repair.
+
+## Q-13622 — a compacted fact the kept log lost, at a start from the log over a released prefix (lead)
+A segment is compacted whole with the released ones below it but is itself still kept; then its batch with a series'
+newest fact is corrupted and recorded lost, and every other fact of the series is released. The series' last compacted
+chunk reaches above the kept log's first position, so its released facts alone are not its state, and the fact that is
+missing is in no kept batch.
+**Provisional default (applied).** As Q-13621: no series directory, and each start reads the kept log, because the
+state at positions the kept log lost cannot be told from the part below its first position. The loss stays recorded
+and in `attention()`; a condition routed then and a read of the facts take the lost fact from the compacted file. A
+reader's `live` and `Latest` give no value for the series, as every reader without a series directory does for a series
+with only released facts. A loss at the head of the kept log is not this case: the kept log then begins above it, and
+the compacted files give the whole state, provided the record holds the loss from where the start finds it.
+**Settle by.** Roadmap 8.5, with self-repair, as Q-13621.

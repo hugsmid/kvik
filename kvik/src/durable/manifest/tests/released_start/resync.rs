@@ -4,7 +4,7 @@ use super::*;
 use crate::consume::{DeliveryKind, Funnel, ResyncCause, Select, Start};
 use crate::store::Store;
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
