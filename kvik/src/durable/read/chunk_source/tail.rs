@@ -41,11 +41,12 @@ fn reader_on(rig: &ChunkRig, fs: Arc<dyn Fs>) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(rig.path(), &env, long, long).unwrap())
 }
 
-/// Counts the opens of each path, found or not.
+/// Counts the opens of each path, found or not, and the listings of the log that ask for every file's length.
 #[derive(Clone, Debug)]
 struct Opens {
     inner: MemFs,
     opened: Arc<Mutex<BTreeMap<PathBuf, u64>>>,
+    lengths: Arc<AtomicU64>,
 }
 
 impl Opens {
@@ -53,6 +54,7 @@ impl Opens {
         Opens {
             inner,
             opened: Arc::default(),
+            lengths: Arc::default(),
         }
     }
 
@@ -78,7 +80,12 @@ impl Fs for Opens {
         self.inner.create_dir_all(path)
     }
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntry>> {
+        let of_log = path.ends_with(LOG_DIR);
+        self.lengths.fetch_add(u64::from(of_log), Ordering::Relaxed);
         self.inner.read_dir(path)
+    }
+    fn read_names(&self, path: &Path) -> std::io::Result<Vec<String>> {
+        self.inner.read_names(path)
     }
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         self.inner.rename(from, to)
@@ -138,8 +145,10 @@ fn first_reads(rig: &ChunkRig) -> Vec<(&'static str, u64, usize)> {
             let r = reader_on(rig, Arc::new(fs.clone()));
             r.snapshot().unwrap();
             fs.take(&log);
+            fs.lengths.store(0, Ordering::Relaxed);
             assert!(shape(&r, rig) > 0);
             let (opens, paths) = fs.take(&log);
+            assert_eq!(fs.lengths.load(Ordering::Relaxed), 0, "{name}");
             (name, opens, paths)
         })
         .collect()
@@ -161,7 +170,7 @@ fn the_first_read_of_each_shape_opens_as_many_segments_at_200_kept_below_the_com
 }
 
 #[test]
-#[ignore = "minutes of sealing, run by hand"]
+#[ignore = "25 minutes of sealing, run by hand"]
 fn the_first_read_of_each_shape_opens_as_many_segments_at_1_000_kept_below_the_compacted_prefix_as_at_10_000()
  {
     opens_do_not_grow(1_000, 10_000);

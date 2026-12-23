@@ -15441,7 +15441,10 @@ segment vanished (Q-12936) only when one the summary held is gone with no record
 not looked at, so it is neither counted nor forgotten: the first lookup that goes as low counts it. There is no floor
 where an older generation's file ids lie above the mark's (Q-268), as they are not in the order of positions, nor
 while every sealed segment ends above the bound. The first lookup with no lower bound still pays for the whole
-summary. Pinned as `the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it_as_at_10_000`,
+summary. The one listing of the log a first lookup makes asked for the length of every file, a metadata read each: it
+now asks for names alone, by the provided method `Fs::read_names`, which existing implementations need not have. The
+listing itself still grows with the segments kept. Pinned as
+`the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it_as_at_10_000`,
 `the_summary_begins_at_the_first_sealed_segment_at_or_below_the_bound`,
 `a_sealed_segment_without_batches_or_with_an_unreadable_header_does_not_end_the_walk_down`,
 `a_hole_just_above_the_floor_is_seen_when_the_floors_segment_leaves_too`,
@@ -15450,7 +15453,10 @@ summary. Pinned as `the_first_lookup_above_a_bound_opens_as_many_segments_at_1_0
 `a_walk_whose_bound_rises_counts_no_segment_vanished`,
 `a_listing_for_a_gap_above_the_floor_does_not_take_the_segments_below_it_as_missed`,
 `a_restored_stores_older_ids_above_the_mark_have_no_floor` and, against what was written,
-`lookups_above_a_rising_bound_equal_the_log_read_whole`.
+`lookups_above_a_rising_bound_equal_the_log_read_whole`; through the reads of a store that compacts, as
+`the_first_read_of_each_shape_opens_as_many_segments_at_200_kept_below_the_compacted_prefix_as_at_2_000`,
+`reads_while_the_compacted_prefix_moves_equal_the_log_alone` and
+`a_read_under_a_view_from_before_a_later_compaction_is_answered_beside_one_under_the_new_view`.
 **Settle by.** The change that has every read ask the log only above what the compacted files cover.
 
 ## Q-13724 — What is missing at or below the positions a lookup asks for (lead)
@@ -15465,7 +15471,8 @@ Damage is not absence: a damaged segment above the floor is read whole and judge
 begins lower still reads one below the bound. What was released is said by the bound as before (Q-12937). Pinned as
 `a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
 `a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
-`what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`.
+`what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`, and through the reads of a store that compacts as
+`a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across_or_above_it_is_not_available`.
 A read of a range no longer meets damage below what the compacted files cover, and it was that meeting that let a later
 lookup of `latest`, which asked the log with no bound, take the damage as lost. Those lookups ask above C(g) too
 (Q-4046), so they are whole whether a read came first or not. Pinned as
@@ -15478,7 +15485,7 @@ Lead, reads. `LogReader::estimate` counts the facts of the segments the last loo
 none.
 **Provisional default.** It counts what the summary holds, as it does over a released prefix. It sizes the parts of a
 read and is never a bound: a part that is too large overflows its budget and is split, and `max_scan` is counted as
-rows are read.
+rows are read. Pinned as `max_scan_still_refuses_a_read_of_compacted_facts_above_it`.
 **Settle by.** With Q-13723.
 
 ## Q-13726 — The lower bound of a read in a store with an older generation (lead)
