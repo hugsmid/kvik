@@ -15393,6 +15393,14 @@ at once. The store still has the damaged file on disk, so it records the finding
 gives it up. The matrix keeps the model's judgement and drops the lost ranges it wrote with it.
 **Settle by.** The next review of the model's check of the bucket.
 
+## Q-13130 — `record_file_lost` on a store with copies and no source of them (lead)
+Lead, durability. By Q-7026 a store that has a backup refuses the call while a copy of the file may come. The refusal
+asks the source of copies, and one with none set answers that nothing may come: so a store whose manifest records a
+verified copy of the file, opened with no backup attached, records it lost.
+**Provisional default (recommended).** The matrix pins it, with the attached flag set and not. The call should refuse
+until a backup is attached and its copy wait has passed.
+**Settle by.** The step that lets an attached backup give the source.
+
 ## Q-13132 — An open reader after a released file is recorded lost (lead)
 Lead, API. A loss recorded at or below what an open reader folded breaks its state (Q-1006), and it then answers from a
 fact index it builds from the kept log. In a store that released its first segments no kept segment holds a

@@ -16,6 +16,7 @@ mod histories;
 mod restarts;
 mod rows;
 mod seen;
+mod table;
 mod twin;
 
 use std::collections::{BTreeMap, BTreeSet};
