@@ -1061,7 +1061,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
 //               uploaded_bytes, retries, check: BucketCheckStats }; backed_up_through passes a released segment whose
-//               object was judged lost while uploaded compacted files hold its positions (Q-13558)
+//               object was judged lost while uploaded compacted files hold its positions; a restore installs log
+//               segments only, so it still records those positions lost (Q-13558)
 // BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
 //               the latest pass found listed */, lookups, lost, corrupted /* copies this check judged so in
 //               this process; not one an upload found under the key of a file judged lost, Q-12777 */, sampled, sampled_bytes,
