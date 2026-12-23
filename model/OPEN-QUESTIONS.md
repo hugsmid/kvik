@@ -15222,14 +15222,16 @@ reader reseeds, keeping the reports it holds; until then health is polled more o
 **Settle by.** Gate 8.4.
 
 ## Q-12793 — The first upload of a large store is quadratic in files (lead)
-Lead, performance. The upload driver works out and sorts its queue from the whole catalogue at every step, and its port
-reads the whole manifest when the epoch moves (Q-10345), so a store attached late pays for every file at every file.
-Measured in a container (`docs/measurements/backup-attach.md`): 10,001 sealed segments of about 800 bytes reach rest in
-374 s on 357 s of CPU, 5,001 in 80 s on 74 s. The bar was an hour of CPU at 10,000. Inferred: the hour is reached near
-27,000 segments, three months of seals at the default interval on a store that kept its log.
-**Provisional default (recommended).** Accept for 1.0: it is paid once, off the ingest path, and a store attached from its
-first day never has the backlog. A queue kept from step to step, with Q-10345's offset read, is a follow-up after 1.0.
-**Settle by.** Before 1.0.
+Lead, performance. The upload driver worked out and sorted its queue from the whole catalogue at every step, and its port
+copied that catalogue and read the whole manifest at every epoch (Q-10345), so a store attached late paid for every file
+at every file. A store that keeps its log for good has about 105,000 segments after a year. Measured in a container
+(`docs/measurements/backup-attach.md`): 10,001 sealed segments took 357 s of CPU, 5,001 took 74 s.
+**Ruled: built before 1.0.** The driver takes one snapshot when it opens its record cursor, folds the records since into
+its own catalogue and moves only the files they name in the queue it keeps. The order of uploads, the marker rules and
+what a crash or a refusal leaves are those of before, held by a lockstep property against the old queue. A record that
+opens a rebuilt manifest, or one the fold refuses, takes a fresh snapshot. Measured: 9.7 s of CPU at 10,002 segments,
+29.0 s at 30,002.
+**Settle by.** Settled.
 
 ## Q-12794 — `Store::settle` over a long backlog is quadratic in sealed segments (lead)
 Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
