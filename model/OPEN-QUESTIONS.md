@@ -9431,7 +9431,7 @@ locally only after the grace period on the writer's monotonic clock since the la
 start, once their replacements are verified in another tier and no live lease names an older epoch, and, for
 invariant 12, once the retired file itself has a verified copy in another tier; reader leases with boot id and
 refresh counter, expired on the writer's monotonic clock, first observed at the writer's start, void on another boot;
-a restore leaves out files retired by a record whose added files are in the bucket; invariant 14 among compacted files, a sealed log segment compacted once, rows 10
+a restore leaves out files retired by a record whose added files are in the bucket, and takes the retired files, not the added ones, while an added file is not; invariant 14 among compacted files, a sealed log segment compacted once, rows 10
 and 26; `tests/rules.rs` `s7_…`), tiers and eviction (§3 Disk space: tiering and eviction continue at every mark;
 §8: sealed log segments and revision chunks leave hot at 90 days, revision chunks by an age per series that may be
 never; current detail stays except under the retention class, a registry entry in force from its position that
