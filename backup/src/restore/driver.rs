@@ -132,6 +132,13 @@ async fn reported<S: BackupSink>(
     Ok(out)
 }
 
+/// The findings a restore record holds, in its first part where it has parts.
+fn findings(written: &[Record]) -> RestoreFindings {
+    written
+        .first()
+        .map_or_else(Default::default, |r| RestoreFindings::of(&r.body))
+}
+
 /// Installed, or named by a lost-range record under the record's stamp.
 fn settled(
     f: &RestoredFile,
@@ -167,7 +174,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
     Ok(Some(LocalRestore {
         store_id,
         next_file_id,
-        findings: RestoreFindings::of(&written.body),
+        findings: findings(&written),
         record: *record,
         unfinished,
     }))
@@ -300,7 +307,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                     keys,
                     env,
                     appender,
-                    *written,
+                    written,
                     *record,
                     &lost,
                     &store,
@@ -421,7 +428,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 keys,
                 env,
                 appender,
-                written,
+                vec![written],
                 plan.record,
                 &[],
                 &store,
@@ -443,7 +450,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         keys: Keys,
         env: E,
         mut appender: Appender,
-        written: Record,
+        written: Vec<Record>,
         record: RestoreRecord,
         lost: &[LostRange],
         store: &[u8],
@@ -455,6 +462,9 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         // `record.drill` is the configured mode here: `prepare_inner` refuses a directory of the other mode and
         // `check_plan` a plan of it, so a drill never writes to the bucket.
         if !record.drill {
+            let [written] = &written[..] else {
+                return Err(invalid("a restore record in parts is not uploaded"));
+            };
             appender.settle(written.epoch, wall)?;
             let key = keys.record(g, written.epoch);
             // A generation's first record names no predecessor (format A.17, Q-610).
@@ -468,7 +478,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             let sha = sha256(&sealed);
             self.sink.put(&key, sealed.into(), sha).await?;
             // Q-614: the generation's first marker, after its first record.
-            marker::put(&self.sink, &env, &keys, g, 1, Summary::of([&written]))
+            marker::put(&self.sink, &env, &keys, g, 1, Summary::of([written]))
                 .await
                 .map_err(|e| match e {
                     PutError::Sink(e) => RestoreError::Sink(e),
@@ -499,7 +509,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             store_id: keys.store_id(),
             record,
             resumed,
-            findings: RestoreFindings::of(&written.body),
+            findings: findings(&written),
             unnamed,
             marker_fallback: None,
             earlier_state: None,

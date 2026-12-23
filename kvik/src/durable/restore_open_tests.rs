@@ -694,9 +694,14 @@ fn restored_with_set_aside() -> (Rig, SeriesId, Position, Vec<Position>) {
 
 /// A restore of `mode` into `DST`, then the source's later sealed segments copied beside it: set aside.
 fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
+    set_aside_of(mode, 4)
+}
+
+/// [`set_aside_in`] over a source of `n` facts a series, four to a segment.
+fn set_aside_of(mode: RestoreMode, n: i64) -> (Rig, SeriesId, Position, Vec<Position>) {
     use kvik_log::fs::OpenMode;
     let r = Rig::new();
-    let (a, _) = source(&r, 4, 4);
+    let (a, _) = source(&r, n, 4);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
     let end = block_on(restore(
@@ -710,7 +715,7 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
     .unwrap()
     .restored_end;
     let s = r.open(SRC).unwrap();
-    for i in 4..8 {
+    for i in n..n + 4 {
         emit(&s, a, i, i as f64);
     }
     r.seal(&s, SRC);
@@ -910,6 +915,9 @@ mod loss_tests;
 
 #[path = "restore_damage_tests.rs"]
 mod damage_tests;
+
+#[path = "restore_parts_tests.rs"]
+mod parts_tests;
 
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;

@@ -364,8 +364,8 @@ fn restored_twice() -> Arc<FaultSink> {
     sink
 }
 
-/// Gives the restore record that opens `generation` the field a part of a restore record holds (`format.md` A.14).
-fn split_restore_record(sink: &FaultSink, generation: u32) {
+/// Gives the restore record that opens `generation` a field reserved for a later version (`format.md` A.14 `0x25`).
+fn later_restore_record(sink: &FaultSink, generation: u32) {
     let key = Keys::new(ID).record(generation, 1);
     let env = TestEnvelope::new(KEY);
     let plain = env.open(&key, &sink.inner.objects()[&key]).unwrap();
@@ -373,13 +373,13 @@ fn split_restore_record(sink: &FaultSink, generation: u32) {
     let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
     let mut body = block[16..16 + len].to_vec();
     body.resize(len.next_multiple_of(4), 0);
-    body.extend_from_slice(&[19, 0, 8, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+    body.extend_from_slice(&[17, 0, 4, 0, 1, 0, 0, 0]);
     let mut out = previous.to_vec();
     encode_block(block[0], 0, &body, &mut out).unwrap();
     sink.inner.set(&key, &env.seal(&key, &out).unwrap());
 }
 
-fn assert_split_refused(sink: &Arc<FaultSink>, generation: u32, claimed: &[String]) {
+fn assert_later_refused(sink: &Arc<FaultSink>, generation: u32, claimed: &[String]) {
     let keys = Keys::new(ID);
     for mode in [PlanMode::Full, PlanMode::Drill] {
         let before = sink.log().len();
@@ -390,7 +390,7 @@ fn assert_split_refused(sink: &Arc<FaultSink>, generation: u32, claimed: &[Strin
                 assert_eq!(key, keys.record(generation, 1), "{mode:?}");
                 let refused = Element::Field {
                     entry_type: record_type::RESTORE,
-                    field: 19,
+                    field: 17,
                 };
                 assert_eq!(source, RecordError::Unsupported(refused), "{mode:?}");
             }
@@ -412,24 +412,25 @@ fn assert_split_refused(sink: &Arc<FaultSink>, generation: u32, claimed: &[Strin
 
 /// Q-13541.
 #[test]
-fn a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim() {
+fn a_restore_record_a_later_version_wrote_in_the_newest_generation_is_refused_before_a_claim() {
     let sink = restored_once();
-    split_restore_record(&sink, 1);
-    assert_split_refused(&sink, 1, &[Keys::new(ID).claim(1)]);
+    later_restore_record(&sink, 1);
+    assert_later_refused(&sink, 1, &[Keys::new(ID).claim(1)]);
 }
 
 #[test]
-fn a_split_restore_record_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim() {
+fn a_restore_record_a_later_version_wrote_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim()
+ {
     let sink = restored_twice();
-    split_restore_record(&sink, 2);
+    later_restore_record(&sink, 2);
     let keys = Keys::new(ID);
-    assert_split_refused(&sink, 2, &[keys.claim(1), keys.claim(2)]);
+    assert_later_refused(&sink, 2, &[keys.claim(1), keys.claim(2)]);
 }
 
 #[test]
-fn a_split_restore_record_below_the_generation_read_does_not_refuse_a_restore() {
+fn a_restore_record_a_later_version_wrote_below_the_generation_read_does_not_refuse_a_restore() {
     let sink = restored_twice();
-    split_restore_record(&sink, 1);
+    later_restore_record(&sink, 1);
     let fs = MemFs::new();
     let (p, _) = restore(&mut restorer(sink, &fs, PlanMode::Full, KEY)).unwrap();
     assert_eq!((p.record.generation, p.record.source_generation), (3, 2));
@@ -465,13 +466,14 @@ fn a_restore_record_that_does_not_open_or_decode_fails_the_restore_after_its_cla
 
 /// A restore that stopped after its claim leaves a generation with no record; the one below is the source.
 #[test]
-fn a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim() {
+fn a_restore_record_a_later_version_wrote_below_a_claimed_generation_without_records_is_refused_before_a_claim()
+ {
     let sink = restored_once();
-    split_restore_record(&sink, 1);
+    later_restore_record(&sink, 1);
     let keys = Keys::new(ID);
     sink.inner
         .set(&keys.claim(2), &sealed_claim(ID, KEY, 2, 99));
-    assert_split_refused(&sink, 1, &[keys.claim(1), keys.claim(2)]);
+    assert_later_refused(&sink, 1, &[keys.claim(1), keys.claim(2)]);
 }
 
 #[test]

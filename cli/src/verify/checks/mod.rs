@@ -11,7 +11,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::image::{ReadError as ManifestReadError, read as read_manifest};
 use kvik_files::quarantine::Quarantine;
 use kvik_files::record::{RecordError, record_type};
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::PartRecord;
 use kvik_files::tier::CopyVerified;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{

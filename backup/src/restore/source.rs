@@ -199,8 +199,9 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
 }
 
 /// Refuses, before a claim is put, a source generation whose first record holds what this build does not know, such as
-/// a restore record in parts (`format.md` A.14 `0x25` field 19; Q-13541). It looks at epoch 1 of the highest generation
-/// at or below `highest` that has a record there. Whatever else is wrong is left to [`source_records`].
+/// a restore record with a field reserved for a later version (`format.md` A.14 `0x25`; Q-13541). It looks at epoch 1 of
+/// the highest generation at or below `highest` that has a record there. Whatever else is wrong is left to
+/// [`source_records`].
 pub(super) async fn refuse_newer_restore_record<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::desc::FileDescription;
 use kvik_files::image;
-use kvik_files::record::{Body, Record};
-use kvik_files::restore::RestoreRecord;
+use kvik_files::record::{Body, Record, RecordError};
+use kvik_files::restore::{Joined, PartRecord, RestoreRecord, UNFINISHED, join};
 use kvik_files::{MANIFEST, MANIFEST_NEW};
 use kvik_log::fs::{OpenMode, read_file};
 use kvik_log::header::{FileHeader, kind};
@@ -36,8 +36,8 @@ pub(crate) enum Found {
     /// A restore record: the restore resumes.
     Resume {
         store_id: [u8; 16],
-        /// The manifest record holding it, as written.
-        written: Box<Record>,
+        /// The manifest records holding it, as written: one, or its parts in order.
+        written: Vec<Record>,
         record: Box<RestoreRecord>,
         /// The lost ranges recorded since.
         lost: Vec<LostRange>,
@@ -76,26 +76,41 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
     let Ok(img) = image::read(&bytes, &h.store_id) else {
         return Ok(Found::NotEmpty);
     };
+    // A run of parts not all there is damage: `MANIFEST` is renamed into place whole. Read as no restore record, it
+    // would open with no position set aside.
+    let bad = |source| RestoreError::Record {
+        key: MANIFEST.to_owned(),
+        source,
+    };
+    let mut written = Vec::new();
+    let mut open = None;
     let mut found = None;
     let mut lost = Vec::new();
     let mut listed = kvik_files::catalogue::Catalogue::new();
     for r in img.records() {
         // A record the fold refuses lists no file; the start's own replay judges the manifest.
         let _ = listed.apply(r);
-        if let Some(rec) = RestoreRecord::from_body(&r.body) {
+        if let Some(p) = PartRecord::from_body(&r.body) {
             if found.is_none() {
-                let rec = rec.map_err(|source| RestoreError::Record {
-                    key: MANIFEST.to_owned(),
-                    source,
-                })?;
-                found = Some((Box::new(r.clone()), Box::new(rec)));
+                written.push(r.clone());
+                match p.and_then(|p| join(open.take(), p)).map_err(bad)? {
+                    Joined::Whole(rec) => found = Some(Box::new(rec)),
+                    Joined::Open(j) => open = Some(j),
+                }
             }
+        } else if open.is_some() {
+            return Err(bad(RecordError::Invalid(
+                "a record between the parts of a restore record",
+            )));
         } else if let Body::LostRange(l) = &r.body {
             lost.push(l.clone());
         }
     }
+    if open.is_some() {
+        return Err(bad(UNFINISHED));
+    }
     Ok(match found {
-        Some((written, record)) => Found::Resume {
+        Some(record) => Found::Resume {
             store_id: h.store_id,
             written,
             record,
