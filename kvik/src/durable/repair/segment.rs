@@ -1,8 +1,8 @@
 //! The examination of a sealed segment that a read or the scheduled check found damaged: one device read, begun with
-//! a fresh drop, feeds the hash and the log scan the same bytes, and repair design A1.3's table decides what is
-//! written (Q-10420, Q-10421, Q-11567).
+//! a fresh drop, feeds the hash and the log scan the same bytes, and what it finds decides what is written
+//! (Q-10420, Q-10421, Q-11567). A lost position is recorded once no copy may come and no compacted run holds it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,12 +16,20 @@ use kvik_log::scan::{InvalidRegion, ScanLimit, scan};
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 
-use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
+use super::copy::{Attachment, CopyOracle, Oracle};
+use super::driver::{RepairDriver, SeriesSpans};
 use crate::durable::loss::Latch;
 use crate::durable::release::DeviceReadBack;
 use crate::durable::scrub::{Handle, PIECE, SlotSource};
 use crate::env::Clock;
 
+pub(crate) mod loss;
+use loss::{LossOutcome, LostSpan, Range, Recorder, SegmentLoss, series, spans};
+
+#[cfg(test)]
+mod loss_tests;
+#[cfg(test)]
+mod series_tests;
 #[cfg(test)]
 mod tests;
 
@@ -32,14 +40,16 @@ enum Why {
     Check,
     /// A reader's found span.
     Reader,
+    /// An uncleared finding with no examination in this run (Q-12738).
+    Finding,
 }
 
 /// A listed, live, sealed segment on hot, as the catalogue gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Listed {
     pub(crate) generation: u32,
+    pub(crate) range: Option<Range>,
     pub(crate) hash: [u8; 32],
-    pub(crate) copy: CopyAnswer,
 }
 
 /// What an examination decided (repair design A1.3's table), kept for the run as the examined mark.
@@ -50,6 +60,10 @@ pub(crate) struct Examined {
     pub(crate) matched: bool,
     /// The log scan's invalid regions in the deciding read's bytes.
     pub(crate) regions: Vec<InvalidRegion>,
+    /// The described positions no batch of those bytes holds.
+    pub(crate) lost: Vec<LostSpan>,
+    /// The segment's series, where its index lists every one.
+    pub(crate) series: Option<SeriesSpans>,
     /// The deciding read began with the file's cached pages dropped.
     pub(crate) cache_dropped: bool,
 }
@@ -57,13 +71,19 @@ pub(crate) struct Examined {
 impl Examined {
     /// A1.3's row: 1 whole, 2 damage where no batch is, 3 damaged batches, 4 a sealed bad batch.
     pub(crate) fn row(&self) -> u8 {
-        match (self.matched, self.regions.is_empty()) {
+        match (self.matched, whole(&self.regions, &self.lost)) {
             (true, true) => 1,
             (false, true) => 2,
             (false, false) => 3,
             (true, false) => 4,
         }
     }
+}
+
+/// Whether a scan found every batch: a lost position counts as a region, as a damaged last batch beside an unreadable
+/// trailer is the scan's tail and no region (Q-12739).
+fn whole(regions: &[InvalidRegion], lost: &[LostSpan]) -> bool {
+    regions.is_empty() && lost.is_empty()
 }
 
 /// The catalogue as the examination sees it; `None` while the slot is driven.
@@ -78,6 +98,15 @@ pub(crate) trait Segments: Send {
         hash: [u8; 32],
         now: i64,
     ) -> Option<Result<bool, String>>;
+    /// Records the lost spans of `l`; `ask_copy` where a copy, if one may come, holds other bytes than the file (I-9).
+    fn record_loss(
+        &mut self,
+        l: &SegmentLoss<'_>,
+        ask_copy: bool,
+        now: i64,
+    ) -> Option<Result<LossOutcome, String>>;
+    /// The listed, live segments on hot an uncleared record says are damaged there.
+    fn findings(&mut self) -> Option<BTreeSet<u64>>;
 }
 
 /// The slot's catalogue plus whether a backup is attached in this run (A1.3 step 1).
@@ -85,6 +114,18 @@ pub(crate) trait Segments: Send {
 pub(crate) struct SlotSegments {
     pub(crate) slot: SlotSource,
     pub(crate) attached: Arc<crate::durable::backup::Gauge>,
+    pub(crate) latch: Arc<Latch>,
+    pub(crate) by: Recorder,
+    pub(crate) driver: Arc<RepairDriver>,
+}
+
+impl SlotSegments {
+    fn oracle(&self, c: &kvik_files::catalogue::Catalogue) -> Oracle<'_> {
+        Oracle {
+            attachment: Attachment::of(c, self.attached.attached.load(Ordering::SeqCst)),
+            answers: &self.attached.answers,
+        }
+    }
 }
 
 impl Segments for SlotSegments {
@@ -100,15 +141,8 @@ impl Segments for SlotSegments {
                 .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash != [0; 32])
                 .map(|e| Listed {
                     generation: e.description.generation,
+                    range: e.description.range,
                     hash: e.description.hash,
-                    copy: Oracle {
-                        attachment: Attachment::of(
-                            c,
-                            self.attached.attached.load(Ordering::SeqCst),
-                        ),
-                        answers: &self.attached.answers,
-                    }
-                    .answer(f, 0),
                 }),
         )
     }
@@ -126,6 +160,37 @@ impl Segments for SlotSegments {
                 .map_err(|e| e.to_string()),
         )
     }
+
+    fn record_loss(
+        &mut self,
+        l: &SegmentLoss<'_>,
+        ask_copy: bool,
+        now: i64,
+    ) -> Option<Result<LossOutcome, String>> {
+        let mut d = self.slot.0.get()?.drive().ok()?;
+        // Asked under the drive of the append (I-9).
+        let oracle = self.oracle(d.appender().catalogue());
+        let copy = ask_copy.then_some(&oracle as &dyn CopyOracle);
+        let marked = crate::durable::compact::job::release_holds(&self.latch);
+        let r = d.record_segment_loss(l, copy, marked, self.by, now);
+        if let (Ok(LossOutcome::Recorded(_) | LossOutcome::Nothing), Some(s), Some(range)) =
+            (&r, l.series, l.range)
+        {
+            self.driver
+                .note_series(d.appender().catalogue(), range, l.spans, s);
+        }
+        Some(r.map_err(|e| e.to_string()))
+    }
+
+    fn findings(&mut self) -> Option<BTreeSet<u64>> {
+        let d = self.slot.0.get()?.drive().ok()?;
+        let c = d.appender().catalogue();
+        Some(
+            crate::durable::manifest::findings(c)
+                .map(|e| e.description.file_id)
+                .collect(),
+        )
+    }
 }
 
 /// One device read of the examination.
@@ -133,6 +198,8 @@ impl Segments for SlotSegments {
 struct Pass {
     matched: bool,
     regions: Vec<InvalidRegion>,
+    lost: Vec<LostSpan>,
+    series: Option<SeriesSpans>,
     cache_dropped: bool,
 }
 
@@ -151,6 +218,18 @@ struct Retry {
     wait: Duration,
     /// Monotonic nanoseconds.
     at: u64,
+}
+
+impl Retry {
+    fn after(last: Option<&Retry>, mono: u64) -> Self {
+        let wait = last.map_or(DESCRIBE_RETRY_INTERVAL, |r| {
+            (r.wait * 2).min(DESCRIBE_RETRY_MAX)
+        });
+        Self {
+            wait,
+            at: mono.saturating_add(wait.as_nanos() as u64),
+        }
+    }
 }
 
 /// What the examination is built from.
@@ -179,6 +258,10 @@ pub(crate) struct Examine {
     reading: Option<Box<Reading>>,
     /// A decision whose `0x26` is not appended yet.
     to_record: Option<(u64, Examined)>,
+    /// Files whose lost spans are not recorded yet, with when to ask again; `None` at once.
+    owed: BTreeMap<u64, Option<Retry>>,
+    /// The findings not examined in this run; `None` until the catalogue was asked.
+    findings: Option<BTreeSet<u64>>,
     busy: bool,
 }
 
@@ -196,6 +279,8 @@ impl Examine {
             retry: BTreeMap::new(),
             reading: None,
             to_record: None,
+            owed: BTreeMap::new(),
+            findings: None,
             busy: false,
         }
     }
@@ -210,7 +295,8 @@ impl Examine {
         self.clock.monotonic().0
     }
 
-    /// The next segment to examine: the check's set first, then a reader's span not yet examined.
+    /// The next segment to examine: the check's set first, then a reader's span not yet examined, then
+    /// what an earlier run left.
     fn candidate(&self) -> Option<(u64, Why)> {
         let mono = self.mono();
         let waiting = |f: &u64| self.retry.get(f).is_some_and(|r| mono < r.at);
@@ -229,18 +315,13 @@ impl Examine {
                     .filter(|f| !self.examined.get(f).is_some_and(|e| e.row() != 1))
                     .map(|f| (f, Why::Reader)),
             )
+            .chain(self.findings.iter().flatten().map(|&f| (f, Why::Finding)))
             .find(|(f, _)| !waiting(f))
     }
 
     fn wait(&mut self, file_id: u64) {
-        let wait = self
-            .retry
-            .get(&file_id)
-            .map_or(DESCRIBE_RETRY_INTERVAL, |r| {
-                (r.wait * 2).min(DESCRIBE_RETRY_MAX)
-            });
-        let at = self.mono().saturating_add(wait.as_nanos() as u64);
-        self.retry.insert(file_id, Retry { wait, at });
+        let r = Retry::after(self.retry.get(&file_id), self.mono());
+        self.retry.insert(file_id, r);
     }
 
     fn path(&self, generation: u32, file_id: u64) -> PathBuf {
@@ -267,11 +348,21 @@ impl Examine {
 
     fn start(&mut self) {
         let Some((file_id, why)) = self.candidate() else {
+            if self.findings.is_none() {
+                self.findings = self.segments.findings();
+                self.busy = self.findings.is_none();
+                if let Some(f) = &mut self.findings {
+                    f.retain(|f| !self.examined.contains_key(f));
+                }
+            }
             return;
         };
         match self.segments.segment(file_id) {
             None => self.busy = true,
-            Some(None) => self.wait(file_id),
+            Some(None) => {
+                self.found(file_id);
+                self.wait(file_id);
+            }
             Some(Some(listed)) => self.begin(file_id, why, listed, None),
         }
     }
@@ -297,13 +388,21 @@ impl Examine {
             file_id: r.file_id,
             generation: r.listed.generation,
         };
-        // A refusal (another store, a newer version) names no region: only the hash speaks for the file.
-        let regions = scan(&r.bytes, &id, ScanLimit::End)
-            .map(|s| s.regions)
+        // A refusal (another store, a newer version) names no region and no lost position: only the hash speaks for
+        // the file, and nothing is recorded lost (Q-12739).
+        let (regions, lost, series) = scan(&r.bytes, &id, ScanLimit::End)
+            .map(|s| {
+                let range = r.listed.range;
+                let lost = range.map(|d| spans(&s, r.bytes.len() as u64, d));
+                let series = range.and_then(|d| series(&s, d));
+                (s.regions, lost.unwrap_or_default(), series)
+            })
             .unwrap_or_default();
         let pass = Pass {
             matched: rb.matched,
             regions,
+            lost,
+            series,
             cache_dropped: rb.cache_dropped,
         };
         if r.first.is_none() && second_read(r.why, &pass) {
@@ -317,26 +416,93 @@ impl Examine {
             listed: r.listed,
             matched: pass.matched,
             regions: pass.regions,
+            lost: pass.lost,
+            series: pass.series,
             cache_dropped: pass.cache_dropped,
         };
-        self.decide(r.file_id, ex);
+        self.decide(r.file_id, r.why, ex);
     }
 
-    fn decide(&mut self, file_id: u64, ex: Examined) {
+    fn decide(&mut self, file_id: u64, why: Why, ex: Examined) {
         self.retry.remove(&file_id);
+        self.owed.remove(&file_id);
+        self.found(file_id);
         match ex.row() {
+            // The uncleared finding stands whatever this read says (Q-12738).
+            1 if why == Why::Finding => {}
             // Q-11768: no mark for row 1; a span found again is examined after the retry wait.
             1 => {
                 self.latch.withdraw(file_id);
                 self.handed(file_id, true);
                 self.wait(file_id);
             }
-            4 => self.handed(file_id, false),
+            4 => {
+                self.handed(file_id, false);
+                self.owe(file_id, &ex);
+            }
             _ => self.to_record = Some((file_id, ex.clone())),
         }
         self.examined.insert(file_id, ex);
         if self.to_record.is_some() {
             self.record();
+        }
+    }
+
+    /// The finding of segment `file_id` needs no further read in this run.
+    fn found(&mut self, file_id: u64) {
+        if let Some(f) = &mut self.findings {
+            f.remove(&file_id);
+        }
+    }
+
+    /// Q-10378: nothing is recorded lost from a read that may be the page cache's.
+    fn owe(&mut self, file_id: u64, ex: &Examined) {
+        if ex.cache_dropped && !ex.lost.is_empty() {
+            self.owed.insert(file_id, None);
+        }
+    }
+
+    /// The next file whose lost spans are to be asked for again now.
+    fn owing(&self) -> Option<u64> {
+        let mono = self.mono();
+        self.owed
+            .iter()
+            .find(|(_, r)| r.is_none_or(|r| r.at <= mono))
+            .map(|(f, _)| *f)
+    }
+
+    fn record_loss(&mut self, file_id: u64) {
+        let Some(ex) = self.examined.get(&file_id) else {
+            self.owed.remove(&file_id);
+            return;
+        };
+        let loss = SegmentLoss {
+            file_id,
+            generation: ex.listed.generation,
+            range: ex.listed.range,
+            hash: ex.listed.hash,
+            spans: &ex.lost,
+            series: ex.series.as_ref(),
+        };
+        let now = self.clock.wall().0;
+        // Row 4's bytes are the described ones, so any copy holds the same (Q-10421).
+        match self.segments.record_loss(&loss, !ex.matched, now) {
+            None => self.busy = true,
+            Some(Ok(LossOutcome::Recorded(_) | LossOutcome::Nothing)) => {
+                self.owed.remove(&file_id);
+            }
+            Some(Ok(LossOutcome::Conflict)) => {
+                self.owed.remove(&file_id);
+                self.examined.remove(&file_id);
+                // Asked again, so that a finding of the file as now described is read again.
+                self.findings = None;
+                self.wait(file_id);
+            }
+            Some(Ok(LossOutcome::MayCome | LossOutcome::Covered) | Err(_)) => {
+                let last = self.owed.get(&file_id).and_then(Option::as_ref);
+                let r = Retry::after(last, self.mono());
+                self.owed.insert(file_id, Some(r));
+            }
         }
     }
 
@@ -356,7 +522,10 @@ impl Examine {
                 self.busy = true;
                 self.to_record = Some((file_id, ex));
             }
-            Some(Ok(_)) => self.handed(file_id, false),
+            Some(Ok(_)) => {
+                self.handed(file_id, false);
+                self.owe(file_id, &ex);
+            }
             Some(Err(_)) => {
                 self.examined.remove(&file_id);
                 self.wait(file_id);
@@ -365,10 +534,10 @@ impl Examine {
     }
 }
 
-/// The two-read rule, whoever reads: a reader's span with a mismatch or a region is read again with a fresh drop,
-/// and a mismatch read through the cache is read again (A1.3, Q-10256).
+/// The two-read rule, whoever reads: a reader's span or an earlier run's finding with a mismatch or a region is read
+/// again with a fresh drop, and a mismatch read through the cache is read again (Q-10256).
 fn second_read(why: Why, p: &Pass) -> bool {
-    (why == Why::Reader && (!p.matched || !p.regions.is_empty()))
+    (why != Why::Check && (!p.matched || !whole(&p.regions, &p.lost)))
         || (!p.matched && !p.cache_dropped)
 }
 
@@ -377,10 +546,12 @@ impl Background for Examine {
         if std::mem::take(&mut self.busy) {
             return Next::Idle;
         }
-        if self.to_record.is_some() {
+        if self.to_record.is_some() || self.owing().is_some() {
             Next::Device(0)
         } else if self.reading.is_some() || self.candidate().is_some() {
             Next::Device(PIECE as u64)
+        } else if self.findings.is_none() {
+            Next::Device(0)
         } else {
             Next::Idle
         }
@@ -389,6 +560,8 @@ impl Background for Examine {
     fn step(&mut self) {
         if self.to_record.is_some() {
             self.record();
+        } else if let Some(file_id) = self.owing() {
+            self.record_loss(file_id);
         } else if self.reading.is_some() {
             self.read();
         } else {

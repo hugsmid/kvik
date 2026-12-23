@@ -4,7 +4,7 @@
 
 mod finder;
 mod regions;
-mod reports;
+pub(crate) mod reports;
 mod served;
 pub(crate) mod stage;
 mod watch;
@@ -181,6 +181,12 @@ impl Latch {
     /// Every loss found.
     pub(crate) fn found(&self) -> Vec<LossReport> {
         self.lock().found.clone()
+    }
+
+    /// Every loss found that the lost ranges `recorded` do not settle ([`Regions::unrecorded_finds`]).
+    pub(crate) fn found_unrecorded(&self, recorded: &[LostRange]) -> Vec<LossReport> {
+        let s = self.lock();
+        s.regions.unrecorded_finds(&s.found, recorded)
     }
 
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.

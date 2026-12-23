@@ -1099,8 +1099,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
   `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id
-  (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (10 absent when the start kept no batch before
-  the range in the segments it scanned; 11 absent at the tail); 12 present when the
+  (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (10 absent when no batch was kept before
+  the range in the segments scanned; 11 absent at the tail); 12 present when the
   record extends the loss named by field 1 (records of identities whose ranges overlap are one loss under the lowest
   identity, `spec.md` §3 Order of a start step 4; builds before Q-1102 list them apart and are otherwise
   unaffected); 13 the reset stamp in force when the record was written (16 bytes, as A.10 bytes 84..100): the

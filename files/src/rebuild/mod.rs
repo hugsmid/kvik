@@ -158,7 +158,7 @@ pub struct RebuildPlan {
     /// Outputs no valid record names that do not verify against their inputs: discarded, as an unlisted output is
     /// (`spec.md` §9 row 10), once the rebuilt manifest is synced and nothing holds removals.
     pub discard: Vec<FileRef>,
-    /// Outputs no valid record names that can be neither published nor discarded (compaction design §3.5), those over a
+    /// Outputs no valid record names that can be neither published nor discarded, those over a
     /// withdrawn segment among them: kept, unlisted, and held through
     /// [`crate::appender::Appender::hold_unlocated`] until a record names them (Q-2122).
     pub held: Vec<FileRef>,

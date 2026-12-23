@@ -13,9 +13,11 @@ use crate::error::{Element, FormatError};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
+mod extend;
 mod released;
 mod values;
 mod withdrawn;
+pub use extend::extend_recorded;
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
 pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 pub(crate) use withdrawn::withdrawn_ranges;

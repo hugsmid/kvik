@@ -111,6 +111,8 @@ pub(crate) struct StoreManifest {
     acks: Arc<Mutex<super::acks::Acks>>,
     /// What health and stats say of rebuilds, refreshed with `acks`.
     rebuilds: Arc<Mutex<Rebuilds>>,
+    /// The damaged segments health names, refreshed with `acks`.
+    damaged: Arc<Mutex<DamagedSegments>>,
 }
 
 /// The rebuilds the catalogue holds, for health and stats (restore design Amendment 3 C.2 step 6).
@@ -385,6 +387,7 @@ impl Drop for Driver {
         if let Some(m) = self.manifest.take() {
             *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
             *lock(&m.rebuilds) = Rebuilds::of(&m.appender);
+            *lock(&m.damaged) = DamagedSegments::of(m.appender.catalogue());
             let last = m.appender.catalogue().last_epoch();
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
@@ -479,6 +482,8 @@ pub(crate) struct Manifest {
     pub(crate) hold: Option<Hold>,
     /// The catalogue's rebuilds; default with no appender.
     pub(crate) rebuilds: Arc<Mutex<Rebuilds>>,
+    /// The catalogue's damaged segments; empty with no appender.
+    pub(crate) damaged: Arc<Mutex<DamagedSegments>>,
 }
 
 impl Manifest {
@@ -612,6 +617,12 @@ impl Opening {
         let rebuilds = Arc::new(Mutex::new(
             self.appender.as_ref().map(Rebuilds::of).unwrap_or_default(),
         ));
+        let damaged = Arc::new(Mutex::new(
+            self.appender
+                .as_ref()
+                .map(|a| DamagedSegments::of(a.catalogue()))
+                .unwrap_or_default(),
+        ));
         Manifest {
             slot: self.appender.map(|appender| {
                 *lock(&acks) = super::acks::Acks::of(appender.catalogue());
@@ -622,10 +633,12 @@ impl Opening {
                     published,
                     acks,
                     rebuilds: rebuilds.clone(),
+                    damaged: damaged.clone(),
                 })
             }),
             hold: self.hold,
             rebuilds,
+            damaged,
         }
     }
 }
@@ -634,8 +647,10 @@ mod corrupt_start;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
+mod segment_loss;
 pub(crate) mod unlisted;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
+pub(crate) use segment_loss::{DamagedSegments, findings};
 
 #[cfg(test)]
 mod tests;

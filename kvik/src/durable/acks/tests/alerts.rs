@@ -285,7 +285,8 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
         ..report(lost)
     };
     let (losses, seen) = acks.acknowledging(&l);
-    assert_eq!(seen, [finding]);
+    let own = Corruption::Loss((0, 3));
+    assert_eq!(seen, [own, finding], "the loss is seen with its finding");
     for (first, last) in [(3, 7), (10, 11)] {
         bodies.push(grown(3, first, last));
         assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
@@ -306,6 +307,36 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
         [(id, Some(lost)), (CorruptionId::Range(other), Some(other))],
         "another segment's loss is its own"
     );
+}
+
+/// Q-12744, Q-12749.
+#[test]
+fn a_loss_recorded_after_its_finding_was_seen_alerts_by_its_range_and_counts_once() {
+    let seg = listed(4, 1, 9);
+    let lost = Position::new(0, 3);
+    let see = |seen| {
+        Body::Acknowledgement(Acknowledgement {
+            seen,
+            ..Default::default()
+        })
+    };
+    let mut bodies = vec![Body::Sealed(vec![seg.clone()]), quarantined(&seg)];
+    let finding = ids(&acks_of(&bodies))[0].0;
+    bodies.push(see(acks_of(&bodies).resolve(&[finding])));
+    assert!(acks_of(&bodies).alerts().is_empty());
+    bodies.push(log_lost(3, 3, 5));
+    let acks = acks_of(&bodies);
+    let range = CorruptionId::Range(lost);
+    let alerts = acks.alerts();
+    assert!(
+        matches!(&alerts[..], [Alert::Corruption(c)] if c.id == range && c.loss == Some(lost)),
+        "{alerts:?}"
+    );
+    assert_eq!(count(&acks), Some(1));
+    bodies.push(see(acks.resolve(&[range])));
+    let acks = acks_of(&bodies);
+    assert!(acks.alerts().is_empty(), "{:?}", acks.alerts());
+    assert_eq!(count(&acks), Some(1));
 }
 
 #[test]

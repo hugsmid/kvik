@@ -12,6 +12,7 @@ fn store_manifest(r: &Rig, fault: &Arc<Mutex<Option<kvik_log::writer::Fault>>>) 
         published: kvik_log::published::Published::new(),
         acks: Arc::default(),
         rebuilds: Arc::default(),
+        damaged: Default::default(),
     }
 }
 

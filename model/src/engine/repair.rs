@@ -274,9 +274,17 @@ impl Model {
                 seen: Vec::new(),
             },
         });
-        // Q-12005: `repair_done`'s note ends with the loss it ended.
+        self.forget_done(l);
+    }
+
+    /// Drops `repair_done`'s note for every identity the closed loss `l`
+    /// stands for (Q-12005, Q-12171).
+    pub(super) fn forget_done(&mut self, l: &Loss) {
         if let Some(v) = self.vol.as_mut() {
             v.resend_done.remove(&l.identity);
+            for id in &l.absorbed {
+                v.resend_done.remove(id);
+            }
         }
     }
 

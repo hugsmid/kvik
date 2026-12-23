@@ -9,6 +9,10 @@ use crate::durable::loss::Latch;
 use crate::durable::repair::segment::{Examine, Parts as ExamineParts, SlotSegments};
 use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
+mod loss;
+mod matrix;
+mod withdrawn;
+
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
     r.catalogue(store_id)
         .live()
@@ -44,6 +48,10 @@ fn quarantines(r: &Rig, store_id: &[u8; 16], d: &FileDescription) -> Vec<Quarant
 
 /// An examination of `d`, held in the check's set, over the writer's slot.
 fn examine(r: &Rig, w: &Writer, d: &FileDescription) -> Examine {
+    examine_with(r, w, d, Arc::new(Latch::default()))
+}
+
+fn examine_with(r: &Rig, w: &Writer, d: &FileDescription, latch: Arc<Latch>) -> Examine {
     let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     let source = SlotSource::default();
     let _ = source.0.set(slot);
@@ -64,8 +72,11 @@ fn examine(r: &Rig, w: &Writer, d: &FileDescription) -> Examine {
         segments: Box::new(SlotSegments {
             slot: source,
             attached: Default::default(),
+            latch: latch.clone(),
+            by: Default::default(),
+            driver: w.driver.clone(),
         }),
-        latch: Arc::new(Latch::default()),
+        latch,
         check: Some(check),
     })
 }
@@ -74,7 +85,8 @@ fn examine(r: &Rig, w: &Writer, d: &FileDescription) -> Examine {
 fn settle(r: &Rig, e: &mut Examine, file_id: u64) {
     r.until("the examination decided", || {
         if e.next() == Next::Idle {
-            return e.examined(file_id).is_some();
+            // A driven slot rests one turn only, so what is left to record shows at the second look.
+            return e.next() == Next::Idle && e.examined(file_id).is_some();
         }
         e.step();
         false
@@ -278,8 +290,8 @@ fn a_segment_residing_on_cold_gets_no_reason_1_record() {
 
 #[test]
 fn the_examinations_copy_answer_follows_the_attach_state() {
-    use crate::durable::repair::copy::CopyAnswer;
     use crate::durable::repair::segment::Segments;
+    use crate::durable::repair::segment::loss::{LossOutcome, LostSpan, SegmentLoss};
     let r = listed_store("examine-attached");
     let w = r.open(Job::ListOnly);
     let d = first_listed(&r, &w.store_id);
@@ -289,12 +301,47 @@ fn the_examinations_copy_answer_follows_the_attach_state() {
     let mut s = SlotSegments {
         slot: source,
         attached: Default::default(),
+        latch: Default::default(),
+        by: Default::default(),
+        driver: w.driver.clone(),
     };
-    let copy = |s: &mut SlotSegments| s.segment(d.file_id).unwrap().unwrap().copy;
-    assert_eq!(copy(&mut s), CopyAnswer::NoBackup);
-    s.attached
-        .attached
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(copy(&mut s), CopyAnswer::MayCome);
+    let first = d.range.unwrap().0.1;
+    let spans = [LostSpan {
+        first,
+        last: first,
+        start: 64,
+        end: 128,
+        cause: kvik_log::manifest::LossCause::Corruption,
+        time_before: None,
+        time_after: None,
+    }];
+    let loss = SegmentLoss {
+        file_id: d.file_id,
+        generation: d.generation,
+        range: d.range,
+        hash: d.hash,
+        spans: &spans,
+        series: None,
+    };
+    let attached = s.attached.clone();
+    let attach = |on| {
+        attached
+            .attached
+            .store(on, std::sync::atomic::Ordering::SeqCst)
+    };
+    // The writer may drive the slot meanwhile.
+    let mut ask = |copy| {
+        let mut got = None;
+        r.until("the slot is free", || {
+            got = s.record_loss(&loss, copy, 12);
+            got.is_some()
+        });
+        got.unwrap().unwrap()
+    };
+    attach(true);
+    assert_eq!(ask(true), LossOutcome::MayCome);
+    attach(false);
+    assert_eq!(ask(true), LossOutcome::Recorded(1), "no backup");
+    assert_eq!(ask(true), LossOutcome::Nothing);
     w.shutdown().unwrap();
 }

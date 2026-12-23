@@ -342,7 +342,8 @@ impl Finder {
             );
         }
         let mut out = fold_recorded(out.into_values().collect());
-        merge(&mut out, self.found.iter().cloned(), &identities(recorded));
+        let found = self.regions.unrecorded_finds(&self.found, recorded);
+        merge(&mut out, found, &identities(recorded));
         out
     }
 }

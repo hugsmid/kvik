@@ -44,7 +44,7 @@ impl DurableReader {
     }
 
     /// [`DurableReader::lookup`] within `within`, with the count of [`Lookup::vanished`]; no facts when they would pass
-    /// its budget. Facts at or below C(g) come from the compacted files (chunk design 5.1 C2e).
+    /// its budget. Facts at or below C(g) come from the compacted files.
     pub(crate) fn lookup_within(
         &self,
         v: &View,

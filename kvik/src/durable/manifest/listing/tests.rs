@@ -327,12 +327,26 @@ fn a_start_describes_no_listed_segment_so_damage_to_one_is_not_raised_while_an_u
     drop(w);
     let (g, listed) = r.sealed_files()[0];
     damage(&r, g, listed);
-    // The scrub's first read is due at open and would rightly find the damage; this pins the start alone.
+    // The scrub's first read is due at open and would rightly find the damage; this pins the start alone, whose
+    // description raises the log's own reason. A reader's find may quarantine the segment meanwhile, and health then
+    // names it from the catalogue (Q-12736).
     let w = r.open_with(true, ScrubConfig { period: None });
     let id = define(&w);
     r.seal(&w, id, 2);
     r.wait_listed(&w, 2);
-    assert!(!damaged(&w, listed));
+    let raised = kvik_log::writer::Reason::SegmentDamaged { file_id: listed };
+    assert!(!w.log().as_ref().unwrap().reasons().contains(&raised));
+    let shown = damaged(&w, listed);
+    let named = slot(&w)
+        .wait()
+        .unwrap()
+        .appender()
+        .catalogue()
+        .damaged_on_hot(kvik_files::desc::FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: listed,
+        });
+    assert!(named || !shown, "raised by a record only");
     w.shutdown().unwrap();
     drop(w);
 

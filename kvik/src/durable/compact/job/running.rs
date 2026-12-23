@@ -156,8 +156,8 @@ impl Compactor {
         }
     }
 
-    /// Whether free space after `output` more bytes stays above the critical mark plus one segment (compaction
-    /// design §3.6, Q-807); with release off, also whether free space is at or above the low mark. With release on,
+    /// Whether free space after `output` more bytes stays above the critical mark plus one segment
+    /// (Q-807); with release off, also whether free space is at or above the low mark. With release on,
     /// compaction is what lets release free space, so it does not pause there (Q-8160), unless a backup that is
     /// detached or stalled holds release and retirement (Q-11541).
     pub(super) fn room(&self, output: u64, backup: Option<Backup>) -> bool {

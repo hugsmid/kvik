@@ -811,7 +811,6 @@ impl Background for Compactor {
 pub(crate) mod counting;
 mod prepare;
 mod releasing;
-#[cfg(test)]
 pub(crate) use releasing::release_holds;
 mod repair;
 mod retire;

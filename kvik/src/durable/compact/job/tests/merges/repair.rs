@@ -424,7 +424,7 @@ fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_ho
     let n = crate::durable::compact::publish::final_path(&r.dir, holder.0, holder.1);
     let finding = {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         let desc = d
             .appender()
             .catalogue()
@@ -460,7 +460,7 @@ fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_ho
     assert!(r.fs.read(&kept).is_some(), "not seen");
     {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         assert!(d.acknowledge(Vec::new(), vec![finding], 1).unwrap());
     }
     drive(&r, &mut job, 90);
@@ -480,7 +480,7 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
     };
     {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         let desc = d
             .appender()
             .catalogue()
