@@ -201,6 +201,7 @@ fn a_void_cuts_facts_and_entries_back_and_rebuilds_the_registry() {
     let left: Vec<_> = i.series_facts(1).map(|s| s.row.t).collect();
     assert_eq!(left, vec![10]);
     assert_eq!(i.latest_t(1), Some(10));
+    assert_eq!(i.first().map(|p| p.sequence), Some(1));
     // Positions above the void are taken again.
     i.apply(&[batch(3, vec![fact(30, 3.0)])], MARK);
     assert_eq!(i.latest_t(1), Some(30));
@@ -219,6 +220,9 @@ fn a_void_cuts_facts_and_entries_back_and_rebuilds_the_registry() {
         0,
         "a series the void emptied is gone"
     );
+    assert_eq!(i.first(), None);
+    i.apply(&[batch(5, vec![fact(40, 4.0)])], MARK);
+    assert_eq!(i.first().map(|p| p.sequence), Some(5));
 }
 
 #[test]

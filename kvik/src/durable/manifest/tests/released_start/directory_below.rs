@@ -8,9 +8,10 @@ use super::*;
 use crate::config::ReaderConfig;
 use crate::consume::{Condition, ConditionState, DeliveryKind, Funnel, Select, Start};
 use crate::durable::completion::Emitted;
+use crate::durable::read::chunks::Chunks;
 use crate::health::Alert;
 use crate::read::{LiveOptions, ReadAnswer, View};
-use crate::series::{ChangedAtKind, ValueType};
+use crate::series::{ChangedAtKind, Timing, ValueType};
 use crate::store::{Reader, Store};
 use crate::types::{Position, Quality};
 use crate::{Query, QueryError, Selection};
@@ -50,11 +51,12 @@ fn bad(id: SeriesId, t: i64) -> Reading {
 
 type Rows<'a> = &'a dyn Fn(SeriesId) -> Vec<Reading>;
 
-/// An open store of three sealed segments with one series of `kind` per element of `quiet` (versioned, its rows in
-/// the first segment, its rows in the third after that one's first batch).
+/// An open store of three sealed segments with one series of `kind` and `timing` per element of `quiet` (versioned,
+/// its rows in the first segment, its rows in the third after that one's first batch).
 fn three_sealed(
     name: &str,
     kind: Kind,
+    timing: Timing,
     quiet: &[(bool, Rows<'_>, Rows<'_>)],
 ) -> (Rig, Arc<Writer>, Vec<SeriesId>) {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
@@ -67,7 +69,7 @@ fn three_sealed(
         .enumerate()
         .map(|(k, (versioned, _, _))| {
             r.clock.advance(Duration::from_secs(1));
-            let spec = SeriesSpec::new(format!("a/b/q{k}"), kind.clone(), "");
+            let spec = SeriesSpec::new(format!("a/b/q{k}"), kind.clone(), "").timing(timing);
             w.define(&if *versioned {
                 spec.versioned(ChangedAtKind::Version)
             } else {
@@ -104,8 +106,16 @@ fn three_sealed(
 /// the last sealed one); the lower two of three sealed segments are released and unlinked. The series directory is
 /// the one a start from the whole log wrote before that.
 fn released(name: &str, quiet: &[(bool, Rows<'_>, Rows<'_>)]) -> (Rig, Vec<SeriesId>) {
+    released_of(name, Timing::Observed, quiet)
+}
+
+fn released_of(
+    name: &str,
+    timing: Timing,
+    quiet: &[(bool, Rows<'_>, Rows<'_>)],
+) -> (Rig, Vec<SeriesId>) {
     let low: Vec<_> = quiet.iter().map(|(v, low, _)| (*v, *low, NONE)).collect();
-    let (r, w, ids) = three_sealed(name, Kind::Text, &low);
+    let (r, w, ids) = three_sealed(name, Kind::Text, timing, &low);
     let gone = compact_and_release(&r, &w, 2, true);
     for (id, (_, _, kept)) in ids.iter().zip(quiet) {
         for row in kept(*id) {
@@ -442,6 +452,104 @@ fn an_unreadable_compacted_file_leaves_no_series_directory() {
     assert_eq!(entry(&r, ids[0]), Some(uncounted(whole)));
 }
 
+/// Its index cannot say which series it holds, so no entry can be marked unsure.
+#[test]
+fn a_damaged_compacted_file_that_begins_below_the_kept_log_leaves_no_series_directory() {
+    for straddles in [false, true] {
+        let (r, gone) = if straddles {
+            let (r, w, _, gone) = kept_segment_compacted("below-damaged-straddles");
+            w.shutdown().unwrap();
+            (r, gone)
+        } else {
+            let (r, w, _) = three_sealed("below-damaged", Kind::Text, Timing::Observed, &[]);
+            let gone = compact_and_release(&r, &w, 2, true);
+            w.shutdown().unwrap();
+            (r, gone)
+        };
+        unlink(&r, &gone);
+        unseeded_start(&r);
+        assert!(directories(&r) > 0, "undamaged");
+        let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+            .unwrap()
+            .store_id;
+        let through = gone[1].range.unwrap().1.1;
+        let chunks = Chunks::try_read(&r.fs, &r.dir, &store_id, u64::MAX).unwrap();
+        let files: Vec<_> = chunks
+            .files()
+            .iter()
+            .filter(|f| {
+                f.range.0.sequence <= through && (f.range.1.sequence > through) == straddles
+            })
+            .collect();
+        let mut damaged = 0;
+        for f in files {
+            let path = final_path(&r.dir, f.generation, f.file_id);
+            let bytes = r.fs.read(&path).unwrap();
+            let id = kvik_chunk::file::Identity {
+                store_id,
+                generation: f.generation,
+                file_id: f.file_id,
+            };
+            let file = kvik_chunk::file::CompactedFile::open(&bytes[..], &id, None).unwrap();
+            let index = file.trailer().index_offset as usize;
+            // 0 in a file of registry entries alone.
+            if index > 0 {
+                r.fs.poke(&path, index, b"XXXXXXXX");
+                damaged += 1;
+            }
+        }
+        assert!(damaged > 0, "straddles {straddles}: {chunks:?}");
+        unseeded_start(&r);
+        assert_eq!(directories(&r), 0, "straddles: {straddles}");
+    }
+}
+
+/// `by` ahead of `inner` at its first reading of the wall clock, the one the open judges at.
+#[derive(Debug)]
+struct AheadOnce {
+    inner: crate::env::ManualClock,
+    by: Duration,
+    read: std::sync::atomic::AtomicBool,
+}
+
+impl crate::env::Clock for AheadOnce {
+    fn wall(&self) -> Timestamp {
+        let first = !self.read.swap(true, std::sync::atomic::Ordering::SeqCst);
+        self.inner.wall() + if first { self.by } else { Duration::ZERO }
+    }
+    fn monotonic(&self) -> crate::env::Monotonic {
+        self.inner.monotonic()
+    }
+    fn synchronised(&self) -> bool {
+        self.inner.synchronised()
+    }
+}
+
+#[test]
+fn a_directory_written_once_a_clock_ahead_at_the_start_stepped_back_is_judged_at_that_start() {
+    let t = NOW - 1_000 * HOUR_NS;
+    let ahead = NOW + 50 * HOUR_NS;
+    let (mut r, ids) = released_of(
+        "below-stepped",
+        Timing::Scheduled,
+        &[(
+            false,
+            &|q| vec![text(q, t, "IN-FORCE"), text(q, ahead, "AHEAD")],
+            NONE,
+        )],
+    );
+    let whole = entry(&r, ids[0]).unwrap();
+    assert_eq!(whole.candidate.unwrap().t, t);
+    r.config.env.clock = Arc::new(AheadOnce {
+        inner: r.clock.clone(),
+        by: Duration::from_secs(100 * 3_600),
+        read: false.into(),
+    });
+    unseeded_start(&r);
+    let got = entry(&r, ids[0]).unwrap();
+    assert_eq!(got.candidate.map(|c| c.t), Some(ahead), "{got:?}");
+}
+
 fn reader(r: &Rig) -> Reader {
     Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap()
 }
@@ -482,20 +590,16 @@ fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release
     }
 }
 
-/// A store of three sealed segments compacted in one run, the lower two released and unlinked, with a quiet series'
-/// 20 in the first and 70 in the third. The batch of the latter, or every one of the kept segment up to it, is then
-/// corrupted and recorded lost, from position `from` when given. Returns the rig, the series and the range lost.
-fn kept_row_lost(
-    name: &str,
-    to_the_head: bool,
-    from: Option<u64>,
-) -> (Rig, SeriesId, (LogPos, LogPos)) {
+/// An open store of three sealed segments compacted in one run, the lower two released, with a quiet series' 20 in
+/// the first and 70 in the third. Returns the segments released with it.
+fn kept_segment_compacted(name: &str) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
     let gauge = Kind::Gauge {
         value: ValueType::F64,
     };
     let (r, w, ids) = three_sealed(
         name,
         gauge,
+        Timing::Observed,
         &[
             (false, &|q| vec![real(q, 0, 20.0)], &|q| {
                 vec![real(q, 1, 70.0)]
@@ -503,9 +607,10 @@ fn kept_row_lost(
             (false, NONE, &|q| vec![real(q, 0, 1.0)]),
         ],
     );
-    let descs = compact_and_release(&r, &w, 3, false);
+    let mut descs = compact_and_release(&r, &w, 3, false);
+    descs.truncate(2);
     let residence = Residence {
-        segments: descs[..2].to_vec(),
+        segments: descs.clone(),
         residence: RELEASED_NO_COPY,
     };
     slot(&w)
@@ -513,11 +618,23 @@ fn kept_row_lost(
         .unwrap()
         .append(residence.to_body(), 12)
         .unwrap();
+    (r, w, ids[0], descs)
+}
+
+/// The store of [`kept_segment_compacted`], closed and the released segments unlinked. The batch of the 70, or every
+/// one of the kept segment up to it, is then corrupted and recorded lost, from position `from` when given. Returns
+/// the rig, the series and the range lost.
+fn kept_row_lost(
+    name: &str,
+    to_the_head: bool,
+    from: Option<u64>,
+) -> (Rig, SeriesId, (LogPos, LogPos)) {
+    let (r, w, id, gone) = kept_segment_compacted(name);
     let store_id = w.store_id;
     w.shutdown().unwrap();
     drop(w);
-    let row = history(&r, ids[0]).last().unwrap().0.sequence;
-    unlink(&r, &descs[..2]);
+    let row = history(&r, id).last().unwrap().0.sequence;
+    unlink(&r, &gone);
     let kept = sealed_names(&r).remove(0);
     let path = r.dir.join(LOG_DIR).join(kept.to_string());
     let bytes = r.fs.read(&path).unwrap();
@@ -549,7 +666,7 @@ fn kept_row_lost(
         generation: g,
         sequence,
     };
-    (r, ids[0], (pos(first), pos(last)))
+    (r, id, (pos(first), pos(last)))
 }
 
 /// A reading `after` nanoseconds past a time all of the quiet series' rows lie near.

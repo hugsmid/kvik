@@ -169,7 +169,8 @@ fn conditions_follow_the_model(part: u32) {
             Ok(())
         })
         .unwrap();
-    if cases >= 32 {
+    // About 1 case in 13 reaches the rarest floor.
+    if cases >= 128 {
         reached.floors();
     }
 }
