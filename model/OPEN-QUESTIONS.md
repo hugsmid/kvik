@@ -15291,3 +15291,82 @@ compacts, its assertions unchanged, and pins that beside
 `a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted`. Without a summary (Q-12829) a lookup
 compares lists of segments, and such a read still ends; it is safe to make again.
 **Settle by.** Settled.
+
+## Q-13146 — What a follower is told of a segment gone under recorded losses (lead)
+Lead, reads. A segment of which no batch reads may be taken away once its whole range is recorded lost. A follower that
+had taken batches of it found its last batch gone and answered `SegmentMissing` at each refresh, though a new reader
+passes over the same gap.
+**Provisional default.** Where recorded losses hold every position from the segment's first to the first of the next
+segment present, the follower gets the `Void` it gets for a segment damaged in place, down to its last remembered batch
+that still reads, and goes on. Batches of an earlier segment still there are read again, so they need no loss: with one
+left between two taken away, each gap is judged by itself. One position no loss holds leaves it `SegmentMissing`, and so
+does the mark's own segment. The alternative is to go on without a `Void`: the follower then keeps facts a new reader
+does not find. Pinned as `a_follower_inside_a_segment_taken_away_goes_on_where_losses_cover_it`,
+`a_segment_taken_away_that_losses_cover_only_in_part_is_segment_missing` and
+`two_segments_taken_away_with_one_between_are_passed_over`.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13147 — A released segment whose positions are also recorded lost (lead)
+Lead, reads. A segment with a recorded loss may be released later. A follower inside it then meets both reasons for its
+absence.
+**Provisional default.** The release is told: the follower gets `Released`, as for any segment of the prefix, and its
+cuts below the record end. Its facts are the compacted files', which hold what the segment still had. Pinned as
+`a_released_segment_that_losses_cover_is_still_released`.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13148 — Group files that describe a segment as it no longer is (lead)
+Lead, format. The open group keeps two generations, and `kvik verify` checks every group file, not only the one the
+root names. After a sealed segment is sealed again over a recorded loss, the older generation describes the file that
+was there before and is an error of A.18, until two more seals or, in a full group, for good.
+**Provisional default.** The steps that read the log directory, at a start and in a run, note each group file that holds
+a record of a sealed segment there is which does not match it, and the writer removes those files once the new root is
+written. A failed removal is tried again. A record of a segment that is no longer there is no reason to remove a file:
+release leaves such records too. The alternative is that `verify` checks only the generation a root names. Pinned as
+`group_generations_describing_the_old_file_are_gone_after_a_reread`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13149 — What goes on while the log directory is read again in a run (lead)
+Lead, operations. The first start's steps hold back the series directory, the status file and the store's own derived
+files. Read again in a run, the log directory may wait up to a minute between tries for as long as `MANIFEST` or a
+listing cannot be read.
+**Provisional default.** Only the log directory waits. The series directory, the status file and the hook's step go on,
+seals handed over meanwhile count as uncovered bytes, so readers stay inside their allowance, and a clean shutdown
+writes the series directory as it does with no such reading under way. The reading itself is not finished at a shutdown:
+the next start does the same work. Pinned as
+`the_series_directory_follows_the_seals_while_a_reread_waits_to_be_tried_again`,
+`status_and_the_hooks_step_go_on_during_a_reread` and
+`a_shutdown_during_a_reread_writes_the_due_series_directory`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13150 — When a seal handed over during the start's steps is listed (lead)
+Lead, format. Segments are listed between the steps, each if it joins the last one listed. If recorded losses cover every
+position below a seal handed over meanwhile, it would join an empty listing, and every earlier segment found after it
+would be passed over as already listed.
+**Provisional default.** Seals handed over while the steps run, the first start's too, are held until the steps end, and
+the steps take their records instead of hashing the files again. The price is that such a seal is listed a little later.
+Pinned as `a_seal_handed_over_while_losses_cover_all_before_it_does_not_hide_the_earlier_segments`.
+**Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13151 — A reader whose lookups took facts from a segment since taken away under recorded losses (lead)
+Lead, reads. Under Q-1066 a range lookup of a reader that took a fact from a segment now unlisted, and not named
+released, is incomplete at every call until the reader is opened again. That holds too where recorded losses hold the
+whole segment, though a new reader's lookup is then complete and a refresh goes on (Q-13146).
+**Provisional default.** Unchanged: the lookup stays incomplete until the reader is opened again. It hides nothing, but
+such a reader answers no range read for the rest of its run. The alternative is to forget the segment as a released
+one is forgotten, once recorded losses hold all of it.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13152 — A lookup whose map of a segment ends inside the segment's new seal blocks (lead)
+Lead, reads. A lookup keeps what it mapped of a sealed segment and goes on from the end of its batches when the file's
+length changes; it maps the segment afresh only if that end lies past the file. A segment sealed again without its last
+batches may be shorter by less than its seal blocks, so that the old end falls inside the new ones. The lookup then
+takes them for an invalid region no loss covers: it finds the same facts, but calls every range that may lie in the
+segment incomplete, at each call until the map is dropped or the reader is opened again. A new reader's lookup is
+complete, and a refresh is not affected. A start that seals a segment short of a damaged tail does the same to a reader
+that had mapped the segment while the mark was in it.
+**Provisional default.** Left as it is here, as it hides nothing. The lookup should drop its map of a segment before the
+mark's when the length it reached the end at has changed. Pinned, but for the completeness, as
+`a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks` and
+`a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`.
+**Settle by.** The change that replaces a damaged segment while the store runs; before it, or its readers fail such
+ranges until they are opened again.

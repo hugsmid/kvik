@@ -5,6 +5,7 @@
 //! [`DESCRIBE_STEP`] bytes hashed of one segment no valid group lists. So `kvik-maint` creates and seals segments
 //! between steps and a shutdown never waits for the rest. The whole costs two small reads per sealed segment and one
 //! read of each segment that must be described again; the groups and root are written as they fill and at the end.
+//! The same steps run again in a run once a sealed segment changed or left ([`Directories::reread`]).
 
 use std::collections::BTreeMap;
 
@@ -44,16 +45,47 @@ struct Seen {
     file_crc32c: u32,
 }
 
+impl Seen {
+    /// Whether `r` still describes the segment.
+    fn is(&self, r: &SegmentRecord) -> bool {
+        r.file_id == self.file_id
+            && r.generation == self.generation
+            && r.last_sequence == self.last_sequence
+            && r.len == self.len
+            && r.file_crc32c == self.file_crc32c
+    }
+}
+
+/// A record that may be reused, and the group files that hold it, by their place in [`Start`]'s `files`.
+#[derive(Debug)]
+pub(super) struct Known {
+    pub(super) record: SegmentRecord,
+    pub(super) files: Vec<usize>,
+}
+
 /// See the module documentation.
 #[derive(Debug, Default)]
 pub(super) struct Start {
+    /// The steps run again in a run ([`Directories::reread`]), not the start's own.
+    pub(super) again: bool,
     stage: Stage,
     groups: Vec<(u32, u64, std::path::PathBuf)>,
     names: Vec<(u64, u32)>,
     next: usize,
     seen: Vec<Seen>,
-    known: BTreeMap<u64, SegmentRecord>,
+    /// By `file_id`; more than one where generations of a group describe different files under one name.
+    pub(super) known: BTreeMap<u64, Vec<Known>>,
+    /// The valid group files read: the group's number and the path.
+    files: Vec<(u32, std::path::PathBuf)>,
     describing: Option<Describe>,
+    unlisted: u64,
+}
+
+impl Start {
+    /// Whether no step has read anything yet.
+    pub(super) fn not_begun(&self) -> bool {
+        matches!(self.stage, Stage::Begin)
+    }
 }
 
 impl Directories {
@@ -97,7 +129,12 @@ impl Directories {
             }
             Stage::Describe => self.describe(&mut s),
         };
-        if !done {
+        if done {
+            self.built = true;
+            self.stats.unlisted = s.unlisted;
+            // Q-13150: held until now, or a seal whose losses cover all below it would hide what the steps still find.
+            self.pending.append(&mut self.handed);
+        } else {
             self.starting = Some(s);
         }
         done
@@ -108,8 +145,8 @@ impl Directories {
         let Some(mut s) = self.starting.take() else {
             return true;
         };
-        let ok = !matches!(s.stage, Stage::Begin) || self.begin(&mut s).is_ok();
-        if ok && matches!(s.stage, Stage::Begin) {
+        let ok = !s.not_begun() || self.begin(&mut s).is_ok();
+        if ok && s.not_begun() {
             s.stage = Stage::Groups;
         }
         self.starting = Some(s);
@@ -120,8 +157,17 @@ impl Directories {
         let fs = self.fs.clone();
         let fs = &*fs;
         directory::remove_temporaries(fs, &self.dir)?;
+        let manifest = read_all(fs, &self.dir.join(MANIFEST)).and_then(|b| {
+            let m = read_manifest(&b, &self.store_id).map_err(std::io::Error::other)?;
+            Ok((m, b))
+        });
+        // A start goes on without the lost list; in a run the root on disk, written with one, stands instead.
+        let manifest = match manifest {
+            Err(e) if s.again => return Err(e),
+            m => m.ok(),
+        };
         // Q-2870: a void the last run could not finish; failing again keeps the marker for the next start.
-        if directory::series_voided(fs, &self.dir) {
+        if !s.again && directory::series_voided(fs, &self.dir) {
             let _ = directory::void_series(fs, &self.dir);
         }
         for (family, id, path) in directory::list(fs, &self.dir)? {
@@ -131,15 +177,11 @@ impl Directories {
                 s.groups.push((number, id, path));
             }
         }
-        let bytes = read_all(fs, &self.dir.join(MANIFEST)).ok();
-        let manifest = bytes
-            .as_ref()
-            .and_then(|b| read_manifest(b, &self.store_id).ok());
         let mut cat = Catalogue {
             generation: self.start.generation,
             ..Catalogue::default()
         };
-        if let (Some(m), Some(b)) = (&manifest, &bytes) {
+        if let Some((m, b)) = &manifest {
             cat = cat.with_manifest(m, b);
             if let Some(r) = m.records.last() {
                 self.epoch = r.epoch;
@@ -163,6 +205,9 @@ impl Directories {
                 self.refused.insert(Family::Root);
             }
         }
+        if s.again {
+            return Ok(());
+        }
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
             Some((_, d)) => {
                 self.series_through = Some(d.through);
@@ -181,11 +226,13 @@ impl Directories {
         Ok(())
     }
 
-    /// Reads the next group files: their records are reused where they still describe a segment.
+    /// Reads the next group files: their records are reused where they still describe a segment, and a file with one
+    /// that no longer does is removed after the root is written (Q-13148).
     fn groups(&mut self, s: &mut Start) {
         let fs = self.fs.clone();
         let n = GROUPS_PER_STEP.min(s.groups.len());
-        for (number, id, path) in s.groups.drain(..n) {
+        let next: Vec<_> = s.groups.drain(..n).collect();
+        for (number, id, path) in next {
             let Ok(b) = read_all(&*fs, &path) else {
                 continue;
             };
@@ -195,9 +242,15 @@ impl Directories {
                     let _ = fs.remove_file(&path);
                 }
                 Ok((f, (g, crc))) if f.file_id == id => {
-                    self.on_disk.entry(number).or_default().insert(crc);
+                    self.on_disk
+                        .entry(number)
+                        .or_default()
+                        .entry(crc)
+                        .or_insert(id);
+                    let file = s.files.len();
+                    s.files.push((number, path));
                     for r in g.segments {
-                        s.known.entry(r.file_id).or_insert(r);
+                        s.know(r, Some(file));
                     }
                 }
                 Ok(_) | Err(DerivedError::Invalid(_)) => {}
@@ -233,11 +286,6 @@ impl Directories {
         self.dir.join(LOG_DIR).join(name.to_string())
     }
 
-    /// A sealed segment the start cannot read: the gap it leaves holds back every later one (A.18 Contiguity).
-    fn unreadable(&mut self, _file_id: u64) {
-        self.stats.unlisted += 1;
-    }
-
     fn trailers(&mut self, s: &mut Start) {
         let end = (s.next + TRAILERS_PER_STEP).min(s.names.len());
         for i in s.next..end {
@@ -250,7 +298,8 @@ impl Directories {
                     len,
                     file_crc32c: t.file_crc32c,
                 }),
-                _ => self.unreadable(file_id),
+                // The gap an unreadable segment leaves holds back every later one (A.18 Contiguity).
+                _ => s.unlisted += 1,
             }
         }
         s.next = end;
@@ -268,14 +317,19 @@ impl Directories {
         while s.next < s.seen.len() {
             let x = s.seen[s.next];
             if s.describing.is_none() {
-                let same = s.known.get(&x.file_id).filter(|r| {
-                    r.generation == x.generation
-                        && r.last_sequence == x.last_sequence
-                        && r.len == x.len
-                        && r.file_crc32c == x.file_crc32c
-                });
-                if let Some(r) = same {
-                    self.pending.push(r.clone());
+                let known = s.known.get(&x.file_id).map_or(&[][..], Vec::as_slice);
+                let other = |r: &SegmentRecord| r.generation == x.generation && !x.is(r);
+                for k in known.iter().filter(|k| other(&k.record)) {
+                    self.stale
+                        .extend(k.files.iter().map(|&i| s.files[i].clone()));
+                }
+                let same = known
+                    .iter()
+                    .map(|k| &k.record)
+                    .chain(&self.handed)
+                    .find(|r| x.is(r));
+                if let Some(r) = same.cloned() {
+                    self.found(r);
                     s.next += 1;
                     reused += 1;
                     if reused == super::start::REUSED_PER_STEP {
@@ -291,7 +345,7 @@ impl Directories {
                 match Describe::open(&*self.fs, &self.path_of(x.file_id, x.generation), &id) {
                     Some(d) => s.describing = Some(d),
                     None => {
-                        self.unreadable(x.file_id);
+                        s.unlisted += 1;
                         s.next += 1;
                         continue;
                     }
@@ -302,15 +356,14 @@ impl Directories {
                 Some(None) => return false,
                 Some(Some(r)) => {
                     self.stats.described += 1;
-                    self.pending.push(r);
+                    self.found(r);
                 }
-                None => self.unreadable(x.file_id),
+                None => s.unlisted += 1,
             }
             s.describing = None;
             s.next += 1;
             return false;
         }
-        s.known.clear();
         // The root is written at the end of the start, also with nothing sealed, so that it names the manifest.
         self.root_dirty = true;
         true
