@@ -107,6 +107,7 @@ impl DurableReader {
         }
         let ran = planned.run(&mut l);
         self.with_lookups(v, |r, lost| r.finish_planned(&mut l, &planned, ran, lost))?;
+        self.note_hole(l.hole);
         #[cfg(test)]
         if let Some(hook) = self
             .after_lookup
@@ -145,6 +146,7 @@ impl DurableReader {
                 |f| (f.stamp, f.durable, f.released),
             )
         })?;
+        self.note_hole(f.hole);
         if !f.complete {
             return Err(unreadable());
         }
@@ -250,6 +252,7 @@ impl DurableReader {
     ) -> Result<Vec<FoundFact>, QueryError> {
         let l = self
             .once_more(|| self.read_at_cut(v, &mut read, |l| (l.stamp, l.durable, l.released)))?;
+        self.note_hole(l.hole);
         complete(l, v)
     }
 
@@ -264,6 +267,13 @@ impl DurableReader {
             Ended::Released(e) => query_error(&self.dir, e),
             Ended::With(e) => e,
         })
+    }
+
+    /// Has the hole a lookup met examined; a process that writes nothing keeps it only.
+    fn note_hole(&self, hole: Option<kvik_log::reader::LookupHole>) {
+        if let Some(h) = hole {
+            self.latch.note_hole(h.into());
+        }
     }
 
     /// `read` on the lookups' log reader, opened at the first, with the regions taken as lost at `v`: those the

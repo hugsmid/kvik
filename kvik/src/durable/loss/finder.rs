@@ -30,6 +30,8 @@ pub(crate) struct Find {
     /// The positions the region held: an open-ended range closed at the next batch the read returned, or at the
     /// mark it read (Q-938). Empty (first above last) when the next batch follows the region's first position.
     pub(crate) closed: (LogPos, LogPos),
+    /// No batch and no hole followed the region in its read: its end is the read's own.
+    pub(crate) open: bool,
 }
 
 /// See the module documentation.
@@ -51,28 +53,56 @@ pub(crate) struct Finder {
 impl Finder {
     /// Takes what a refresh up to `durable` returned, in order. Returns the losses it found.
     pub(crate) fn apply(&mut self, events: &[ReadEvent], durable: LogPos) -> Vec<Find> {
-        let mut found: Vec<(Find, bool)> = Vec::new();
+        let mut found: Vec<Find> = Vec::new();
         for e in events {
             match e {
                 ReadEvent::Batch(b) => {
-                    for (f, open) in &mut found {
-                        if std::mem::take(open) {
-                            f.closed.1 = f.closed.1.min(LogPos {
-                                generation: b.first.generation,
-                                sequence: b.first.sequence.saturating_sub(1),
-                            });
-                        }
-                    }
+                    let below = LogPos {
+                        generation: b.first.generation,
+                        sequence: b.first.sequence.saturating_sub(1),
+                    };
+                    self.close(&mut found, below);
                     self.batch(b);
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
-                ReadEvent::Hole { .. } => {}
+                ReadEvent::Hole { last, .. } => self.close(&mut found, *last),
                 ReadEvent::Corruption { file_id, region } => {
                     found.extend(self.corruption(*file_id, region, durable));
                 }
             }
         }
-        found.into_iter().map(|(f, _)| f).collect()
+        found
+    }
+
+    /// Ends each open-ended region of `found` at `last`, the last position before what followed it (Q-12742).
+    fn close(&mut self, found: &mut [Find], last: LogPos) {
+        for f in found.iter_mut().filter(|f| f.open) {
+            f.open = false;
+            let end = Position::new(f.closed.1.generation, f.closed.1.sequence);
+            f.closed.1 = f.closed.1.min(last);
+            let to = Position::new(f.closed.1.generation, f.closed.1.sequence);
+            // A region that held no position keeps the end it was found with (Q-13250), and a loss that another read
+            // took further keeps its own.
+            if f.closed.0 > f.closed.1 || f.report.last != Some(end) {
+                continue;
+            }
+            let own = self
+                .found
+                .iter_mut()
+                .find(|l| l.identity == f.report.identity);
+            for l in own.into_iter().chain([&mut f.report]) {
+                if l.last == Some(end) {
+                    l.last = Some(to);
+                }
+            }
+        }
+    }
+
+    /// For a reader that stops at `through`: each region of `found` still open ends there, and any that lies wholly
+    /// above it is left to the reader that starts there.
+    pub(crate) fn close_at(&mut self, found: &mut Vec<Find>, through: LogPos) {
+        found.retain(|f| f.closed.0 <= through);
+        self.close(found, through);
     }
 
     /// Forgets the lost ranges found in segment `file_id` and its regions: a device read found it whole (repair
@@ -119,13 +149,13 @@ impl Finder {
 
     /// A region below the mark: the positions from the last batch before it to the next batch after it or, at the
     /// tail, to the mark's last position are lost (spec §3 Recovery rule 2), with the identity the next start
-    /// records them under. The flag says whether the range is open-ended.
+    /// records them under.
     fn corruption(
         &mut self,
         file_id: u64,
         region: &InvalidRegion,
         durable: LogPos,
-    ) -> Option<(Find, bool)> {
+    ) -> Option<Find> {
         let before = self.before();
         let first = region
             .last_sequence_before
@@ -169,8 +199,8 @@ impl Finder {
             file_id,
             span: (region.start, region.end),
             closed: (at(first), at(last)),
+            open: region.first_sequence_after.is_none(),
         };
-        let open = region.first_sequence_after.is_none();
         let met = !self.regions.covers(file_id, region.start, region.end);
         self.regions.insert(file_id, region.start, region.end);
         // A region that overlaps a loss already found is that loss, grown, under its first identity (spec §3 Order
@@ -180,10 +210,10 @@ impl Finder {
             if !widen(f, &report) && !met {
                 return None;
             }
-            return Some((find(f.clone()), open));
+            return Some(find(f.clone()));
         }
         self.found.push(report.clone());
-        Some((find(report), open))
+        Some(find(report))
     }
 
     fn batch(&mut self, b: &ReadBatch) {

@@ -122,6 +122,10 @@ pub(crate) fn scan_below(
             Err(e) => break Err(e),
         };
         let mut found = finder.apply(&u.events, u.state.durable);
+        latch.note_holes(&u.events);
+        if !more {
+            finder.close_at(&mut found, through);
+        }
         found.retain(|f| !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1));
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
         out.below |= found

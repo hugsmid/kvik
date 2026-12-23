@@ -3,6 +3,7 @@
 //! that finds them for `losses` and `health` (Q-927), and the [`Latch`] holds what every finder of the process found.
 
 mod finder;
+mod holes;
 mod regions;
 mod served;
 pub(crate) mod stage;
@@ -42,6 +43,7 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    holes: holes::Holes,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -410,5 +412,7 @@ pub(crate) fn merge(
     into.sort_by_key(|l| (l.identity, l.kind == LossKind::PossibleLoss));
 }
 
+#[cfg(test)]
+mod end_tests;
 #[cfg(test)]
 mod tests;

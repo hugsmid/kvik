@@ -147,6 +147,7 @@ fn read(
         recorded.extend_from_slice(reader.lost_ranges());
         finder.follow(latch);
         let found = finder.apply(&u.events, u.state.durable);
+        latch.note_holes(&u.events);
         if !found.is_empty() {
             latch.note(&found);
         }

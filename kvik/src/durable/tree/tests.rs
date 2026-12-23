@@ -637,6 +637,7 @@ fn found_loss(st: &Store, first: u64, last: u64) {
         file_id: 1,
         span: (0, 1),
         closed: (at(first), at(last)),
+        open: false,
     }]);
 }
 

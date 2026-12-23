@@ -38,6 +38,7 @@ pub(super) fn take(
             }
             continue;
         }
+        latch.note_holes(&update.events);
         let found = apply(&update.events, update.state.durable);
         if !found.is_empty() {
             latch.note(&found);
