@@ -470,3 +470,46 @@ fn a_loss_is_copying_while_its_copy_answers_or_every_file_is_back_unclosed() {
     let closed = LossState::Closed(Closed::Restored { positions: 20 });
     assert_eq!(mark(&records, copying), (closed, 0, false));
 }
+
+/// A file a publish retires reads as repaired whatever is uncleared, unless it is lost; a log segment, which a release
+/// or its own loss retires, never does (Q-13113).
+#[test]
+fn an_open_finding_of_a_retired_file_reads_as_repaired_only_for_a_compacted_file_not_lost() {
+    let repaired = |bodies: &[Body]| -> Vec<bool> {
+        let every = acks_of(bodies).every_corruption();
+        every.into_iter().map(|(c, _)| c.repaired).collect()
+    };
+    let retiring = |d: &FileDescription, by: &[FileDescription]| {
+        let Body::Publish(p) = published(by) else {
+            unreachable!()
+        };
+        Body::Publish(Publish {
+            retired: vec![d.clone()],
+            ..p
+        })
+    };
+    let (old, new) = (file(10), file(11));
+    let segment = FileDescription {
+        kind: kind::LOG_SEGMENT,
+        class: FileClass::None,
+        inputs: vec![],
+        ..file(1)
+    };
+    for finding in [quarantined, lost_in_bucket] {
+        let found = |d: &FileDescription| vec![published(std::slice::from_ref(d)), finding(d)];
+        let of = |d: &FileDescription, rest: Vec<Body>| repaired(&[found(d), rest].concat());
+        assert_eq!(of(&old, vec![]), [false]);
+        assert_eq!(
+            of(&old, vec![retiring(&old, std::slice::from_ref(&new))]),
+            [true]
+        );
+        let lost = vec![file_lost(&old), retiring(&old, &[])];
+        assert_eq!(of(&old, lost), [false]);
+        let released = [
+            Body::Sealed(vec![segment.clone()]),
+            finding(&segment),
+            retiring(&segment, &[]),
+        ];
+        assert_eq!(repaired(&released), [false]);
+    }
+}

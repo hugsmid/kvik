@@ -125,6 +125,11 @@ impl Tasks {
     /// The chunk job from a plan to its next wait.
     fn job_turn(&mut self) {
         self.job.replan();
+        self.job_runs();
+    }
+
+    /// The chunk job, as its thread asks it, to its next wait.
+    fn job_runs(&mut self) {
         for _ in 0..1_000 {
             if self.job.next() == Next::Idle {
                 return;

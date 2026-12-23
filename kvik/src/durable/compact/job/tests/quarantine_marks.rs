@@ -165,3 +165,78 @@ fn a_file_marked_in_this_run_is_held_and_offered_a_repair_before_its_record() {
     assert!(job.repair_due(&r.catalogue(&w.store_id)).is_some());
     w.shutdown().unwrap();
 }
+
+/// A store whose one compacted file is live, and its job at the wait after the publish.
+fn waiting(
+    name: &str,
+) -> (
+    Rig,
+    Arc<Writer>,
+    Compactor,
+    Arc<super::super::super::super::manifest::Slot>,
+    FileDescription,
+) {
+    let r = listed_store(name);
+    let w = r.open(Job::ListOnly);
+    let (mut job, slot) = by_hand(&r, &w, system());
+    to_publish(&r, &mut job);
+    job.step();
+    steps(&mut job);
+    let f = live_of(&r, &w, kind::COMPACTED);
+    (r, w, job, slot, f)
+}
+
+/// The steps the job takes to its next wait.
+fn steps(job: &mut Compactor) -> usize {
+    for n in 0..100 {
+        if job.next() == Next::Idle {
+            assert!(matches!(job.state, State::Wait { .. }));
+            return n;
+        }
+        job.step();
+    }
+    panic!("the job spins");
+}
+
+/// Q-13112. The repair is taken as tried, so one plan is all the mark asks for.
+#[test]
+fn a_mark_ends_a_wait_once_and_is_recorded() {
+    let (r, w, mut job, _slot, f) = waiting("marks-wake");
+    job.repairs_tried.insert(f.file_ref());
+    job.sleep_for_test();
+    assert_eq!(steps(&mut job), 0);
+    let key = (f.generation, f.file_id);
+    assert!(job.latch.mark_damaged(key, "found".into()));
+    assert_eq!(steps(&mut job), 1);
+    assert!(r.catalogue(&w.store_id).damaged_on_hot(f.file_ref()));
+    assert!(!job.latch.mark_damaged(key, "found again".into()));
+    assert_eq!(steps(&mut job), 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_mark_the_manifest_gave_back_asks_for_no_second_plan() {
+    let (_r, w, mut job, slot, f) = waiting("marks-back");
+    job.repairs_tried.insert(f.file_ref());
+    quarantine(&slot, &f, QReason::DamagedOnHot);
+    job.replan();
+    assert_eq!(steps(&mut job), 1);
+    assert!(job.latch.damage((f.generation, f.file_id)).is_some());
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_mark_beside_a_driven_manifest_waits_for_the_retry_and_is_then_recorded() {
+    let (r, w, mut job, slot, f) = waiting("marks-driven");
+    job.repairs_tried.insert(f.file_ref());
+    job.latch
+        .mark_damaged((f.generation, f.file_id), "found".into());
+    let d = drive_slot(&slot);
+    assert_eq!(steps(&mut job), 1);
+    assert!(!job.sleeps_without_timer());
+    drop(d);
+    job.replan();
+    assert_eq!(steps(&mut job), 1);
+    assert!(r.catalogue(&w.store_id).damaged_on_hot(f.file_ref()));
+    w.shutdown().unwrap();
+}

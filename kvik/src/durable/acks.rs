@@ -470,13 +470,15 @@ fn causes(
 }
 
 /// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
-/// lost file.
+/// lost file; an open one of a retired compacted file stands no more, since live files hold its rows (Q-13113). A log
+/// segment is retired with its own loss, or released.
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
     let open = c.quarantined().get(&file) == Some(&epoch)
         || c.hot_finding(file) == Some(epoch)
         || c.bucket_finding(file).is_some_and(|(e, _)| e == epoch);
-    !open && !c.lost_files().any(|f| f.finding == finding)
+    let retired = file.kind == kind::COMPACTED && c.file(file).is_some_and(|e| !e.is_live());
+    (!open || retired) && !c.lost_files().any(|f| f.finding == finding)
 }
 
 /// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.

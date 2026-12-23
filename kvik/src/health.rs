@@ -184,8 +184,8 @@ pub enum Reason {
         /// Why.
         cause: CompactionCause,
     },
-    /// A compacted file failed a reader's check or a read-back: reads over its range return an error for the rest of
-    /// the process run, and its next read after a restart finds the damage again (chunk design 5.1 C2b2).
+    /// A compacted file failed a reader's check or a read-back: reads over its range return an error until its copy is
+    /// swapped in, it is made again (Q-13113) or the process restarts, after which its next read finds the damage again.
     CompactedFileDamaged {
         /// Its generation.
         generation: u32,

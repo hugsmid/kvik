@@ -965,7 +965,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
-    CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
+    CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until its copy is swapped in, it is made again or the process restarts, after which its next read finds the damage again
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
@@ -1009,8 +1009,9 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
     // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
     // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
-// (Q-7342); acknowledge_losses writes one manifest record, and ends a repair_done of the losses it closes (Q-13714).
+// CorruptionReport: `found_at` Q-7340; `repaired` Q-7341: the file has its copy, or a file made again from its inputs
+// took its place (Q-13113). acknowledge_corruptions leaves out an id no record shows (Q-7342); acknowledge_losses
+// writes one manifest record, and ends a repair_done of the losses it closes (Q-13714).
 // A reader process takes the repair keys of its own
 // ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
 // (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing

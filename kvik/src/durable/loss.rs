@@ -37,11 +37,15 @@ struct State {
     /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure (chunk design
     /// 5.1 C2b2): for this process run only.
     damaged: std::collections::BTreeMap<(u32, u64), String>,
+    /// How many marks were ever made, a mark on a file already marked not counted (Q-13112).
+    marks_made: u64,
     /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
     /// they hold release and retirement as a damaged file does (Q-7060).
     unsupported: std::collections::BTreeSet<(u32, u64)>,
-    /// Files recorded lost: a mark on one never degrades health (corruption-ack design 5).
+    /// Files recorded lost, and marked files a publish retired: none is marked again (corruption-ack design 5, Q-13113).
     gone: std::collections::BTreeSet<(u32, u64)>,
+    /// Files a publish of this run retired: a reader on an older cut may still open one, and never marks it (Q-13113).
+    retired: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
 }
@@ -183,12 +187,22 @@ impl Latch {
         self.lock().found.clone()
     }
 
-    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
-    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
+    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept. Returns whether
+    /// the mark is new.
+    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) -> bool {
         let mut s = self.lock();
-        if !s.gone.contains(&file) {
-            s.damaged.entry(file).or_insert(error);
+        let new =
+            !s.gone.contains(&file) && !s.retired.contains(&file) && !s.damaged.contains_key(&file);
+        if new {
+            s.damaged.insert(file, error);
+            s.marks_made += 1;
         }
+        new
+    }
+
+    /// How many marks were ever made: unlike [`Latch::marks`], it only rises (Q-13112).
+    pub(crate) fn marks_made(&self) -> u64 {
+        self.lock().marks_made
     }
 
     /// Drops the mark of a file recorded lost and keeps any later one from being made (design 5).
@@ -196,6 +210,16 @@ impl Latch {
         let mut s = self.lock();
         s.damaged.remove(&file);
         s.gone.insert(file);
+    }
+
+    /// Drops the mark of a file a publish retired and keeps any later one from being made (Q-13113). A file that had a
+    /// mark still serves no read; one that had none serves a reader on an older cut.
+    pub(crate) fn mark_retired(&self, file: (u32, u64)) {
+        let mut s = self.lock();
+        if s.damaged.remove(&file).is_some() {
+            s.gone.insert(file);
+        }
+        s.retired.insert(file);
     }
 
     /// Takes back [`Latch::mark_lost`]: the copy of `file` is swapped in and it is listed again (Q-12876), so it serves

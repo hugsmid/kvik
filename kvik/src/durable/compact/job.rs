@@ -198,7 +198,7 @@ enum State {
     Publish(Vec<Output>, Vec<FileDescription>),
     /// A holder's device read-back for retirement, and the evidence key it fills.
     ReadBack(Box<DeviceReadBack>, (FileRef, [u8; 32])),
-    /// Planned again once a segment is newly listed or, with a deadline, once it passes.
+    /// Planned again once a segment is newly listed, a damage mark is made or, with a deadline, once it passes.
     Wait {
         appended: u64,
         until: Option<Duration>,
@@ -241,6 +241,8 @@ pub(crate) struct Compactor {
     evidence: Evidence,
     tries: std::collections::BTreeMap<FileRef, retire::Tries>,
     latch: Arc<crate::durable::loss::Latch>,
+    /// The latch's count of marks the last plan or publish took in (Q-13112).
+    marks_seen: u64,
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
     /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
@@ -318,6 +320,7 @@ impl Compactor {
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
+            marks_seen: 0,
             gauge: p.gauge,
             repairs_tried: Default::default(),
             copy: None,
@@ -392,10 +395,14 @@ impl Compactor {
         };
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
-            Err(Busy::Driven) => return self.wait(Some(RETRY)),
+            Err(Busy::Driven) => {
+                // The retry takes the marks in; until then they do not end the wait.
+                self.marks_seen = self.latch.marks_made();
+                return self.wait(Some(RETRY));
+            }
             Err(Busy::Closed) => return self.stop(),
         };
-        self.quarantine(&mut d);
+        self.marks_seen = self.quarantine(&mut d);
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
@@ -663,7 +670,13 @@ impl Compactor {
             Err(Busy::Closed) => return self.stop(),
         };
         self.publish_at = None;
+        // A retired file gets no record, so a mark made since the plan is recorded first (Q-13113).
+        self.marks_seen = self.quarantine(&mut d);
         let r = d.publish(&*self.fs, &self.dir, outputs, retired, self.clock.wall());
+        if r.is_ok() {
+            // Under the slot: no other plan sees the file retired and marked.
+            self.drop_marks(retired);
+        }
         drop(d);
         match r {
             Ok(_) => {
@@ -697,7 +710,7 @@ impl Compactor {
         if let State::Wait { appended, until } = self.state {
             let listed = self.lister.appended() != appended;
             let due = until.is_some_and(|u| self.clock.monotonic() >= u);
-            if !listed && !due {
+            if !listed && !due && !self.marked() {
                 return self.release_next();
             }
             if self.release_owed {

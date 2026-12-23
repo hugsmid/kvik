@@ -166,9 +166,14 @@ fn a_release_with_every_holder_marked_damaged_unlinks_nothing_as_the_job_runs() 
         r.clock.advance(Duration::from_secs(60));
         r.caught_up(&id)
     });
-    for file_id in 0..256 {
+    // Their repair is taken as tried, or the mark has the job make them again (Q-13112).
+    let c = r.catalogue(&id);
+    let holders = c.live().map(|e| &e.description);
+    for d in holders.filter(|d| d.kind == kind::COMPACTED) {
+        let mut job = lock(w.job_task.as_ref().unwrap());
+        job.repairs_tried.insert(d.file_ref());
         w.latch
-            .mark_damaged((0, file_id), "marked by the test".into());
+            .mark_damaged((d.generation, d.file_id), "marked by the test".into());
     }
     let own = w.reader().unwrap();
     own.refresh().unwrap();

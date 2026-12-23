@@ -33,8 +33,10 @@ pub(super) struct Repair {
 impl Compactor {
     /// Makes the damage marks durable both ways: a live file the latch marks and no quarantine record names gets
     /// one (each record is one corruption, so a mark the manifest gave back writes none), and a live file a record
-    /// names is marked for this run.
-    pub(super) fn quarantine(&self, m: &mut StoreManifest) {
+    /// names is marked for this run. Returns the latch's count of marks this took in.
+    pub(super) fn quarantine(&self, m: &mut StoreManifest) -> u64 {
+        // Before the listing: a mark made between the two is counted as not taken in (Q-13112).
+        let mut seen = self.latch.marks_made();
         let marked = damaged(&self.latch);
         let todo: Vec<Quarantine> = {
             let c = m.appender().catalogue();
@@ -46,10 +48,11 @@ impl Compactor {
                     && c.damaged_on_hot(*f)
                     && !marked.contains(f)
                 {
-                    self.latch.mark_damaged(
+                    let new = self.latch.mark_damaged(
                         (e.description.generation, f.file_id),
                         format!("damaged on hot by manifest record {epoch} or earlier"),
                     );
+                    seen += u64::from(new);
                 }
             }
             marked
@@ -65,8 +68,21 @@ impl Compactor {
         };
         for q in todo {
             if m.append(q.to_body(), self.clock.wall()).is_err() {
-                return;
+                break;
             }
+        }
+        seen
+    }
+
+    /// Whether a mark was made since the last plan or publish took them in, so that a wait ends (Q-13112).
+    pub(super) fn marked(&self) -> bool {
+        self.latch.marks_made() != self.marks_seen
+    }
+
+    /// Drops the marks of the files a publish retired (Q-13113).
+    pub(super) fn drop_marks(&self, retired: &[FileDescription]) {
+        for d in retired.iter().filter(|d| d.kind == kind::COMPACTED) {
+            self.latch.mark_retired((d.generation, d.file_id));
         }
     }
 }
