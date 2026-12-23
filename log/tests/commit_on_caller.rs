@@ -722,7 +722,7 @@ fn a_failed_sync_on_a_callers_turn_fails_its_batch_and_turns_the_store_read_only
 #[test]
 fn every_acknowledged_call_survives_a_crash_at_each_operation_in_both_modes() {
     for caller in [false, true] {
-        for n in 0..60 {
+        for n in 0..90 {
             let fs = MemFs::new();
             let clock = Arc::new(Manual::default());
             let log = start_on(Arc::new(fs.clone()), cfg(caller), clock.clone());
