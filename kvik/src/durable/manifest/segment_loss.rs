@@ -11,12 +11,12 @@ use kvik_log::manifest::{LostRange, extend_recorded};
 use super::super::compact::gap::Gaps;
 use super::super::loss::Latch;
 use super::super::repair::copy::{CopyAnswer, CopyOracle};
-use super::super::repair::segment::loss::{LossOutcome, Marked, Recorder, SegmentLoss};
+use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder, SegmentLoss};
 use super::{DriveError, StoreManifest};
 use crate::health::Reason;
 
 /// The entry of log segment `file_id` while it is listed, live and on hot.
-fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
+pub(super) fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
     let f = FileRef {
         kind: kind::LOG_SEGMENT,
         file_id,
@@ -62,32 +62,43 @@ impl StoreManifest {
             return Ok(LossOutcome::Covered);
         }
         for s in &owed {
-            let first = (l.generation, s.first);
-            let loss = LostRange {
-                identity: first,
-                first,
-                last: (l.generation, s.last),
-                file_id: l.file_id,
-                offset: s.start,
-                length: s.end - s.start,
-                cause: s.cause,
-                boot_id: by.boot_id,
-                id_floor: 0,
-                time_before: s.time_before,
-                time_after: s.time_after,
-                extends: false,
-                stamp: by.stamp,
-                positions: None,
-            };
-            let old = self.appender.catalogue().losses().flat_map(|l| {
-                let files = l.files.iter().map(|f| &f.record);
-                l.log.iter().chain(files)
-            });
-            // Held by position alone is not enough: the bytes may be another record's (A2.3 item 7).
-            let (rec, _) = extend_recorded(old, &loss);
-            self.append(Body::LostRange(rec), written_at)?;
+            self.append_lost(l.generation, l.file_id, s, by, written_at)?;
         }
         Ok(LossOutcome::Recorded(owed.len()))
+    }
+
+    pub(super) fn append_lost(
+        &mut self,
+        generation: u32,
+        file_id: u64,
+        s: &LostSpan,
+        by: Recorder,
+        written_at: i64,
+    ) -> Result<u64, DriveError> {
+        let first = (generation, s.first);
+        let loss = LostRange {
+            identity: first,
+            first,
+            last: (generation, s.last),
+            file_id,
+            offset: s.start,
+            length: s.end - s.start,
+            cause: s.cause,
+            boot_id: by.boot_id,
+            id_floor: 0,
+            time_before: s.time_before,
+            time_after: s.time_after,
+            extends: false,
+            stamp: by.stamp,
+            positions: None,
+        };
+        let old = self.appender.catalogue().losses().flat_map(|l| {
+            let files = l.files.iter().map(|f| &f.record);
+            l.log.iter().chain(files)
+        });
+        // Held by position alone is not enough: the bytes may be another record's (A2.3 item 7).
+        let (rec, _) = extend_recorded(old, &loss);
+        self.append(Body::LostRange(rec), written_at)
     }
 }
 

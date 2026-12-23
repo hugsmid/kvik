@@ -58,6 +58,50 @@ fn a_hole_after_an_open_ended_region_ends_it_and_is_the_same_loss() {
     assert!(latch.holes().is_empty());
 }
 
+/// A read tells the hole below a segment after the regions at the segment's head.
+#[test]
+fn a_hole_below_the_segment_of_a_region_does_not_end_it_and_is_noted() {
+    let (mut f, latch) = (Finder::default(), Latch::default());
+    let below = ReadEvent::Hole {
+        file_id: 1,
+        first: at(4),
+        last: at(6),
+    };
+    let events = [region(3), below, hole(9, 9)];
+    latch.note_holes(&events);
+    let found = f.apply(&events, at(50));
+    assert_eq!(range(&found[0].report), (4, 9));
+    let noted: Vec<_> = latch.holes().iter().map(|h| (h.first, h.last)).collect();
+    assert_eq!(noted, [(4, 6)]);
+}
+
+/// A long log is read in parts, and one may end at the region.
+#[test]
+fn a_region_that_ends_a_part_of_a_read_is_ended_by_the_next_part() {
+    let (mut f, latch) = (Finder::default(), Latch::default());
+    latch.note(&f.apply(&[region(3)], at(50)));
+    assert_eq!(range(&latch.found()[0]), (4, 50));
+    let next = [hole(4, 6)];
+    let found = f.apply(&next, at(50));
+    latch.narrow(&f.take_ended());
+    assert!(found.is_empty());
+    assert_eq!(range(&latch.found()[0]), (4, 6));
+    assert_eq!(range(&f.found()[0]), (4, 6));
+    // Nothing later ends it again.
+    f.apply(&[hole(9, 9)], at(50));
+    assert!(f.take_ended().is_empty());
+}
+
+#[test]
+fn a_loss_that_grew_since_it_was_noted_is_not_narrowed() {
+    let (mut f, mut other, latch) = (Finder::default(), Finder::default(), Latch::default());
+    latch.note(&f.apply(&[region(3)], at(50)));
+    latch.note(&other.apply(&[region(3)], at(60)));
+    f.apply(&[hole(4, 6)], at(50));
+    latch.narrow(&f.take_ended());
+    assert_eq!(range(&latch.found()[0]), (4, 60));
+}
+
 #[test]
 fn a_hole_after_no_region_is_noted_once_and_is_no_loss() {
     let (mut f, latch) = (Finder::default(), Latch::default());

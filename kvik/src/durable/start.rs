@@ -204,6 +204,7 @@ pub(crate) fn read_kept(
     loop {
         let (u, more) = reader.refresh_some(part)?;
         let found = finder.apply(&u.events, u.state.durable);
+        latch.narrow(&finder.take_ended());
         latch.note_holes(&u.events);
         if !found.is_empty() {
             latch.note(&found);
@@ -260,6 +261,7 @@ pub(crate) fn read_whole(
     let events = update.events;
     let mut finder = Finder::default();
     let found = finder.apply(&events, update.state.durable);
+    latch.narrow(&finder.take_ended());
     latch.note_holes(&events);
     if !found.is_empty() {
         latch.note(&found);
@@ -400,6 +402,7 @@ impl Tail {
             return Err(GiveWay::Void);
         }
         let found = self.finder.apply(events, durable);
+        latch.narrow(&self.finder.take_ended());
         latch.note_holes(events);
         let through = Position::new(self.through.generation, self.through.sequence);
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.

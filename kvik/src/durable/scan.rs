@@ -126,6 +126,7 @@ pub(crate) fn scan_below(
         if !more {
             finder.close_at(&mut found, through);
         }
+        latch.narrow(&finder.take_ended());
         found.retain(|f| !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1));
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
         out.below |= found

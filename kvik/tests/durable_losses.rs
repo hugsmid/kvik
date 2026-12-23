@@ -510,7 +510,7 @@ fn sealed_with(w: &World, text: &[u8]) {
 }
 
 #[test]
-fn damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_replay_is_recorded() {
+fn damage_above_a_loss_at_a_segments_end_reaches_the_stores_reader_and_its_replay_is_recorded() {
     let w = World::new("inside-wide");
     // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
@@ -520,20 +520,20 @@ fn damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_repl
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
     let two = emit_notes(&s, id, &["WIDE-ONE", "WIDE-TWO"])[1];
     sealed_with(&w, b"WIDE-TWO");
-    for (i, t) in [(2, "WIDE-THREE"), (3, "WIDE-FOUR")] {
-        block_on(s.emit(&[note(id, i, t)])).unwrap();
-    }
+    block_on(s.emit(&[note(id, 2, "WIDE-THREE")])).unwrap();
+    let four = block_on(s.emit(&[note(id, 3, "WIDE-FOUR")])).unwrap();
+    let four = four.first().unwrap();
     sealed_with(&w, b"WIDE-FOUR");
     assert_eq!(history(&s.reader(), id).len(), 4);
-    // Both are the last batch of a sealed segment: the loss watch meets TWO's region first and reports it to the
-    // mark (Q-937), then FOUR's inside that report.
+    // Both are the last batch of a sealed segment: TWO's loss ends below the next segment's first batch (Q-12742).
     damage(&w, b"WIDE-TWO");
     damage(&w, b"WIDE-FOUR");
-    let lost = data_lost(&s.losses());
-    assert_eq!(lost.len(), 1);
-    assert!(
-        lost[0].2 > Some(two),
-        "reported to the mark (Q-937): {lost:?}"
+    assert_eq!(
+        data_lost(&s.losses()),
+        [
+            (two, Some(two), Some(two), false),
+            (four, Some(four), Some(four), false)
+        ]
     );
     let ack = block_on(s.emit(&[note(id, 3, "WIDE-FOUR")])).unwrap();
     assert_eq!(ack.recorded(), 1, "{:?}", ack.outcomes);
@@ -632,10 +632,10 @@ fn a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_readin
 }
 
 /// A reader whose `facts` read a sealed segment and took nothing from it (its facts lie either side of the range
-/// asked) does not stand in it: removed with no record while the lowest present, it is passed over as one only
-/// listed would be (Q-1066). Retried until the definition shares that segment, so the hole is never interior (Q-8100).
+/// asked) does not stand in it: removed with no record while the lowest present, it is a hole all the same (Q-13020).
+/// Retried until the definition shares that segment, so the hole is never interior (Q-8100).
 #[test]
-fn a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
+fn a_lowest_segment_a_read_took_nothing_from_is_not_available_once_removed() {
     for attempt in 0..50 {
         let w = World::new(&format!("read-took-nothing-{attempt}"));
         // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
@@ -665,8 +665,13 @@ fn a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
         assert!(between.is_empty());
         kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
         for _ in 0..2 {
-            let texts: Vec<_> = history(&r, id).into_iter().map(|f| f.value).collect();
-            assert_eq!(texts, [Value::Text("RN-TWENTY".into())]);
+            let read = r
+                .facts(id, common::at(-1_000)..common::at(1_000), View::History)
+                .and_then(|f| f.collect::<Result<Vec<_>, _>>());
+            assert!(
+                matches!(read, Err(QueryError::NotAvailable { .. })),
+                "{read:?}"
+            );
         }
         block_on(s.shutdown()).unwrap();
         return;
@@ -753,12 +758,11 @@ fn a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_re
     block_on(s.shutdown()).unwrap();
 }
 
-/// A segment no caught-up reader of the process stands in, removed with no record naming the removal, is passed
-/// over: a caught-up reader opens segments by name and skips one no listing holds (Q-852), as it must for a segment
-/// recovery deleted holding no batch in use. The watch reads on and still finds damage written after it; the removed
-/// positions are reported by no reader until the removal records of roadmap 6.3b (Q-951).
+/// A segment no caught-up reader of the process stands in, removed with no record naming the removal: the watch reads on
+/// past it and still finds damage written after it, and its positions are a recorded loss once the examination has
+/// looked twice (Q-951, Q-13018).
 #[test]
-fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found() {
+fn a_removed_segment_no_reader_stands_in_becomes_a_loss_and_later_damage_is_still_found() {
     let w = World::new("passed-over");
     // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
@@ -769,7 +773,8 @@ fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_f
     block_on(s.emit(&[note(id, 0, "UW-ZERO")])).unwrap();
     sealed_with(&w, b"UW-ZERO");
     assert!(data_lost(&s.losses()).is_empty());
-    block_on(s.emit(&[note(id, 1, "UW-ONE")])).unwrap();
+    let one = block_on(s.emit(&[note(id, 1, "UW-ONE")])).unwrap();
+    let one = one.first().unwrap();
     sealed_with(&w, b"UW-ONE");
     block_on(s.emit(&[note(id, 2, "UW-TWO")])).unwrap();
     sealed_with(&w, b"UW-TWO");
@@ -779,22 +784,34 @@ fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_f
         .find(|(_, b)| b.windows(6).any(|x| x == b"UW-ONE"))
         .unwrap();
     kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
-    for _ in 0..2 {
-        assert!(s.losses().is_empty());
-        assert!(matches!(s.health(), Health::Ok), "{:?}", s.health());
-    }
-    block_on(s.emit(&[note(id, 4, "UW-FOUR")])).unwrap();
+    // No loss before the examination has spoken.
+    assert!(s.losses().is_empty());
+    let four = block_on(s.emit(&[note(id, 4, "UW-FOUR")])).unwrap();
+    let four = four.first().unwrap();
     // A seal writes the segment from the writer's own bytes: the damage is made once it is sealed.
     sealed_with(&w, b"UW-FOUR");
     damage(&w, b"UW-FOUR");
-    assert_eq!(data_lost(&s.losses()).len(), 1);
+    let found: Vec<_> = data_lost(&s.losses()).iter().map(|l| l.0).collect();
+    assert!(found.contains(&four), "{found:?}");
+    let mut lost = Vec::new();
+    for _ in 0..2_000 {
+        w.clock.advance(std::time::Duration::from_secs(1));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        lost = data_lost(&s.losses());
+        if lost.contains(&(one, Some(one), Some(one), true)) {
+            break;
+        }
+    }
+    assert!(
+        lost.contains(&(one, Some(one), Some(one), true)),
+        "{lost:?}"
+    );
     block_on(s.shutdown()).unwrap();
 }
 
 /// After a removed segment the watch passed over, a damaged region at the head of the next segment takes its first
-/// position from the last batch read before it, so the loss is reported from the removed segment's first position;
-/// with no batch after it in its segment it runs to the mark read, past the intact batch that follows. Too wide, never
-/// too narrow (Q-951).
+/// position from the last batch read before it, so the loss is reported from the removed segment's first position; it
+/// ends below the intact batch that follows (Q-951, Q-12742).
 #[test]
 fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
     let w = World::new("removed-then-region");
@@ -817,10 +834,7 @@ fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
             assert!(data_lost(&s.losses()).is_empty());
         }
     }
-    let three = block_on(s.emit(&[note(id, 3, "RR-THREE")]))
-        .unwrap()
-        .first()
-        .unwrap();
+    block_on(s.emit(&[note(id, 3, "RR-THREE")])).unwrap();
     let (path, _) = w
         .segments()
         .into_iter()
@@ -830,7 +844,7 @@ fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
     damage(&w, b"RR-TWO");
     assert_eq!(
         data_lost(&s.losses()),
-        vec![(at[1], Some(at[1]), Some(three), false)]
+        vec![(at[1], Some(at[1]), Some(at[2]), false)]
     );
     let texts: Vec<_> = history(&s.reader(), id)
         .into_iter()

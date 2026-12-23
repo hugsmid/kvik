@@ -622,6 +622,7 @@ impl Opening {
 }
 
 mod corrupt_start;
+mod hole_loss;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;

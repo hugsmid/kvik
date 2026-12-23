@@ -270,6 +270,12 @@ impl Writer {
                 reasons.push(Reason::SegmentUnreadable { file_id });
             }
         }
+        // Q-13018: until the records speak for it.
+        for file_id in self.latch.unreadable_holes() {
+            if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
+                reasons.push(Reason::SegmentUnreadable { file_id });
+            }
+        }
         let (losses, error) = self.loss_reports();
         reasons.extend(
             losses

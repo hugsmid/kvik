@@ -64,7 +64,15 @@ pub(crate) fn spans(report: &ScanReport<'_>, len: u64, range: Range) -> Vec<Lost
         from = b.end();
         time_before = Some(c.commit_time);
     }
-    push(next, last, from, bytes_end, time_before, None);
+    // A file cut inside its header ends before `from`.
+    push(
+        next,
+        last,
+        from.min(bytes_end),
+        bytes_end,
+        time_before,
+        None,
+    );
     out
 }
 

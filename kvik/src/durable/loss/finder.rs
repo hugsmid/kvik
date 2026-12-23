@@ -48,6 +48,18 @@ pub(crate) struct Finder {
     regions: Regions,
     /// The latch's withdrawals taken (Q-10420).
     withdrawn_seen: usize,
+    /// The losses of found regions that ended a part of the read, with the end each was given: what follows may end it.
+    open: Vec<(Position, Position)>,
+    /// Those that a later part ended, for the latch.
+    ended: Vec<Ended>,
+}
+
+/// A loss from `first`, noted up to `was`, ends at `last`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(super) first: Position,
+    pub(super) was: Position,
+    pub(super) last: Position,
 }
 
 impl Finder {
@@ -61,22 +73,51 @@ impl Finder {
                         generation: b.first.generation,
                         sequence: b.first.sequence.saturating_sub(1),
                     };
-                    self.close(&mut found, below);
+                    self.close(&mut found, None, below);
                     self.batch(b);
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
-                ReadEvent::Hole { last, .. } => self.close(&mut found, *last),
+                ReadEvent::Hole { file_id, last, .. } => {
+                    self.close(&mut found, Some(*file_id), *last);
+                }
                 ReadEvent::Corruption { file_id, region } => {
                     found.extend(self.corruption(*file_id, region, durable));
                 }
             }
         }
+        let open = found.iter().filter(|f| f.open);
+        self.open
+            .extend(open.filter_map(|f| Some((f.report.first?, f.report.last?))));
         found
     }
 
-    /// Ends each open-ended region of `found` at `last`, the last position before what followed it (Q-12742).
-    fn close(&mut self, found: &mut [Find], last: LogPos) {
-        for f in found.iter_mut().filter(|f| f.open) {
+    /// The losses that parts before the last one gave, ended by what the last one read (Q-12742): for the latch, before
+    /// the losses of the last part.
+    pub(crate) fn take_ended(&mut self) -> Vec<Ended> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// Ends the losses that earlier parts left open.
+    fn close_earlier(&mut self, last: LogPos) {
+        let last = Position::new(last.generation, last.sequence);
+        for (first, was) in std::mem::take(&mut self.open) {
+            if last < first || last >= was {
+                continue;
+            }
+            let own = |l: &&mut LossReport| l.first == Some(first) && l.last == Some(was);
+            if let Some(l) = self.found.iter_mut().find(own) {
+                l.last = Some(last);
+                self.ended.push(Ended { first, was, last });
+            }
+        }
+    }
+
+    /// Ends each open-ended region of `found` at `last`, the last position before what followed it (Q-12742); but those
+    /// of segment `before`: a read tells the hole below a segment after the regions at its head.
+    fn close(&mut self, found: &mut [Find], before: Option<u64>, last: LogPos) {
+        self.close_earlier(last);
+        let ends = |f: &&mut Find| f.open && Some(f.file_id) != before;
+        for f in found.iter_mut().filter(ends) {
             f.open = false;
             let end = Position::new(f.closed.1.generation, f.closed.1.sequence);
             f.closed.1 = f.closed.1.min(last);
@@ -102,7 +143,7 @@ impl Finder {
     /// above it is left to the reader that starts there.
     pub(crate) fn close_at(&mut self, found: &mut Vec<Find>, through: LogPos) {
         found.retain(|f| f.closed.0 <= through);
-        self.close(found, through);
+        self.close(found, None, through);
     }
 
     /// Forgets the lost ranges found in segment `file_id` and its regions: a device read found it whole (repair

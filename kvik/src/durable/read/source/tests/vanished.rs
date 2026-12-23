@@ -27,8 +27,7 @@ fn sealed(rig: &mut Rig, id: crate::types::SeriesId, from: i64, n: i64, name: &s
     sealed_holding(rig, format!("{name}-000").as_bytes())
 }
 
-/// The lowest segment with facts holds the last times, and a pass that takes nothing from it goes first: once it is gone
-/// it is passed over as if released, and nothing but the count tells the read that a pass before knew of it.
+/// The lowest segment with facts holds the last times, and a pass that takes nothing from it goes first.
 #[test]
 fn a_read_of_several_passes_ends_when_a_segment_vanishes_between_them() {
     let mut rig = Rig::log_only("vanished-between", seals(Duration::from_millis(20)));
@@ -60,9 +59,13 @@ fn a_read_of_several_passes_ends_when_a_segment_vanishes_between_them() {
         matches!(rest.last(), Some(Err(QueryError::NotAvailable { .. }))),
         "{rest:?}"
     );
-    // A read that began after it went passes over it.
-    let later = facts(reader, id, all(), View::History).unwrap();
-    assert_eq!(later.map(Result::unwrap).count(), 60);
+    // So does a read that began after it went, while no record explains the bottom of the log (Q-13020).
+    let later =
+        facts(reader, id, all(), View::History).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+    assert!(
+        matches!(later, Err(QueryError::NotAvailable { .. })),
+        "{later:?}"
+    );
     rig.shut();
 }
 

@@ -24,6 +24,7 @@ use crate::durable::release::DeviceReadBack;
 use crate::durable::scrub::{Handle, PIECE, SlotSource};
 use crate::env::Clock;
 
+pub(crate) mod hole;
 pub(crate) mod loss;
 use loss::{LossOutcome, LostSpan, Range, Recorder, SegmentLoss, series, spans};
 
@@ -43,6 +44,8 @@ enum Why {
     Reader,
     /// An uncleared finding with no examination in this run (Q-12738).
     Finding,
+    /// Two looks at a hole gave it lost spans (Q-13018).
+    Hole,
 }
 
 /// A listed, live, sealed segment on hot, as the catalogue gives it.
@@ -260,6 +263,10 @@ pub(crate) struct Examine {
     owed: BTreeMap<u64, Option<Retry>>,
     /// The findings not examined in this run; `None` until the catalogue was asked.
     findings: Option<BTreeSet<u64>>,
+    /// Segments whose file is gone, for the examination of holes.
+    gone: BTreeMap<u64, Listed>,
+    /// Present segments that lack positions, with the spans two looks agreed on.
+    handed: BTreeMap<u64, Vec<LostSpan>>,
     busy: bool,
 }
 
@@ -279,6 +286,8 @@ impl Examine {
             to_record: None,
             owed: BTreeMap::new(),
             findings: None,
+            gone: BTreeMap::new(),
+            handed: BTreeMap::new(),
             busy: false,
         }
     }
@@ -314,6 +323,12 @@ impl Examine {
                     .map(|f| (f, Why::Reader)),
             )
             .chain(self.findings.iter().flatten().map(|&f| (f, Why::Finding)))
+            .chain(
+                self.handed
+                    .iter()
+                    .filter(|(f, s)| !self.examined.get(f).is_some_and(|e| e.lost == **s))
+                    .map(|(&f, _)| (f, Why::Hole)),
+            )
             .find(|(f, _)| !waiting(f))
     }
 
@@ -340,7 +355,12 @@ impl Examine {
                     first,
                 }));
             }
-            Err(_) => self.wait(file_id),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    self.gone.insert(file_id, listed);
+                }
+                self.wait(file_id);
+            }
         }
     }
 
@@ -408,6 +428,15 @@ impl Examine {
         }
         // Q-10256, Q-11569: a matching read then a mismatching one decides nothing, whatever the cache.
         if r.first.as_ref().is_some_and(|f| f.matched) && !pass.matched {
+            return self.wait(r.file_id);
+        }
+        // Q-13018: a read that disagrees with the two looks decides nothing.
+        if self
+            .handed
+            .remove(&r.file_id)
+            .is_some_and(|s| s != pass.lost)
+            && r.why == Why::Hole
+        {
             return self.wait(r.file_id);
         }
         let ex = Examined {

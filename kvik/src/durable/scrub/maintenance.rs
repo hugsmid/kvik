@@ -5,7 +5,7 @@ use kvik_log::writer::share::{Background, Next};
 
 use super::Scrub;
 use crate::durable::compact::job::Shared;
-use crate::durable::repair::segment::Examine;
+use crate::durable::repair::segment::hole::Examination;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
@@ -15,7 +15,7 @@ enum Turn {
 }
 
 /// The tasks in turn order; each steps only while those before it are idle, and runs with them absent.
-pub(crate) struct Maintenance<C = Shared, E = Examine> {
+pub(crate) struct Maintenance<C = Shared, E = Examination> {
     pub(crate) compactor: Option<C>,
     pub(crate) examine: Option<E>,
     pub(crate) scrub: Option<Scrub>,

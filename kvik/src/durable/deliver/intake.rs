@@ -8,6 +8,7 @@ impl Deliverer {
     pub(super) fn take_events(&mut self, events: Vec<ReadEvent>, durable: LogPos) {
         self.finder.follow(&self.latch);
         let found = self.finder.apply(&events, durable);
+        self.latch.narrow(&self.finder.take_ended());
         self.latch.note_holes(&events);
         if !found.is_empty() {
             self.latch.note(&found);
