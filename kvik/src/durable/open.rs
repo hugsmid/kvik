@@ -718,18 +718,18 @@ impl Writer {
         let Some(job) = &self.job_task else {
             return Ok(());
         };
-        let target = {
+        let mut target = {
             let mut j = lock(job);
             j.settle_begin();
-            j.sealed_now().map_err(|e| crate::SettleError::Failed {
+            compact::job::Target::new(j.sealed_now().map_err(|e| crate::SettleError::Failed {
                 cause: format!("log directory: {e}"),
-            })?
+            })?)
         };
         loop {
             if closed() {
                 return Err(crate::SettleError::Closed);
             }
-            match lock(job).settle_step(&target) {
+            match lock(job).settle_step(&mut target) {
                 compact::job::SettleStep::Reached => return Ok(()),
                 compact::job::SettleStep::More => std::thread::yield_now(),
                 compact::job::SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),

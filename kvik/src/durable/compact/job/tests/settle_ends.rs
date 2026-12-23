@@ -1,5 +1,6 @@
 //! Settle ends when a target segment cannot be listed, and a set-aside duplicate is no target (Q-4201, Q-4281, Q-4282).
 
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 
 use kvik_log::fs::{Fs, OpenMode};
@@ -14,9 +15,10 @@ fn settle_fails_naming_a_target_segment_that_can_never_be_listed() {
     job.settle_begin();
     let mut target = job.sealed_now().unwrap();
     target.push((1, 999));
+    let mut target = Target::new(target);
     let mut out = None;
     for _ in 0..10_000 {
-        match job.settle_step(&target) {
+        match job.settle_step(&mut target) {
             SettleStep::More | SettleStep::Idle => {}
             s => {
                 out = Some(s);
@@ -163,5 +165,53 @@ fn settle_fails_with_the_error_when_the_log_cannot_be_read_while_a_description_w
         .expect("settle returns");
     let e = format!("{:?}", out.unwrap_err());
     assert!(e.contains("1 in the header, 1000 in the name"), "{e}");
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_settle_checks_its_target_only_when_the_manifest_epoch_moves() {
+    let r = listed_store("settle-checks");
+    let w = r.open(Job::ListOnly);
+    let (mut job, slot) = by_hand(&r, &w, system());
+    job.settle_begin();
+    let mut target = Target::new(job.sealed_now().unwrap());
+    let mut epochs = BTreeSet::new();
+    let mut steps = 0u64;
+    loop {
+        epochs.insert(slot.last_epoch());
+        steps += 1;
+        assert!(steps < 10_000, "the settle does not end");
+        match job.settle_step(&mut target) {
+            SettleStep::Reached => break,
+            SettleStep::More | SettleStep::Idle => {}
+            SettleStep::Failed(e) => panic!("{e}"),
+        }
+    }
+    let epochs = epochs.len() as u64;
+    assert_eq!(target.checks, epochs, "in {steps} steps");
+    assert!(steps > epochs, "no step at an epoch checked before");
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn two_settles_with_different_targets_each_reach_their_own() {
+    let r = listed_store("settle-two");
+    let w = r.open(Job::ListOnly);
+    let (mut job, _slot) = by_hand(&r, &w, system());
+    job.settle_begin();
+    let sealed = job.sealed_now().unwrap();
+    let mut never = sealed.clone();
+    never.push((1, 999));
+    let (mut own, mut never) = (Target::new(sealed), Target::new(never));
+    let mut reached = false;
+    for _ in 0..10_000 {
+        assert_ne!(job.settle_step(&mut never), SettleStep::Reached);
+        if job.settle_step(&mut own) == SettleStep::Reached {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "the settle of the listed segments never ended");
+    assert_ne!(job.settle_step(&mut never), SettleStep::Reached);
     w.shutdown().unwrap();
 }

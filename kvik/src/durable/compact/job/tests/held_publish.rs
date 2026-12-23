@@ -43,10 +43,10 @@ fn a_held_publish_beside_a_due_release_runs_the_release_step_not_empty_steps() {
 fn a_settle_does_not_wait_out_a_held_publish() {
     let (r, w, mut job) = held_publish("held-settle");
     job.settle_begin();
-    let target = job.sealed_now().unwrap();
+    let mut target = Target::new(job.sealed_now().unwrap());
     let mut reached = false;
     for _ in 0..10_000 {
-        match job.settle_step(&target) {
+        match job.settle_step(&mut target) {
             SettleStep::Reached => {
                 reached = true;
                 break;
