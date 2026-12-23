@@ -112,6 +112,8 @@ impl FsFile for MemFile {
         let len = usize::try_from(len).map_err(io::Error::other)?;
         self.fs.resize(d.bytes.len(), len)?;
         d.bytes.resize(len, 0);
+        // Else each sealed segment keeps the memory of its preallocated tail.
+        d.bytes.shrink_to_fit();
         d.pending.push(Change::Len(len));
         Ok(())
     }
