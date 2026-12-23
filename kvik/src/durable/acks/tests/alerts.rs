@@ -321,7 +321,7 @@ fn a_loss_recorded_after_its_finding_was_seen_alerts_by_its_range_and_counts_onc
         })
     };
     let mut bodies = vec![Body::Sealed(vec![seg.clone()]), quarantined(&seg)];
-    let finding = ids(&acks_of(&bodies))[0].0.clone();
+    let finding = ids(&acks_of(&bodies))[0].0;
     bodies.push(see(acks_of(&bodies).resolve(&[finding])));
     assert!(acks_of(&bodies).alerts().is_empty());
     bodies.push(log_lost(3, 3, 5));
