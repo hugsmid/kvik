@@ -1,7 +1,8 @@
-//! Rows 3 and 12 as lists of steps, and row 13: each list with a restart between every two of its steps.
+//! Rows 3, 7 and 12 as lists of steps, and row 13: each list with a restart between every two of its steps.
 
-use super::base::{ONE, TWO};
-use super::seen::Seen;
+use super::base::{BARE, ONE, TWO};
+use super::seen::{Raised, Seen};
+use super::segments::By;
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +15,10 @@ pub(super) enum Step {
     Tick,
     /// Every finding of a file is named seen.
     See(usize),
+    DamageSegment(usize),
+    /// The check finds a segment, and the examination decides it.
+    Examine(usize),
+    SeeSegment(usize),
 }
 
 pub(super) const ROW_3: [Step; 9] = [
@@ -26,6 +31,17 @@ pub(super) const ROW_3: [Step; 9] = [
     Step::Pass(TICK),
     Step::Turn,
     Step::See(ONE),
+];
+
+pub(super) const ROW_7: [Step; 8] = [
+    Step::DamageSegment(BARE),
+    Step::Examine(BARE),
+    Step::Pass(DAY.saturating_sub(TICK)),
+    Step::Turn,
+    Step::Tick,
+    Step::Pass(TICK),
+    Step::Turn,
+    Step::SeeSegment(BARE),
 ];
 
 /// The steps of row 12 before its second corruption, and through it.
@@ -66,6 +82,12 @@ impl Pair {
             Step::Turn => self.repair_turn(),
             Step::Tick => self.tick(),
             Step::See(role) => self.acknowledge_corruptions(role),
+            Step::DamageSegment(k) => self.damage_segment(k),
+            Step::Examine(k) => {
+                self.find_segment(k, By::Check);
+                self.examine_segment(k);
+            }
+            Step::SeeSegment(k) => self.acknowledge_segment(k),
         }
     }
 
@@ -77,22 +99,28 @@ impl Pair {
 }
 
 /// What the store shows after each step, with or without a restart before it.
-fn shown(steps: &[Step], repair: RepairConfig, restarts: bool) -> Vec<Seen> {
-    let mut p = Pair::new(Base::Released, repair);
+fn shown(base: Base, steps: &[Step], repair: RepairConfig, restarts: bool) -> Vec<Seen> {
+    let mut p = Pair::new(base, repair);
     let step = |(i, s): (usize, &Step)| {
         if restarts && i > 0 {
             p.restart_after(repair, |_| ());
         }
         p.step(*s);
-        p.seen()
+        let mut seen = p.seen();
+        // A start counts what its scan met, recorded since or not (Q-12742).
+        seen.reasons.retain(|r| !matches!(r, Raised::Unread(_)));
+        seen
     };
     steps.iter().enumerate().map(step).collect()
 }
 
-fn restarts_change_nothing(steps: &[Step], repair: RepairConfig) {
+fn restarts_change_nothing(base: Base, steps: &[Step], repair: RepairConfig) {
     let manual = repair.acknowledge(RepairAcknowledge::Manual);
     for repair in [repair, manual] {
-        let (with, without) = (shown(steps, repair, true), shown(steps, repair, false));
+        let (with, without) = (
+            shown(base, steps, repair, true),
+            shown(base, steps, repair, false),
+        );
         for ((with, without), s) in with.iter().zip(&without).zip(steps) {
             assert_eq!(with, without, "after {s:?}, restarts on the left");
         }
@@ -101,12 +129,17 @@ fn restarts_change_nothing(steps: &[Step], repair: RepairConfig) {
 
 #[test]
 fn row_13_restarts_between_every_two_steps_of_row_3_change_no_state_or_count() {
-    restarts_change_nothing(&ROW_3, quiet());
+    restarts_change_nothing(Base::Released, &ROW_3, quiet());
+}
+
+#[test]
+fn row_13_restarts_between_every_two_steps_of_row_7_change_no_state_or_count() {
+    restarts_change_nothing(Base::Sealed, &ROW_7, quiet());
 }
 
 #[test]
 fn row_13_restarts_between_every_two_steps_of_row_12_change_no_state_or_count() {
     for seen in [false, true] {
-        restarts_change_nothing(&row_12(seen), RepairConfig::default());
+        restarts_change_nothing(Base::Released, &row_12(seen), RepairConfig::default());
     }
 }
