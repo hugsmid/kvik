@@ -355,7 +355,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 | Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
+| Q-13723 | §7 Readers; Q-12936, Q-12942 | A summary of sealed segments that begins at a lower bound (lead's default, open) |
 | Q-13724 | §7 Readers; Q-7517, Q-12942 | What is missing at or below the positions a lookup asks for (lead's default, open) |
+| Q-13725 | Q-1132, Q-13723 | An estimate over a summary that begins at a lower bound (lead's default, open) |
+| Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15373,7 +15376,8 @@ before the restored store's first write too, when the mark names none; before, n
 `position_at_past_a_segment_gone_is_never_an_earlier_one`,
 `position_at_says_what_was_released_below_its_answer_until_it_is_served`,
 `position_at_passes_over_a_released_prefix_no_lookup_met` and
-`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`.
+`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`. Q-13727 amends this for a summary that
+begins at a lower bound: a time before its segments goes to the listing.
 **Settle by.** The item that makes `position_at` independent of the number of segments.
 
 ## Q-12939 — An index the summary does not trust, elsewhere (lead)
@@ -15421,6 +15425,32 @@ compares lists of segments, and such a read still ends; it is safe to make again
 such a lookup too passes over what lies at or below its lower bound.
 **Settle by.** Settled.
 
+## Q-13723 — A summary of sealed segments that begins at a lower bound (lead)
+Lead, reads. A read of the facts the compacted files do not cover yet asks the log only above the positions they
+cover. A new reader's first such lookup read the index of every kept segment, about 2 s warm at a year of seals
+(Q-12697), and most of them end below the positions asked for.
+**Provisional default.** The summary, and the walk without one, begin at the newest sealed segment that ends at or
+below the lower bound: the floor. Only a segment whose header agrees with its name and whose trailer reads and names
+batches ends the way down; a copy, an unsealed or an absent one, and one whose header or trailer is damaged, is passed
+over. The floor stays in the summary, so that a gap just above it is seen, and if its segment leaves with no record
+while the summary stands, the summary is built again. A lookup with a lower bound below the floor, or with none,
+builds the summary again from its own bound; one with a higher bound uses it as it is. Building it lower counts as a
+segment vanished (Q-12936) only when one the summary held is gone with no record. A segment below a lookup's floor is
+not looked at, so it is neither counted nor forgotten: the first lookup that goes as low counts it. There is no floor
+where an older generation's file ids lie above the mark's (Q-268), as they are not in the order of positions, nor
+while every sealed segment ends above the bound. The first lookup with no lower bound still pays for the whole
+summary. Pinned as `the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it_as_at_10_000`,
+`the_summary_begins_at_the_first_sealed_segment_at_or_below_the_bound`,
+`a_sealed_segment_without_batches_or_with_an_unreadable_header_does_not_end_the_walk_down`,
+`a_hole_just_above_the_floor_is_seen_when_the_floors_segment_leaves_too`,
+`a_lookup_with_a_lower_bound_or_none_builds_the_summary_lower_and_counts_nothing_vanished`,
+`a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once`,
+`a_walk_whose_bound_rises_counts_no_segment_vanished`,
+`a_listing_for_a_gap_above_the_floor_does_not_take_the_segments_below_it_as_missed`,
+`a_restored_stores_older_ids_above_the_mark_have_no_floor` and, against what was written,
+`lookups_above_a_rising_bound_equal_the_log_read_whole`.
+**Settle by.** The change that has every read ask the log only above what the compacted files cover.
+
 ## Q-13724 — What is missing at or below the positions a lookup asks for (lead)
 Lead, reads. A hole between two sealed segments left every range of every lookup incomplete, and so did a segment gone
 that facts were taken from, once the summary was built anew or without one. Below the positions that the compacted
@@ -15435,3 +15465,20 @@ begins lower still reads one below the bound. What was released is said by the b
 `a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
 `what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`.
 **Settle by.** With Q-13723.
+
+## Q-13725 — An estimate over a summary that begins at a lower bound (lead)
+Lead, reads. `LogReader::estimate` counts the facts of the segments the last lookup knew of. A summary with a floor
+(Q-13723) knows none below it, so an estimate made after a lookup with a lower bound is too small for a read with
+none.
+**Provisional default.** It counts what the summary holds, as it does over a released prefix. It sizes the parts of a
+read and is never a bound: a part that is too large overflows its budget and is split, and `max_scan` is counted as
+rows are read.
+**Settle by.** With Q-13723.
+
+## Q-13727 — `position_at` before the times of a summary that begins at a lower bound (lead)
+Lead, reads. `position_at` walks the summary's segments back from the newest (Q-12938). In one with a floor (Q-13723)
+it can run out of segments though the position lies in one below the floor.
+**Provisional default.** It then lists the segments, as a reader without a summary does, and leaves the summary for
+the lookups above the floor. A time that a segment of the summary decides is still answered with no listing. Pinned as
+`position_at_below_the_floor_equals_the_listing`.
+**Settle by.** With Q-12938.

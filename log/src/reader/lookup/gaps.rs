@@ -20,6 +20,7 @@ pub(super) enum Left {
     Below(u32),
     /// It may be needed: a fact was taken from it (Q-1066), or what is around it cannot be told now.
     Stays,
+    /// There is no summary any more, and the call walks.
     GivenUp,
 }
 
@@ -164,6 +165,16 @@ impl LogReader {
             .iter()
             .filter_map(|&k| self.caches.spans().and_then(|s| s.name(k)));
         let (gone, vanished): (Vec<_>, Vec<_>) = names.partition(|&n| named(self, n));
+        let floored = self
+            .caches
+            .slots
+            .as_ref()
+            .is_some_and(|s| s.floor.is_some());
+        if floored && beside[0].is_none() && !vanished.is_empty() {
+            // The segments below the floor are not known: the gap before `above` would go unnoted (Q-13723).
+            self.caches.drop_slots();
+            return Left::GivenUp;
+        }
         // Read before any slot is forgotten: without them the gap could not be noted. One that records alone made
         // needs none: a caller that does not serve it is told ([`LogReader::released_past`]).
         let [below, above] = beside;

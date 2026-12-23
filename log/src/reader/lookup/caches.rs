@@ -70,6 +70,9 @@ pub(in crate::reader) struct Caches {
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
+    /// Those of earlier plans' `listed` below the floor of every plan since: one gone is counted by a plan that goes as
+    /// low (Q-13723).
+    pub(super) passed: Vec<u64>,
     /// The summary, once built, and whether the last plan was made with it.
     pub(super) slots: Option<Slots>,
     pub(super) by_slots: bool,
@@ -111,6 +114,7 @@ impl Default for Caches {
             maps: HashMap::new(),
             stood: std::collections::BTreeSet::new(),
             listed: None,
+            passed: Vec::new(),
             slots: None,
             by_slots: false,
             given_up: false,
@@ -331,6 +335,11 @@ impl Caches {
 
     pub(in crate::reader) fn spans(&self) -> Option<&SealedSpans> {
         self.slots.as_ref().map(|s| &s.spans)
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn floor(&self) -> Option<Floor> {
+        self.slots.as_ref().and_then(|s| s.floor)
     }
 
     /// Makes a change to the summary, which gives it the room it asks for beside `more` bytes in hand: the entries make
