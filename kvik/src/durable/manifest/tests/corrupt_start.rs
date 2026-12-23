@@ -12,6 +12,7 @@ use crate::error::{OpenError, WriteError};
 use crate::health::Reason;
 
 mod sweep;
+mod withdrawn;
 
 /// Never consulted here: the rebuild below lists no local file.
 struct Unused;

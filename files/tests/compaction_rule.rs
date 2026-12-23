@@ -12,6 +12,7 @@ use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{Place, RebuildInput, plan};
 use kvik_files::record::{Body, Publish, Record};
+use kvik_log::manifest::LossCause;
 use proptest::prelude::*;
 use support::rebuild::image_with_corrupt;
 use support::*;
@@ -315,6 +316,8 @@ enum Op {
     Seal(u64),
     Run(usize, bool),
     Merge,
+    /// A sealed segment no run has taken is recorded lost whole, in one record or two, and withdrawn.
+    Withdraw(usize, bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -322,6 +325,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (1u64..6).prop_map(Op::Seal),
         2 => (1usize..4, any::<bool>()).prop_map(|(n, two)| Op::Run(n, two)),
         1 => Just(Op::Merge),
+        1 => any::<(usize, bool)>().prop_map(|(i, two)| Op::Withdraw(i, two)),
     ]
 }
 
@@ -398,6 +402,25 @@ fn build(ops: &[Op]) -> Built {
                 files.push((d.clone(), Some(l.clone())));
                 let retired: Vec<_> = ins.into_iter().map(|x| x.0).collect();
                 push(&mut records, publish(&[(d, l)], &retired));
+            }
+            Op::Withdraw(i, two) => {
+                let open = segs.len() - compacted_segs;
+                if open == 0 {
+                    continue;
+                }
+                let s = segs.remove(compacted_segs + i % open);
+                let ((_, a), (_, b)) = s.range.unwrap();
+                let parts = if *two && b > a {
+                    vec![(a, a), (a + 1, b)]
+                } else {
+                    vec![(a, b)]
+                };
+                for (a, b) in parts {
+                    let l = lost(a, a, b, LossCause::Corruption, false);
+                    push(&mut records, Body::LostRange(l));
+                }
+                files.retain(|(d, _)| *d != s);
+                push(&mut records, withdraw(s));
             }
         }
     }

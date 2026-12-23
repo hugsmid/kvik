@@ -16,7 +16,8 @@ use kvik_files::record::{
 };
 use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
-use kvik_files::tier::{CopyVerified, DeepCopy};
+use kvik_files::tier::{CopyVerified, DeepCopy, TierGone};
+use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::block::{FLAG_SKIPPABLE, encode_block};
 use kvik_log::manifest::{LossCause, ManifestError, read_manifest};
 use kvik_log::mark::ResetStamp;
@@ -135,6 +136,7 @@ fn defined_ignorable_and_old_epoch_fields_are_not_refused_at_the_log() {
         (record_type::TIER_MOVE, 5),
         (record_type::RESIDENCE, 4),
         (record_type::TIER_GONE, 3),
+        (record_type::SEGMENT_WITHDRAWN, 2),
     ] {
         assert_eq!(log_verdict(&raw(t, &[(last, vec![0; 4])])), None);
         assert_eq!(
@@ -162,6 +164,40 @@ fn an_undefined_layout_flag_is_a_version_refusal() {
     );
 }
 
+proptest! {
+    /// Beside [`both_parsers_refuse_the_same_records`], which leaves these types' own checks aside: the record is
+    /// otherwise valid.
+    #[test]
+    fn an_unknown_critical_field_in_an_otherwise_valid_record_of_types_0x25_to_0x2b_is_refused_alike(
+        restore in restore_record(),
+        field in prop_oneof![17u16..100, 101u16..0x8000],
+    ) {
+        let file = segment(2, 11, 20);
+        let copy = DeepCopy { size: 1, sha256: [7; 32], restatement: 0 };
+        let bodies = [
+            restore.to_body(),
+            Quarantine { file: file.clone(), reason: Reason::DamagedOnHot, copy_tried: CopyTried::None }.to_body(),
+            CopyVerified { file: file.clone(), tier: Tier::Deep, copy }.to_body(),
+            Residence { segments: vec![file.clone()], residence: RELEASED_NO_COPY }.to_body(),
+            TierGone { tier: Tier::Cold, store_id: STORE_ID, through: 1 }.to_body(),
+            SegmentWithdrawn { file, finding: None }.to_body(),
+        ];
+        let mut types = Vec::new();
+        for body in bodies {
+            let t = body.record_type();
+            types.push(t);
+            let whole = Record::new(2, 0, 0, body).encode().unwrap();
+            prop_assert_eq!((log_verdict(&whole), files_verdict(&whole)), (None, None));
+            let b = with_fields(&whole, &[(field, vec![0; 4])]);
+            let refused = Some(Element::Field { entry_type: t, field });
+            prop_assert_eq!(log_verdict(&b), refused);
+            prop_assert_eq!(files_verdict(&b), refused);
+        }
+        // 0x28, the rebuild record, is held to equality in `both_parsers_refuse_the_same_records`.
+        prop_assert_eq!(types, [0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B]);
+    }
+}
+
 fn record_types() -> impl Strategy<Value = u8> {
     prop_oneof![
         Just(record_type::EMPTY),
@@ -170,7 +206,7 @@ fn record_types() -> impl Strategy<Value = u8> {
         Just(record_type::LOST_RANGE),
         Just(record_type::ACKNOWLEDGEMENT),
         Just(record_type::REBUILD),
-        0x25u8..=0x2A,
+        0x25u8..=0x2B,
     ]
 }
 

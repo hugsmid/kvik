@@ -42,10 +42,15 @@ pub mod record_type {
     pub const RESIDENCE: u8 = 0x29;
     /// A TIER GONE record (`crate::tier::TierGone`; carried as a field list, decoded strictly; Q-8194).
     pub const TIER_GONE: u8 = 0x2A;
+    /// A segment-withdrawn record (`crate::withdrawn::SegmentWithdrawn`; carried as a field list, decoded strictly).
+    pub const SEGMENT_WITHDRAWN: u8 = 0x2B;
 
     /// Whether `t` is carried as a field list: a restore record, or a record whose layout a later roadmap item gives.
     pub fn is_reserved(t: u8) -> bool {
-        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE | TIER_GONE)
+        matches!(
+            t,
+            RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE | TIER_GONE | SEGMENT_WITHDRAWN
+        )
     }
 }
 
@@ -187,7 +192,7 @@ pub enum Body {
     /// `0x28`.
     Rebuild(Rebuild),
     /// A restore record (`0x25`, checked by `crate::restore`), a record type reserved for a later roadmap item
-    /// (`0x26`), a typed view's record (`0x27`, `0x29`, `0x2A`), or an unknown type with `skippable` set: its fields
+    /// (`0x26`), a typed view's record (`0x27`, `0x29` to `0x2B`), or an unknown type with `skippable` set: its fields
     /// as read, field 100 excepted, so that it can be carried into a rebuilt manifest.
     Other {
         /// The record type.
@@ -374,6 +379,12 @@ impl Record {
                 crate::tier::TierGone::from_body(&self.body)
                     .transpose()
                     .map_err(|_| EncodeError::Invalid("an invalid tier gone record"))?;
+                if crate::quarantine::undefined_field(&self.body).is_some() {
+                    return Err(EncodeError::Invalid("an undefined quarantine field"));
+                }
+                crate::withdrawn::SegmentWithdrawn::from_body(&self.body)
+                    .transpose()
+                    .map_err(|_| EncodeError::Invalid("an invalid segment withdrawn record"))?;
                 if let Some(Err(e)) = crate::restore::RestoreRecord::from_body(&self.body) {
                     return Err(EncodeError::Invalid(match e {
                         RecordError::Invalid(why) => why,
@@ -601,6 +612,10 @@ impl Record {
         crate::tier::CopyVerified::from_body(&body).transpose()?;
         crate::residence::Residence::from_body(&body).transpose()?;
         crate::tier::TierGone::from_body(&body).transpose()?;
+        crate::withdrawn::SegmentWithdrawn::from_body(&body).transpose()?;
+        if let Some(e) = crate::quarantine::undefined_field(&body) {
+            return Err(RecordError::Unsupported(e));
+        }
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
         let mut ignorable: Vec<(u16, Vec<u8>)> = if known {
             fields::iter(list)

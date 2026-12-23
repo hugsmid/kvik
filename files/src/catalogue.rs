@@ -20,6 +20,7 @@ mod cold;
 mod loss;
 mod relist;
 mod restate;
+mod withdrawn;
 use cold::check_gone;
 
 pub use loss::{Closing, LogRecord, Loss, LostFile};
@@ -33,6 +34,7 @@ use crate::record::{Body, Rebuild, Record, RecordError, record_type};
 use crate::residence::Residence;
 use crate::restore::RestoreRecord;
 use crate::tier::{CopyVerified, DeepCopy, TierGone};
+use crate::withdrawn::SegmentWithdrawn;
 
 /// A storage tier (`spec.md` §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,6 +57,8 @@ pub struct FileEntry {
     pub published: Option<u64>,
     /// The epoch of the record that retired it.
     pub retired: Option<u64>,
+    /// The epoch of the record that withdrew it, a log segment whose every position recorded losses hold (`0x2B`).
+    pub withdrawn: Option<u64>,
     /// Where it is: published or listed on hot, moved by a residence record (`0x29` values 2 and 3).
     pub tier: Tier,
     /// The tiers where a copy is verified; cold stays marked while the file resides there (Q-10002). A rebuild record
@@ -73,14 +77,16 @@ pub struct FileEntry {
 
 impl FileEntry {
     /// Whether the file is listed at `epoch`: published at or before it (or by no record of this manifest), and
-    /// not retired at or before it.
+    /// neither retired nor withdrawn at or before it.
     pub fn live_at(&self, epoch: u64) -> bool {
-        self.published.is_none_or(|p| p <= epoch) && self.retired.is_none_or(|r| r > epoch)
+        self.published.is_none_or(|p| p <= epoch)
+            && self.retired.is_none_or(|r| r > epoch)
+            && self.withdrawn.is_none_or(|w| w > epoch)
     }
 
     /// Whether it is live after the last record.
     pub fn is_live(&self) -> bool {
-        self.retired.is_none()
+        self.retired.is_none() && self.withdrawn.is_none()
     }
 }
 
@@ -103,6 +109,14 @@ pub enum CatalogueError {
     /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow (self-repair A2.4).
     #[error("rebuild in place of {file:?}: {why}")]
     Restated {
+        /// The file.
+        file: FileRef,
+        /// Why.
+        why: &'static str,
+    },
+    /// A segment-withdrawn record (`0x2B`) that its segment does not allow, or a later record naming that segment.
+    #[error("withdrawal of {file:?}: {why}")]
+    Withdrawn {
         /// The file.
         file: FileRef,
         /// Why.
@@ -245,6 +259,10 @@ impl Catalogue {
                 last: self.last_epoch,
             });
         }
+        let trusted = unlisted_ok || r.old_epoch.is_some();
+        if !trusted {
+            self.check_none_withdrawn(&r.body)?;
+        }
         match &r.body {
             Body::Publish(p) => {
                 if let Some(l) = p
@@ -265,7 +283,6 @@ impl Catalogue {
                         file_id: e.file_id,
                     }));
                 }
-                let trusted = unlisted_ok || r.old_epoch.is_some();
                 self.check_publish(
                     &p.published,
                     &p.retired,
@@ -274,6 +291,9 @@ impl Catalogue {
             }
             Body::Sealed(s) => self.check_publish(s, &[], None),
             Body::Acknowledgement(a) => match &a.restated {
+                Some(rs) if self.is_withdrawn(rs.description.file_ref()) => {
+                    self.check_described(&rs.description)
+                }
                 Some(rs) => self.check_restated(rs, unlisted_ok),
                 None => Ok(()),
             },
@@ -299,13 +319,20 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
-                    return self.check_copy(&c);
+                    return if self.is_withdrawn(c.file.file_ref()) {
+                        self.check_described(&c.file)
+                    } else {
+                        self.check_copy(&c)
+                    };
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     return self.check_described(&q.file);
                 }
                 if let Some(Ok(g)) = TierGone::from_body(&r.body) {
                     return check_gone(r, &g);
+                }
+                if let Some(Ok(w)) = SegmentWithdrawn::from_body(&r.body) {
+                    return self.check_withdrawn(&w, trusted);
                 }
                 match Residence::from_body(&r.body) {
                     Some(Ok(v)) => self.check_residence(r, &v),
@@ -363,6 +390,9 @@ impl Catalogue {
                 }
                 if let Some(Ok(g)) = TierGone::from_body(&r.body) {
                     self.apply_gone(r.identity_epoch(), &g);
+                }
+                if let Some(Ok(w)) = SegmentWithdrawn::from_body(&r.body) {
+                    self.apply_withdrawn(r.epoch, &w);
                 }
             }
             Body::Publish(p) => {
@@ -431,6 +461,9 @@ impl Catalogue {
                     },
                 );
             }
+        }
+        if unlisted_ok || r.old_epoch.is_some() {
+            self.strip_named(&r.body);
         }
         self.last_epoch = r.epoch;
         self.generation = r.generation;
@@ -772,6 +805,7 @@ fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
         description: d.clone(),
         published,
         retired: None,
+        withdrawn: None,
         tier,
         verified: BTreeSet::new(),
         deep: None,

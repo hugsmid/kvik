@@ -13,6 +13,7 @@ use crate::fs::{FsFile, read_file};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::manifest::{
     LostRange, MAX_MANIFEST_FILE, ManifestRead, listed_segments, read_manifest, released_segments,
+    withdrawn_ranges,
 };
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -131,8 +132,11 @@ pub(super) enum Judged {
     /// Lost ranges the manifest records cover it.
     Covered,
     /// It lies below the lowest segment present where the manifest names segments now absent: a released prefix, with
-    /// or without its residence record (Q-7092).
-    Released,
+    /// or without its residence record (Q-7092). Withdrawn segments may stand among them (Q-13088).
+    Released {
+        /// The highest segment released.
+        file_id: u64,
+    },
     /// Nothing explains it: the positions `first..=last` may have been in a segment the reader missed.
     Hole {
         /// The first position missed.
@@ -292,12 +296,10 @@ impl LogReader {
     ) -> Result<Option<(u64, u64)>, ReaderError> {
         let prev = prev.filter(|p| p.0 == n.generation).map(|p| p.1);
         Ok(match self.judge(prev, n, first, last)? {
-            Judged::Released if placed => {
-                return Err(ReaderError::SegmentMissing {
-                    file_id: n.file_id - 1,
-                });
+            Judged::Released { file_id } if placed => {
+                return Err(ReaderError::SegmentMissing { file_id });
             }
-            Judged::Covered | Judged::Released => None,
+            Judged::Covered | Judged::Released { .. } => None,
             Judged::Hole { first, last } => Some((first, last)),
         })
     }
@@ -402,7 +404,8 @@ impl LogReader {
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
     /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
-    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
+    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092). One the
+    /// manifest withdrew is neither: its positions are lost.
     pub(super) fn judge(
         &self,
         prev: Option<u64>,
@@ -417,6 +420,8 @@ impl LogReader {
         }
         let mut named = listed_segments(&bytes, &m);
         named.extend(released_segments(&bytes, &m));
+        let withdrawn = withdrawn_ranges(&bytes, &m);
+        named.extend(withdrawn.keys());
         let low = prev.map_or(1, |p| p + 1);
         let ids: std::collections::BTreeSet<u64> = named
             .into_iter()
@@ -428,21 +433,26 @@ impl LogReader {
         let mut present_below = prev.is_some();
         let mut run_to = None;
         let mut broken = false;
+        let mut released = None;
         for &id in &ids {
-            if self.probe(id, n.generation)?.is_some() {
+            if let Some(&(a, z)) = withdrawn.get(&(n.generation, id)) {
+                // Q-13088: with its loss lost to a rebuild, its positions are a hole, never released.
+                broken |= !covered(&lost, n.generation, a, z);
+            } else if self.probe(id, n.generation)?.is_some() {
                 present_below = true;
+                continue;
             } else if present_below {
                 return Err(ReaderError::SegmentMissing { file_id: id });
             } else {
-                broken |= run_to.is_some_and(|r| r + 1 != id);
-                run_to = Some(id);
+                released = Some(id);
             }
+            broken |= run_to.is_some_and(|r| r + 1 != id);
+            run_to = Some(id);
         }
         let unbroken = !present_below && !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
-        Ok(if unbroken {
-            Judged::Released
-        } else {
-            Judged::Hole { first, last }
+        Ok(match released {
+            Some(file_id) if unbroken => Judged::Released { file_id },
+            _ => Judged::Hole { first, last },
         })
     }
 
@@ -484,7 +494,7 @@ impl LogReader {
                 let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
                 match j {
                     Judged::Covered => self.verified.set_covered(key),
-                    Judged::Released => {}
+                    Judged::Released { .. } => {}
                     Judged::Hole { .. } => return Ok(Some(j)),
                 }
             }

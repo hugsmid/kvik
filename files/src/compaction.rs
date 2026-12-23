@@ -161,12 +161,13 @@ pub fn judge(c: &Catalogue) -> Judgement {
     }
 }
 
-/// The listed log segments of each generation, each with its first and last sequence, in position order.
+/// The listed log segments of each generation, less those withdrawn, each with its first and last sequence, in
+/// position order.
 fn segments(c: &Catalogue) -> BTreeMap<u32, Vec<(u64, u64, FileRef)>> {
     let mut by_gen: BTreeMap<u32, Vec<(u64, u64, FileRef)>> = BTreeMap::new();
     for e in c
         .files()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+        .filter(|e| e.description.kind == kind::LOG_SEGMENT && e.withdrawn.is_none())
     {
         if let Some(((g, a), (g2, b))) = e.description.range
             && g == g2
@@ -184,8 +185,10 @@ fn segments(c: &Catalogue) -> BTreeMap<u32, Vec<(u64, u64, FileRef)>> {
 }
 
 /// The end of the named prefix of one generation's segments, and the first segment skipped below a named one. A
-/// segment inside a named one's range counts as named (§3.4 rule 2: a copy that replaced it).
+/// segment inside a named one's range counts as named (§3.4 rule 2: a copy that replaced it). One whose whole range
+/// recorded losses hold is passed: a rebuild that lost the record withdrawing it lists it again (Q-13092).
 fn prefix(
+    c: &Catalogue,
     segs: &[(u64, u64, FileRef)],
     named: &BTreeSet<FileRef>,
 ) -> (Option<u64>, Option<FileRef>) {
@@ -194,16 +197,18 @@ fn prefix(
         .filter(|x| named.contains(&x.2))
         .map(|x| (x.0, x.1))
         .collect();
+    let recorded_lost = |f: &FileRef| c.file(*f).is_some_and(|e| c.losses_hold(&e.description));
     let mut end = None;
-    let mut gap = None;
+    let mut skipped: Vec<FileRef> = Vec::new();
     for (a, b, f) in segs {
         if named.contains(f) || spans.iter().any(|(x, y)| x <= a && b <= y) {
-            if gap.is_some() {
-                return (end, gap);
+            if let Some(s) = skipped.iter().find(|s| !recorded_lost(s)) {
+                return (end, Some(*s));
             }
+            skipped.clear();
             end = Some(end.map_or(*b, |e: u64| e.max(*b)));
         } else {
-            gap.get_or_insert(*f);
+            skipped.push(*f);
         }
     }
     (end, None)
@@ -226,7 +231,7 @@ fn prefixes(s: &mut State<'_>) -> Result<(), Judgement> {
         s.segment_range(*seg);
     }
     for segs in segments(s.c).values() {
-        if let (_, Some(skipped)) = prefix(segs, &named) {
+        if let (_, Some(skipped)) = prefix(s.c, segs, &named) {
             return Err(breach(
                 2,
                 skipped,
@@ -358,7 +363,7 @@ pub fn compacted_through(c: &Catalogue) -> BTreeMap<u32, u64> {
     let named = named_segments(c);
     segments(c)
         .into_iter()
-        .filter_map(|(g, segs)| prefix(&segs, &named).0.map(|e| (g, e)))
+        .filter_map(|(g, segs)| prefix(c, &segs, &named).0.map(|e| (g, e)))
         .collect()
 }
 

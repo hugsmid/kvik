@@ -128,10 +128,15 @@ fn unrestated_input(image: &Image, files: &[LocalFile]) -> bool {
         .files()
         .flat_map(|e| e.description.inputs.iter().copied())
         .collect();
-    let listed_unreleased = old
-        .files()
-        .map(|e| e.description.file_ref())
-        .any(|s| gone(&s) && !old.released().contains_key(&s) && !restated.contains(&s));
+    // Q-13009: a withdrawn segment, or one whose withdrawal was the lost record, is accounted for by its losses.
+    let listed_unreleased = old.files().any(|e| {
+        let s = e.description.file_ref();
+        gone(&s)
+            && !old.released().contains_key(&s)
+            && !restated.contains(&s)
+            && !old.is_withdrawn(s)
+            && !old.losses_hold(&e.description)
+    });
     let named_input_unlisted = old
         .files()
         .flat_map(|e| &e.description.inputs)
@@ -140,7 +145,7 @@ fn unrestated_input(image: &Image, files: &[LocalFile]) -> bool {
         .iter()
         .filter(|f| old.file(f.description.file_ref()).is_none())
         .flat_map(|f| &f.description.inputs)
-        .any(gone);
+        .any(|i| gone(i) && !old.is_withdrawn(*i));
     // Q-8821: a retired compacted file that no valid local file holds and no file restates, over inputs not all
     // local, was retired by a loss record; with no valid record naming it lost, the start cannot state it again.
     // A live one is still read, and its damage is reported there.

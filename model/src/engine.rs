@@ -26,6 +26,7 @@ mod recovery;
 mod release;
 mod repair;
 mod start;
+mod withdraw;
 use crate::labels::{LabelBody, LabelError, LabelLimits};
 use crate::provisional::{Outcome as CallOutcome, Provisional, Withdrawal};
 use crate::registry::{
@@ -47,6 +48,7 @@ pub use repair::{
     Alert, Corruption, CorruptionReport, QuarantineCause, RepairConfig, ResendRequest,
 };
 pub use start::Start;
+pub use withdraw::NotWithdrawn;
 
 /// Engine configuration. Defaults follow the spec where it gives one.
 #[derive(Clone, Debug)]
@@ -544,6 +546,12 @@ pub enum ManifestOp {
     Residence {
         /// The segments, in ascending order.
         files: Vec<FileId>,
+    },
+    /// A segment-withdrawn record (`format.md` A.14 `0x2B`): recorded lost
+    /// ranges hold the whole segment, which leaves the listed files.
+    Withdrawn {
+        /// The segment.
+        file: FileId,
     },
 }
 
@@ -1657,7 +1665,8 @@ impl Disk {
             ManifestOp::FileBack { file: f } => file(f).into_iter().collect(),
             ManifestOp::Quarantine { .. }
             | ManifestOp::Residence { .. }
-            | ManifestOp::FileLost { .. } => Vec::new(),
+            | ManifestOp::FileLost { .. }
+            | ManifestOp::Withdrawn { .. } => Vec::new(),
         }
     }
 
@@ -1732,7 +1741,8 @@ impl Disk {
                 | ManifestOp::Quarantine { .. }
                 | ManifestOp::Residence { .. }
                 | ManifestOp::FileLost { .. }
-                | ManifestOp::FileBack { .. } => Vec::new(),
+                | ManifestOp::FileBack { .. }
+                | ManifestOp::Withdrawn { .. } => Vec::new(),
             })
             .collect()
     }
@@ -1776,7 +1786,7 @@ impl Disk {
         out
     }
 
-    /// Files listed (published and not retired) at `epoch`.
+    /// Files listed (published, not retired and not withdrawn) at `epoch`.
     pub fn listed_at(&self, epoch: u64) -> Vec<FileId> {
         let mut set = BTreeSet::new();
         for r in self.manifest.iter().take_while(|r| r.epoch <= epoch) {
@@ -1789,6 +1799,9 @@ impl Disk {
                 }
                 ManifestOp::FileBack { file } => {
                     set.insert(*file);
+                }
+                ManifestOp::Withdrawn { file } => {
+                    set.remove(file);
                 }
                 _ => {}
             }
@@ -1863,7 +1876,7 @@ impl Disk {
 
     /// Readable content of a file from any tier.
     fn readable(&self, f: FileId) -> Option<&StoredFile> {
-        if self.lost_files().iter().any(|(g, ..)| *g == f) {
+        if self.lost_files().iter().any(|(g, ..)| *g == f) || self.withdrawn().contains(&f) {
             return None;
         }
         match self.locality(f) {
@@ -1949,9 +1962,12 @@ impl Disk {
         self.locality(f) == Locality::Hot || self.on_cold(f)
     }
 
-    /// Whether some published file has no copy on a local tier.
+    /// Whether some published file, not withdrawn, has no copy on a local tier.
     pub fn any_detail_off_machine(&self) -> bool {
-        self.published().into_iter().any(|f| !self.is_local(f))
+        let withdrawn = self.withdrawn();
+        self.published()
+            .into_iter()
+            .any(|f| !withdrawn.contains(&f) && !self.is_local(f))
     }
 
     /// Positions of entries held by a file on a local tier (hot or cold).
@@ -1983,6 +1999,7 @@ impl Disk {
     pub fn upload_queue(&self) -> Vec<FileId> {
         // Only a verified local copy is uploaded (§8 Hashes); an object the
         // bucket has lost is the scheduled check's to find (§8 Self-repair).
+        let withdrawn = self.withdrawn();
         self.published()
             .into_iter()
             .filter(|f| {
@@ -1995,7 +2012,7 @@ impl Disk {
                     .objects
                     .get(f)
                     .is_some_and(|(h, _)| Some(*h) == self.manifest_hash(*f));
-                self.files[f].sealed && !uploaded && local
+                self.files[f].sealed && !uploaded && local && !withdrawn.contains(f)
             })
             .collect()
     }
@@ -5111,6 +5128,7 @@ impl Model {
         let retired = self.disk.retired();
         let compacted = self.disk.compacted_segments();
         let covered = self.chunk_positions();
+        let withdrawn = self.disk.withdrawn();
         let inputs: Vec<FileId> = self
             .disk
             .published()
@@ -5120,6 +5138,7 @@ impl Model {
                 file.class == FileClass::Segment
                     && file.sealed
                     && !retired.contains_key(f)
+                    && !withdrawn.contains(f)
                     && !compacted.contains(f)
                     && !file.entries().all(|e| covered.contains(&e.position))
             })

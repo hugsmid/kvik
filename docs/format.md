@@ -310,7 +310,7 @@ segment index block, the series batches block where A.8a writes one, the trailer
 marker (the file may grow or shrink); (3) `sync_all`; (4) rename `.open` to `.kvl`; (5) sync the directory. The mark
 does not move at sealing: it keeps naming S until the first commit in the next segment, whose batch is acknowledged
 only once the mark naming it is synced (`spec.md` §3 Commit, Q-630). An empty segment is never
-sealed.
+sealed; a sealed segment in which no batch verifies any more is not sealed again empty but withdrawn (A.14 `0x2B`).
 
 **States recovery may find**, handled in `file_id` order. `spec.md` §3 Recovery rules 1 and 3 (truncation, torn
 tail, recovery entry) apply only to the last segment in use; on the same boot the mark covers every batch of an
@@ -920,6 +920,34 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   marked it; each live file not released whose move to cold is at or below field 3 and is its latest move is a finding
   dated at the record's identity epoch, a damaged file whose tier failed (Q-10001, Q-10002, Q-10161). A binary that
   predates it refuses a manifest holding one as an unknown critical record type.
+  `0x2B` segment withdrawn (Q-11576; 1 the segment, a file description of kind 1, whole, with a range whose two ends are
+  in its generation, exactly once; 2 the finding it clears, a corruption seen (24 bytes, as `0x24` field 5) that names
+  field 1's file, at most once; another field below `0x8000` unsupported; not skippable): recorded losses hold every
+  position of a sealed segment in which no batch verifies. A fresh record is folded only if the segment is listed,
+  live, not released and described exactly so, no listed compacted file, live or retired, names it as an input
+  (Q-13086), and the ranges of the log-scoped lost-range records, each record's own and all taken as a union, hold every
+  position of its range; a file-scoped record never counts, nor does the span between two records of one identity, nor
+  a record whose range a later outcome 1 entry of its own identity covers, unless a lost range after that entry meets
+  the entry's range (Q-13093). Otherwise it is refused and changes nothing. Folded as: from its epoch the segment is
+  not live, not listed, not in the prefix compaction must take whole nor in the count a release checks; its copy
+  record and verified marks are dropped, and field 2's finding is cleared but not seen, as under `0x24` outcome 6. Its
+  positions stay lost: they read as the lost ranges say, never as absent data (Q-13088). The file ref stays taken and
+  counts in the id floor: a later record that lists, retires, quarantines, copies, moves, releases or restates the
+  segment, or publishes a file with it as an input, is refused (Q-13087); a lost-range record and an acknowledgement
+  of its finding may still name it. The same record again changes nothing. A record a rebuild carried, or one read
+  among a damaged image's valid records, is taken without its listing and its losses, which may be lost (Q-13089), but
+  never under another description; and a carried record naming a withdrawn segment is accepted and leaves it
+  withdrawn. A binary that predates it refuses a manifest holding one as an unknown critical record type. This version
+  reads and folds the record; nothing writes it yet.
+  A rebuild carries a valid `0x2B`. A lost range over a withdrawn segment whose own record was corrupt is recorded
+  again from its valid acknowledgement, as for a released segment, and any position of the segment that no recorded
+  loss, closed or not, then holds is recorded lost with cause 5, unacknowledged. An output no valid record names that
+  has a withdrawn segment among its inputs, or an output of such a run, is held, not published. Where the `0x2B`
+  itself was corrupt the segment is listed again, with no local file, and is accounted for if recorded losses, counted
+  as for a fresh record, hold its whole range (Q-13009): it may be withdrawn again, and until then compaction's prefix
+  rule passes it (Q-13092) while a release still waits for it; where they do not, a start refuses the manifest. A
+  rebuild also refuses a `0x2B` that describes a segment as an outcome 6 restated it whose own record is corrupt
+  (Q-13091).
   `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
   laid out below. A rebuild never reconstructs `0x26` or `0x27`: a
   quarantine is shown by the file's place under `quarantine/`, a tier by where the file is found, and "verified in

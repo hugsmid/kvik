@@ -11891,8 +11891,10 @@ widening `0x23` and `0x24` are corrupt, never hides the rest. Pinned by
 
 ## Q-9870 — A restated loss's `extends`, and losses closed as restored (Q-9830, Q-9831)
 Lead, durability. Provisional default (recommended), built: a loss restated from its `0x24` (Q-9810) says `extends`
-when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does. Traced: the
-catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the "closed as
+when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does, and repeats that
+record's cause: a corrupt extension must not take the cause a valid record gives. With none its cause is unknown.
+Traced: the catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the
+"closed as
 restored" case cannot arise today; a future closing record must say how a rebuild treats it. Pinned by
 `a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_q9830` and
 `a_rebuild_restating_a_corrupt_extension_over_a_valid_first_record_writes_extends_q9831`.
@@ -14414,8 +14416,9 @@ job neither marks the file nor offers it a repair, and `Damaged::of` still holds
 ## Q-11576 — The record type of a segment with no surviving batch
 Lead, format. The self-repair design's default for a segment with no surviving batch (Q-10997) names record type
 `0x2a`, which is `TIER GONE` (Q-8194, `files/src/tier.rs`).
-**Provisional default (recommended).** The new record takes `0x2b`; nothing is built for it yet.
-**Settled (lead).** `0x2b`. The step that builds the record reads this entry.
+**Provisional default (recommended).** The new record takes `0x2b`.
+**Settled (lead).** `0x2b`, segment withdrawn (`format.md` A.14, `files/src/withdrawn.rs`): built as a record both
+parsers read and the catalogue folds; nothing in the store writes it yet.
 
 ## Q-11577 — The upload driver's restatement before the restated key
 Lead, format. The copy record now carries the file's restatement (`0x27` field 5), but the upload driver writes 0 and
@@ -16010,6 +16013,22 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
 
+## Q-13008 — A withdrawn segment in the log directory's groups (lead)
+Lead, format. A segment withdrawn (`0x2b`, `format.md` A.14) leaves a gap between the files the log directory's groups
+(A.18) describe. A flag in the group could keep the segment's record there, but a start builds groups from the files in
+`log/`, where the segment no longer is, and the manifest's description lacks the record's commit times and fact count.
+**Provisional default (recommended).** No flag: the segment's record is left out and the root's lost ranges join the
+hole. No format change.
+**Settled (lead).** As the default.
+
+## Q-13009 — A start with a corrupt manifest record and a segment only recorded losses account for (lead)
+Lead, durability. A start with a corrupt manifest record rebuilds only if every listed file is accounted for. Where the
+corrupt record is the one that withdrew a segment, the segment is listed, absent from `log/`, not released and no
+compacted file's input, so the start refuses, and one damaged record closes the store for good.
+**Provisional default (recommended).** A listed, absent segment whose whole range recorded losses hold is accounted
+for: the start rebuilds and lists it again. One that no loss covers is refused as before.
+**Settled (lead).** As the default.
+
 ## Q-13026 — A sealed segment that fails its checks before any record lists it (lead)
 Lead, durability. The listed segments of a generation are a prefix of its sealed ones, so such a segment stops the
 listing for good: nothing behind it is backed up, compacted or released, and only the damaged one was named.
@@ -16208,6 +16227,75 @@ or encoding is widened; a new critical block type in a log segment also needs th
 **Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
 Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
 **Settle by.** Decided for 1.0.
+
+## Q-13086 — A withdrawal of a segment a retired compacted file names (lead)
+Lead, format. Segment 2 was compacted into file 9, which was merged away since. A record withdrawing segment 2 would
+take its positions out of the count of listed segments, while the files that hold them still count them.
+**Provisional default (recommended).** Refused, live or retired, as for a rebuild in place (Q-11841).
+**Settle by.** The 1.0 format freeze.
+
+## Q-13087 — A publish that names a withdrawn segment as an input (lead)
+Lead, format. A compaction planned before a segment was withdrawn publishes after it, with the segment as an input.
+**Provisional default (recommended).** The fresh publish is refused, as is one that names positions left out of that
+segment: the run is planned again without it. A rebuild that finds such an output, named by no record, holds it.
+**Settle by.** The step that writes the record.
+
+## Q-13088 — A withdrawn segment directly above a released prefix, to a reader (lead)
+Lead, durability. Segment 1 is released, segment 2 withdrawn, segment 3 the lowest present. A reader that starts below
+segment 3 finds a gap that recorded losses cover only in part.
+**Provisional default (recommended).** The gap reads as released, not as a hole, if recorded losses hold the whole
+range of each withdrawn segment in it and at least one other segment in it was released; the lost ranges still say
+which positions are lost. Where a rebuild lost such a loss the gap is a hole, so no position of a withdrawn segment
+reads as absent data.
+**Settle by.** The step that writes the record.
+
+## Q-13089 — A carried withdrawal without its losses or its listing (lead)
+Lead, durability. A rebuilt manifest holds a carried `0x2b`, while the `0x22` that listed the segment or a `0x23` that
+covered it was among the corrupt records. Checked as a fresh record it would be refused, and the rebuild with it.
+**Provisional default (recommended).** It is trusted, as a carried retirement is: the segment is entered as withdrawn.
+Another description of the same file is still refused.
+**Settle by.** The 1.0 format freeze.
+
+## Q-13090 — A quarantine record with an undefined critical field (lead)
+Lead, format. A.14 calls another field below `0x8000` of a `0x26` unsupported and the log's parser refuses it, but the
+typed records' decoder took it, and the catalogue then passed the whole record over: a finding dropped in silence by
+whatever reads the manifest without the log's parser.
+**Provisional default (recommended).** Both parsers refuse it by version. No store is refused that opened before, as a
+start reads the manifest through the log's parser first. Malformed content of a `0x26` (a missing or repeated field)
+stays readable as a field list, as before.
+**Settle by.** The 1.0 format freeze.
+
+## Q-13091 — A withdrawal of a segment rebuilt in place whose outcome 6 record is corrupt (lead)
+Lead, durability. A segment was rebuilt in place, then damaged again, recorded lost and withdrawn. The corrupt record
+is the outcome 6 that restated it: the valid listing and the valid `0x2b` give the segment two hashes, and no local
+file is left to say which is the later.
+**Provisional default (recommended).** The rebuild refuses, as it does today for two descriptions of one file, and the
+way out is a copy of the record. Taking the `0x2b`'s description would open the store, but nothing local proves it.
+**Settle by.** The step that writes the record.
+
+## Q-13092 — Compaction over a segment only recorded lost after its withdrawal is corrupt (lead)
+Lead, durability. Segments around a withdrawn one were compacted and released, then the record that withdrew it is
+corrupt. The rebuild lists it again (Q-13009), no compacted file names it, and the rule that compaction takes the log
+from its lowest segment up is broken: every position then counts as the log's, and rows whose segments were released
+would vanish in silence.
+**Provisional default (recommended).** The prefix passes a listed segment no compacted file names if recorded losses
+hold its whole range: it has no row to give. The planner and the count a release checks do not pass it, so both wait
+until it is withdrawn again. The other way is to refuse the start, which closes a store that has lost nothing more.
+**Settle by.** The step that writes the record.
+
+## Q-13093 — A loss closed as restored in full, over a segment to withdraw (lead)
+Lead, durability. A segment's positions 11 to 20 were recorded lost, the segment was then restored from its copy and
+an outcome 1 entry closed the loss. The records still hold 11 to 20, while the segment has its facts again: counted as
+lost, a withdrawal would be folded, a start would account for the segment gone, and compaction's prefix rule would
+pass it (Q-13092). Nothing writes an outcome 1 over a log-scoped loss yet.
+**Provisional default (recommended).** A log-scoped record whose range a later outcome 1 entry of its own identity
+covers holds nothing, in all three. An entry of another identity takes nothing away: one over a merged file that spans
+a withdrawn segment would otherwise unrecord that segment's loss. A lost range after the entry that meets its range
+opens the loss again (`format.md` A.14 `0x24`), and the record counts again, whole; the reference model counts only the
+positions of the later range, so it withdraws less. What a rebuild states again over a segment already withdrawn counts
+every record, closed or not: its file ref is never listed again, so a second loss over the range would only open a
+closed one. The other way is that every record counts, closed or not.
+**Settle by.** The step that swaps a sealed segment from its copy, or the step that writes the record, the first.
 
 ## Q-13146 — What a follower is told of a segment gone under recorded losses (lead)
 Lead, reads. A segment of which no batch reads may be taken away once its whole range is recorded lost. A follower that
@@ -16904,3 +16992,4 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
