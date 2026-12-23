@@ -530,6 +530,27 @@ fn a_fault_writes_one_last_status_file_with_the_read_only_level() {
     }
 }
 
+/// The clock stands still from before the fault on, so no timer of the maintenance thread comes due.
+#[test]
+fn a_fault_of_the_log_writes_the_last_status_file_without_waiting_for_a_timer() {
+    let fs = MemFs::new();
+    let r = open_with("last-at-once", Arc::new(fs.clone()), false);
+    emit(&r.w, &r.clock, 1.0);
+    let level = || status_file(&fs, &r.w).map(|f| f.health);
+    until("no status file", || {
+        r.clock.advance(Duration::from_secs(2));
+        level() == Some(health::OK)
+    });
+    // Longer than the thread's longest wait, so that what the last advance made due is done.
+    std::thread::sleep(Duration::from_secs(2));
+    let other = std::io::ErrorKind::Other;
+    fs.fail_nth(kvik_log::fs::FaultOp::Sync, ".open", 0, other);
+    let reading = Reading::new(SeriesId(1), r.clock.wall(), Value::F64(2.0));
+    let _ = r.w.emit(&[reading], Intent::Normal, true);
+    until("no last status file", || level() == Some(health::READ_ONLY));
+    let _ = r.w.shutdown();
+}
+
 #[test]
 fn a_disk_that_refuses_every_write_leaves_the_old_status_file() {
     let fs = MemFs::new();

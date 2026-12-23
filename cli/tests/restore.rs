@@ -352,6 +352,25 @@ fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Q-13675: only a drill is excused; its record tells it from a full restore, whose store writes status files.
+#[test]
+fn a_held_store_of_a_full_restore_without_a_status_file_fails_the_health_command() {
+    let (f, env, dir) = restore_on_system_fs("full-silent", kvik::RestoreMode::Full);
+    let health = format!("health --store {}", dir.display());
+    let got = f.run_in(&health, env.clone()).unwrap();
+    assert!(got.contains("none or invalid"), "{got}");
+    // The lock alone, as in the moment before a store's first status file.
+    let lock = kvik_log::store::lock_dir(&*env.fs, &dir).unwrap();
+    let e = f.run_in(&health, env).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("a writer holds the store and has written no status file"),
+        "{e}"
+    );
+    drop(lock);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Q-11530: a full restore's directory on a file system with real directories opens as a writer, serves its own
 /// reader and another process's, and holds the query slot files.
 #[test]
