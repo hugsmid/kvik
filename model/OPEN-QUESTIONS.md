@@ -15337,14 +15337,17 @@ backend every definition that gives none was refused by the name of a field its 
 definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
 **Settle by.** The 1.0 release.
 
-## Q-13449 — A gate with a hold over a window of years at a cadence of a second (lead)
-**Scenario.** A gate's window is ten years wide, its cadence the default 1 s, and it has a hold of 12 hours or more. The
-watch judges the look-back of 24 hours (spec §6 Gates) at every tick, 86,400 of them, and on the durable backend each
-evaluation walks a node an hour of the window. Measured in a release build over an empty series: 1.2 s with no hold,
-4 s with a hold of a minute and 27 s with one of ten minutes, so about half an hour with the longest (inferred). The
-writer takes no other call meanwhile, and a `watch` cannot be told from one that hangs. Nothing is wrong in the result.
-**Provisional default.** Taken as the specification says, with no refusal and no new limit; an hour's cadence makes 24
-evaluations of it. A fold that holds coarser nodes for the middle of a wide window would remove the cost, and is a change
-of its own. The generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at
-least.
+## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
+**Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
+look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
+meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
+minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
+follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
+hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
+over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
+ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
+the result.
+**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
+its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
+generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
 **Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
