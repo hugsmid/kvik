@@ -16999,7 +16999,9 @@ records segment 5's positions as lost.
 **Provisional default (recommended).** The figure passes the segment when every live compacted file whose range meets it
 is verified in deep, is not recorded lost, and has its records uploaded, and together their ranges cover the segment.
 Every one of them is needed, since files of one run cover the same range with different series (Q-12783). The finding,
-its alert and health still tell of the lost object. A segment that is not released still stops the figure. Alternative:
+its alert and health still tell of the lost object. The figure steps back when a merge replaces a verified file over
+such a segment, until the merge's output is uploaded and verified. A segment that is not released still stops the
+figure. Alternative:
 the figure stops, and says exactly what a restore of today brings back.
 Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
 **Settle by.** The interface freeze before 1.0.
@@ -17007,9 +17009,9 @@ Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
 ## Q-13559 — Where `Stats.restore` says what was restored (lead)
 API. `RestoreStats` held `drill`, `generation` and `restored_end`, and its `report` held the three again. In a store no
 restore made the first two read `false` and 0, which also describe a real restore's fields before it is known.
-**Provisional default (recommended).** The report alone holds them, as it is what `Store::restore` returns; `None` in a
-store no restore made. `RestoreStats` keeps the progress: `restoring`, `files_left`, `bytes_left`. Alternative: the three
-stay beside the progress and the report goes.
+**Ruled (lead).** The report alone holds them, as it is what `Store::restore` returns; `None` in a store no restore
+made. The progress, `restoring`, `files_left` and `bytes_left`, is out, as neither backend ever set it (Q-13234): a store
+whose restore is unfinished does not open. `RestoreStats` stays, as `report` is left.
 Test: `kvik/src/durable/restore_report_tests.rs` `the_report_after_an_open_is_the_one_the_restore_returned`.
 **Settle by.** The interface freeze before 1.0.
 

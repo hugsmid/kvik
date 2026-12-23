@@ -1248,8 +1248,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   without being sent its state, so none is counted both delivered and skipped, and one still held back is not counted.
   Not built, so not in the interface (the structs and enums are non-exhaustive, so each can be added): the count of
   orphaned facts, per funnel the evaluations skipped during a restore
-  for lack of local detail (spec §6 Conditions), and restore progress (files and bytes remaining), which is not a health
-  condition (spec §8 Restore). Health reasons to come with their roadmap items: a tzdata change with both versions and
+  for lack of local detail (spec §6 Conditions), and restore progress (files and bytes remaining; what a caller sees of
+  a restore in this version is under Backup and restore), which is not a health condition (spec §8 Restore). Health reasons to come with their roadmap items: a tzdata change with both versions and
   the days rebuilt, and reasons for a consumer.
 
 ## Backup and restore
@@ -1348,6 +1348,10 @@ only, boxed `Send` futures):
   record; it leaves no `LOCK` there. `InsideStore`: a directory above the one given, by its path as written, holds a
   `STORE` file; nothing is created (Q-13560). `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store.
+- **A restore's progress** cannot be seen through this interface. `Store::restore` returns only when it has ended, and
+  an open of the directory meanwhile is `OpenError::Locked`. After a call that was cut short an open gives
+  `OpenError::RestoreUnfinished { files_left }`, the files neither installed nor recorded lost; calling `Store::restore`
+  again resumes (Q-12990).
 - **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
   same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
   drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
