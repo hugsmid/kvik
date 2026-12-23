@@ -161,7 +161,7 @@ fn a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_c
     let r = rig("take");
     let got = across_a_shutdown(&r, |w| w.take_consumer("d", Start::Now, &Select::None));
     assert!(matches!(got, Err(crate::backend::Error::Closed)), "{got:?}");
-    assert_eq!(r.fs.read(&r.config.dir.join("cursors/d.cur")), None);
+    assert_eq!(r.fs.read(&r.config.dir.join("cursors").join("d.cur")), None);
 }
 
 /// `confirm` refuses before it gets this far; the deliverer holds to it for every way in.
