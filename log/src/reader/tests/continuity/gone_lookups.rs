@@ -332,3 +332,59 @@ fn a_lookup_asks_the_manifest_of_a_lost_segment_only_until_it_is_forgotten() {
         assert_eq!((opens(), opens()), (0, 0));
     });
 }
+
+/// Q-13453: neither the present segment before it nor the released prefix says where it began, though the losses hold
+/// every position from the first on.
+#[test]
+fn a_lost_segment_whose_first_position_cannot_be_told_is_not_told_lost() {
+    let (fs, all, spans) = stopped();
+    let r = reader(&fs, 50);
+    let mark = r.read_mark().unwrap().segment();
+    for n in &all[..2] {
+        lose(&fs, &spans, *n);
+    }
+    take_away(&fs, &all[1..2]);
+    assert!(r.wholly_lost(all[1].file_id, 0, mark).unwrap());
+    let path = segment_path(all[0]);
+    let len = fs.read(&path).unwrap().len();
+    fs.poke(&path, len - 64, &[0xff; 64]);
+    assert!(!r.wholly_lost(all[1].file_id, 0, mark).unwrap());
+
+    let (fs, all, spans) = stopped();
+    let r = reader(&fs, 50);
+    let mark = r.read_mark().unwrap().segment();
+    for n in &all[1..3] {
+        lose(&fs, &spans, *n);
+    }
+    // The second of the released two is named without its range.
+    let ranged = description(all[0]);
+    let mut unranged = description(all[1]);
+    unranged[2] = 0;
+    let mut first = ranged;
+    first[32..40].copy_from_slice(&spans[&all[0].file_id].1.to_le_bytes());
+    append(
+        &fs,
+        RECORD_RESIDENCE,
+        &[(1, first), (1, unranged), (2, vec![1])],
+    );
+    take_away(&fs, &all[..3]);
+    assert!(!r.wholly_lost(all[2].file_id, 0, mark).unwrap());
+}
+
+#[test]
+fn a_segment_that_cannot_be_judged_now_is_not_forgotten() {
+    let (fs, all, spans) = stopped();
+    let mut r = warm(&fs, false);
+    let mark = r.read_mark().unwrap().segment();
+    let id = all[2].file_id;
+    take_away(&fs, &all[2..3]);
+    fs.fail_reads(Some("MANIFEST"));
+    assert!(r.wholly_lost(id, 0, mark).is_err());
+    assert_eq!(r.unlost(vec![id], mark), [id]);
+    assert!(r.caches.stood.contains(&id));
+    fs.fail_reads(None);
+    incomplete(&mut r, "no loss recorded");
+    lose(&fs, &spans, all[2]);
+    assert!(r.unlost(vec![id], mark).is_empty());
+    agrees(&mut r, &fs, false, "lost");
+}

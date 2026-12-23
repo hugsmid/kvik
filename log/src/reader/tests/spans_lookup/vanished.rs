@@ -2,6 +2,7 @@
 
 use super::summary::{after, look, whole};
 use super::*;
+use crate::reader::tests::continuity::record_lost;
 
 /// Q-12696: a call that provably cannot need it is answered.
 #[test]
@@ -229,4 +230,36 @@ fn position_at_past_a_segment_gone_is_never_an_earlier_one() {
         let above = r.position_at(at[2], &NONE).unwrap();
         assert!(above.complete && above.position.is_some());
     }
+}
+
+/// Facts were taken from each while it was the mark's, and it went before the summary took it (Q-13151).
+#[test]
+fn segments_gone_before_the_summary_took_them_are_forgotten_one_by_one_as_they_are_lost() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let mut r = w.reader();
+    let wanted = [all_of(1)];
+    let mut gone = Vec::new();
+    for sealed in [5, 7] {
+        w.advance(100);
+        let open = w.mark().file_id;
+        look(&mut r, &wanted);
+        assert!(r.caches.stood.contains(&open));
+        w.seal(sealed - gone.len());
+        let n = *w.sealed().iter().find(|n| n.file_id == open).unwrap();
+        gone.push((n, w.sequences(n)));
+        remove(&w, &[n]);
+        assert!(!whole(&look(&mut r, &wanted)));
+    }
+    assert!(gone[0].0.file_id + 1 < gone[1].0.file_id);
+    for (k, &(n, (first, last))) in gone.iter().enumerate() {
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            let all = k + 1 == gone.len();
+            assert_eq!(whole(&look(&mut r, &wanted)), all, "{k}");
+            assert!(!r.caches.stood.contains(&n.file_id));
+        }
+    }
+    let new = look(&mut w.reader(), &wanted);
+    assert!(whole(&new) && look(&mut r, &wanted).facts == new.facts);
 }
