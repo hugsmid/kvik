@@ -15585,7 +15585,8 @@ once the record of its finding is appended, so a stop before that repeats it rat
 unrecorded. The first pass starts only once a copy is recorded, so an empty bucket does not put the first real check
 off by a period. A clock behind the last pass's start starts none until it has been behind for an hour on the monotonic
 clock, as for the local check (Q-10389), so a start before the clock is set, and its correction, cost no pass; the hour
-is held in memory, and a pass under way goes on. Pinned in `backup/tests/bucket_check_clock.rs`.
+is held in memory, and a pass under way goes on. The hour counts from the end of a pass that ends with the clock
+behind, so one that took longer is not followed at once by another. Pinned in `backup/tests/bucket_check_clock.rs`.
 **Settle by.** The format freeze.
 
 ## Q-12780 — A bucket that answers and has lost many objects at once (lead)

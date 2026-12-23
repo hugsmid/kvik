@@ -365,6 +365,9 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 self.unsaved = true;
             }
             self.save()?;
+            // The hour behind counts from the pass's end, so a long pass is not followed at once by another (Q-12779).
+            self.behind_since = None;
+            let behind = self.behind(mono, wall);
             let next = match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall, behind) {
                 Due::Not { next } => next,
                 Due::Start(_) | Due::Resume => Some(wall),
