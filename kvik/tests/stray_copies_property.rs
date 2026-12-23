@@ -238,6 +238,9 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
     let mut beside = Side::new(&format!("strays-with-{n}"));
     for (k, step) in history.iter().enumerate() {
         beside.copy(step);
+        if beside.rig.store.is_none() {
+            plain.rig.close();
+        }
         let (a, b) = std::thread::scope(|s| {
             let a = s.spawn(|| plain.apply(step));
             let b = beside.apply(step);
@@ -324,6 +327,15 @@ fn a_copy_below_one_far_above_leaves_the_writer_its_next_ids() {
         Step::Seal,
     ])
     .unwrap();
+}
+
+/// Live staleness counts from the last call of the process (spec §5.4), so both stores start again for such a copy.
+#[test]
+fn a_copy_that_needs_the_store_closed_starts_both_stores_again() {
+    let emit = || Step::Emit(vec![(0, 0, 0)], false);
+    // The first copy takes id 0, the only free one, so the second needs the store closed.
+    let copy = || Step::Copy(0, Place::Below, 0);
+    same(&[copy(), emit(), emit(), emit(), emit(), copy()]).unwrap();
 }
 
 /// One changed byte of a copy, its original present or released: the opens refuse it, but for a header that no longer
