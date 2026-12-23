@@ -287,7 +287,8 @@ impl History {
     }
 
     /// Whether where the lost segment `file_id` began or ended cannot be told (Q-13453): it was the last of its
-    /// generation, one above it is released, or one missing beside it is not accounted for or does not read.
+    /// generation, one above it is released, one missing beside it is not accounted for or does not read, or it is the
+    /// lowest above a prefix released in a newer generation too.
     fn beside_untold(&self, file_id: u64) -> bool {
         let of = |id: u64| {
             let f = self.facts.iter().find(|f| f.file_id == id);
@@ -309,8 +310,11 @@ impl History {
             .range(below.unwrap_or(0)..above)
             .filter(|id| own(id));
         let mut released = self.released.range(file_id..).filter(|id| own(id));
+        let under = self.released.range(below.unwrap_or(0)..file_id).any(own);
+        let newer = self.released.iter().any(|id| of(*id) > g);
         missing.next().is_some()
             || released.next().is_some()
+            || (under && newer)
             || self.damaged.contains(&above)
             || below.is_some_and(|id| self.damaged.contains(&id))
     }
@@ -688,6 +692,41 @@ fn a_segment_lost_beside_one_that_no_longer_reads_holds_back_a_reader_with_a_sum
     let [by_summary, by_walk] = &mut lives;
     assert!(!find(by_summary, i64::MIN).unwrap().complete);
     assert!(find(by_walk, i64::MIN).unwrap().complete);
+}
+
+/// Q-13453: the released prefix has one end for all generations, here that of the newer one.
+#[test]
+fn a_segment_lost_above_a_prefix_released_in_two_generations_holds_back_only_readers_that_took_from_it()
+ {
+    let one = Ask { series: 1, ..ALL };
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    for (op, ask) in [
+        (Op::Seal, None),
+        (Op::Restore, Some(one)),
+        (Op::Release(1), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), Some(one)),
+        (Op::Lose(0), None),
+    ] {
+        h = h.apply(op);
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask).unwrap();
+        }
+    }
+    let id = *h.lost.first().unwrap();
+    let mark = h.w.mark().segment();
+    for at in [i64::MIN, i64::MAX] {
+        check_as_of(&mut h, &mut lives, at).unwrap();
+    }
+    check(&mut h, &mut lives, ALL).unwrap();
+    for l in &mut lives {
+        assert!(l.took.contains(&id));
+        assert!(!l.r.wholly_lost(id, 0, mark).unwrap());
+        assert!(!find(l, i64::MIN).unwrap().complete);
+    }
+    let mut new = h.w.reader();
+    assert!(new.position_at(i64::MIN, &NONE).unwrap().complete);
 }
 
 proptest! {
