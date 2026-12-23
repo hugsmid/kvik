@@ -112,6 +112,6 @@ System calls on files of `log/` in one cold raw read with a tail:
   cover: 10 opens of 5 segments for the facts of one series, 19 of 5 for a chart, 12 of 6 for four series.
 
 ## Limits
-One container and one virtual disk; no run on dedicated hardware. One shape of store: a series that is silent for most of
-the segments, facts that arrive late and compacted stores of more than ten days were not measured. `at` still searches back from the time asked
-for in doubling spans, so a series silent for long before it costs more than here.
+One container and one virtual disk; no run on dedicated hardware. One shape of store: a series that is silent for most
+of the segments, facts that arrive late and compacted stores of more than ten days were not measured. `at` still
+searches back from the time asked for in doubling spans, so a series silent for long before it costs more than here.
