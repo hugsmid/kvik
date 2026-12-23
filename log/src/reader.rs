@@ -338,7 +338,8 @@ pub enum ReadEvent {
         /// The region.
         region: InvalidRegion,
     },
-    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
+    /// Positions between two segments, or below the lowest, that no segment present holds and nothing explains
+    /// (RC-8).
     Hole {
         /// The segment after the hole.
         file_id: u64,
@@ -443,6 +444,8 @@ pub struct LogReader {
     view: View,
     /// The segment [`LogReader::start_past`] passed over, with every one before it; lookups pass over them too.
     past: Option<(u32, u64)>,
+    /// The sequence of the last position passed over with it.
+    past_through: u64,
     lost: Vec<LostRange>,
     scratch: Scratch,
     /// The manifest's lost ranges changed since [`LogReader::lost_ranges`] last took them.
@@ -511,6 +514,7 @@ impl LogReader {
             },
             view: View::default(),
             past: None,
+            past_through: 0,
             lost: Vec::new(),
             scratch: Scratch::default(),
             lost_stale: false,
@@ -701,6 +705,7 @@ impl LogReader {
             ..View::default()
         };
         self.past = Some((generation, file_id));
+        self.past_through = after.sequence;
         self.caches.drop_slots();
         Ok(Some(after))
     }
@@ -921,6 +926,7 @@ fn behind(b: &MarkSlot, a: &MarkSlot) -> bool {
 mod commits;
 mod continuity;
 mod files;
+mod hole;
 mod lease;
 mod lookup;
 mod lookup_at;
@@ -934,6 +940,7 @@ mod spans;
 mod tests;
 
 pub use commits::CommitFind;
+pub use hole::LookupHole;
 pub use lookup::{
     FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, TAIL, Wanted, Within,
 };

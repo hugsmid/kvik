@@ -133,6 +133,7 @@ impl LogReader {
             ..Seal::default()
         };
         if let Some((t, offset)) = trailer_of(f) {
+            self.verified.drop_scanned((n.generation, n.file_id));
             seal.last = Some(t.last_sequence);
             seal.first_commit_time = t.first_commit_time;
             if whole {

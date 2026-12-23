@@ -6,12 +6,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::files::read_at_full;
-use super::lookup::trailer_of;
-use super::named::Refused;
+use super::hole::Scanned;
 use super::{LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{
+    LostRange, listed_segments, read_manifest, released_prefix, released_segments,
+};
 use crate::name::SegmentName;
 use crate::sealed_check::Named;
 use crate::setaside::SetAside;
@@ -27,6 +28,10 @@ pub(super) struct Verified {
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
     /// Segments whose gap before them lost ranges cover; lost ranges are never withdrawn.
     covered: Mutex<BTreeSet<(u32, u64)>>,
+    /// Segments below which recorded losses and releases explain everything, as the lowest of their generation.
+    bottoms: Mutex<BTreeSet<(u32, u64)>>,
+    /// Segments that a scan read to the end and that have no trailer that reads.
+    scanned: Mutex<BTreeMap<(u32, u64), Scanned>>,
     /// Identical copies met, with the segment each is a copy of, so that the bytes are compared once.
     copies: Mutex<BTreeMap<(u32, u64), SegmentName>>,
     #[cfg(test)]
@@ -49,14 +54,14 @@ impl Verified {
             .copied()
     }
 
-    fn set_base(&self, key: (u32, u64), base: u64) {
+    pub(super) fn set_base(&self, key: (u32, u64), base: u64) {
         self.bases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key, base);
     }
 
-    fn last(&self, key: (u32, u64)) -> Option<u64> {
+    pub(super) fn last(&self, key: (u32, u64)) -> Option<u64> {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -64,14 +69,63 @@ impl Verified {
             .copied()
     }
 
-    fn is_covered(&self, key: (u32, u64)) -> bool {
+    /// The end a scan found of a segment without a trailer.
+    pub(super) fn scanned(&self, key: (u32, u64)) -> Option<Scanned> {
+        self.scanned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .copied()
+    }
+
+    /// Every segment [`Verified::scanned`] knows.
+    pub(super) fn all_scanned(&self) -> Vec<(u32, u64)> {
+        let scanned = self.scanned.lock().unwrap_or_else(|p| p.into_inner());
+        scanned.keys().copied().collect()
+    }
+
+    /// Keeps the end a scan found, in place of a last sequence read from a trailer that no longer reads.
+    pub(super) fn set_scanned(&self, key: (u32, u64), end: Scanned) {
+        self.lasts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+        self.scanned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, end);
+    }
+
+    /// Its trailer reads.
+    pub(super) fn drop_scanned(&self, key: (u32, u64)) {
+        self.scanned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+
+    pub(super) fn is_bottom(&self, key: (u32, u64)) -> bool {
+        self.bottoms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&key)
+    }
+
+    pub(super) fn set_bottom(&self, key: (u32, u64)) {
+        self.bottoms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key);
+    }
+
+    pub(super) fn is_covered(&self, key: (u32, u64)) -> bool {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(&key)
     }
 
-    fn set_covered(&self, key: (u32, u64)) {
+    pub(super) fn set_covered(&self, key: (u32, u64)) {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -122,6 +176,7 @@ impl Verified {
 
     /// Keeps a sealed segment's last sequence, read from its trailer; only once its header agrees with its name.
     pub(super) fn set_last(&self, key: (u32, u64), last: u64) {
+        self.drop_scanned(key);
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -145,9 +200,17 @@ pub(super) enum Base {
 pub(super) enum Judged {
     /// Lost ranges the manifest records cover it.
     Covered,
-    /// It lies below the lowest segment present where the manifest names segments now absent: a released prefix, with
-    /// or without its residence record (Q-7092).
+    /// It lies below the lowest segment present, and residence records name every segment absent there: a released
+    /// prefix.
     Released,
+    /// It lies there, and the manifest lists segments absent there that no residence record names (Q-7092): the
+    /// positions `first..=last`, past the released prefix, were in them.
+    Absent {
+        /// The first position missed.
+        first: u64,
+        /// The last position missed.
+        last: u64,
+    },
     /// Nothing explains it: the positions `first..=last` may have been in a segment the reader missed.
     Hole {
         /// The first position missed.
@@ -296,8 +359,8 @@ impl LogReader {
     }
 
     /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands. `placed`:
-    /// the pass follows a position already taken or seeded, so a released gap is positions it needed: the segment
-    /// below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
+    /// the pass follows a position already taken or seeded, so a gap at the bottom is positions it needed: the
+    /// segment below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
     pub(super) fn judge_gap(
         &self,
         (first, last): (u64, u64),
@@ -307,36 +370,20 @@ impl LogReader {
     ) -> Result<Option<(u64, u64)>, ReaderError> {
         let prev = prev.filter(|p| p.0 == n.generation).map(|p| p.1);
         Ok(match self.judge(prev, n, first, last)? {
-            Judged::Released if placed => {
+            Judged::Released | Judged::Absent { .. } if placed => {
                 return Err(ReaderError::SegmentMissing {
                     file_id: n.file_id - 1,
                 });
             }
             Judged::Covered | Judged::Released => None,
-            Judged::Hole { first, last } => Some((first, last)),
+            Judged::Absent { first, last } | Judged::Hole { first, last } => Some((first, last)),
         })
-    }
-
-    /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it). A segment whose
-    /// header does not decode still gives its trailer's, not kept, so that a hole after it is seen (Q-12818).
-    fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
-        if let Some(last) = self.verified.last((n.generation, n.file_id)) {
-            return Ok(Some(last));
-        }
-        match self.read_trailer(n) {
-            Ok((_, t, _)) => Ok(Some(t.last_sequence)),
-            Err(Refused::Error(e)) => Err(e),
-            Err(Refused::Undecodable) => Ok(self
-                .open_segment(n)?
-                .and_then(|(_, f)| trailer_of(&*f))
-                .map(|(t, _)| t.last_sequence)),
-            Err(Refused::Copy | Refused::Unreadable) => Ok(None),
-        }
     }
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
     /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
-    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
+    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released only with a residence
+    /// record (Q-7092).
     pub(super) fn judge(
         &self,
         prev: Option<u64>,
@@ -361,10 +408,11 @@ impl LogReader {
         if covered(&lost, n.generation, first, last) {
             return Ok(Judged::Covered);
         }
+        let released = released_segments(&bytes, &m);
         let mut named = listed_segments(&bytes, &m);
-        named.extend(released_segments(&bytes, &m));
+        named.extend(released.iter().copied());
         let low = prev.map_or(1, |p| p + 1);
-        let ids: std::collections::BTreeSet<u64> = named
+        let ids: BTreeSet<u64> = named
             .into_iter()
             .filter(|&(g, id)| g == n.generation && id >= low && id < n.file_id)
             .map(|(_, id)| id)
@@ -375,7 +423,9 @@ impl LogReader {
         let mut run_to = None;
         let mut broken = false;
         for &id in &ids {
-            if self.probe(id, n.generation)?.is_some() {
+            // One still there under `n` that the record releases is as good as gone.
+            let going = prev.is_none() && released.contains(&(n.generation, id));
+            if !going && self.probe(id, n.generation)?.is_some() {
                 present_below = true;
             } else if present_below {
                 return Err(ReaderError::SegmentMissing { file_id: id });
@@ -384,70 +434,33 @@ impl LogReader {
                 run_to = Some(id);
             }
         }
-        let unbroken = !present_below && !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
-        Ok(if unbroken {
-            Judged::Released
+        if present_below {
+            return Ok(Judged::Hole { first, last });
+        }
+        let unbroken = !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
+        if unbroken && ids.iter().all(|&id| released.contains(&(n.generation, id))) {
+            return Ok(Judged::Released);
+        }
+        // What was released is no part of the hole.
+        let through = released_prefix(&bytes, &m)
+            .and_then(|p| p.through)
+            .filter(|t| t.generation == n.generation)
+            .map_or(0, |t| t.sequence);
+        if through >= last && unbroken {
+            return Ok(Judged::Released);
+        }
+        let first = if through < last {
+            first.max(through + 1)
+        } else {
+            first
+        };
+        Ok(if covered(&lost, n.generation, first, last) {
+            Judged::Covered
+        } else if unbroken {
+            Judged::Absent { first, last }
         } else {
             Judged::Hole { first, last }
         })
-    }
-
-    /// The first hole between consecutive segments of `names` (sorted by file id) that the manifest does not explain;
-    /// a range read over one is incomplete (RC-8). Only sealed segments with a trailer give a last sequence, so a pair
-    /// without one is not judged (Q-7517).
-    pub(super) fn range_hole(
-        &self,
-        names: &[SegmentName],
-        lost: &dyn Fn(u64, u64, u64) -> bool,
-    ) -> Result<Option<Judged>, ReaderError> {
-        for w in names.windows(2) {
-            let (p, n) = (w[0], w[1]);
-            let key = (n.generation, n.file_id);
-            if p.generation != n.generation || !p.sealed || self.verified.is_covered(key) {
-                continue;
-            }
-            let cached = self.verified.base((n.generation, n.file_id));
-            let base = match cached {
-                Some(b) => Some(b),
-                None => match self.probe(n.file_id, n.generation)? {
-                    Some((found, f)) => self.segment_base(found, &*f)?,
-                    None => None,
-                },
-            };
-            let (Some(base), Some(last)) = (base, self.sealed_last(p)?) else {
-                continue;
-            };
-            // First: `base` is read from a file.
-            if base > last + 1 {
-                match self.judge_between(p.file_id, n, (last + 1, base - 1), lost)? {
-                    Some(Judged::Covered) => self.verified.set_covered(key),
-                    None | Some(Judged::Released) => {}
-                    j => return Ok(j),
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    /// Judges `first..=last`, missing between segment `prev` and segment `n`; `None` if the caller answers for them.
-    pub(super) fn judge_between(
-        &self,
-        prev: u64,
-        n: SegmentName,
-        (first, last): (u64, u64),
-        lost: &dyn Fn(u64, u64, u64) -> bool,
-    ) -> Result<Option<Judged>, ReaderError> {
-        // Q-11662: the caller serves every missing position.
-        if self.served.get(&n.generation).is_some_and(|&s| last <= s) {
-            return Ok(None);
-        }
-        // A region at the next segment's head that the caller takes as lost starts at the missing positions (Q-951):
-        // the caller already holds them lost.
-        let head = HEADER_LEN as u64;
-        if lost(n.file_id, head, head + 1) {
-            return Ok(None);
-        }
-        self.judge(Some(prev), n, first, last).map(Some)
     }
 }
 

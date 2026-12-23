@@ -7,6 +7,7 @@ use super::slots::{Seen, TRIED};
 use super::*;
 use crate::mark::MarkSlot;
 use crate::reader::continuity::Judged;
+use crate::reader::hole::Between;
 use crate::reader::spans::{Hole, SealedSpans};
 
 /// What became of a slot whose segment is absent by name.
@@ -136,6 +137,7 @@ impl LogReader {
         // Its absent neighbours go with it, so that the gap is between two that are there.
         let mut run = vec![slot];
         let mut beside = [None, None];
+        let mut bottom = false;
         for (down, there) in [true, false].into_iter().zip(&mut beside) {
             let mut at = slot;
             loop {
@@ -143,6 +145,11 @@ impl LogReader {
                     return Left::GivenUp;
                 };
                 if spans.name(at).is_none_or(|n| stays(self, n)) {
+                    if bottom && at != slot {
+                        // No gap is noted at the bottom, so it need not go too.
+                        run.pop();
+                        break;
+                    }
                     return Left::Stays;
                 }
                 let (below, above) = spans.neighbours(at);
@@ -156,9 +163,7 @@ impl LogReader {
                 run.push(next);
                 at = next;
             }
-            if there.is_none() {
-                break;
-            }
+            bottom |= down && there.is_none();
         }
         let names = run
             .iter()
@@ -201,13 +206,14 @@ impl LogReader {
 
     /// Judges the gaps between neighbouring slots, and the one from the last slot to the first segment of the tail, as
     /// [`LogReader::range_hole`] does, but for those below segment `from`. One that recorded losses cover is dropped for
-    /// good.
+    /// good. `hole` takes the first that stands, else the first that the caller holds lost.
     pub(super) fn judge_slots(
         &mut self,
         mark: &MarkSlot,
         lost: &dyn Fn(u64, u64, u64) -> bool,
         from: u64,
         seen: &Seen,
+        noted: &mut Option<LookupHole>,
     ) -> Result<Gaps, ReaderError> {
         let next = match seen.tail.first() {
             Some(&n) => self.base_by_name(n)?.map(|base| (n, base)),
@@ -236,27 +242,31 @@ impl LogReader {
                 file_id: hole.file_id,
                 sealed: held.is_some(),
             };
-            match self.judge_between(hole.prev, n, (hole.first, hole.last), lost) {
-                Ok(Some(Judged::Covered)) if held.is_some() => {
-                    if let Some(slots) = &mut self.caches.slots {
-                        slots.spans.explain(&hole);
+            let stands =
+                match self.judge_between(Some(hole.prev), n, (hole.first, hole.last), lost)? {
+                    Between::Explained(Judged::Covered) if held.is_some() => {
+                        if let Some(slots) = &mut self.caches.slots {
+                            slots.spans.explain(&hole);
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                Ok(None | Some(Judged::Covered | Judged::Released)) => {
-                    k += 1;
-                    continue;
-                }
-                Ok(Some(Judged::Hole { .. })) => {}
-                Err(ReaderError::SegmentMissing { file_id }) => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(file_id, hole.generation)
-                    {
-                        self.release_slots();
-                        return Err(e);
+                    Between::Served | Between::Explained(_) => {
+                        k += 1;
+                        continue;
                     }
-                }
-                Err(e) => return Err(e),
+                    Between::Stands(s) => s,
+                };
+            if let Some(file_id) = stands.missing
+                && let e @ ReaderError::Released { .. } =
+                    self.missing_or_released(file_id, hole.generation)
+            {
+                self.release_slots();
+                return Err(e);
+            }
+            if stands.held_lost {
+                noted.get_or_insert(stands.hole);
+                k += 1;
+                continue;
             }
             // A segment beside it may have left since: the gap is then another, or none.
             let mut left = false;
@@ -284,6 +294,7 @@ impl LogReader {
                     return Ok(Gaps::Again);
                 }
             }
+            *noted = Some(stands.hole);
             return Ok(Gaps::Stand);
         }
     }

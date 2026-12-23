@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use super::files::read_at_full;
+use super::hole::{LookupHole, Scanned};
 use super::{LogReader, ReaderError};
 use crate::batch::{BatchRead, Refusal, SegmentIdentity, read_batch_in, read_batch_in_unjudged};
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
@@ -108,6 +109,9 @@ pub struct Lookup {
     /// How many segments this reader has found gone with no record of it, or may have passed over
     /// ([`LogReader::lookup_within`] only): two lookups that answer one read must agree on it (Q-12936).
     pub vanished: u64,
+    /// A hole met in the log, for the caller to have it examined; it is told also where `complete` holds, as the caller
+    /// holds its positions lost.
+    pub hole: Option<LookupHole>,
 }
 
 /// What the facts of one lookup may take: the records the facts' vector has room for and each kept text, so that
@@ -399,7 +403,9 @@ impl LogReader {
             map = SegmentMap::default();
         }
         let key = (len, query.generation, query.mark_file);
-        let settled = matches!(limit, ScanLimit::End) && file_id < query.mark_file;
+        // No segment of an older generation is written, whatever its id (a restored store).
+        let settled = matches!(limit, ScanLimit::End)
+            && (file_id < query.mark_file || n.generation < query.generation);
         let read = if settled && map.ended == Some(key) {
             Some(true)
         } else {
@@ -418,6 +424,7 @@ impl LogReader {
         };
         if settled && read == Some(true) {
             map.ended = Some(key);
+            self.note_end(n, &*f, &map);
         }
         let whole = read.is_some()
             && map.regions.iter().all(|&(a, z)| {
@@ -431,6 +438,7 @@ impl LogReader {
 mod append;
 mod as_of;
 mod caches;
+mod ends;
 mod estimate;
 mod gaps;
 mod listed;

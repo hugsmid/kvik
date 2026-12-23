@@ -72,7 +72,7 @@ fn a_chosen_segment_its_held_index_rules_out_is_not_opened() {
 
 /// Q-1066, Q-8100: nothing was taken from it, so only its gap counts, between the nearest that are there.
 #[test]
-fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
+fn a_vanished_segment_nothing_was_taken_from_is_a_gap_in_the_middle_and_at_the_bottom() {
     for interior in [true, false] {
         let mut w = Timed::new();
         w.seal(8);
@@ -85,8 +85,8 @@ fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
         remove(&w, &all[gone]);
         assert!(whole(&look(&mut r, &others)), "not noticed yet");
         let got = look(&mut r, &needs);
-        assert_eq!((whole(&got), got.vanished), (!interior, 1));
-        assert_eq!(whole(&look(&mut r, &others)), !interior);
+        assert_eq!((whole(&got), got.vanished), (false, 1));
+        assert!(!whole(&look(&mut r, &others)));
         assert!(got.facts.is_empty());
         let fresh = look(&mut w.reader(), &needs);
         assert_eq!((fresh.complete, fresh.facts), (got.complete, got.facts));

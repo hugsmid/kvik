@@ -123,6 +123,9 @@ impl LogReader {
                 // It names what was released.
                 let _ = self.take_manifest();
             }
+            for &(n, base) in lows.iter().filter(|l| l.1 > 0) {
+                self.verified.set_base((n.generation, n.file_id), base);
+            }
             let unexplained: Vec<_> = lows
                 .into_iter()
                 .filter(|&(n, base)| !self.explained(n, base))

@@ -34,6 +34,10 @@ enum Part {
     Batches,
     Index,
     Trailer,
+    /// Everything past the header, zeroed.
+    Body,
+    /// The file ends early.
+    Cut,
 }
 
 /// The series, by bit, and the facts whose event times and positions bound a lookup.
@@ -51,6 +55,8 @@ fn op() -> impl Strategy<Value = Op> {
         3 => Just(Part::Batches),
         2 => Just(Part::Index),
         1 => Just(Part::Trailer),
+        1 => Just(Part::Body),
+        1 => Just(Part::Cut),
     ];
     prop_oneof![
         3 => (1u8..4, 1u8..100, prop_oneof![3 => Just(0u16), 1 => 0u16..2_000])
@@ -246,23 +252,32 @@ impl History {
             Part::Batches => crate::header::HEADER_LEN..index,
             Part::Index => index..index + len as usize,
             Part::Trailer => bytes.len() - END_MARKER_LEN - 40..bytes.len(),
+            Part::Body => {
+                let zeros = vec![0; bytes.len() - crate::header::HEADER_LEN];
+                return self.w.fs.poke(&path, crate::header::HEADER_LEN, &zeros);
+            }
+            Part::Cut => {
+                let room = bytes.len() - crate::header::HEADER_LEN;
+                let len = crate::header::HEADER_LEN + usize::from(at) * 8 % room;
+                let f = self.w.fs.open(&path, crate::fs::OpenMode::ReadWrite);
+                return f.unwrap().set_len(len as u64).unwrap();
+            }
         };
         let at = range.start + usize::from(at) % range.len();
         self.w.fs.poke(&path, at, &[!bytes[at]]);
     }
 
-    /// Whether nothing could tell that `file_id` is missing: no segment lies below it, or its neighbours' positions do
-    /// not say that there was one between them.
-    fn untold(&self, file_id: u64) -> bool {
+    /// Whether nothing could tell that positions of `file_id`, of `generation`, are missing: the segment above is of
+    /// another generation, its header may not read, a release above took what was below as well, or it was the lowest of
+    /// a generation whose restore these readers are not told of.
+    fn untold(&self, file_id: u64, generation: u32) -> bool {
         let sealed = self.w.sealed();
-        let below = sealed.iter().rev().find(|n| n.file_id < file_id);
         let above = sealed.iter().find(|n| n.file_id > file_id);
-        let of = |n: Option<&SegmentName>| n.map_or(self.generation, |n| n.generation);
-        let hurt = |n: &SegmentName| self.damaged.contains(&n.file_id);
-        below.is_none()
-            || of(below) != of(above)
-            || below.is_some_and(hurt)
-            || above.is_some_and(hurt)
+        let first = !(sealed.iter()).any(|n| n.file_id < file_id && n.generation == generation);
+        above.map_or(self.generation, |n| n.generation) != generation
+            || (first && generation > 0)
+            || above.is_some_and(|n| self.damaged.contains(&n.file_id))
+            || (first && self.released.iter().any(|&id| id > file_id))
     }
 }
 
@@ -347,7 +362,9 @@ fn look(
                 continue;
             }
             let passed = walked.is_some_and(|c| c.complete[i]);
-            let missed = h.removed.contains(&id) && !took(&id) && (h.untold(id) || passed);
+            let untold = h.untold(id, f.at.generation);
+            let missed = (h.removed.contains(&id) && !took(&id) && (untold || passed))
+                || (h.damaged.contains(&id) && untold);
             prop_assert!(missed, "{f:?} is missing from the complete range {w:?}");
         }
     }
@@ -411,7 +428,7 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
             if walked.complete[i] && !got.complete[i] {
                 let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
                 let stood = l.took.iter().any(gone);
-                let hurt = !h.damaged.is_empty() && !h.removed.is_empty();
+                let hurt = !h.damaged.is_empty() && h.damaged.len() + h.removed.len() > 1;
                 prop_assert!(
                     stood || hurt,
                     "reader {}: {:?} is incomplete only here",
@@ -443,14 +460,17 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             Err(ReaderError::Released { .. }) if stood => continue,
             Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
         };
-        if got.complete && want.complete {
+        // A reader that holds the trailer of one zeroed since goes by it.
+        let ends = |id: &u64| (0..h.generation).any(|g| h.untold(*id, g));
+        let told_apart = !h.damaged.iter().any(ends);
+        if got.complete && want.complete && told_apart {
             prop_assert_eq!(got.position, want.position, "at {}", at);
             // A release below the answer may be the later record, which only the new reader has read.
             prop_assert_eq!(got.released.is_some(), want.released.is_some(), "at {}", at);
             prop_assert!(got.released <= want.released, "at {}", at);
         }
         // A gap above the answer, which a listing passes over.
-        let told = !h.removed.is_empty() || stood;
+        let told = !h.removed.is_empty() || stood || h.damaged.len() > 1;
         prop_assert!(got.complete || !want.complete || told, "at {}", at);
     }
     Ok(())
@@ -573,6 +593,24 @@ fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
             (Op::Release(1), Some(at(k))),
         ]);
     }
+}
+
+/// A segment gone just above one that was zeroed.
+#[test]
+fn a_segment_gone_above_a_zeroed_one_is_missed_by_a_reader_that_had_both() {
+    let all = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Write(3, 42, 0), Some(all(None))),
+        (Op::Seal, Some(all(None))),
+        (Op::Remove(9043), None),
+        (Op::Damage(23708, Part::Body, 0), None),
+        (Op::Write(3, 91, 0), Some(all(Some((26988, 0))))),
+    ]);
 }
 
 proptest! {

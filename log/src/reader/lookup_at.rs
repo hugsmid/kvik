@@ -51,6 +51,7 @@ impl LogReader {
             listed: Vec::new(),
             released: None,
             vanished: 0,
+            hole: None,
         };
         let unbounded = super::lookup::Budget::new(u64::MAX);
         let mut bases = HashMap::new();

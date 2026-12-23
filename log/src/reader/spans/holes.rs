@@ -88,6 +88,19 @@ impl SealedSpans {
         (below, above)
     }
 
+    /// The lowest slot present of each generation.
+    pub(in crate::reader) fn lowest_of_each(&self) -> Vec<u32> {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for e in &self.extents {
+            if out.iter().all(|&(g, _)| g != e.generation)
+                && let Some(slot) = (e.slot..e.slot + e.count).find(|&k| self.is_present(k))
+            {
+                out.push((e.generation, slot));
+            }
+        }
+        out.into_iter().map(|(_, slot)| slot).collect()
+    }
+
     /// The slots whose index does not read.
     pub(in crate::reader) fn opaque(&self) -> Vec<u32> {
         self.opaque.keys().copied().collect()

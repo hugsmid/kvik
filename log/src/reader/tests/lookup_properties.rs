@@ -181,7 +181,7 @@ impl World {
         names
     }
 
-    /// The first and last sequence of the segment's batches.
+    /// The first and last sequence of the segment's batches; 0 if none is left.
     pub(super) fn sequences(&self, name: SegmentName) -> (u64, u64) {
         let bytes = self.fs.read(&self.path(name)).unwrap();
         let id = SegmentIdentity {
@@ -196,7 +196,8 @@ impl World {
                 _ => None,
             })
             .collect();
-        (batches[0].0, batches[batches.len() - 1].1)
+        let first = batches.first().map_or(0, |b| b.0);
+        (first, batches.last().map_or(0, |b| b.1))
     }
 
     /// The start and end offsets of the segment's batches that hold a recovery entry.

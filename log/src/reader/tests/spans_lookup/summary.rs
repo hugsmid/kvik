@@ -139,7 +139,9 @@ fn a_listing_that_missed_the_lowest_segment_is_taken_again() {
     let (mut r, seen) = watched(&mut w, SetAside::default());
     seen.hide(2, &all[..1]);
     let short = look(&mut r, &[all_of(1)]);
-    assert!(whole(&short) && short.facts.len() < got.facts.len());
+    assert!(!whole(&short) && short.facts.len() < got.facts.len());
+    let hole = short.hole.unwrap();
+    assert_eq!((hole.file_id, hole.first.sequence), (all[1].file_id, 1));
     assert_eq!(seen.take().2, 2);
     look(&mut r, &[all_of(1)]);
     assert_eq!(seen.take().2, 0);
@@ -158,14 +160,14 @@ fn a_listing_that_missed_the_lowest_segment_is_taken_again() {
     assert_eq!(seen.take().2, 2);
     for (sealed, listings) in [(5, 0), (6, 1), (6, 0)] {
         w.seal(sealed);
-        assert!(whole(&look(&mut r, &[all_of(1)])));
+        assert!(!whole(&look(&mut r, &[all_of(1)])));
         assert_eq!(seen.take().2, listings);
     }
     // Recorded since: explained.
     record_released(&w.fs, &all[..1]);
     for (sealed, listings) in [(7, 0), (8, 0)] {
         w.seal(sealed);
-        look(&mut r, &[all_of(1)]);
+        assert!(whole(&look(&mut r, &[all_of(1)])));
         assert_eq!(seen.take().2, listings);
     }
 }
