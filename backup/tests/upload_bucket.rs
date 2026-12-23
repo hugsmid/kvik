@@ -12,7 +12,7 @@ use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Refused, Step, UploadError, Uploader};
 use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault};
-use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
+use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored, VerifyError};
 use upload_support::*;
 
 fn driver_over<S: BackupSink>(h: &Harness, sink: S) -> Uploader<S, TestEnvelope, Port> {
@@ -268,11 +268,38 @@ fn q162_a_bucket_that_reports_no_checksum_is_refused() {
     let h = Harness::new();
     let bucket = FakeBucket::new();
     bucket.set_checksums(Checksums::NotReported);
-    let r = probe(&mut driver_over(&h, bucket.sink()));
-    assert!(
-        matches!(r, Err(Refused::Sink(SinkError::Failed { .. }))),
-        "{r:?}"
-    );
+    let mut d = driver_over(&h, bucket.sink());
+    assert_eq!(probe(&mut d), Err(Refused::NoChecksums));
+    let probes = bucket.keys();
+    assert_eq!(probes, [Keys::new(ID).probe()]);
+    // The first look finds the earlier probe object, whose checksum is not reported either.
+    assert_eq!(probe(&mut d), Err(Refused::NoChecksums));
+    assert_eq!(bucket.keys(), probes);
+}
+
+#[test]
+fn a_bucket_that_stops_reporting_checksums_after_the_attach_fails_the_step_and_goes_on_once_it_reports_them()
+ {
+    let h = sealed_store();
+    let bucket = FakeBucket::new();
+    let mut d = driver_over(&h, bucket.sink());
+    assert_eq!(probe(&mut d), Ok(()));
+    bucket.set_checksums(Checksums::NotReported);
+    for _ in 0..2 {
+        let s = block_on(d.step(Duration::ZERO));
+        assert!(
+            matches!(
+                &s,
+                Step::Failed(UploadError::Verify(VerifyError::Sink(
+                    SinkError::ChecksumMissing { .. }
+                )))
+            ),
+            "{s:?}"
+        );
+    }
+    bucket.set_checksums(Checksums::Checked);
+    idle(&mut d);
+    assert_backed_up(&h, |k| bucket.object(k));
 }
 
 /// A bucket that ignores conditional create: a `put` replaces what the key holds.

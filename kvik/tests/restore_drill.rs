@@ -13,8 +13,8 @@ use common::durable::{gauge, num};
 use kvik::{
     BackupError, BackupRefusal, BackupStats, Consumer, ConsumerError, DefineError, Delivery,
     DeliveryKind, EmitError, Encryption, Fault, Funnel, Health, Position, QueryError, Reader,
-    ReaderConfig, Reason, RestoreMode, ResyncCause, Select, SeriesId, SinkError, Start, Store,
-    View, WriteError,
+    ReaderConfig, Reason, RestoreMode, ResyncCause, Select, SeriesId, Start, Store, View,
+    WriteError,
 };
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_files::desc::kind;
@@ -546,13 +546,7 @@ fn a_refused_bucket_and_a_wrong_key_are_reported() {
     };
 
     bucket.set_checksums(Checksums::NotReported);
-    // Q-12791: the sink fails the probe before it can refuse the bucket, so health names no refusal.
-    let e = attach(&a, &sink);
-    assert!(
-        matches!(&e, Err(BackupError::Sink(SinkError::Failed { reason })) if reason.contains("SHA-256")),
-        "{e:?}"
-    );
-    assert!(refusals(&a).is_empty() && !a.stats().backup.attached);
+    assert_refused(&a, &sink, KEY, BackupRefusal::NoChecksums);
     bucket.set_checksums(Checksums::Checked);
     bucket.set_ignores_conditions(true);
     assert_refused(&a, &sink, KEY, BackupRefusal::NoConditionalWrites);

@@ -101,6 +101,12 @@ pub enum SinkError {
         /// The key.
         key: String,
     },
+    /// The bucket reported no whole-object SHA-256 for the object under the key (Q-12791).
+    #[error("the bucket reported no whole-object SHA-256 for {key}")]
+    ChecksumMissing {
+        /// The key.
+        key: String,
+    },
     /// A range that does not lie within the object.
     #[error("range not within the object under {key}")]
     InvalidRange {
@@ -314,6 +320,7 @@ mod tests {
         assert!(SinkError::Transient { reason: "x".into() }.is_transient());
         assert!(SinkError::Busy { queued: 1 }.is_transient());
         assert!(!SinkError::Exists { key: "k".into() }.is_transient());
+        assert!(!SinkError::ChecksumMissing { key: "k".into() }.is_transient());
     }
 
     #[test]

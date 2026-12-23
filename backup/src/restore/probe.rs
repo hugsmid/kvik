@@ -56,8 +56,28 @@ fn refusal(e: &SinkError) -> bool {
     matches!(e, SinkError::Exists { .. } | SinkError::HashMismatch { .. })
 }
 
-/// Refuses a bucket without conditional writes or checksum checks; a sink fault is `RestoreError::Sink`.
+/// Refuses a bucket without conditional writes or checksum checks, or that reports no checksum (Q-12791); another
+/// sink fault is `RestoreError::Sink`.
 pub(crate) async fn probe<S: BackupSink, E: Envelope>(
+    sink: &S,
+    env: &E,
+    keys: &Keys,
+    random: &mut (dyn FnMut() -> u64 + Send),
+) -> Result<(), RestoreError> {
+    ask(sink, env, keys, random).await.map_err(unreported)
+}
+
+/// `e`, or the refusal of a bucket that reports no checksum.
+pub(super) fn unreported(e: RestoreError) -> RestoreError {
+    match e {
+        RestoreError::Sink(SinkError::ChecksumMissing { .. }) => {
+            RestoreError::Refused(Refused::NoChecksums)
+        }
+        e => e,
+    }
+}
+
+async fn ask<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,
     keys: &Keys,

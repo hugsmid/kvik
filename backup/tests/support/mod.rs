@@ -406,6 +406,8 @@ pub enum Fault {
     OverwriteQuietly,
     /// An upload to an existing object succeeds and changes nothing.
     Pretend,
+    /// No call but a download reports its hash; an upload is stored.
+    Unreported,
     /// Listings leave it out; every other call finds it.
     Unlisted,
     /// Listings show it twice.
@@ -512,6 +514,11 @@ impl BackupSink for FaultSink {
         match self.enter("put", key) {
             Some(Fault::Delay(_)) => Box::pin(async move { Err(transient(key)) }),
             Some(Fault::RejectPut(_)) => Box::pin(async move { Err(mismatch()) }),
+            Some(Fault::Unreported) => {
+                let missing = SinkError::ChecksumMissing { key: key.into() };
+                let r = block_on(self.inner.put(key, bytes, sha)).and(Err(missing));
+                Box::pin(async move { r })
+            }
             Some(Fault::StoreThenMismatch) => {
                 let r = block_on(self.inner.put(key, bytes, sha)).and(Err(mismatch()));
                 Box::pin(async move { r })
@@ -552,6 +559,9 @@ impl BackupSink for FaultSink {
         match self.enter("stat", key) {
             Some(Fault::Delay(_)) => Box::pin(async move { Err(transient(key)) }),
             Some(Fault::Lose) => Box::pin(async { Ok(None) }),
+            Some(Fault::Unreported) if self.inner.objects().contains_key(key) => {
+                Box::pin(async move { Err(SinkError::ChecksumMissing { key: key.into() }) })
+            }
             _ => self.inner.stat(key),
         }
     }
@@ -580,6 +590,7 @@ impl BackupSink for FaultSink {
                 | Fault::Overwrite
                 | Fault::OverwriteQuietly
                 | Fault::Pretend
+                | Fault::Unreported
                 | Fault::Unlisted
                 | Fault::ListedTwice,
             ) => block_on(self.inner.get(key, range)),
