@@ -625,7 +625,7 @@ mod corrupt_start;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
-mod segment_loss;
+pub(crate) mod segment_loss;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 pub(crate) use segment_loss::{DamagedSegments, findings};
 

@@ -1,6 +1,6 @@
 //! Rows 7 to 9 of the self-repair matrix by hand on the store: the expected states are the
-//! model's (`Model::scrub`, `Model::repair`), but for `SegmentDamaged`, which the store keeps while the damaged file
-//! is listed. Then what the driver shows of a store with a backup.
+//! model's (`Model::scrub`, `Model::repair`), but for `SegmentDamaged`, which the store keeps while a damaged file
+//! no batch of which survives is listed. Then what the driver shows of a store with a backup.
 
 use super::*;
 use crate::health::{Alert, Closed, CorruptionId, LossKind, LossReport, LossState};
@@ -8,7 +8,7 @@ use crate::health::{Alert, Closed, CorruptionId, LossKind, LossReport, LossState
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 
 /// Overwrites every batch of `d`, so that the store loses what the model loses with a file.
-fn damage_whole(r: &Rig, w: &Writer, d: &FileDescription) {
+pub(super) fn damage_whole(r: &Rig, w: &Writer, d: &FileDescription) {
     let p = segment_path(r, d);
     for (at, _, _) in super::loss::batches(r, w.store_id, d) {
         r.fs.poke(&p, at as usize, &[0; 16]);
@@ -33,7 +33,7 @@ fn read_all(w: &Writer) {
     w.reader().unwrap().with(|_, _| Ok(())).unwrap();
 }
 
-fn data_lost(w: &Writer) -> Vec<LossReport> {
+pub(super) fn data_lost(w: &Writer) -> Vec<LossReport> {
     let l = w.losses().into_iter();
     l.filter(|l| l.kind == LossKind::DataLost).collect()
 }

@@ -434,6 +434,7 @@ impl Writer {
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
         let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
+        let cover = super::repair::rebuild::Cover::default();
         // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
         let examine = job.as_ref().and(opening.as_ref()).map(|_| {
             super::repair::segment::Examine::new(super::repair::segment::Parts {
@@ -455,6 +456,13 @@ impl Writer {
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
+                rebuild: Some(super::repair::rebuild::Parts::new(
+                    (env.fs.clone(), dir.clone()),
+                    descriptor.store_id,
+                    writer.generation(),
+                    cover.clone(),
+                    job.clone(),
+                )),
             })
         });
         let task = (job.is_some() || scrub.is_some()).then(|| Task {
@@ -537,7 +545,7 @@ impl Writer {
             slot_count,
         );
         if let Some(h) = &hub {
-            hook.registry(cover_registry(
+            let c = Arc::new(cover_registry(
                 h.clone(),
                 log.watch(),
                 env.clone(),
@@ -545,6 +553,11 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
+            let _ = cover.set(Box::new({
+                let c = c.clone();
+                move |p| c(p)
+            }));
+            hook.registry(move |p| c(p));
             h.start(log.watch()).map_err(|source| OpenError::Io {
                 path: dir.clone(),
                 source,

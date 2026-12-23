@@ -11,6 +11,8 @@ use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
 mod loss;
 mod matrix;
+mod rebuild;
+mod rebuild_crash;
 mod withdrawn;
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
@@ -78,6 +80,7 @@ fn examine_with(r: &Rig, w: &Writer, d: &FileDescription, latch: Arc<Latch>) -> 
         }),
         latch,
         check: Some(check),
+        rebuild: None,
     })
 }
 

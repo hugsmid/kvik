@@ -1137,7 +1137,11 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         ),
     });
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) {
+            // The store's own threads take the slot too, and a job that met it held waits a retry of the real clock.
+            if job.next() == Next::Idle {
+                job.replan();
+            }
             job.step();
         }
         matches!(job.state, State::Publish(..))
@@ -1229,7 +1233,11 @@ fn system() -> Arc<dyn Clock> {
 
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) {
+            // The store's own threads take the slot too, and a job that met it held waits a retry of the real clock.
+            if job.next() == Next::Idle {
+                job.replan();
+            }
             job.step();
         }
         matches!(job.state, State::Publish(..))

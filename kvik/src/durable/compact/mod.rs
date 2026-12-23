@@ -3,6 +3,7 @@
 //! verdict on unnamed outputs (roadmap 6.3e). The run is a background task stepped within the maintenance share and
 //! memory cap (roadmap 6.2a2b); the running store starts it through [`job`] with `compaction.enabled`.
 
+pub(crate) mod definitions;
 pub(crate) mod gap;
 pub(crate) mod job;
 pub(crate) mod merge;
@@ -11,7 +12,7 @@ mod plan;
 pub(crate) mod publish;
 mod reference;
 pub(crate) mod run;
-mod segment;
+pub(crate) mod segment;
 mod task;
 mod verify;
 
@@ -37,7 +38,7 @@ pub(crate) use run::read_whole;
 pub(crate) use verify::VerifyError;
 #[cfg(test)]
 pub(crate) use {
-    plan::candidates,
+    plan::{Plan, candidates, next_run},
     run::{RunInput, run},
 };
 

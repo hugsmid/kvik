@@ -13,7 +13,7 @@ use crate::durable::repair::segment::loss::{LossOutcome, LostSpan, SegmentLoss, 
 
 /// Every `0x23` naming `d`, in the manifest file. A start after a power loss may record others: the positions after the
 /// last sealed segment that were not synced yet.
-fn losses(r: &Rig, store_id: &[u8; 16], d: &FileDescription) -> Vec<LostRange> {
+pub(super) fn losses(r: &Rig, store_id: &[u8; 16], d: &FileDescription) -> Vec<LostRange> {
     let bytes = r.fs.read(&r.dir.join(MANIFEST)).unwrap_or_default();
     let of = |b: &Body| match b {
         Body::LostRange(l) if l.file_id == d.file_id => Some(l.clone()),
@@ -38,7 +38,7 @@ pub(super) fn batches(r: &Rig, store_id: [u8; 16], d: &FileDescription) -> Vec<(
         .collect()
 }
 
-fn id(store_id: [u8; 16], d: &FileDescription) -> SegmentIdentity {
+pub(super) fn id(store_id: [u8; 16], d: &FileDescription) -> SegmentIdentity {
     SegmentIdentity {
         store_id,
         file_id: d.file_id,
@@ -71,13 +71,13 @@ impl CopyOracle for NoCopy {
     }
 }
 
-fn names_damaged(w: &Writer, file_id: u64) -> bool {
+pub(super) fn names_damaged(w: &Writer, file_id: u64) -> bool {
     matches!(w.health(), Health::Degraded { reasons }
         if reasons.contains(&Reason::SegmentDamaged { file_id }))
 }
 
 /// A listed store whose every segment is compacted, open.
-fn compacted(name: &str) -> (Rig, Arc<Writer>, FileDescription) {
+pub(super) fn compacted(name: &str) -> (Rig, Arc<Writer>, FileDescription) {
     let r = listed_store(name);
     let w = r.open(Job::ReleaseOff);
     let id = w.store_id;
@@ -206,7 +206,7 @@ fn a_record_built_from_a_description_taken_before_the_restatement_is_not_appende
 }
 
 /// A store with a listed segment of at least three batches, open with the job listing only.
-fn three_batches(name: &str) -> (Rig, Arc<Writer>, FileDescription) {
+pub(super) fn three_batches(name: &str) -> (Rig, Arc<Writer>, FileDescription) {
     batched(name, |n| n >= 3)
 }
 
@@ -312,7 +312,8 @@ fn an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart() {
     let w = r.open(Job::ListOnly);
     let d = first_listed(&r, &w.store_id);
     assert!(!names_damaged(&w, d.file_id));
-    damage(&r, &d);
+    // Nothing survives, so no rebuild clears the finding.
+    super::matrix::damage_whole(&r, &w, &d);
     let mut e = examine(&r, &w, &d);
     settle(&r, &mut e, d.file_id);
     assert!(names_damaged(&w, d.file_id), "the check gave it up");

@@ -286,7 +286,7 @@ fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     c.quarantined().get(&file) != Some(&epoch) && !c.lost_files().any(|f| f.finding == finding)
 }
 
-/// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.
+/// The kept file of a finding cleared by outcome 5 or 6 and not yet seen: only those clear without seeing.
 fn kept_of(c: &Catalogue, k: &Corruption, seen: bool) -> Option<std::path::PathBuf> {
     let Corruption::File { file, epoch } = k else {
         return None;

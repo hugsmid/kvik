@@ -74,6 +74,19 @@ impl Gaps {
             && self.positions.iter().any(|&(a, z)| a <= lo && hi <= z)
     }
 
+    /// Whether the recorded bytes hold `start..end` of `file_id`.
+    pub(crate) fn holds_bytes(&self, file_id: u64, start: u64, end: u64) -> bool {
+        self.bytes.covers(file_id, start, end)
+    }
+
+    /// The same losses over a file of `hash`, not described yet.
+    pub(crate) fn of_file(self, hash: [u8; 32]) -> Gaps {
+        Gaps {
+            hash: Some(hash),
+            ..self
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn expecting(hash: [u8; 32]) -> Gaps {
         Gaps {

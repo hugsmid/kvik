@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::release::{Backup, Evidence};
-use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
 use kvik_log::setaside::SetAside;
@@ -587,37 +586,11 @@ impl Compactor {
                 .saturating_add(self.settings.segment_size)
     }
 
-    /// Definitions below `first` from the newest registry file (Q-4080): the last one met for each series. In a
-    /// restored generation the file holds its own generation's entries only (A.16, Q-9070), so the compacted files'
-    /// entries come first.
+    /// The definition in force below `first` for each series.
     fn registry(&self, first: (u32, u64)) -> Box<Registry> {
-        let file = kvik_log::registry::read_latest(&*self.fs, &self.dir, &self.store_id)
-            .ok()
-            .flatten()
-            .map(|(_, f)| f);
-        let mut rows = std::collections::BTreeMap::new();
-        if !crate::durable::seed::registry_file_whole(self.generation)
-            && let Ok((found, _)) = crate::durable::open::released::compacted_entries(
-                &*self.fs,
-                &self.dir,
-                self.store_id,
-            )
-        {
-            for (p, _, e) in found {
-                rows.insert((p.generation, p.sequence), e);
-            }
-        }
-        if let Some(f) = file {
-            for (seq, _, e) in f.entries {
-                rows.insert((f.generation, seq), e);
-            }
-        }
-        let mut defs = std::collections::BTreeMap::new();
-        for (_, e) in rows.range(..first) {
-            if let Entry::Definition(d) = e {
-                defs.insert(d.id, (**d).clone());
-            }
-        }
+        let defs =
+            super::definitions::below(&*self.fs, &self.dir, &self.store_id, self.generation, first)
+                .by_id;
         Box::new(move |s| defs.get(&s).cloned())
     }
 

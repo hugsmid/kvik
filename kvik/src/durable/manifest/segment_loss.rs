@@ -1,14 +1,17 @@
 //! The records of a damaged sealed segment's lost positions, written under one drive (self-repair A1.3, A2.3), and
 //! which damaged segments health names.
 
+use std::collections::BTreeSet;
+
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileRef, kind};
+use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::covering;
 use kvik_log::manifest::{LostRange, extend_recorded};
 
 use super::super::compact::gap::Gaps;
+use super::super::lock;
 use super::super::loss::Latch;
 use super::super::repair::copy::{CopyAnswer, CopyOracle};
 use super::super::repair::segment::loss::{LossOutcome, Marked, Recorder, SegmentLoss};
@@ -16,7 +19,7 @@ use super::{DriveError, StoreManifest};
 use crate::health::Reason;
 
 /// The entry of log segment `file_id` while it is listed, live and on hot.
-fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
+pub(crate) fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
     let f = FileRef {
         kind: kind::LOG_SEGMENT,
         file_id,
@@ -25,7 +28,53 @@ fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
         .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash != [0; 32])
 }
 
+/// The listed, live segments on hot that a recorded log-scoped loss names by file and no compacted file counts: what a
+/// start sealed over a loss, and what a crash left between a rebuild's rename and its record.
+pub(crate) fn named_by_losses(c: &Catalogue) -> impl Iterator<Item = &FileEntry> {
+    let named: BTreeSet<u64> = c
+        .losses()
+        .flat_map(|l| l.log_spans.iter().map(|s| s.0))
+        .collect();
+    named
+        .into_iter()
+        .filter_map(|f| listed(c, f))
+        .filter(|e| !counted(c, e.description.file_ref()))
+}
+
+/// Whether a compacted file, live or not, names segment `f` as an input: outcome 6 is refused for it (`format.md`
+/// A.14).
+pub(crate) fn counted(c: &Catalogue, f: FileRef) -> bool {
+    c.files()
+        .any(|e| e.description.kind == kind::COMPACTED && e.description.inputs.contains(&f))
+}
+
+/// The epoch of the uncleared finding that says log segment `f` is damaged on hot.
+pub(crate) fn finding(c: &Catalogue, f: FileRef) -> Option<u64> {
+    c.damaged_on_hot(f)
+        .then(|| c.quarantined().get(&f).copied())
+        .flatten()
+}
+
 impl StoreManifest {
+    /// Appends `0x24` outcome 6 giving a rebuilt segment its new `description` and clearing `finding`.
+    pub(crate) fn restate_segment(
+        &mut self,
+        description: FileDescription,
+        finding: Option<u64>,
+        written_at: i64,
+    ) -> Result<u32, DriveError> {
+        let r = self.appender.restate(description, finding, written_at);
+        let restatement = self.on_result(r)?;
+        self.published
+            .announce(self.appender.catalogue().last_epoch());
+        Ok(restatement)
+    }
+
+    /// Whether the manifest may still take a record.
+    pub(crate) fn can_write(&self) -> bool {
+        !self.appender.is_faulted() && lock(&self.fault).is_none()
+    }
+
     /// Appends one log-scoped `0x23` per span of `l` not recorded yet, each built from the catalogue as it stands at
     /// the append (A2.3 items 6 and 7). `copy` is asked where the file is not the one described (I-9); `marked` are
     /// the files this run found damaged or unsupported.
