@@ -286,6 +286,37 @@ fn histories() -> impl Strategy<Value = Vec<Vec<Gen>>> {
     prop::collection::vec(prop::collection::vec(gen_fact(), 0..6), 1..40)
 }
 
+/// Checks the entries of a fold of the batches from `cut` on, on the states of the released facts below it.
+fn follows_the_whole_log(h: &[Vec<Gen>], cut: usize, later: i64) {
+    let h = history(h);
+    let last = h.last().unwrap().last;
+    let cut = cut.min(h.len() - 1);
+    let now = h.last().unwrap().content.received_at;
+    let released = index_of(&h[..cut], last);
+    let kept = index_of(&h[cut..], last);
+    let fold = SeriesFold::new(last);
+    fold.seed_entries(h[..cut].iter().flat_map(entries_of));
+    fold.below(
+        released
+            .fact_series()
+            .map(|id| (id, state_below(&released, &kept, id, now)))
+            .collect(),
+    );
+    for b in &h[cut..] {
+        fold.batch(b);
+    }
+    let mut e = fold.entries(last, now + later * S).unwrap();
+    for e in &mut e.entries {
+        let facts = released.series_facts(e.series_id).count() as u64;
+        assert_eq!(e.fact_count, kept.series_facts(e.series_id).count() as u64);
+        e.fact_count += facts;
+        if e.series_id == 4 {
+            e.orphan_count += facts;
+        }
+    }
+    check(&e.entries, &index_of(&h, last), e.judged_at);
+}
+
 proptest! {
     /// The bounded fold says what a full index of the same batches says: counts, latest `t`, lateness reference
     /// and orphans always; the live candidate and the next pending fact whenever it does not mark them unsure.
@@ -336,33 +367,7 @@ proptest! {
         cut in 0usize..40,
         later in 0i64..60,
     ) {
-        let h = history(&h);
-        let last = h.last().unwrap().last;
-        let cut = cut.min(h.len() - 1);
-        let now = h.last().unwrap().content.received_at;
-        let released = index_of(&h[..cut], last);
-        let kept = index_of(&h[cut..], last);
-        let fold = SeriesFold::new(last);
-        fold.seed_entries(h[..cut].iter().flat_map(entries_of));
-        fold.below(
-            released
-                .fact_series()
-                .map(|id| (id, state_below(&released, &kept, id, now)))
-                .collect(),
-        );
-        for b in &h[cut..] {
-            fold.batch(b);
-        }
-        let mut e = fold.entries(last, now + later * S).unwrap();
-        for e in &mut e.entries {
-            let facts = released.series_facts(e.series_id).count() as u64;
-            prop_assert_eq!(e.fact_count, kept.series_facts(e.series_id).count() as u64);
-            e.fact_count += facts;
-            if e.series_id == 4 {
-                e.orphan_count += facts;
-            }
-        }
-        check(&e.entries, &index_of(&h, last), e.judged_at);
+        follows_the_whole_log(&h, cut, later);
     }
 
     /// Batches above the synced mark wait: the entries are as of the last batch at or below the limit given.
@@ -383,6 +388,24 @@ proptest! {
         prop_assert_eq!(e.through, last);
         check(&e.entries, &index_of(&h, last), e.judged_at);
     }
+}
+
+/// The kept log's own facts ahead fall due before the released one does.
+#[test]
+fn a_released_fact_ahead_that_was_not_read_stays_named_after_a_kept_one_ahead_falls_due() {
+    let good = |dt| {
+        vec![Gen {
+            series: 1,
+            dt,
+            quality: 2,
+            absent: false,
+            future: false,
+            changed_at: 0,
+            unsynced: false,
+            kind: 0,
+        }]
+    };
+    follows_the_whole_log(&[good(20), good(1), vec![], good(26)], 2, 0);
 }
 
 #[test]
