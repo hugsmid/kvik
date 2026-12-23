@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use kvik::{
     Aggregate, Backend, ChangedAtKind, CompactedFile, Condition, Consumer, ConsumerError,
-    DeliveryId, Funnel, FunnelId, Gate, GateError, Input, Level, Live, LiveOptions, LiveSession,
-    LostRefusal, Operator, PointCheck, Position, ProvisionalOptions, Query, QueryError, Reading,
-    ResetStamp, SavedPoint, Select, SeriesId, SessionOptions, Start, Store, Timestamp, Timing,
-    Value,
+    DeliveryId, Funnel, FunnelId, Gate, GateError, Input, IntervalLength, Kind, Level, Live,
+    LiveOptions, LiveSession, LostRefusal, Operator, PointCheck, Position, ProvisionalOptions,
+    Query, QueryError, Reading, ResetStamp, SavedPoint, Select, SeriesId, SeriesSpec,
+    SessionOptions, Start, StateValues, Store, Timestamp, Timing, Value, ValueType,
 };
 
 use crate::common::durable::{gauge, num};
@@ -648,15 +648,107 @@ fn a_stale_for_condition_on_a_forecast_series_is_refused_with_an_operator_too() 
 #[test]
 fn a_funnel_on_time_in_a_state_the_series_has_not_is_refused_alike() {
     both("edge-state-route", |s| {
-        let kind = kvik::Kind::State {
-            values: kvik::StateValues::Named(vec!["on".into(), "off".into()]),
+        let kind = Kind::State {
+            values: StateValues::Named(vec!["on".into(), "off".into()]),
         };
-        let id = block_on(s.define_series(kvik::SeriesSpec::new("p/s/a", kind, ""))).unwrap();
+        let observed = SeriesSpec::new("p/s/a", kind.clone(), "");
+        let forecast = SeriesSpec::new("p/s/f", kind, "")
+            .versioned(ChangedAtKind::Time)
+            .timing(Timing::Forecast)
+            .staleness(ns(5));
         let c = take(s, "c");
-        let of = |v| Some(Operator::rolling(Aggregate::TimeInState(v), DAY));
-        [Value::State(2), Value::State(u16::MAX), Value::Bool(true)]
-            .map(|v| routed(&c, on(id, of(v), Condition::above(1.0))).unwrap_err())
+        [
+            (observed, Condition::above(1.0)),
+            (forecast, Condition::stale_for(ns(1))),
+        ]
+        .map(|(spec, condition)| {
+            let id = block_on(s.define_series(spec)).unwrap();
+            let of = |v| Some(Operator::rolling(Aggregate::TimeInState(v), DAY));
+            [Value::State(2), Value::State(u16::MAX), Value::Bool(true)]
+                .map(|v| routed(&c, on(id, of(v), condition.clone())).unwrap_err())
+        })
     });
+}
+
+/// Every aggregate at four widths under six conditions, on each kind and timing of series.
+#[test]
+fn a_funnel_is_taken_or_refused_for_the_same_reason_on_both_backends() {
+    let value = ValueType::F64;
+    let named = || Kind::State {
+        values: StateValues::Named(vec!["on".into(), "off".into()]),
+    };
+    let interval = || Kind::Interval {
+        value,
+        length: IntervalLength::Fixed {
+            d: Duration::from_secs(1_800),
+            phase: ns(0),
+        },
+    };
+    let boolean = Kind::State {
+        values: StateValues::Bool,
+    };
+    let forecast = |s: SeriesSpec| s.versioned(ChangedAtKind::Time).timing(Timing::Forecast);
+    let specs = [
+        plain("p/g/a"),
+        plain("p/g/b").staleness(ns(5)),
+        forecast(plain("p/g/c")).staleness(ns(5)),
+        plain("p/g/d").timing(Timing::Scheduled),
+        SeriesSpec::new("p/c/a", Kind::Counter { value }, "kWh"),
+        SeriesSpec::new("p/i/a", interval(), "kWh"),
+        forecast(SeriesSpec::new("p/i/b", interval(), "kWh")),
+        SeriesSpec::new("p/s/a", named(), ""),
+        forecast(SeriesSpec::new("p/s/f", named(), "")).staleness(ns(5)),
+        SeriesSpec::new("p/s/l", named(), "").staleness(ns(5)),
+        SeriesSpec::new("p/s/b", boolean, ""),
+        SeriesSpec::new("p/t/a", Kind::Text, ""),
+    ];
+    let states = [
+        Value::Bool(true),
+        Value::State(0),
+        Value::State(2),
+        Value::State(u16::MAX),
+        Value::F64(1.0),
+        Value::Absent,
+    ];
+    let mut aggregates = vec![
+        Aggregate::Avg,
+        Aggregate::Sum,
+        Aggregate::Integral,
+        Aggregate::Min,
+        Aggregate::Max,
+        Aggregate::Count,
+        Aggregate::Increase,
+        Aggregate::Rate,
+        Aggregate::Last,
+    ];
+    aggregates.extend(states.map(Aggregate::TimeInState));
+    let conditions = [
+        Condition::above(1.0),
+        Condition::above(f64::NAN),
+        Condition::on_change(0.5),
+        Condition::stale_for(ns(1)),
+        Condition::stale_for(ns(LONGEST + 1)),
+        Condition::held_for(1.0, ns(1)),
+    ];
+    for spec in specs {
+        both("edge-routes", |s| {
+            let id = block_on(s.define_series(spec.clone())).unwrap();
+            let c = take(s, "c");
+            let mut got = Vec::new();
+            for a in &aggregates {
+                for width in [ns(0), ns(1), DAY, ns(LONGEST + 1)] {
+                    for condition in &conditions {
+                        let operator = Operator::rolling(a.clone(), width);
+                        let f = on(id, Some(operator), condition.clone());
+                        let r = block_on(c.route(f)).map(|_| ());
+                        let r = r.map_err(|e| format!("{e:?}"));
+                        got.push(format!("{a:?} {width:?} {condition:?}: {r:?}"));
+                    }
+                }
+            }
+            got
+        });
+    }
 }
 
 #[test]
