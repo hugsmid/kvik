@@ -97,6 +97,11 @@ pub enum SlotRead {
 }
 
 impl MarkSlot {
+    /// The generation and file id of the segment the mark points into.
+    pub(crate) fn segment(&self) -> (u32, u64) {
+        (self.generation, self.file_id)
+    }
+
     /// The 128 bytes of this slot, version 3, `crc32c` included.
     pub fn encode(&self) -> [u8; SLOT_LEN] {
         let mut b = [0u8; SLOT_LEN];

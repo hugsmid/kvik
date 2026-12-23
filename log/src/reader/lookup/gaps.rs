@@ -46,14 +46,14 @@ impl LogReader {
         };
         match self.missing_or_released(n.file_id, n.generation) {
             e @ ReaderError::Released { .. } => {
-                self.release_slots();
+                self.release_slots(mark.segment());
                 Left::Released(e)
             }
             ReaderError::SegmentMissing { .. } => {
-                self.release_slots();
+                self.release_slots(mark.segment());
                 match above.and_then(|a| self.next_below(slot, a)) {
                     Some(next) => Left::Below(next),
-                    None => self.forget_run(slot, mark.generation, false),
+                    None => self.forget_run(slot, mark.generation, false, mark.segment()),
                 }
             }
             _ => Left::Stays,
@@ -77,7 +77,7 @@ impl LogReader {
 
     /// Lets every slot go whose segment is absent and that the manifest, as held, names released, and forgets that facts
     /// were taken from them (L4).
-    pub(in crate::reader) fn release_slots(&mut self) {
+    pub(in crate::reader) fn release_slots(&mut self, mark: (u32, u64)) {
         self.release_front();
         let highest = |r: &LogReader| Some(r.manifest.released.as_ref()?.segments.last()?.1);
         // One below them that left with no record would hold the front back.
@@ -89,16 +89,19 @@ impl LogReader {
         while let Some((low, n)) = lowest(self)
             && highest(self).is_some_and(|id| n.file_id < id)
             && !self.slot_there(low, &Seen::none())
-            && matches!(self.forget_run(low, n.generation, false), Left::Forgotten)
+            && matches!(
+                self.forget_run(low, n.generation, false, mark),
+                Left::Forgotten
+            )
         {
             self.release_front();
         }
-        self.release_past();
+        self.release_past(mark);
     }
 
     /// Those past the lowest slot: a release of a restored store's own segments leaves the ones it was restored with
     /// below them. All go at once, for a caller that looks up once more only (Q-12837).
-    fn release_past(&mut self) {
+    fn release_past(&mut self, mark: (u32, u64)) {
         let (Some(released), Some(spans)) = (&self.manifest.released, self.caches.spans()) else {
             return;
         };
@@ -113,14 +116,14 @@ impl LogReader {
         for (slot, generation) in past {
             let stays = self.caches.spans().is_some_and(|s| s.is_present(slot));
             if stays && !self.slot_there(slot, &Seen::none()) {
-                self.forget_run(slot, generation, true);
+                self.forget_run(slot, generation, true, mark);
             }
         }
     }
 
     /// Forgets an absent slot and the absent ones beside it; with `released`, also those that the manifest, as held,
     /// names released, which are not counted as vanished.
-    fn forget_run(&mut self, slot: u32, generation: u32, released: bool) -> Left {
+    fn forget_run(&mut self, slot: u32, generation: u32, released: bool, mark: (u32, u64)) -> Left {
         let served = self.served.contains_key(&generation);
         let named = |r: &LogReader, n: SegmentName| {
             let of = r.manifest.released.as_ref();
@@ -130,7 +133,9 @@ impl LogReader {
             if named(r, n) {
                 !released
             } else {
-                !served && r.caches.stood.contains(&n.file_id)
+                // Q-13151: with recorded losses over all of it, only its gap counts, which the caller judges.
+                let lost = || matches!(r.wholly_lost(n.file_id, n.generation, mark), Ok(true));
+                !served && r.caches.stood.contains(&n.file_id) && !lost()
             }
         };
         // Its absent neighbours go with it, so that the gap is between two that are there.
@@ -185,11 +190,11 @@ impl LogReader {
                 return Left::GivenUp;
             }
         }
-        for n in gone {
+        self.caches.vanished += u64::from(!vanished.is_empty());
+        for n in gone.into_iter().chain(vanished) {
             self.caches.stood.remove(&n.file_id);
             self.caches.drop_segment(n.file_id);
         }
-        self.caches.vanished += u64::from(!vanished.is_empty());
         Left::Forgotten
     }
 
@@ -250,7 +255,7 @@ impl LogReader {
                 Ok(Some(Judged::Hole { .. })) => {}
                 Err(ReaderError::SegmentMissing { file_id }) => {
                     if let Err(e) = self.unless_released(file_id, hole.generation) {
-                        self.release_slots();
+                        self.release_slots(mark.segment());
                         return Err(e);
                     }
                 }
@@ -309,37 +314,36 @@ impl LogReader {
     }
 
     /// Whether nothing is missing between the sealed segment `n`, once [`LogReader::end_moved`], and the next one
-    /// present up to `mark`, the mark's generation and segment, but what recorded losses hold (RC-8).
+    /// present up to `mark`, the mark's generation and segment, but what recorded losses hold (RC-8). An end that does not
+    /// read is not judged, as in a new reader (Q-7517).
     pub(super) fn end_explained(
         &mut self,
         n: SegmentName,
-        (generation, mark_file): (u32, u64),
+        mark: (u32, u64),
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<bool, ReaderError> {
+        let (generation, mark_file) = mark;
         let mut next = None;
         for file_id in n.file_id + 1..=mark_file {
             if let Some((found, f)) = self.probe(file_id, n.generation)? {
                 let base = self.segment_base(found, &*f)?;
                 if base.is_some() || self.verified.copy_of(found).is_none() {
-                    next = Some((found, base));
+                    next = Some(found);
                     break;
                 }
             } else if n.generation < generation && self.probe(file_id, generation)?.is_some() {
                 break;
             }
         }
-        let Some((next, base)) = next else {
+        let Some(next) = next else {
             // The last of an older generation has no gap after it.
             return Ok(n.generation < generation);
         };
-        if base.is_none() || self.sealed_last(n)?.is_none() {
-            return Ok(false);
-        }
         match self.range_hole(&[n, next], lost) {
             Ok(hole) => Ok(hole.is_none()),
             Err(ReaderError::SegmentMissing { file_id }) => {
                 if let Err(e) = self.unless_released(file_id, n.generation) {
-                    self.release_slots();
+                    self.release_slots(mark);
                     return Err(e);
                 }
                 Ok(false)

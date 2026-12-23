@@ -631,6 +631,79 @@ fn a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_readin
     block_on(s.shutdown()).unwrap();
 }
 
+/// The same once recorded losses hold every position of the removed segment: the open reader answers again, as one opened
+/// anew does (Q-13151).
+#[test]
+fn a_reader_that_took_facts_from_a_segment_since_lost_and_removed_reads_on() {
+    let w = World::new("took-from-lost");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
+    let mut config = w.config();
+    config.compaction.enabled = false;
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    let s = block_on(Store::open(config)).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for (k, text) in ["TL-ZERO", "TL-ONE", "TL-TWO"].iter().enumerate() {
+        block_on(s.emit(&[note(id, k as i64, text)])).unwrap();
+        sealed_with(&w, text.as_bytes());
+    }
+    let r = w.reader();
+    assert_eq!(history(&r, id).len(), 3);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let base = |b: &[u8]| {
+        let head = kvik_log::header::FileHeader::decode(
+            b[..kvik_log::header::HEADER_LEN].try_into().unwrap(),
+        );
+        head.unwrap().base_sequence
+    };
+    let mut segments = w.segments();
+    segments.sort_by_key(|(_, b)| base(b));
+    let k = segments
+        .iter()
+        .position(|(_, b)| b.windows(6).any(|x| x == b"TL-ONE"))
+        .unwrap();
+    let position = |sequence| Position {
+        generation: 0,
+        sequence,
+    };
+    let first = position(base(&segments[k].1));
+    let last = position(base(&segments[k + 1].1) - 1);
+    kvik::env::Fs::remove_file(&*w.fs, &segments[k].0).unwrap();
+    let facts = |r: &kvik::Reader| {
+        r.facts(id, common::at(-1_000)..common::at(1_000), View::History)
+            .and_then(|f| f.collect::<Result<Vec<_>, _>>())
+    };
+    // The time of the fact that is gone.
+    let at = |r: &kvik::Reader| r.at(id, common::at(1), View::Current);
+    for _ in 0..2 {
+        let read = facts(&r);
+        assert!(
+            matches!(read, Err(QueryError::NotAvailable { .. })),
+            "{read:?}"
+        );
+        let read = at(&r);
+        assert!(
+            matches!(read, Err(QueryError::NotAvailable { .. })),
+            "{read:?}"
+        );
+    }
+    hand_record(&w, first, first, last);
+    let new = w.reader();
+    let texts: Vec<_> = facts(&new).unwrap().into_iter().map(|f| f.value).collect();
+    assert_eq!(
+        texts,
+        [Value::Text("TL-ZERO".into()), Value::Text("TL-TWO".into())]
+    );
+    for _ in 0..2 {
+        assert_eq!(facts(&r).unwrap(), facts(&new).unwrap());
+        assert_eq!(at(&r).unwrap(), at(&new).unwrap());
+    }
+    assert_eq!(at(&r).unwrap().unwrap().value, texts[0]);
+    let lost = vec![(first, Some(first), Some(last), true)];
+    assert_eq!(data_lost(&r.losses()), lost);
+    assert_eq!(data_lost(&new.losses()), lost);
+}
+
 /// A reader whose `facts` read a sealed segment and took nothing from it (its facts lie either side of the range
 /// asked) does not stand in it: removed with no record while the lowest present, it is passed over as one only
 /// listed would be (Q-1066). Retried until the definition shares that segment, so the hole is never interior (Q-8100).

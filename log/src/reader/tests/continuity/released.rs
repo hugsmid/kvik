@@ -85,7 +85,7 @@ fn position_at_over_a_segment_released_under_it_is_released_not_incomplete() {
     );
 }
 
-fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Counting>) {
+pub(super) fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Counting>) {
     let c = Arc::new(Counting {
         inner: fs.clone(),
         manifest_opens: std::sync::atomic::AtomicU64::new(0),

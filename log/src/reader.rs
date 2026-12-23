@@ -924,6 +924,7 @@ mod files;
 mod lease;
 mod lookup;
 mod lookup_at;
+mod lost;
 mod manifest;
 mod named;
 mod pass;

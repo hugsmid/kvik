@@ -13,7 +13,7 @@ use crate::reader::named::Met;
 use crate::reader::spans::SealedSpans;
 
 /// How many ids between two segments of an older generation, or in a gap, are tried by name.
-pub(super) const TRIED: usize = 4096;
+pub(in crate::reader) const TRIED: usize = 4096;
 
 /// The summary, with what its keeper knows beside it.
 #[derive(Debug)]
@@ -193,11 +193,11 @@ impl LogReader {
         let there = |id: u64| {
             slots.spans.slot_of(id).is_some() || seen.tail.iter().any(|n| n.file_id == id)
         };
-        let stood = self.caches.stood.iter().copied();
+        let stood = self.caches.stood.ids();
         let gone: Vec<u64> = stood.filter(|&id| !there(id)).collect();
         let mut adrift = Vec::new();
         for id in gone {
-            if self.unreleased(vec![id], mark.generation) {
+            if self.unreleased(vec![id], mark.segment()) {
                 adrift.push(id);
             }
         }
@@ -345,7 +345,7 @@ impl LogReader {
         }
         // Once every id has its slot, so that the lookup after this one meets none of them.
         if let Some(e @ ReaderError::Released { .. }) = seen.released.take() {
-            self.release_slots();
+            self.release_slots(mark.segment());
             return Err(e);
         }
         self.without_copies(&mut seen.tail, mark.file_id);

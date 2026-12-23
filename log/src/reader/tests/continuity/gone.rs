@@ -36,7 +36,7 @@ fn read_all(fs: &Arc<MemFs>) -> Facts {
 }
 
 /// A running store of at least five sealed segments, those segments and their spans.
-fn running() -> (Arc<MemFs>, Log, Vec<SegmentName>, Spans) {
+pub(super) fn running() -> (Arc<MemFs>, Log, Vec<SegmentName>, Spans) {
     let (fs, log) = store(300);
     let all: Vec<_> = names(&fs).into_iter().filter(|n| n.sealed).collect();
     assert!(all.len() >= 5, "{all:?}");
@@ -53,7 +53,7 @@ fn stopped_at(fs: &Arc<MemFs>, id: u8, at: u64) -> (LogReader, Facts) {
     (r, facts)
 }
 
-fn take_away(fs: &MemFs, gone: &[SegmentName]) {
+pub(super) fn take_away(fs: &MemFs, gone: &[SegmentName]) {
     for &n in gone {
         fs.remove_file(&segment_path(n)).unwrap();
     }

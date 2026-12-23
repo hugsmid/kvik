@@ -32,11 +32,11 @@ pub(super) fn of(records: &[IndexRecord], series_id: u32) -> &[IndexRecord] {
 
 /// What the summary takes of a sealed segment, read in one open.
 #[derive(Debug, Default)]
-pub(super) struct Seal {
+pub(in crate::reader) struct Seal {
     /// 0 if its header gives none.
     pub(super) base: u64,
     /// `None` if its trailer does not read, and so its first commit time is not known either.
-    pub(super) last: Option<u64>,
+    pub(in crate::reader) last: Option<u64>,
     pub(super) first_commit_time: i64,
     pub(super) index: SealIndex,
 }
@@ -103,7 +103,11 @@ impl LogReader {
 
     /// What the summary takes of the sealed segment `n`, its index only if `whole`; `None` if it is absent. Nothing is
     /// kept: a store's worth of bases and last sequences is what the summary is there to spare.
-    pub(super) fn read_seal(&self, n: SegmentName, whole: bool) -> Result<Option<Seal>, Refused> {
+    pub(in crate::reader) fn read_seal(
+        &self,
+        n: SegmentName,
+        whole: bool,
+    ) -> Result<Option<Seal>, Refused> {
         match self.open_sealed(n) {
             Ok(Some(f)) => self.seal_of(n, &*f, whole).map(Some),
             Ok(None) => Ok(None),

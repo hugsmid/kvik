@@ -97,8 +97,9 @@ impl LogReader {
         if self.caches.keep_listed(&listed) {
             let gone = self.caches.stood_beside(&listed);
             let gone = self.unrecorded(gone, mark.generation);
+            let gone = self.unlost(gone, mark.segment());
             if !gone.is_empty() {
-                self.unreleased(gone, mark.generation);
+                self.unserved(&gone, mark.generation);
                 out.complete = false;
                 return Ok(out);
             }
@@ -117,7 +118,7 @@ impl LogReader {
                 }
                 Said::Later => {}
                 Said::Unread => {
-                    self.released_under(name)?;
+                    self.released_under(name, mark.segment())?;
                     out.complete = false;
                     return Ok(out);
                 }

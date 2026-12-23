@@ -1,12 +1,12 @@
-//! Lookups of a reader that knew a sealed segment before it was replaced by a shorter one (Q-13152): they answer as
-//! a new reader's do.
+//! Lookups of a reader that knew a sealed segment before it was replaced by a shorter one (Q-13152) or taken away under
+//! recorded losses (Q-13151): they answer as a new reader's do.
 
 mod swap_rig;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use kvik_log::fs::MemFs;
+use kvik_log::fs::{Fs, MemFs};
 use kvik_log::reader::{LogReader, Wanted, WantedAt};
 use kvik_log::writer::Position;
 use swap_rig::*;
@@ -194,6 +194,51 @@ fn a_range_over_a_dropped_tail_recorded_but_for_one_position_stays_incomplete() 
     for (target, first) in targets() {
         for dropped in [2, 6] {
             incomplete_until_recorded(target, first, dropped, 1);
+        }
+    }
+}
+
+/// `target`, first replaced without its last batch if `shorter`, is taken away with all of its batches recorded lost.
+fn agree_after_removal(target: u64, shorter: bool, met: bool) {
+    let mut rig = Rig::new(true);
+    rig.commit_into(6, 3, 8);
+    let Rig { fs, w, .. } = rig;
+    drop(w);
+    let whole = read_all(&fs, 9);
+    let mut warm = reader(&fs, 1);
+    map(&mut warm, &fs);
+    let what = format!("{target}, shorter {shorter}, met {met}");
+    let all = batches(&fs, target);
+    if shorter {
+        let lost = &all[all.len() - 1..];
+        damage(&fs, target, lost);
+        record(&fs, target, lost);
+        swap(&fs, target);
+        if met {
+            map(&mut warm, &fs);
+        }
+    }
+    record(&fs, target, &all);
+    fs.remove_file(&present(&fs, target)).unwrap();
+    let new = look(&mut reader(&fs, 2), &fs, &whole);
+    assert!(new[0].1.iter().all(|&c| c), "{what}: new");
+    let gone = all[0].first..=all[all.len() - 1].last;
+    assert!(
+        new[0]
+            .0
+            .iter()
+            .all(|f| !gone.contains(&f.position.sequence))
+    );
+    for _ in 0..2 {
+        assert_eq!(look(&mut warm, &fs, &whole), new, "{what}");
+    }
+}
+
+#[test]
+fn a_warm_and_a_new_reader_agree_after_a_segment_is_taken_away_under_recorded_losses() {
+    for target in [1, 3, 5] {
+        for (shorter, met) in [(false, false), (true, false), (true, true)] {
+            agree_after_removal(target, shorter, met);
         }
     }
 }

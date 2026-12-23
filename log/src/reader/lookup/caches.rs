@@ -71,14 +71,45 @@ pub(super) struct Cached<T> {
     pub(super) bytes: usize,
 }
 
+/// Segments by file id, each with its generation.
+#[derive(Debug, Default)]
+pub(in crate::reader) struct Stood(BTreeMap<u64, u32>);
+
+impl Stood {
+    pub(super) fn insert(&mut self, n: SegmentName) {
+        self.0.insert(n.file_id, n.generation);
+    }
+
+    pub(in crate::reader) fn remove(&mut self, file_id: &u64) {
+        self.0.remove(file_id);
+    }
+
+    pub(in crate::reader) fn contains(&self, file_id: &u64) -> bool {
+        self.0.contains_key(file_id)
+    }
+
+    pub(in crate::reader) fn generation(&self, file_id: u64) -> Option<u32> {
+        self.0.get(&file_id).copied()
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.keys().copied()
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The lookup's caches, by segment, least recently used first to go, and its part size.
 #[derive(Debug)]
 pub(in crate::reader) struct Caches {
     pub(super) index: HashMap<u64, Cached<SealIndex>>,
     pub(super) maps: HashMap<u64, Cached<SegmentMap>>,
-    /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
-    /// this reader incomplete (Q-951, Q-1066).
-    pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
+    /// Segments a lookup took a fact from: one gone with no record naming its removal, nor losses over all of it
+    /// (Q-13151), makes every later lookup of this reader that may need it incomplete (Q-951, Q-1066).
+    pub(in crate::reader) stood: Stood,
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
@@ -121,7 +152,7 @@ impl Default for Caches {
         Caches {
             index: HashMap::new(),
             maps: HashMap::new(),
-            stood: std::collections::BTreeSet::new(),
+            stood: Stood::default(),
             listed: None,
             slots: None,
             by_slots: false,
@@ -150,8 +181,7 @@ impl Default for Caches {
 impl Caches {
     /// The segments a lookup took a fact from that are not in `listed`.
     pub(in crate::reader) fn stood_beside(&self, listed: &HashSet<u64>) -> Vec<u64> {
-        let stood = self.stood.iter().copied();
-        stood.filter(|id| !listed.contains(id)).collect()
+        self.stood.ids().filter(|id| !listed.contains(id)).collect()
     }
 
     /// Keeps the caches of listed segments only; returns whether a segment a lookup took a fact from is unlisted.
@@ -172,7 +202,7 @@ impl Caches {
             keep
         });
         self.bytes -= freed;
-        !self.stood.iter().all(|id| listed.contains(id))
+        !self.stood.ids().all(|id| listed.contains(&id))
     }
 
     /// Drops the segment maps and the summary when the mark's reset stamp or generation differs from the last lookup's:

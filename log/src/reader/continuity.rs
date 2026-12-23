@@ -1,6 +1,6 @@
 //! Continuity by `base_sequence` (3.4 of the reader-cuts design; RC-8, Q-7004, Q-7092).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,9 +26,9 @@ use crate::writer::Position;
 pub(super) struct Verified {
     bases: Mutex<BTreeMap<(u32, u64), u64>>,
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
-    /// Segments whose gap before them lost ranges cover: they are never withdrawn, but the segment before may be replaced
-    /// by a shorter one.
-    covered: Mutex<BTreeSet<(u32, u64)>>,
+    /// Segments whose gap before them lost ranges cover, with the segment it began after: the ranges are never withdrawn,
+    /// but that segment may be replaced by a shorter one or taken away.
+    covered: Mutex<BTreeMap<(u32, u64), u64>>,
     /// Identical copies met, with the segment each is a copy of, so that the bytes are compared once.
     copies: Mutex<BTreeMap<(u32, u64), SegmentName>>,
     #[cfg(test)]
@@ -66,18 +66,19 @@ impl Verified {
             .copied()
     }
 
-    fn is_covered(&self, key: (u32, u64)) -> bool {
+    fn is_covered(&self, prev: u64, key: (u32, u64)) -> bool {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains(&key)
+            .get(&key)
+            == Some(&prev)
     }
 
-    fn set_covered(&self, key: (u32, u64)) {
+    fn set_covered(&self, prev: u64, key: (u32, u64)) {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(key);
+            .insert(key, prev);
     }
 
     /// Has the gaps before the segments of its generation above `key` judged again.
@@ -85,7 +86,7 @@ impl Verified {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|k| k.0 != key.0 || k.1 <= key.1);
+            .retain(|k, _| k.0 != key.0 || k.1 <= key.1);
     }
 
     /// The segment `n` was found to be an identical copy of.
@@ -183,7 +184,7 @@ pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Opt
 }
 
 /// Whether the ranges of generation `g` cover `first..=last` between them.
-fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
+pub(super) fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
     let mut ranges: Vec<(u64, u64)> = lost
         .iter()
         .filter(|r| r.first.0 <= g && r.last.0 >= g)
@@ -345,7 +346,7 @@ impl LogReader {
     }
 
     /// The manifest read once, its bytes with it; empty where there is none.
-    fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
+    pub(super) fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
         let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
             Ok(f) => {
@@ -479,7 +480,8 @@ impl LogReader {
         for w in names.windows(2) {
             let (p, n) = (w[0], w[1]);
             let key = (n.generation, n.file_id);
-            if p.generation != n.generation || !p.sealed || self.verified.is_covered(key) {
+            if p.generation != n.generation || !p.sealed || self.verified.is_covered(p.file_id, key)
+            {
                 continue;
             }
             let cached = self.verified.base((n.generation, n.file_id));
@@ -496,7 +498,7 @@ impl LogReader {
             // First: `base` is read from a file.
             if base > last + 1 {
                 match self.judge_between(p.file_id, n, (last + 1, base - 1), lost)? {
-                    Some(Judged::Covered) => self.verified.set_covered(key),
+                    Some(Judged::Covered) => self.verified.set_covered(p.file_id, key),
                     None | Some(Judged::Released) => {}
                     j => return Ok(j),
                 }

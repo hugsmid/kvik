@@ -608,13 +608,14 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   since and opens, of the sealed ones, only those that may hold what it asks for (Q-12697). A store whose summary does
   not fit, from about 130,000 series, has every index looked at by each read (Q-12829). A read as of a time looks at
   each segment newer than its answer (Q-12938).
-- A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
-  removal fails each of those calls that could need it, by the series, times and positions asked for, with
-  `NotAvailable` until it is opened again (Q-12696), unless the live compacted files cover every position through that
-  segment: its next call then passes over it, as over a released prefix, and reads
-  every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
-  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment goes that way between two of
-  its passes and a later pass could need it (Q-951, Q-1066, Q-12936).
+- A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the removal
+  fails each of those calls that could need it, by the series, times and positions asked for, with `NotAvailable` until
+  it is opened again (Q-12696), or until recorded losses hold every position the segment held, when it answers as a
+  reader opened anew does (Q-13151, Q-13453), unless the live compacted files cover every position through that segment:
+  its next call then passes over it, as over a released prefix, and reads every fact (Q-11661); key lookups over a gap
+  the removed segment leaves, all of it covered, read its positions from the compacted files (Q-11662). A stream or `at`
+  ends with `NotAvailable` when a segment goes that way between two of its passes and a later pass could need it (Q-951,
+  Q-1066, Q-12936).
 - Between calls a reader keeps the bytes of the log segment it follows up to the mark, so that a call reads only
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at

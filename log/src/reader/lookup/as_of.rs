@@ -30,7 +30,7 @@ impl LogReader {
             }
             Err(e) => return Err(e),
         }
-        if self.adrift(mark.generation) {
+        if self.adrift(mark.segment()) {
             out.complete = false;
             return Ok(Some(out));
         }
@@ -42,7 +42,7 @@ impl LogReader {
                 }
                 Said::Later => {}
                 Said::Unread => {
-                    self.released_under(n)?;
+                    self.released_under(n, mark.segment())?;
                     out.complete = false;
                     return Ok(Some(out));
                 }

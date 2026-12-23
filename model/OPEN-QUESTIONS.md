@@ -356,6 +356,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 | Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
 | Q-13452 | §7 Readers; Q-13152 | What counts as a changed end for a map taken before its segment was sealed (lead's default, open) |
+| Q-13453 | §7 Readers; Q-13151, Q-13146 | Which positions recorded losses must hold before a lookup forgets a segment that is gone (lead's default, open) |
+| Q-13454 | §7 Readers; Q-13151, Q-12936 | Whether a segment forgotten as lost counts as vanished between two passes (lead's default, open) |
 | Q-13455 | §7 Readers; Q-13152 | A sealed segment replaced by a shorter one with no loss recorded (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
@@ -4402,7 +4404,8 @@ segment silently. For `at` the first listing holds for the whole call: every spa
 probe for earlier facts are checked against it (a second attempt under a new cut lists afresh).
 **Amended.** Q-12696: a lookup that provably cannot need the segment is answered. Q-12936: within one read a count of
 the segments that vanished stands in for the list of the first pass. Q-12942: a read whose compacted files hold every
-fact of the segment answers.
+fact of the segment answers. Q-13151: a segment held wholly by recorded losses is forgotten, and no longer leaves
+lookups incomplete.
 **Pinned by.** `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`,
 `a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it`,
 `a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
@@ -15204,6 +15207,7 @@ the read with `NotAvailable`, as before. It costs the same whatever the number o
 reader may raise the count meanwhile, so a read may end for a segment it did not need; it is safe to make again. So
 may one that began after the segment went: a pass that its index excludes passes over it without a count (Q-12696), and
 a later pass that could need it is the first to find it gone.
+**Amended.** Q-13454: a segment forgotten because recorded losses hold all of it is counted too.
 Pinned as `a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over` and
 `a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
 **Settle by.** The change that has `at` find a series' last facts by the summary.
@@ -15350,13 +15354,21 @@ Pinned as `a_seal_handed_over_while_losses_cover_all_before_it_does_not_hide_the
 **Settle by.** The change that replaces a damaged segment while the store runs.
 
 ## Q-13151 — A reader whose lookups took facts from a segment since taken away under recorded losses (lead)
-Lead, reads. Under Q-1066 a range lookup of a reader that took a fact from a segment now unlisted, and not named
-released, is incomplete at every call until the reader is opened again. That holds too where recorded losses hold the
-whole segment, though a new reader's lookup is then complete and a refresh goes on (Q-13146).
-**Provisional default.** Unchanged: the lookup stays incomplete until the reader is opened again. It hides nothing, but
-such a reader answers no range read for the rest of its run. The alternative is to forget the segment as a released
-one is forgotten, once recorded losses hold all of it.
-**Settle by.** The change that takes a wholly lost segment away.
+Lead, reads. Under Q-1066 a range lookup of a reader that took a fact from a segment now gone, and not named released,
+is incomplete at every call. Where recorded losses hold the whole segment, a new reader's lookup is complete and a
+refresh goes on (Q-13146), but a reader already open answered no such range for the rest of its run.
+**Provisional default.** Such a segment is forgotten as a released one is, at the first lookup that meets its absence,
+and that lookup and every later one answer as a new reader's do. Which positions the losses must hold is Q-13453. Only
+the hold of Q-1066 is lifted: the gap the segment leaves is judged by the recorded losses as any other. One the manifest
+names released stays released (Q-13147), and the mark's own segment is never forgotten. The position as of a time
+follows the same rule. Where the losses hold a part only, lookups stay incomplete until the rest is recorded; the
+reader need not be opened again for that. Pinned as
+`a_lookup_goes_on_once_losses_hold_all_of_a_segment_taken_away_that_it_took_facts_from`,
+`a_segment_taken_away_that_losses_hold_only_in_part_leaves_lookups_incomplete`,
+`position_at_is_complete_after_a_wholly_lost_segment_is_taken_away`,
+`a_released_segment_that_losses_cover_is_still_released_to_a_lookup` and, in `kvik/tests/durable_losses.rs`,
+`a_reader_that_took_facts_from_a_segment_since_lost_and_removed_reads_on`.
+**Settle by.** Settled.
 
 ## Q-13152 — A lookup whose map of a segment ends inside the segment's new seal blocks (lead)
 Lead, reads. A lookup keeps what it mapped of a sealed segment and goes on from the end of its batches. A segment sealed
@@ -15369,8 +15381,9 @@ under the segment's sealed name has changed, or when Q-13452 says so, and maps i
 elsewhere than the reader knew: whatever read met it, the reader forgets the old last sequence, the gaps it had found
 covered after it and the segment's index, and a range lookup judges the gap up to the next segment again. One that
 recorded losses do not cover leaves every range incomplete, at that call and at each later one, as in a new reader
-(RC-8). A lookup of a store in which nothing changed opens and reads the same as before. Pinned, completeness included,
-as `a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`,
+(RC-8). Where the new file's trailer or the next segment's header does not read, the gap is not judged, as in a new
+reader (Q-7517). A lookup of a store in which nothing changed opens and reads the same as before. Pinned, completeness
+included, as `a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`,
 `a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`,
 `a_warm_and_a_new_reader_agree_after_a_reseal_shorter_by_less_as_much_and_more_than_its_seal_blocks`,
 `a_range_over_a_tail_dropped_with_no_loss_recorded_stays_incomplete` and
@@ -15388,6 +15401,33 @@ every map at the seal, which reads each segment twice. Pinned as
 `a_segment_mapped_under_the_mark_is_not_read_again_once_sealed` and, for a file sealed at the length it had,
 `a_warm_and_a_new_reader_agree_after_a_reseal_shorter_by_less_as_much_and_more_than_its_seal_blocks`.
 **Settle by.** The change that replaces a damaged segment while the store runs.
+
+## Q-13453 — Which positions recorded losses must hold before a lookup forgets a segment that is gone (lead)
+Lead, reads. The reader no longer has the file, and keeps no first and last position of each segment, so it takes them
+from what is there.
+**Provisional default.** The losses must hold every position from past the last one of the segment present before it, as
+that ends now, to below the base of the next one present, both of its own generation. Segments gone side by side are
+therefore forgotten together, once all are lost. For the lowest one the first position is that past the end of the
+released prefix, where the manifest names segments below it released with their ranges, and otherwise 1. Whatever cannot
+be told leaves lookups incomplete until the losses tell it or the reader is opened again: the next or the previous
+segment does not read, is a copy, or is more than 4,096 ids away; the previous one is not sealed; the segment is the last
+of an older generation; or one above it in its generation was released before a lookup met the absence, so that neither
+its end nor the released prefix's below it is known. In that last case a lookup that needs the segment ends with
+`Released` or is incomplete at each call. The alternative there is to take the bounds from the released segments'
+descriptions. Pinned as
+`two_segments_taken_away_side_by_side_are_forgotten_only_once_both_are_lost`,
+`the_lowest_segment_above_a_released_prefix_is_forgotten_once_lost`,
+`a_segment_gone_below_a_released_one_is_not_told_lost` and `a_lookup_through_the_spans_equals_the_walk`.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13454 — Whether a segment forgotten as lost counts as vanished between two passes (lead)
+Lead, reads. A read made in several passes ends when the count of vanished segments rises between them (Q-12936). A
+segment that goes under recorded losses may have given its facts to the first pass.
+**Provisional default.** It counts, once: a read under way when the segment went ends with `NotAvailable` and is safe to
+make again, so that no read holds part of a segment. The alternative, not counting it, lets such a read answer with
+facts that a read made again does not find. Pinned as
+`a_read_of_two_passes_sees_a_lost_segment_vanish_between_them`.
+**Settle by.** The change that takes a wholly lost segment away.
 
 ## Q-13455 — A sealed segment replaced by a shorter one with no loss recorded (lead)
 Lead, reads. The batches a replacement leaves out are a gap that every new reader finds: with no recorded loss over it,

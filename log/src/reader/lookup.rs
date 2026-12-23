@@ -480,4 +480,5 @@ use listed::Listed;
 pub use listed::{Planned, Ran};
 pub(super) use seal::trailer_of;
 use seal::{SealIndex, of, seal_start};
+pub(super) use slots::TRIED;
 pub(in crate::reader) use wanted::BySeries;
