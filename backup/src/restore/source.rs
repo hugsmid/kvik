@@ -198,6 +198,33 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
     Err(PlanError::NoRecords.into())
 }
 
+/// Refuses, before a claim is put, a source generation whose first record holds what this build does not know, such as
+/// a restore record in parts (`format.md` A.14 `0x25` field 19; Q-13541). It looks at epoch 1 of the highest generation
+/// at or below `highest` that has a record there. Whatever else is wrong is left to [`source_records`].
+pub(super) async fn refuse_newer_restore_record<S: BackupSink, E: Envelope>(
+    sink: &S,
+    env: &E,
+    keys: &Keys,
+    highest: u32,
+) -> Result<(), RestoreError> {
+    // Generation 0 begins with no restore record.
+    for g in (1..=highest).rev() {
+        let key = keys.record(g, 1);
+        let sealed = match get(sink, &key).await {
+            Ok(b) => b,
+            Err(RestoreError::Sink(SinkError::NotFound { .. })) => continue,
+            Err(e) => return Err(e),
+        };
+        return match open(env, &key, &sealed).map(|plain| UploadedRecord::decode(&plain)) {
+            Ok(Err(source @ RecordError::Unsupported(_))) => {
+                Err(RestoreError::Record { key, source })
+            }
+            _ => Ok(()),
+        };
+    }
+    Ok(())
+}
+
 /// The latest readable marker of `g`, `None` where it has none (Q-614). One that does not open or decode is passed
 /// over for the one before it, reported as a fallback; with none readable the restore fails on the latest. One of a
 /// version this build does not read fails the restore: a later build wrote it.

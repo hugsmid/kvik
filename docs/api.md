@@ -1327,8 +1327,9 @@ only, boxed `Send` futures):
   `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
   lost. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
-  `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
-  (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
+  `NoChecksums`; Q-214); a drill does not probe. A source generation that begins with a restore record this version
+  does not read also fails it before it claims (`Record`; Q-13541). An unfinished restore is resumed by
+  calling `Store::restore` again (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
   restore of it fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory
   `NotEmpty`. It returns once every file of the record's fetch set is installed or recorded lost and the generation's
   first mark is written, in every mode; a call cut short before the mark is finished by calling again. A transient

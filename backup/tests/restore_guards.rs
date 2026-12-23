@@ -5,12 +5,15 @@ mod support;
 
 use std::sync::Arc;
 
+use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::plan::{PlanError, PlanInput, PlanMode, RestorePlan};
 use kvik_backup::restore::{Prepared, RestoreDriver, RestoreError, Restorer};
 use kvik_backup::upload::Refused;
-use kvik_files::record::{Body, Rebuild, Record};
+use kvik_files::record::{Body, Rebuild, Record, RecordError, record_type};
+use kvik_log::Element;
+use kvik_log::block::encode_block;
 use kvik_log::fs::MemFs;
 use kvik_sink::fake::FakeBucket;
 use kvik_sink_api::SinkError;
@@ -340,4 +343,99 @@ fn a_retry_past_its_claim_after_a_higher_claim_is_superseded_and_claims_nothing_
         [keys.claim(1), keys.claim(2)]
     );
     assert!(fs.paths().is_empty());
+}
+
+/// A bucket with one full restore, into generation 1.
+fn restored_once() -> Arc<FaultSink> {
+    let mut src = source(ID, 2, false);
+    let sink = Arc::new(FaultSink::new(mem_with(&bucket(&mut src))));
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
+    assert_eq!(p.record.generation, 1);
+    sink
+}
+
+/// Gives the restore record that opens generation 1 the field a part of a restore record holds (`format.md` A.14).
+fn split_restore_record(sink: &FaultSink) {
+    let key = Keys::new(ID).record(1, 1);
+    let env = TestEnvelope::new(KEY);
+    let plain = env.open(&key, &sink.inner.objects()[&key]).unwrap();
+    let (previous, block) = plain.split_at(8);
+    let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
+    let mut body = block[16..16 + len].to_vec();
+    body.resize(len.next_multiple_of(4), 0);
+    body.extend_from_slice(&[19, 0, 8, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+    let mut out = previous.to_vec();
+    encode_block(block[0], 0, &body, &mut out).unwrap();
+    sink.inner.set(&key, &env.seal(&key, &out).unwrap());
+}
+
+fn assert_split_refused(sink: &Arc<FaultSink>, claimed: &[String]) {
+    let keys = Keys::new(ID);
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let before = sink.log().len();
+        let fs = MemFs::new();
+        let r = block_on(restorer(sink.clone(), &fs, mode.clone(), KEY).prepare(1));
+        match r {
+            Err(RestoreError::Record { key, source }) => {
+                assert_eq!(key, keys.record(1, 1), "{mode:?}");
+                let refused = Element::Field {
+                    entry_type: record_type::RESTORE,
+                    field: 19,
+                };
+                assert_eq!(source, RecordError::Unsupported(refused), "{mode:?}");
+            }
+            other => panic!("{mode:?}: {other:?}"),
+        }
+        let log = sink.log();
+        let mut puts = log[before..].iter().filter(|(op, _)| *op == "put");
+        match mode {
+            PlanMode::Drill => assert_eq!(puts.next(), None),
+            _ => assert!(puts.all(|(_, k)| matches!(
+                keys.parse(k),
+                Some(ObjectName::Probe | ObjectName::ChecksumProbe(_))
+            ))),
+        }
+        assert_eq!(claims(&sink.inner.objects(), ID), claimed, "{mode:?}");
+        assert!(fs.paths().is_empty(), "{mode:?}");
+    }
+}
+
+/// Q-13541.
+#[test]
+fn a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim() {
+    let sink = restored_once();
+    split_restore_record(&sink);
+    assert_split_refused(&sink, &[Keys::new(ID).claim(1)]);
+}
+
+/// A restore that stopped after its claim leaves a generation with no record; the one below is the source.
+#[test]
+fn a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim() {
+    let sink = restored_once();
+    split_restore_record(&sink);
+    let keys = Keys::new(ID);
+    sink.inner
+        .set(&keys.claim(2), &sealed_claim(ID, KEY, 2, 99));
+    assert_split_refused(&sink, &[keys.claim(1), keys.claim(2)]);
+}
+
+#[test]
+fn a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores()
+ {
+    let sink = restored_once();
+    let keys = Keys::new(ID);
+    sink.set(&keys.record(1, 1), Some(Fault::Delay(1)));
+    let fs = MemFs::new();
+    let mut r = restorer(sink.clone(), &fs, PlanMode::Full, KEY);
+    let first = block_on(r.prepare(1));
+    assert!(matches!(first, Err(RestoreError::Sink(_))), "{first:?}");
+    assert_eq!(claims(&sink.inner.objects(), ID), [keys.claim(1)]);
+    assert!(fs.paths().is_empty());
+    let (p, _) = restore(&mut r).unwrap();
+    assert_eq!((p.record.generation, p.record.source_generation), (2, 1));
+    assert_eq!(
+        claims(&sink.inner.objects(), ID),
+        [keys.claim(1), keys.claim(2)]
+    );
 }

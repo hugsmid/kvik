@@ -17000,6 +17000,24 @@ same reset stamp. The parts are read as one record, and a restore whose parts ar
 that fits one block is written without the field, as today, so an earlier build still reads it.
 **Settle by.** The first release after 1.0, with Q-292.
 
+## Q-13541 — A restore looks at the source's restore record before it claims (lead)
+Lead, durability. A full restore reads its source records after the claim (Q-615), and a claim is never withdrawn. A 1.0
+build pointed at a bucket whose newest generation begins with a part of a restore record would claim a generation each
+time it is tried, and each claim supersedes the store that is uploading there.
+**Provisional default (recommended).** After it has found the highest claimed generation and before it claims, a full
+restore gets the record at epoch 1 of the highest generation above 0 that has one, and fails with
+`RestoreError::Record` if that record is a version refusal. A sink fault there fails the call with nothing claimed.
+Anything else wrong with the record is left to the read after the claim, which stays the one that counts (Q-615). A
+drill claims nothing and a retry has its claim, so neither looks.
+**What stays.** Other version refusals still come only after the claim: a snapshot or a joined file in a later record,
+or any record of generation 0. The reason given in Q-10410, that a restore puts its claim before it reads anything, no
+longer holds to the letter; its rule does, since the claim is still put before any record of the new generation.
+Pinned in `backup/tests/restore_guards.rs` as
+`a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim`,
+`a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim` and
+`a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores`.
+**Settle by.** With Q-615.
+
 ## Q-13548 — A missing segment whose positions are lost for more than one cause (lead)
 Durability. `kvik verify` fails a segment the manifest lists as live and the disk lacks. The check of the bucket records
 the positions of a file that is on no disk and lost in the bucket as a lost range of cause 3 (Q-12783); no command

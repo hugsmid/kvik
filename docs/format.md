@@ -972,7 +972,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 
   This version writes none of them. Both parsers refuse a manifest that holds a valid one as a version refusal that
   names the type or the field: neither a writer nor a reader opens the store, and no byte of it changes. A rebuild
-  refuses as well and never leaves the record out. `0x2C` and `0x2D` are not reserved types in the sense above: no
+  refuses as well and never leaves the record out, and a full restore whose source generation begins with a part of a
+  restore record refuses before it claims (Q-13541). `0x2C` and `0x2D` are not reserved types in the sense above: no
   field list of theirs is taken or carried. They have the framing of every record, prefix and field list, and are never
   written with `skippable`: a build that does not know them would pass over them.
 - Quarantine (`0x26`, `spec.md` §8 Corrupt block, Self-repair): 1 the file, a file description (below); 2 reason
