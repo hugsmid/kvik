@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::continuity::{append, description};
 use super::lookup_properties::World;
 use super::named::{NONE, all_of, copy, misnamed, series_in, world};
-use super::segments_fill::hiding;
+use super::segments_fill::{hiding, stem};
 use super::*;
 use crate::fs::{DirEntry, Fs, Space};
 use crate::manifest::{RECORD_RESIDENCE, RECORD_SEALED};
@@ -424,8 +424,9 @@ fn a_gap_below_a_released_segment_that_is_present_is_a_hole() {
     assert!(matches!(got, Judged::Hole { .. }), "{got:?}");
 }
 
+/// The listing lacks the segment, as one that raced its return would.
 #[test]
-fn a_copy_hides_no_segment_recorded_released_and_not_yet_unlinked() {
+fn a_segment_recorded_released_and_still_there_is_read_where_a_listing_names_only_its_copy() {
     let mut w = world(5);
     let all = w.sealed();
     let wanted: Vec<_> = all[..2].iter().map(|n| all_of(series_in(&w, *n))).collect();
@@ -442,12 +443,12 @@ fn a_copy_hides_no_segment_recorded_released_and_not_yet_unlinked() {
     r.refresh().unwrap();
     let want = r.lookup(&wanted, &NONE).unwrap();
     assert!(!want.facts.is_empty());
-    let hiding = SegmentName {
+    let beside = SegmentName {
         generation: 1,
         ..all[1]
     };
-    copy(&w, all[1], hiding);
-    let mut r = w.reader_on(Arc::new(Backwards(w.fs.clone())));
+    copy(&w, all[1], beside);
+    let (_, mut r) = hiding(&w.fs, vec![stem(all[1])], "");
     r.refresh().unwrap();
     assert!(r.manifest.released.is_some(), "control: the record is held");
     for _ in 0..2 {
