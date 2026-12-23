@@ -559,6 +559,27 @@ fn a_description_that_cannot_read_is_retried_after_the_interval_and_succeeds_onc
     assert_eq!(r.w.reasons(), vec![]);
 }
 
+#[test]
+fn a_segment_whose_file_is_gone_is_not_on_its_way_to_a_description() {
+    let fs = sealed_store(2);
+    let ids: Vec<u64> = sealed_files(&fs.inner).keys().copied().collect();
+    let mut r = Rig::open(fs);
+    assert!(r.w.on_way().contains(&ids[0]));
+    let path = seg_path(ids[0], true);
+    let bytes = r.fs.inner.read(&path).unwrap();
+    r.fs.inner.remove_file(&path).unwrap();
+    r.maint();
+    assert!(!r.w.on_way().contains(&ids[0]));
+    let f = r.fs.inner.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(&bytes, 0).unwrap();
+    r.now += kvik_log::writer::DESCRIBE_RETRY_INTERVAL;
+    r.maint();
+    assert!(
+        by_id(&r.described).contains_key(&ids[0]),
+        "tried again all the same"
+    );
+}
+
 fn retry_wait(k: u32) -> std::time::Duration {
     use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 

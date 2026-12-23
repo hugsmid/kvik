@@ -660,6 +660,8 @@ pub struct LogWriter {
     damaged: BTreeSet<u64>,
     /// Unlisted segments whose retry wait has reached its cap without a read succeeding (Q-640).
     unreadable: BTreeSet<u64>,
+    /// Of the segments to describe, those whose file the last try did not find.
+    absent: BTreeSet<u64>,
     described: Vec<SealedFile>,
     disk: Disk,
     waiting: Option<Wait>,
@@ -804,6 +806,7 @@ impl LogWriter {
             describe_retry: Vec::new(),
             damaged: BTreeSet::new(),
             unreadable: BTreeSet::new(),
+            absent: BTreeSet::new(),
             described: Vec::new(),
             disk: Disk::default(),
             waiting: None,
@@ -1070,6 +1073,12 @@ impl LogWriter {
         };
         if !matches!(result, Err(DescribeError::Io(_))) {
             self.unreadable.remove(&id.file_id);
+        }
+        if matches!(&result, Err(DescribeError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            self.absent.insert(id.file_id);
+        } else {
+            self.absent.remove(&id.file_id);
         }
         match result {
             Ok(f) => self.described.push(f),
