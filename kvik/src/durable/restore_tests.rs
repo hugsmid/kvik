@@ -341,11 +341,40 @@ fn a_restore_inside_a_store_directory_is_refused_and_creates_nothing() {
             &ClockPause(r.clock.clone()),
         ))
         .unwrap_err();
+        let shown = Path::new(if store.is_empty() { "." } else { store });
         assert!(
-            matches!(&e, BackupError::InsideStore { store: s } if s == Path::new(store)),
+            matches!(&e, BackupError::InsideStore { store: s } if s == shown),
             "{dir}: {e:?}"
         );
         assert_eq!((r.fs.paths(), sink.ops()), (before, 0), "{dir}");
+    }
+}
+
+#[test]
+fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
+    for (store, dir, above) in [
+        ("", ".", None),
+        ("", "a/..", None),
+        ("", "..", None),
+        ("", "../a", None),
+        ("", "/srv/a", None),
+        ("", "./a", Some(".")),
+        ("", "a/../b", Some(".")),
+        ("live", "live/.", None),
+        ("live", "live/a/..", None),
+        ("live", "live/../other", None),
+        ("live", "live/a/../b", Some("live")),
+        ("/srv/live", "/srv/live/a/../../other", None),
+        ("/srv/live", "/srv/live/./a", Some("/srv/live")),
+        ("/", "/srv", Some("/")),
+    ] {
+        let r = rig();
+        put_file(&r.fs, Path::new(store).join(STORE).to_str().unwrap());
+        assert_eq!(
+            store_above(&r.fs, Path::new(dir)),
+            above.map(PathBuf::from),
+            "{store:?} {dir}"
+        );
     }
 }
 

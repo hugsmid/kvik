@@ -75,7 +75,13 @@ struct Ran {
 
 /// Runs the tool with `vars` alone of the variables it reads; its output must hold no secret, whole or cut off.
 fn kvik(args: &[&str], vars: &[(&str, &str)]) -> Ran {
+    kvik_in(Path::new("."), args, vars)
+}
+
+/// [`kvik`] with `cwd` as its working directory.
+fn kvik_in(cwd: &Path, args: &[&str], vars: &[(&str, &str)]) -> Ran {
     let mut c = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    c.current_dir(cwd);
     for name in VARS {
         c.env_remove(name);
     }
@@ -129,6 +135,10 @@ impl<'a> Restore<'a> {
     }
 
     fn run(&self) -> Ran {
+        self.run_in(Path::new("."))
+    }
+
+    fn run_in(&self, cwd: &Path) -> Ran {
         let key = self.dir.join(self.key);
         let endpoint = format!("http://127.0.0.1:{}", self.port);
         let mut args = vec!["restore", "--store", self.store.to_str().unwrap()];
@@ -138,7 +148,7 @@ impl<'a> Restore<'a> {
             args.push("--drill");
         }
         let vars: Vec<_> = self.vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        kvik(&args, &vars)
+        kvik_in(cwd, &args, &vars)
     }
 }
 
@@ -493,6 +503,25 @@ fn a_restore_into_a_directory_of_a_live_store_exits_1_and_creates_nothing() {
     }
     assert_eq!(bucket.count(FakeOp::Any), 0);
     block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_restore_into_the_working_directory_can_be_run_again() {
+    for drill in [true, false] {
+        let (dir, bucket) = (Dir::new(&format!("dot-{drill}")), FakeBucket::new());
+        let (port, _) = backed_up(&dir, &bucket);
+        let cwd = dir.join("restored");
+        std::fs::create_dir(&cwd).unwrap();
+        let restore = Restore {
+            drill,
+            store: ".".into(),
+            ..Restore::drill(&dir, port)
+        };
+        let first = restore.run_in(&cwd);
+        assert_eq!(first.code, 0, "{}", first.err);
+        let again = restore.run_in(&cwd);
+        assert_eq!((again.code, &again.out), (0, &first.out), "{}", again.err);
+    }
 }
 
 #[test]
