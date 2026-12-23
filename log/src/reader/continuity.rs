@@ -311,6 +311,11 @@ impl LogReader {
         if let Some(last) = self.verified.last((n.generation, n.file_id)) {
             return Ok(Some(last));
         }
+        self.trailer_last(n)
+    }
+
+    /// [`LogReader::sealed_last`] from the file as it is now.
+    pub(super) fn trailer_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         match self.read_trailer(n) {
             Ok((_, t, _)) => Ok(Some(t.last_sequence)),
             Err(Refused::Error(e)) => Err(e),

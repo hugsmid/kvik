@@ -2,7 +2,7 @@
 //! one followed to the mark's, below the mark only.
 
 use super::files::{HeldSegment, read_part};
-use super::lost_tail::{Unsealed, sealed_before};
+use super::lost_tail::{ToMark, Unsealed, Until};
 use super::{
     Fingerprint, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent, ReaderError, Scratch,
     View, VoidCause, fingerprint, io_err,
@@ -13,7 +13,7 @@ use crate::error::FormatError;
 use crate::header::HEADER_LEN;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
-use crate::scan::{Found, Resume, ScanLimit, Scanner, set_aside};
+use crate::scan::{Found, Resume, ScanLimit, Scanner, read_header, set_aside};
 use crate::writer::Position;
 
 /// Reports a hole judged before segment `n` (RC-8).
@@ -81,6 +81,7 @@ impl LogReader {
         {
             self.check_recent(view, events, held.as_ref())?;
         }
+        let until = Until::of(mark);
         let mut listing = None;
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
@@ -210,9 +211,16 @@ impl LogReader {
                 let mut s = match Scanner::resume(bytes, &id, limit, from) {
                     Ok(s) => s.keeping_content(),
                     // The point lies past the batches of a segment since cut, or sealed after a loss at its tail
-                    // (`spec.md` §3 Recovery rule 2, Q-13588): everything below it was read. The next segment's base
-                    // shows any position missing. Under a mark's limit the refusal is of the mark's own offset.
-                    Err(FormatError::ScanPoint { .. }) if whole => continue,
+                    // (`spec.md` §3 Recovery rule 2, Q-13588): everything below it was read. Under a mark's limit the
+                    // refusal is of the mark's own offset.
+                    Err(FormatError::ScanPoint { .. }) if whole => {
+                        if n.generation == mark.generation && until.is_past(n) {
+                            let header = read_header(bytes, &id).map_err(refused)?;
+                            let tail = Unsealed::past(from, header, bytes.len() as u64);
+                            self.take_open_end(view, events, n, &tail, &until)?;
+                        }
+                        continue;
+                    }
                     Err(e) => return Err(refused(e)),
                 };
                 view.file_id = file_id;
@@ -223,6 +231,13 @@ impl LogReader {
                     let Some(found) = s.next() else { break };
                     match found.map_err(refused)? {
                         Found::Region(region) => {
+                            if !whole && region.first_sequence_after.is_none() {
+                                view.to_mark = Some(ToMark {
+                                    file_id,
+                                    before: region.last_sequence_before,
+                                    last: mark.last_sequence,
+                                });
+                            }
                             if view.regions.insert((file_id, region.start, region.end)) {
                                 events.push(ReadEvent::Corruption {
                                     file_id,
@@ -340,11 +355,15 @@ impl LogReader {
                 fingerprint(&mut view.recent, bytes);
                 flush(&mut pending, n, events);
                 if whole
-                    && sealed_before(n, mark.generation)
-                    && let Some(tail) = Unsealed::of(&s, bytes)
+                    && until.is_past(n)
+                    && let Some(tail) = Unsealed::of(&s)
                 {
-                    let names = self.listed(&mut listing, mark)?;
-                    self.take_tail(view, events, n, &tail, names)?;
+                    if n.generation == mark.generation {
+                        self.take_open_end(view, events, n, &tail, &until)?;
+                    } else {
+                        let names = self.listed(&mut listing, mark)?;
+                        self.take_tail(view, events, n, &tail, names)?;
+                    }
                 }
             }
             break 'pass;

@@ -520,6 +520,11 @@ impl<'a> Scanner<'a> {
         self.header
     }
 
+    /// The bytes scanned.
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
     /// The seal blocks, when read to the end and found.
     pub fn seal(&self) -> Option<&Seal> {
         self.seal.as_ref()

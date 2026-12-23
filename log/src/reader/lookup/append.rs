@@ -115,10 +115,17 @@ pub(super) fn scan_new(
         if let Some((r, at)) = held.filter(|_| !cut) {
             map.regions.push((r.start, r.end));
             map.resume = Some(at);
+            if last && r.first_sequence_after.is_none() {
+                map.to_mark = Some(ToMark {
+                    file_id: id.file_id,
+                    before: r.last_sequence_before,
+                    last: query.last_sequence,
+                });
+            }
         }
         if last && !cut {
             map.resume = Some(end);
-            return Some(Unsealed::of(&scanner, &buf).map_or(Reached::Limit, Reached::Unsealed));
+            return Some(Unsealed::of(&scanner).map_or(Reached::Limit, Reached::Unsealed));
         }
         from = map.resume.unwrap_or(from);
         piece = part_bytes;
@@ -149,7 +156,7 @@ fn take_complete(
 ) -> Option<Taken> {
     let mut buf = buffer(usize::try_from(limit - from.offset).ok()?);
     let got = read_at_full(f, &mut buf, from.offset).ok()?;
-    buf[got..].fill(0);
+    buf.truncate(got);
     let base = from.offset;
     let header_first = match header {
         HeaderState::Valid(h) => h.base_sequence,

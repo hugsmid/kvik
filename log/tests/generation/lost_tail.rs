@@ -556,15 +556,17 @@ fn a_lookup_that_cannot_tell_where_a_damaged_end_ends_is_incomplete() {
 }
 
 #[test]
-fn a_torn_tail_of_the_current_generation_is_read_as_before() {
+fn in_the_current_generation_only_the_marks_segment_has_a_torn_tail() {
     let log = log(0);
     let new = log.segments(1);
     for fill in FILLS {
         let log = log.copy();
         let (held, last) = log.damage_from(new[1], 2, fill);
         let (all, spans) = log.read();
-        assert_eq!(missing(&all), [Hole(1, held + 1, last)], "{fill:?}");
-        assert_eq!(spans, []);
+        assert_eq!(missing(&all), [Lost(1, held + 1, Some(last))], "{fill:?}");
+        assert_eq!(spans.len(), 1);
+        assert!(!log.looks_whole(&mut log.reader(), &[]));
+        assert!(log.looks_whole(&mut log.reader(), &spans));
     }
     let open = log
         .fs

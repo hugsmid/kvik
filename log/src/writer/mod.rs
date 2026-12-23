@@ -1510,7 +1510,8 @@ impl LogWriter {
         let fits = self
             .open
             .as_ref()
-            .is_some_and(|o| o.len - o.write_offset >= batch_len);
+            .and_then(|o| o.len.checked_sub(o.write_offset))
+            .is_some_and(|left| left >= batch_len);
         let mut next = None;
         if !fits {
             // Q-3600 (c): a segment created ahead too short for this batch is replaced by one of `segment_size`.

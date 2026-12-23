@@ -16009,8 +16009,13 @@ its own generation, and no hole is given over the same positions. The known end 
 the next segment of the generation, the one before a recorded loss of a later file (Q-13628) and the restored end. If
 the next segment's header does not read, its first valid batch gives its first position, and a later segment does if
 it has none: a loss at its head is then part of the one before it. Where no end is known, (a) holds, but for Q-13629.
-A lookup over such a segment is incomplete until the region is taken as lost. In the mark's generation nothing
-changes. Pinned in `log/tests/generation/lost_tail.rs`, over any damage to the end by
+A lookup over such a segment is incomplete until the region is taken as lost. In the mark's generation the same holds
+for every segment before the mark's, sealed or awaiting its seal: only the mark's own can have a torn tail. Its end is
+the position before the next segment that reads, found by file id with no listing; with none, nothing is reported there,
+as the region in the mark's segment covers the positions. What the manifest records as lost is not reported again. A
+region a live reader reported up to the mark, while the mark was in the segment, is not reported a second time once the
+mark has left it. Pinned in `log/tests/lost_end.rs`, over damage and cuts in any segment by
+`every_way_to_read_a_damaged_log_names_the_same_lost_positions`. For the log from before a restore, pinned in `log/tests/generation/lost_tail.rs`, over any damage to the end by
 `every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`. A start, a reader process, a consumer
 behind it and health take it from there, pinned in `kvik/src/durable/restore_tail_tests.rs`. A process that had read
 the segment before the damage meets it at a query or a consumer's read, as any damage (Q-928, Q-929). `kvik verify`
@@ -16130,8 +16135,8 @@ since a segment is filled to its length and synced before use. A start could ext
 close the segment and leave the mark on it until the next commit; or move the mark at once.
 **Provisional default.** Move it at once: the start is a reset point of rule 1 (`spec.md` §3 Recovery), as for a mark whose
 segment is gone (Q-13592). Its recovery entry, with an empty tail, goes to the next segment, and the short one is sealed
-after its last kept batch, or left as it is with none. With the mark left behind, the store's own reader took the
-missing bytes as zeros until the next commit (Q-13591, Q-13594) and `kvik verify` failed the closed store. The cost is one
+after its last kept batch, or left as it is with none. With the mark left behind, it named bytes the file
+does not hold until the next commit, and `kvik verify` failed the closed store. The cost is one
 entry, a new reset stamp and a new segment for each such start, and a start that stays read-only when that segment
 cannot be made. A reader whose point in the segment, at the old mark, lies past the sealed end has read all of it and goes
 on to the next segment. The reference model has no file lengths, so it does not change.
@@ -16159,12 +16164,15 @@ A.4, that a seal in the last segment in use is read as tail bytes, turned round 
 **Settle by.** After 1.0.
 
 ## Q-13591 — A reader between a cut and the next start returns a batch that lost only zero bytes (lead)
-Lead, readers. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. A reader
-takes what the file ends before as zeros up to the mark, so it finds the batch complete and returns it. The next start
-finds the batch incomplete, records its positions as lost and moves the mark (Q-13588), and no reader returns it from then on.
-**Provisional default.** Leave it: only a reader that reads between the cut and the start sees it, the readings are the ones
-acknowledged, and only 4 lengths of a file do this.
-**Settle by.** After 1.0.
+Lead, readers. Ruled. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. A
+reader took what the file ends before as zeros up to the mark, so it found the batch complete and returned it. The next
+start finds the batch incomplete, records its positions as lost and moves the mark (Q-13588), and no reader returns it from
+then on.
+**Ruling.** A reader takes no byte the file does not hold for part of a batch, so it reports the loss the next start
+records, over the same bytes: up to the mark's offset (Q-13589). The padding after a batch's last block, which no
+checksum covers, may be absent, as for a start. Pinned as
+`a_file_that_ends_inside_the_zero_bytes_of_its_last_batch_is_lost_to_a_reader_before_the_start` and
+`a_lookup_and_a_pass_over_a_file_shorter_than_the_mark_give_the_region_to_the_marks_offset`.
 
 ## Q-13592 — A mark whose segment is gone, on the same boot (lead)
 Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start that deletes what is
@@ -16190,11 +16198,11 @@ disk, that start stays read-only (`spec.md` §3 Order of a start, step 5). Pinne
 
 ## Q-13594 — A series defined in a batch that lost only zero bytes (lead)
 Lead, durability. The case of Q-13591, on the same boot, where the batch cut inside its last 4 bytes holds the definition of a
-series. If the start left the mark where it was, the store's own reader would still return the batch it had recorded as
-lost, and `define_series` would return the old id and write nothing. The first commit would then void the batch, and
+series. A reader that took the missing bytes as zeros would still return the batch the start had recorded as lost, and
+`define_series` would return the old id and write nothing. The first commit would then void the batch, and
 every reading emitted under that id would be acknowledged and never found by a query, with no loss reported.
-**Provisional default.** The start moves the mark before the store reads (Q-13588), so the batch is gone from the first read
-and the definition is written again. The tests of every length in `kvik/tests/short_segment.rs` read the store back at
+**Provisional default.** No reader returns the batch (Q-13591), and the start moves the mark before the store reads
+(Q-13588), so the definition is written again. The tests of every length in `kvik/tests/short_segment.rs` read the store back at
 those 4 lengths too.
 **Settle by.** The release of 1.0, with Q-13588.
 
@@ -16218,3 +16226,14 @@ written only after the last batch: nothing is lost and nothing is reported. If t
 too, the loss is reported as (a) has it. Pinned as `seal_blocks_with_no_trailer_and_no_known_end_are_no_loss` and
 `a_damaged_end_with_no_known_end_is_reported_open_ended`.
 **Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13638 — A segment missing after one that awaits its seal (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Segment 1 awaits its seal, segment 2 is gone and the manifest does not name it, segment 3 holds the mark.
+Nothing tells a segment 1 whose last batches are gone from a whole one before a missing file: in both, positions are
+missing between its last batch and the first of segment 3. After a sealed segment, whose trailer gives its last
+position, a pass reports the same gap as a hole, which the store's readers pass over.
+**Provisional default (recommended).** They are reported as lost at the end of segment 1, so that the loss is not silent
+and a lookup is incomplete until it is taken as lost. The next start records the same positions. Pinned as
+`a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`.
+**Settle by.** The release of 1.0.

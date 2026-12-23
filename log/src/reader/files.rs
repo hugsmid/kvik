@@ -193,7 +193,7 @@ impl LogReader {
             usize::try_from(fp.end - fp.offset).map_err(|e| io_err(&path)(io::Error::other(e)))?;
         let mut b = vec![0u8; len];
         let got = read_at_full(f, &mut b, fp.offset).map_err(io_err(&path))?;
-        Ok(got == len && Some(crc32c(&b)) == fp.crc)
+        Ok(Some(crc32c(&b[..got])) == fp.crc)
     }
 }
 
@@ -219,7 +219,7 @@ pub(super) fn read_at_full(f: &dyn FsFile, buf: &mut [u8], offset: u64) -> io::R
 }
 
 /// Makes `b` the file's first `len` bytes as a scan resumed at `from` reads them: the header and the bytes from
-/// `from`, zero past the end of the file. The bytes between keep what `b` held unless `whole`: a scan to the mark reads
+/// `from`, `b` ending where the file does: a byte the file does not hold completes no batch. The bytes between keep what `b` held unless `whole`: a scan to the mark reads
 /// only forward from `from`; one to the end looks for seal blocks backwards from the last non-zero byte. `head_held`:
 /// `b` already holds this file's header.
 pub(super) fn read_part(
@@ -243,7 +243,7 @@ pub(super) fn read_part(
     }
     if from < len {
         let got = read_at_full(f, &mut b[from..], from as u64)?;
-        b[from + got..].fill(0);
+        b.truncate(from + got);
     }
     Ok(())
 }

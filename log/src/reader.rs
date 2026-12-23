@@ -339,16 +339,17 @@ pub enum ReadEvent {
         generation: u32,
         /// The segment is of a generation before the mark's.
         earlier: bool,
-        /// The region. In a segment of an earlier generation whose seal does not read, it runs from the last batch to
-        /// the file's end.
+        /// The region. In a segment before the mark's whose seal does not read, it runs from the last batch to the
+        /// file's end.
         region: InvalidRegion,
         /// In a segment of a generation before the mark's, the last sequence it can hold that is in force: its last
         /// (from its trailer, else from what follows it in its generation) or, if lower, the restored end's (`spec.md`
-        /// §8 Restore). `None` where neither is known (Q-13337), and in the mark's.
+        /// §8 Restore). `None` where neither is known (Q-13337). In the mark's generation, that of a region at the end
+        /// of an unsealed segment before the mark's, else `None`.
         through: Option<u64>,
     },
     /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8). Never those a
-    /// [`ReadEvent::Corruption`] at the end of an earlier generation's segment reports.
+    /// [`ReadEvent::Corruption`] at the end of a segment reports.
     Hole {
         /// The segment after the hole.
         file_id: u64,
@@ -413,6 +414,8 @@ struct View {
     recent: VecDeque<Fingerprint>,
     /// Regions returned, by file and byte span: one met again with a new extent is returned again (Q-200).
     regions: BTreeSet<(u64, u64, u64)>,
+    /// The last region that ran to a mark.
+    to_mark: Option<lost_tail::ToMark>,
     /// Batches whose last position is at or below this are passed over, their recovery entries included: what a
     /// series directory already holds ([`LogReader::start_after`]).
     floor: Position,
@@ -915,9 +918,12 @@ impl Drop for LogReader {
 }
 
 /// Computes the checksum of the remembered batches that have none, all of them read from `bytes` in this pass.
+/// A batch cut inside its padding is whole and ends past `bytes`.
 fn fingerprint(recent: &mut VecDeque<Fingerprint>, bytes: &[u8]) {
     for fp in recent.iter_mut().rev().take_while(|fp| fp.crc.is_none()) {
-        fp.crc = Some(crc32c(&bytes[fp.offset as usize..fp.end as usize]));
+        fp.crc = Some(crc32c(
+            &bytes[fp.offset as usize..bytes.len().min(fp.end as usize)],
+        ));
     }
 }
 

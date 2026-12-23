@@ -466,7 +466,7 @@ fn plan(
                     }
                 };
                 // A mark whose segment is neither in use nor sealed, which a reader refuses (Q-13592), or ends before
-                // the mark's offset, where a reader takes the missing bytes as zeros (Q-13588): a reset point, whose
+                // the mark's offset, where every reader finds the last batches lost (Q-13588): a reset point, whose
                 // entry moves the mark to a segment that holds it.
                 mark_gone = match in_use.iter().find(|&&i| segs[i].id.file_id == slot.file_id) {
                     Some(&i) => segs[i].len < slot.offset,
