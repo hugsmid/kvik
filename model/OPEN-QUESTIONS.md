@@ -15160,7 +15160,25 @@ counts from 10 s (Q-13678). The points this left open are Q-13674 to Q-13677.
 Lead, format. The losses come from the log, which the maintenance thread must not read at each look.
 **Provisional default (recommended).** As of the last change the process saw (a loss found, recorded, acknowledged or
 closed), and read again every 60 s while a loss is open or a read failed. With none known the hook reads nothing.
-**Settle by.** A measurement of the look's cost on a store with an open loss.
+**Measured (23 December), and kept at 60 s.** On ext4, a virtual machine of 4 cores at 2.30 GHz, compaction on and the
+sync interval 0; 20 looks each, taken by the test's own thread. A due look reads the log written since the last one; its
+p50 and longest time:
+
+| Facts a second | Log batches a look | Read | Page cache warm | Page cache dropped |
+|---|---|---|---|---|
+| 37 (a home) | 2,220 | 0.47 MB | 2.1 / 3.9 ms | 4.2 / 5.9 ms |
+| 37 | 60 | 0.06 MB | 0.3 / 0.4 ms | 0.8 / 1.0 ms |
+| 1,000 | 60,000 | 12.2 MB | 52 / 79 ms | 53 / 167 ms |
+| 1,000 | about 2,600 | 1.8 MB | 6.5 / 16 ms | 20 / 37 ms |
+| 1,000 | 60 | 1.2 MB | 3.9 / 5.0 ms | 8.0 / 9.7 ms |
+
+A look between two due ones takes 3 to 6 µs and reads no log. The first look of an opened store took 23 to 25 µs over a
+log of up to 2.4 million facts: the loss watch goes on with the reader the start read the log with, so nothing is read
+again. The worst case, every fact a batch of its own at 1,000 a second, is 0.1 % of `kvik-maint`; the writer groups such
+emits into fewer batches. `KVIK_LOOK_DIR` names an empty directory on the disk to measure, and the run takes about 50
+minutes:
+`cargo test --release --locked -p kvik --lib -- --ignored --nocapture measure_the_look_with_a_loss_open`.
+**Settle by.** Settled: measured above.
 
 ## Q-13028 — `StoreConfig::tiers` with a cold path (lead)
 Lead, API. The path was accepted and read by nothing: the user got no error and no cold tier. Refusing it after 1.0

@@ -362,4 +362,6 @@ pub(crate) fn status(reasons: &[Reason], waited: Duration) -> (u8, Vec<u16>) {
 }
 
 #[cfg(test)]
+mod look_cost;
+#[cfg(test)]
 pub(crate) mod tests;
