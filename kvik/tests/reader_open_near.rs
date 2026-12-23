@@ -438,7 +438,9 @@ fn the_near_check_follows_a_restore_into_the_older_generation() {
     append(&w, g, 5, 10 * CALL, Some(start));
     let mark = w.mark();
     assert_eq!(mark.generation, 1);
-    assert!(older.to_string_lossy().contains("/00000000-"), "{older:?}");
+    let name = SegmentName::parse(older.file_name().unwrap().to_str().unwrap()).unwrap();
+    assert_eq!(name.generation, 0, "{older:?}");
+    assert_eq!(older.parent(), Some(&*Path::new(&w.dir).join(LOG_DIR)));
     Reader::open(ReaderConfig::new(&w.dir).env(w.env())).unwrap();
     misname(&w, &older);
     assert_misnamed_at_open(Reader::open(ReaderConfig::new(&w.dir).env(w.env())), &older);
