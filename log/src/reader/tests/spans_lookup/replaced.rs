@@ -155,3 +155,79 @@ fn a_summary_given_up_for_ids_out_of_order_probes_none_of_them() {
     let opens = seen.take().0;
     assert!(opens < 100, "{opens}");
 }
+
+/// Before the first commit of a restored store the mark names no segment: every one is before it (Q-13455).
+#[test]
+fn a_restored_store_before_its_first_commit_notices_a_dropped_tail() {
+    let of_all = |k: usize| (k & 1 != 0, k & 2 != 0, k & 4 != 0);
+    for (facts, (recorded, walks, lists_off)) in [100, 4, 1]
+        .into_iter()
+        .flat_map(|facts| (0..8).map(move |k| (facts, of_all(k))))
+    {
+        let what = format!("{facts}, recorded {recorded}, walks {walks}, lists off {lists_off}");
+        let mut w = Timed::new();
+        w.seal_in(4, facts);
+        let (mut w, aside) = restore(w, 1);
+        assert_eq!(w.mark().file_id, 0);
+        let n = w.sealed()[1];
+        let (mut warm, _) = watched(&mut w, aside.clone());
+        if walks {
+            warm.caches.spans_off();
+        }
+        if lists_off {
+            warm.caches.lists_off();
+        }
+        let wanted = [all_of(1)];
+        assert!(whole(&look(&mut warm, &wanted)), "{what}");
+        let (first, last) = drop_last(&w, n);
+        if recorded {
+            record_lost(&w.fs, n.file_id, first, last);
+        }
+        let (mut new, _) = watched(&mut w, aside);
+        let new = look(&mut new, &wanted);
+        assert_eq!(whole(&new), recorded, "{what}");
+        for _ in 0..2 {
+            let got = look(&mut warm, &wanted);
+            assert_eq!(whole(&got), recorded, "{what}");
+            assert!(got.facts == new.facts, "{what}");
+        }
+    }
+}
+
+/// Reads through the series batches run apart from the reader, so that two of one segment may both have been planned
+/// when it is replaced (Q-13455); and what the reader held of it may be gone by the time one ends.
+#[test]
+fn every_lookup_planned_before_a_segment_lost_its_tail_judges_its_new_end() {
+    for (recorded, forgets) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("recorded {recorded}, forgets {forgets}");
+        let mut w = Timed::new();
+        w.seal_in(6, 1);
+        let n = w.sealed()[2];
+        let mut r = w.reader();
+        let needs = &times_of(&w, n)[..1];
+        assert!(whole(&look(&mut r, needs)), "{what}");
+        let mut calls = [0; 2].map(|_| {
+            let call = r.lookup_planned(needs, &NONE, Within::default());
+            call.unwrap()
+        });
+        let dropped = [0; 4].map(|_| drop_last(&w, n));
+        if recorded {
+            record_lost(&w.fs, n.file_id, dropped[3].0, dropped[0].1);
+        }
+        let new = look(&mut w.reader(), needs);
+        assert_eq!(whole(&new), recorded, "{what}");
+        for (out, planned) in &mut calls {
+            assert_eq!(planned.files(), [n.file_id], "{what}");
+            if forgets {
+                r.caches.drop_segment(n.file_id);
+            }
+            let ran = planned.run(out);
+            r.finish_planned(out, planned, ran, &NONE).unwrap();
+            assert_eq!(whole(out), recorded, "{what}");
+            assert!(out.facts == new.facts, "{what}");
+        }
+        let after = look(&mut r, needs);
+        assert_eq!(whole(&after), recorded, "{what}");
+        assert!(after.facts == new.facts, "{what}");
+    }
+}

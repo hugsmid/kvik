@@ -651,6 +651,43 @@ fn a_segment_mapped_under_the_mark_and_sealed_with_a_damaged_trailer_reads_as_in
     ]);
 }
 
+/// Q-13453: the summary has known where the damaged segment ended, so that it cannot note the gap beside it.
+#[test]
+fn a_segment_lost_beside_one_that_no_longer_reads_holds_back_a_reader_with_a_summary() {
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    let first = Ask {
+        series: 1,
+        times: Some((0, 0)),
+        ..ALL
+    };
+    for (op, ask) in [
+        (Op::Damage(0, Part::Header, 0), None),
+        (Op::Seal, None),
+        (Op::Seal, Some(first)),
+        (Op::Damage(56_655, Part::Trailer, 0), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), None),
+    ] {
+        h = h.apply(op);
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask).unwrap();
+        }
+    }
+    let at = h.facts[0].committed;
+    check_as_of(&mut h, &mut lives, at).unwrap();
+    h = h.apply(Op::Lose(21_534));
+    let id = *h.lost.first().unwrap();
+    assert!(lives.iter().all(|l| !l.took.contains(&id)));
+    for at in [i64::MIN, i64::MAX] {
+        check_as_of(&mut h, &mut lives, at).unwrap();
+    }
+    assert!(h.w.reader().position_at(i64::MAX, &NONE).unwrap().complete);
+    let [by_summary, by_walk] = &mut lives;
+    assert!(!find(by_summary, i64::MAX).unwrap().complete);
+    assert!(find(by_walk, i64::MAX).unwrap().complete);
+}
+
 proptest! {
     #[test]
     fn a_lookup_through_the_spans_equals_the_walk(
