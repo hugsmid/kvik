@@ -345,8 +345,7 @@ pub(super) fn check_label_parts(rows: &mut BTreeMap<String, VerifyRow>, summary:
                 p_first <= l.extent().1 && l.extent().0 <= p_last
             });
         if overlaps_loss && let Some(row) = rows.get_mut(&part.path) {
-            row.fail(
-                ResultKind::Error,
+            row.note(
                 "A.19",
                 "label part range overlaps recorded lost range in MANIFEST",
             );

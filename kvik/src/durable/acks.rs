@@ -1,7 +1,7 @@
 //! What the manifest says is acknowledged and seen, read from the catalogue only (corruption-ack design 3.1 B1,
 //! section 5; `spec.md` §8 Acknowledging a loss, Attention).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kvik_files::catalogue::Catalogue;
@@ -12,7 +12,8 @@ use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
 
 use super::loss;
-use super::loss::stage::{StageFacts, stage};
+use super::loss::stage::{Held, StageFacts, stage};
+use super::repair_copy::StillLost;
 use crate::config::RepairConfig;
 use crate::health::{Alert, Closed, CorruptionId, CorruptionReport, LossState};
 use crate::{LossReport, Position, Timestamp};
@@ -42,7 +43,12 @@ struct Recorded {
     acknowledged: bool,
     log: bool,
     findings: Vec<Corruption>,
-    written_at: i64,
+    /// What stage 2's wait runs from (Q-10377).
+    recorded_at: i64,
+    /// The files still lost under it.
+    lost: Vec<StillLost>,
+    /// Whether every file is listed again and no record closes it yet (Q-249).
+    restored: bool,
 }
 
 fn closed(c: &kvik_files::catalogue::Closing) -> Closed {
@@ -78,6 +84,7 @@ impl Acks {
                 (position(id), l)
             })
             .collect();
+        let restored: BTreeSet<_> = c.restored_losses().iter().map(|r| r.identity).collect();
         let losses = c
             .losses()
             .map(|l| {
@@ -85,7 +92,11 @@ impl Acks {
                     acknowledged: l.acknowledged,
                     log: l.log.is_some(),
                     findings: l.files.iter().map(|f| f.finding).collect(),
-                    written_at: l.written_at,
+                    recorded_at: c
+                        .copy_judged_at(l)
+                        .map_or(l.written_at, |t| t.max(l.written_at)),
+                    lost: c.still_lost(l).map(|f| StillLost::of(c, f.file)).collect(),
+                    restored: restored.contains(&l.identity()),
                 };
                 (position(l.identity()), r)
             })
@@ -174,31 +185,41 @@ impl Acks {
 
     /// Sets `state` and `acknowledged` on each report (repair-85c 2.3): `acknowledged` is `state` closed.
     pub(crate) fn mark(&self, reports: &mut [LossReport], repair: &RepairConfig, now: i64) {
-        self.mark_with(reports, repair, now, &|_| (false, false));
+        self.mark_with(reports, repair, now, &|_, _| Held::default());
     }
 
-    /// `mark`, with `held(l)` giving whether `l` is guarded and whether `repair_done` ended its wait (repair-85c 2.4).
+    /// Whether a loss waits only for its closing record of outcome 1.
+    pub(crate) fn any_restored(&self) -> bool {
+        self.losses.values().any(|r| r.restored)
+    }
+
+    /// `mark`, with `held` giving what the process knows of a loss, from the files still lost under it.
     pub(crate) fn mark_with(
         &self,
         reports: &mut [LossReport],
         repair: &RepairConfig,
         now: i64,
-        held: &dyn Fn(&LossReport) -> (bool, bool),
+        held: &dyn Fn(&LossReport, &[StillLost]) -> Held,
     ) {
         for l in reports {
-            let (guarded, done) = held(l);
-            let recorded_at = std::iter::once(l.identity)
+            let records: Vec<_> = std::iter::once(l.identity)
                 .chain(l.absorbed.iter().copied())
-                .filter_map(|i| self.losses.get(&i).map(|r| r.written_at))
-                .max();
+                .filter_map(|i| self.losses.get(&i))
+                .collect();
+            let lost: Vec<_> = records
+                .iter()
+                .flat_map(|r| r.lost.iter().copied())
+                .collect();
+            let held = held(l, &lost);
+            let recorded_at = records.iter().map(|r| r.recorded_at).max();
             let facts = StageFacts {
                 closing: self.closing(l),
-                copy_pending: false,
-                recorded_at,
+                copy_pending: held.copying || records.iter().any(|r| r.restored),
+                recorded_at: recorded_at.max(held.judged),
                 repair,
                 now,
-                guarded,
-                done,
+                guarded: held.guarded,
+                done: held.done,
             };
             l.state = stage(l, &facts);
             l.acknowledged = matches!(l.state, Some(LossState::Closed(_)));
@@ -254,10 +275,14 @@ impl Acks {
     }
 }
 
-/// A finding is repaired once it is neither the file's uncleared finding nor the finding of a lost file.
+/// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
+/// lost file.
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
-    c.quarantined().get(&file) != Some(&epoch) && !c.lost_files().any(|f| f.finding == finding)
+    let open = c.quarantined().get(&file) == Some(&epoch)
+        || c.hot_finding(file) == Some(epoch)
+        || c.bucket_finding(file).is_some_and(|(e, _)| e == epoch);
+    !open && !c.lost_files().any(|f| f.finding == finding)
 }
 
 /// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.

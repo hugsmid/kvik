@@ -215,9 +215,9 @@ fn reading(
 struct Compare {
     /// The wall clock stepped back in the history: `received_at` differs (Q-141) and is cleared in facts.
     wall_back: bool,
-    /// The live staleness of an observed series is replaced by its event-time value at this `now`, as a reader
-    /// process measures it (Q-140), so that the reader process's own value is checked against it.
-    event_time: Option<Timestamp>,
+    /// The live staleness of an observed series is replaced by its value at this `now` counted from the live fact's
+    /// `received_at`, as a reader process measures it (Q-140), so that the reader process's own is checked against it.
+    since_receipt: Option<Timestamp>,
 }
 
 /// Every query result, in a comparable form. Positions and `late` differ between the backends by design
@@ -289,11 +289,12 @@ fn queries(
         }
         let live = match r.live(*id) {
             Ok(Live::Value(mut v)) => {
-                if let Some(now) = cmp.event_time
+                if let Some(now) = cmp.since_receipt
                     && spec.timing == Timing::Observed
                 {
                     let limit = r.series(*id).unwrap().staleness;
-                    v.stale = limit.is_some_and(|s| now.0 - v.fact.t.0 > s.as_nanos() as i64);
+                    v.stale =
+                        limit.is_some_and(|s| now.0 - v.fact.received_at.0 > s.as_nanos() as i64);
                 }
                 v.fact = clean(v.fact);
                 format!("{v:?}")
@@ -354,7 +355,7 @@ fn run(
     )];
     let cmp = Compare {
         wall_back: history.iter().any(|s| matches!(s, Step::WallBack(_))),
-        event_time: None,
+        since_receipt: None,
     };
     for (k, step) in history.iter().enumerate() {
         match step {
@@ -435,17 +436,17 @@ fn durable_results_equal_the_model_s() {
             for (a, b) in m.iter().zip(&d) {
                 prop_assert_eq!(a, b);
             }
-            // A reader process gives the same results; the live staleness of an observed series it measures in event
-            // time (Q-140), checked against the model's live-state fact. Its window clock starts at its own open, so
-            // it is compared only where the wall clock never stepped back (its `now` is then the wall clock).
+            // A reader process gives the same results; the live staleness of an observed series it counts from
+            // `received_at` (Q-140), checked against the model's live-state fact. Its window clock starts at its own
+            // open, so it is compared only where the wall clock never stepped back (its `now` is then the wall clock).
             if !history.iter().any(|s| matches!(s, Step::WallBack(_))) {
                 let process = Reader::open(ReaderConfig::new(&dir).env(env.clone())).unwrap();
                 let cmp = Compare {
                     wall_back: false,
-                    event_time: None,
+                    since_receipt: None,
                 };
                 let model_cmp = Compare {
-                    event_time: Some(d_clock.wall()),
+                    since_receipt: Some(d_clock.wall()),
                     ..cmp
                 };
                 let want = queries(&model.reader(), &case, &ids, &specs(), model_cmp);
@@ -597,20 +598,23 @@ fn a_reader_process_answers_after_shutdown_and_power_loss() {
     assert_eq!(want.coverage, Duration::from_secs(5));
     assert_eq!(avg(&process), want);
     clock.advance(Duration::from_secs(2));
-    // The writer's process measures live staleness since the commit (2 s); a reader process, which has no commit
-    // instant, in event time (4 s since the fact, Q-140).
+    // Received at 0 s, with S = 3 s: 2 s old in either process (Q-140), though stamped 4 s ago.
     assert_eq!(stale(&s.reader()), (Some(200.0), false));
-    assert_eq!(stale(&process), (Some(200.0), true));
+    assert_eq!(stale(&process), (Some(200.0), false));
     // After a shutdown the reader keeps answering.
     block_on(s.shutdown()).unwrap();
     assert_eq!(avg(&process), want);
-    // A store opened again has no commit instant either until its next commit.
+    // A store opened again has no commit instant either until its next commit: 4 s since the receipt.
     let s = block_on(Store::open(config())).unwrap();
+    clock.advance(Duration::from_secs(2));
     assert_eq!(stale(&s.reader()), (Some(200.0), true));
+    assert_eq!(stale(&process), (Some(200.0), true));
+    // Received at 4 s.
     block_on(s.emit(&[Reading::new(g, at(-1), Value::F64(300.0))])).unwrap();
     assert_eq!(stale(&s.reader()), (Some(300.0), false));
+    clock.advance(Duration::from_secs(3));
     // A power loss keeps what was acknowledged: after the next start's recovery, a reader process answers from
-    // it, as does the writer's own reader, both in event time (3 s since the fact, not more than S).
+    // it, as does the writer's own reader, both at 7 s, not more than S since the receipt.
     fs.crash_after(0);
     drop(s);
     fs.power_loss();
@@ -624,8 +628,9 @@ fn a_reader_process_answers_after_shutdown_and_power_loss() {
         assert_eq!(w.number(), Some(3.0));
         assert_eq!(stale(r), (Some(300.0), false));
     }
-    clock.advance(Duration::from_secs(1));
+    clock.advance(Duration::from_nanos(1));
     assert_eq!(stale(&after), (Some(300.0), true));
+    assert_eq!(stale(&s.reader()), (Some(300.0), true));
     block_on(s.shutdown()).unwrap();
 }
 
@@ -652,19 +657,26 @@ fn a_commit_nobody_awaits_refreshes_live_staleness() {
         ),
     )
     .unwrap();
-    // A reading 10 s old: stale in event time, fresh on the monotonic clock since its commit. Its acknowledgement
-    // is dropped unawaited; the commit still refreshes live staleness once the log acknowledges it.
+    // Its acknowledgement is dropped unawaited; the commit still refreshes live staleness once the log acknowledges
+    // it. The wall clock then jumps 10 s: stale by `received_at`, fresh on the monotonic clock since the commit.
     drop(
         s.try_emit(&[Reading::new(g, at(-10), Value::F64(1.0))])
             .unwrap(),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut jumped = false;
     loop {
-        if let Live::Value(v) = s.reader().live(g).unwrap()
-            && !v.stale
-        {
-            assert_eq!(v.fact.number(), Some(1.0));
-            break;
+        match s.reader().live(g).unwrap() {
+            Live::Value(v) if jumped && !v.stale => {
+                assert_eq!(v.fact.number(), Some(1.0));
+                break;
+            }
+            Live::Value(_) if !jumped => {
+                clock.jump_wall(Span::from_secs(10));
+                jumped = true;
+                continue;
+            }
+            _ => {}
         }
         assert!(
             std::time::Instant::now() < deadline,

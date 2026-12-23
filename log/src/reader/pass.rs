@@ -9,6 +9,7 @@ use super::{
 };
 use crate::batch::SegmentIdentity;
 use crate::content::BatchContent;
+use crate::error::FormatError;
 use crate::header::HEADER_LEN;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -176,7 +177,7 @@ impl LogReader {
                         .map_err(io_err(&path))?;
                 }
                 if resumed.is_none()
-                    && let Some(gap) = self.gap_before(view, n, &scratch.bytes)
+                    && let Some(gap) = self.gap_before(view, n, &scratch.bytes)?
                 {
                     // The lowest segment of a first pass above the position needed: the listing once more (3.4).
                     if first == 0 && prev.is_none() && !relisted {
@@ -206,9 +207,14 @@ impl LogReader {
                     path: path.clone(),
                     error,
                 };
-                let mut s = Scanner::resume(bytes, &id, limit, from)
-                    .map_err(refused)?
-                    .keeping_content();
+                let mut s = match Scanner::resume(bytes, &id, limit, from) {
+                    Ok(s) => s.keeping_content(),
+                    // The point lies past the batches of a segment since cut, or sealed after a loss at its tail
+                    // (`spec.md` §3 Recovery rule 2, Q-13588): everything below it was read. The next segment's base
+                    // shows any position missing. Under a mark's limit the refusal is of the mark's own offset.
+                    Err(FormatError::ScanPoint { .. }) if whole => continue,
+                    Err(e) => return Err(refused(e)),
+                };
                 view.file_id = file_id;
                 view.segment_generation = n.generation;
                 view.resume = Some(from);
@@ -225,6 +231,7 @@ impl LogReader {
                                     region,
                                     through: (n.generation < mark.generation)
                                         .then(|| self.in_force_through(n))
+                                        .transpose()?
                                         .flatten(),
                                 });
                             }

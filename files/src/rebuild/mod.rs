@@ -31,6 +31,7 @@ use crate::record::{Body, EncodeError, OUTCOME_RESTORED, Publish, Rebuild, Recor
 use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
+mod relisted;
 mod restated;
 mod unknown;
 mod write;
@@ -292,6 +293,8 @@ pub fn plan(
 
     // Step 2: liveness, from the valid records and the files' named inputs alone.
     let mut live: BTreeSet<FileRef> = old.live().map(|e| e.description.file_ref()).collect();
+    let relisted = relisted::unstated(&old);
+    live.extend(relisted.iter().map(FileDescription::file_ref));
     for q in &quarantined {
         live.remove(q);
     }
@@ -300,6 +303,7 @@ pub fn plan(
     let mut lost_retired: BTreeMap<FileRef, FileDescription> = old
         .live()
         .filter(|e| old.is_lost_file(e.description.file_ref()))
+        .filter(|e| !relisted.contains(&e.description))
         .map(|e| (e.description.file_ref(), e.description.clone()))
         .collect();
     for f in lost_retired.keys() {
@@ -756,6 +760,18 @@ pub fn plan(
             input.written_at,
             Body::Publish(Publish {
                 retired: lost_after.into_values().collect(),
+                ..Publish::default()
+            }),
+        ));
+    }
+    // After the inputs of a restated merge are retired, as a listing beside a live input is refused.
+    if !relisted.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Body::Publish(Publish {
+                published: relisted,
                 ..Publish::default()
             }),
         ));

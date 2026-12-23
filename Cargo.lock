@@ -1867,6 +1867,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "jiff",
+ "kvik",
  "kvik-backup",
  "kvik-chunk",
  "kvik-files",
@@ -1892,6 +1893,7 @@ dependencies = [
  "kvik-backup",
  "kvik-files",
  "kvik-log",
+ "kvik-model",
  "kvik-sink",
  "kvik-sink-api",
  "proptest",
@@ -1922,6 +1924,7 @@ dependencies = [
  "kvik-chunk",
  "kvik-files",
  "kvik-log",
+ "kvik-sink",
  "kvik-sql",
  "kvik-tree",
  "proptest",

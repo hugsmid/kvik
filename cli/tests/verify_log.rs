@@ -24,6 +24,11 @@ fn a1_unsupported_format_major_is_an_a1_error() {
     g.write("cursors/alarms.cur", &bad_ver);
     let (out, res) = g.run("verify --no-lease --format jsonl");
     assert_row(&out, res, "cursors/alarms.cur", "error", "A.1");
+    assert_eq!(
+        find_row(&out, "cursors/alarms.cur").3,
+        "written by a newer version of kvik; open it with that version or a later one \
+         (format major version 99, supported: 1)"
+    );
 }
 
 #[test]
@@ -334,6 +339,36 @@ fn a6_damaged_entries_block_body_is_an_a6_error() {
 }
 
 #[test]
+fn a3_an_unknown_critical_field_in_a_segment_reads_as_a_newer_version_in_words() {
+    let g = GoldenStore::new();
+    let mut body = vec![0u8; 40];
+    DataPrefix {
+        first_sequence: 1,
+        received_at: T0,
+        count: 1,
+    }
+    .write(&mut body);
+    // A definition holding only field 29, empty (A.6).
+    body[24] = 1;
+    body[28] = 4;
+    body[32] = 29;
+    let path = "log/00000000-0000000000000009.open";
+    let mut seg = FileHeader::new(1, 0, 9, T0, STORE_ID).encode().to_vec();
+    encode_block(0x02, 0, &body, &mut seg).unwrap();
+    seg.resize(4096, 0);
+    g.write(path, &seg);
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert!(res.is_err());
+    let (_, result, clause, detail) = find_row(&out, path);
+    assert_eq!((&*result, &*clause), ("error", "A.3"), "{detail}");
+    assert_eq!(
+        detail,
+        "written by a newer version of kvik; open it with that version or a later one \
+         (field 29 of entry type 1, at offset 64)"
+    );
+}
+
+#[test]
 fn a7_damaged_commit_block_is_an_a7_error() {
     let g = GoldenStore::new();
     let kvl2_path = "log/00000000-0000000000000002.kvl";
@@ -615,4 +650,28 @@ fn a14_sealed_segment_range_disagreeing_with_its_manifest_record_is_an_a14_error
     let (out, res) = g.run("verify --no-lease --format jsonl");
     assert_row(&out, res, path, "error", "A.14");
     assert!(find_row(&out, path).3.contains("range"), "{out}");
+}
+
+#[test]
+fn a7_a_commit_flag_this_version_does_not_read_is_named_as_a_refusal() {
+    for flags in [1u32, 1 << 9] {
+        let g = GoldenStore::new();
+        let rel = "log/00000000-0000000000000003.open";
+        let mut bytes = g.read(rel);
+        let id = SegmentIdentity {
+            store_id: STORE_ID,
+            file_id: 3,
+            generation: 0,
+        };
+        let at = scan(&bytes, &id, ScanLimit::End).unwrap().batches[0].commit_offset() as usize;
+        bytes[at + 60..at + 64].copy_from_slice(&flags.to_le_bytes());
+        let body = crc32c(&bytes[at + 16..at + 64]);
+        bytes[at + 8..at + 12].copy_from_slice(&body.to_le_bytes());
+        let header = crc32c(&bytes[at..at + 12]);
+        bytes[at + 12..at + 16].copy_from_slice(&header.to_le_bytes());
+        g.write(rel, &bytes);
+        let (out, res) = g.run("verify --no-lease --format jsonl");
+        assert_row(&out, res, rel, "error", "A.3");
+        assert!(out.contains("commit flag bits"), "{out}");
+    }
 }

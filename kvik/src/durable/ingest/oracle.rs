@@ -366,7 +366,7 @@ impl Decider {
                 _ => false,
             };
             let late = clock.synced
-                && (out_of_order || clock.wall.saturating_sub(reach) > d.lateness_bound);
+                && (out_of_order || clock.wall.saturating_sub(reach) > s.lateness_bound_at(r.t.0));
             let row = FactRow {
                 series_id: r.series.0,
                 t: r.t.0,

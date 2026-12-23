@@ -10,7 +10,7 @@ use common::world::gauge;
 use common::{block_on, store_on};
 use kvik::{
     Backend, Consumer, ConsumerError, Gate, GateError, GateId, Input, Level,
-    MAX_GATES_PER_CONSUMER, RouteError, Select, SeriesId, Start, Store, Value,
+    MAX_GATES_PER_CONSUMER, PatternError, Select, SeriesId, Start, Store, Value,
 };
 
 fn humidity(series: impl Into<kvik::SeriesKey>) -> Gate {
@@ -100,7 +100,7 @@ fn every_gate_error_a_call_returns() {
     );
     assert_eq!(
         w("p", Gate::change(Input::value_each()).each("hall/a*/b")),
-        GateError::Pattern(RouteError::PartialWildcard)
+        GateError::Pattern(PatternError::PartialWildcard)
     );
     assert_eq!(w("a/b", humidity(id)), GateError::Name);
     block_on(c.watch("humidity", humidity(id))).unwrap();

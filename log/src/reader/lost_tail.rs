@@ -172,8 +172,8 @@ impl LogReader {
         let Some(&prev) = names.iter().rfind(below) else {
             return Ok(0);
         };
-        Ok(match self.read_trailer(prev) {
-            Some((_, t, _)) => t.last_sequence,
+        Ok(match self.sealed_last(prev)? {
+            Some(last) => last,
             None => self.tail_end(prev, names, 0)?.floor().unwrap_or(0),
         })
     }

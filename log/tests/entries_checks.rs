@@ -36,6 +36,14 @@ fn presence(field: u16) -> Result<EntriesBlock, BodyError> {
     }))
 }
 
+fn refused(entry_type: u8, field: u16, value: u8) -> Result<EntriesBlock, BodyError> {
+    Err(BodyError::Unsupported(Element::FieldValue {
+        entry_type,
+        field,
+        value,
+    }))
+}
+
 fn i64b(v: i64) -> Vec<u8> {
     v.to_le_bytes().to_vec()
 }
@@ -55,21 +63,14 @@ fn definition_field_ranges() {
         (2, replace(def_fields(), 2, vec![])),
         (2, replace(def_fields(), 2, vec![b'a'; 256])),
         (2, replace(def_fields(), 2, vec![0xFF])),
-        (3, replace(def_fields(), 3, vec![6])),
-        (3, replace(def_fields(), 3, vec![0])),
-        (4, replace(def_fields(), 4, vec![6])),
-        (5, replace(decimal_def(), 5, vec![19])),
+        (3, replace(def_fields(), 3, vec![1, 0])),
+        (5, replace(decimal_def(), 5, vec![])),
         (6, replace(def_fields(), 6, vec![b'u'; 64])),
         (7, replace(def_fields(), 7, i64b(0))),
         (7, replace(def_fields(), 7, i64b(-1))),
         (7, replace(def_fields(), 7, vec![1; 4])),
         (8, replace(def_fields(), 8, i64b(0))),
-        (9, replace(def_fields(), 9, vec![2])),
         (12, replace(def_fields(), 12, vec![0; 4])),
-        (14, replace(def_fields(), 14, vec![3])),
-        (15, replace(def_fields(), 15, vec![3])),
-        (23, replace(def_fields(), 23, vec![2])),
-        (25, replace(decimal_def(), 25, vec![3])),
         (
             26,
             replace(
@@ -78,11 +79,6 @@ fn definition_field_ranges() {
                 vec![5],
             ),
         ),
-        (
-            26,
-            replace(replace(decimal_def(), 25, vec![2]), 26, vec![19]),
-        ),
-        (27, replace(def_fields(), 27, vec![2])),
     ];
     for (field, f) in cases {
         assert_eq!(decode_one(1, f), field_err(field), "field {field}");
@@ -142,7 +138,7 @@ fn definition_field_ranges() {
     assert!(decode_one(1, fixed.clone()).is_ok());
     assert_eq!(
         decode_one(1, replace(fixed.clone(), 16, vec![3])),
-        field_err(16)
+        refused(1, 16, 3)
     );
     assert_eq!(
         decode_one(1, replace(fixed.clone(), 17, i64b(0))),
@@ -248,13 +244,16 @@ fn field_framing_order_and_unknown_elements() {
         Err(BodyError::Invalid(E::FieldOrder { entry: 0, field: 2 }))
     );
     // Unknown fields: critical refused, ignorable skipped (and not canonical).
-    assert_eq!(
-        decode_one(1, replace(def_fields(), 28, vec![])),
-        Err(BodyError::Unsupported(Element::Field {
-            entry_type: 1,
-            field: 28
-        }))
-    );
+    // 29 is reserved (A.6, Q-13058).
+    for field in [28, 29] {
+        assert_eq!(
+            decode_one(1, replace(def_fields(), field, vec![])),
+            Err(BodyError::Unsupported(Element::Field {
+                entry_type: 1,
+                field
+            }))
+        );
+    }
     assert_eq!(
         decode_one(1, replace(def_fields(), 20, i64b(0))),
         Err(BodyError::Unsupported(Element::Field {
@@ -371,7 +370,7 @@ fn other_entry_types() {
     );
     assert_eq!(
         decode_one(2, vec![(1, u32b(1)), (25, vec![2]), (26, vec![19])]),
-        field_err(26)
+        refused(2, 26, 19)
     );
     assert_eq!(
         decode_one(2, vec![(1, u32b(1)), (20, i64b(T0)), (25, vec![0])]),
@@ -411,7 +410,7 @@ fn other_entry_types() {
     assert_eq!(decode_one(7, vec![(31, vec![b'9'; 16])]), field_err(31));
     assert_eq!(
         decode_one(9, vec![(1, u32b(1)), (5, vec![19])]),
-        field_err(5)
+        refused(9, 5, 19)
     );
     // Recovery.
     let rec = vec![
@@ -446,7 +445,7 @@ fn other_entry_types() {
         if r.stamp == Some(kvik_log::mark::ResetStamp { sequence: 7, nonce: 5 })));
     assert_eq!(
         decode_one(8, replace(rec.clone(), 45, vec![4])),
-        field_err(45)
+        refused(8, 45, 4)
     );
     assert_eq!(
         decode_one(8, replace(rec.clone(), 42, vec![7; 15])),
@@ -512,7 +511,7 @@ fn routing_change_layout() {
     );
     assert_eq!(
         decode_one(5, replace(routing_fields(), 51, vec![6])),
-        field_err(51)
+        refused(5, 51, 6)
     );
     assert_eq!(decode_one(5, remove(routing_fields(), 52)), presence(52));
     assert_eq!(decode_one(5, remove(routing_fields(), 53)), presence(53));
@@ -610,6 +609,115 @@ fn routing_change_layout() {
 }
 
 #[test]
+fn an_undefined_code_of_every_one_byte_field_is_a_version_refusal() {
+    let id = || vec![(1, 1u32.to_le_bytes().to_vec())];
+    let interval = [(3, vec![5]), (16, vec![0]), (17, i64b(60)), (18, i64b(0))]
+        .into_iter()
+        .fold(def_fields(), |f, (id, v)| replace(f, id, v));
+    let raise = replace(replace(decimal_def(), 25, vec![2]), 26, vec![4]);
+    let changed = [
+        (7, i64b(SECOND)),
+        (8, i64b(3 * SECOND)),
+        (9, vec![0]),
+        (20, i64b(T0)),
+        (23, vec![0]),
+        (25, vec![2]),
+        (26, vec![6]),
+        (27, vec![0]),
+    ]
+    .into_iter()
+    .fold(id(), |f, (id, v)| replace(f, id, v));
+    let recovery = vec![
+        (40, 5u64.to_le_bytes().to_vec()),
+        (42, vec![7; 16]),
+        (43, vec![0; 8]),
+        (44, vec![0; 4]),
+        (45, vec![3]),
+        (46, vec![0; 4]),
+    ];
+    let averaged = replace(replace(routing_fields(), 56, vec![1]), 57, i64b(60));
+    let counted = replace(
+        replace(averaged.clone(), 56, vec![10]),
+        58,
+        vec![0, 1, 0, 0, 0],
+    );
+    // Entry type, a valid base, the field, the defined codes.
+    let cases: Vec<(u8, Fields, u16, std::ops::RangeInclusive<u8>)> = vec![
+        (1, def_fields(), 3, 1..=5),
+        (1, def_fields(), 4, 1..=5),
+        (1, decimal_def(), 5, 0..=18),
+        (1, def_fields(), 9, 0..=1),
+        (1, def_fields(), 14, 0..=2),
+        (1, def_fields(), 15, 0..=2),
+        (1, interval, 16, 0..=2),
+        (1, def_fields(), 23, 0..=1),
+        (1, decimal_def(), 25, 0..=2),
+        (1, raise, 26, 0..=18),
+        (1, def_fields(), 27, 0..=1),
+        (2, changed.clone(), 9, 0..=1),
+        (2, changed.clone(), 23, 0..=1),
+        (2, changed.clone(), 25, 0..=2),
+        (2, changed.clone(), 26, 0..=18),
+        (2, changed, 27, 0..=1),
+        (8, recovery, 45, 0..=3),
+        (9, replace(id(), 5, vec![5]), 5, 0..=18),
+        (5, routing_fields(), 51, 1..=5),
+        (5, routing_fields(), 53, 0..=3),
+        (5, averaged, 56, 1..=10),
+        (5, counted, 58, 0..=1),
+        (5, routing_fields(), 60, 0..=3),
+        (5, routing_fields(), 63, 1..=4),
+    ];
+    for (t, base, field, defined) in cases {
+        assert!(decode_one(t, base.clone()).is_ok(), "{t} {field}");
+        let value = base.iter().find(|f| f.0 == field).unwrap().1.clone();
+        for code in 0..=255u8 {
+            let mut v = value.clone();
+            v[0] = code;
+            let fields = replace(base.clone(), field, v);
+            let got = decode_one(t, fields.clone());
+            assert_eq!(
+                EntriesBlock::check(&entries_body(1, T0, &[(t, fields)])),
+                got.clone().map(drop)
+            );
+            if defined.contains(&code) {
+                assert!(
+                    !matches!(got, Err(BodyError::Unsupported(_))),
+                    "type {t} field {field} code {code}"
+                );
+            } else {
+                assert_eq!(got, refused(t, field, code));
+            }
+        }
+    }
+}
+
+/// A later version that adds a code may also change which other fields its entry carries.
+#[test]
+fn an_undefined_code_wins_over_an_invalid_field_of_the_same_entry() {
+    let kind = || replace(def_fields(), 3, vec![6]);
+    for f in [
+        replace(kind(), 2, vec![0xFF]),
+        replace(kind(), 1, vec![1]),
+        remove(kind(), 12),
+        replace(kind(), 24, i64b(1)),
+    ] {
+        assert_eq!(decode_one(1, f), refused(1, 3, 6));
+    }
+    // A field out of order, then a field list that does not frame: only the first is still read.
+    let mut swapped = kind();
+    swapped.swap(0, 1);
+    assert_eq!(decode_one(1, swapped), refused(1, 3, 6));
+    let mut body = entries_body(1, T0, &[(1, kind())]);
+    let (len_at, len) = (24 + 4, u32::from_le_bytes(body[28..32].try_into().unwrap()));
+    body[len_at..len_at + 4].copy_from_slice(&(len - 2).to_le_bytes());
+    assert_eq!(
+        EntriesBlock::decode(&body),
+        Err(BodyError::Invalid(ContentError::EntryOverrun { entry: 0 }))
+    );
+}
+
+#[test]
 fn entries_encode_refuses_what_it_cannot_write() {
     let one = |e| {
         EntriesBlock {
@@ -626,10 +734,26 @@ fn entries_encode_refuses_what_it_cannot_write() {
         }),
         Err(EncodeError::Content(ContentError::Field { field: 2, .. }))
     ));
-    assert!(matches!(
-        one(Entry::ScaleRaise { id: 1, scale: 19 }),
-        Err(EncodeError::Content(ContentError::Field { field: 5, .. }))
-    ));
+    let raise = |scale| Entry::ScaleRaise { id: 1, scale };
+    assert_eq!(
+        one(raise(19)),
+        Err(EncodeError::Content(ContentError::Field {
+            entry: 0,
+            field: 5
+        }))
+    );
+    let second = EntriesBlock {
+        first_sequence: 1,
+        received_at: 0,
+        entries: vec![raise(18), raise(19)],
+    };
+    assert_eq!(
+        second.encode(),
+        Err(EncodeError::Content(ContentError::Field {
+            entry: 1,
+            field: 5
+        }))
+    );
     assert!(matches!(
         one(Entry::ParameterChange(ParameterChange {
             id: 1,

@@ -1,6 +1,7 @@
 //! Calls that append an entry that is not a fact: definitions, aliases, retirements, parameter and zone changes.
 
 use super::*;
+use crate::backend::parameters;
 
 /// What a decision under the decision lock gives a call that may append an entry: nothing to append, or the entry.
 pub(super) enum Decided<T> {
@@ -151,7 +152,7 @@ impl Writer {
         self.commit_entry(|d| {
             if let Some(s) = d.registry.resolve(&spec.name) {
                 let new = registry::definition_of(spec, s.def.id, lateness)?;
-                return match registry::difference(&new, &s.def) {
+                return match registry::difference(spec, &new, &s.in_force()) {
                     None => Ok(Decided::Done(SeriesId(s.def.id))),
                     Some(field) => Err(Error::Conflict(field)),
                 };
@@ -234,32 +235,35 @@ impl Writer {
     pub(crate) fn set_parameters(
         &self,
         id: SeriesId,
+        effective_from: Timestamp,
         change: &ParameterChange,
     ) -> Result<(), Error> {
         self.commit_entry(|d| {
-            d.registry
+            let s = d
+                .registry
                 .get(id.0)
                 .ok_or_else(|| Error::UnknownSeries(id.to_string()))?;
-            if change.expected_interval.is_some()
-                || change.staleness.is_some()
-                || change.lateness_bound.is_some()
-                || change.counter.is_some()
-            {
-                return Err(Error::NotSupportedYet(
-                    "parameter changes other than the retention class",
-                ));
-            }
-            let Some(r) = change.retention else {
+            let new = parameters::plan(change, effective_from, &s.spec)?;
+            if new == Default::default() {
                 return Ok(Decided::Done(()));
+            }
+            let (class, period) = match new.retention {
+                None => (None, None),
+                Some(kvik_model::registry::RetentionClass::LongTerm) => (Some(0), None),
+                Some(kvik_model::registry::RetentionClass::Diagnostic { period }) => {
+                    (Some(1), Some(period))
+                }
             };
-            let (class, period) = match convert::retention(r)? {
-                kvik_model::registry::RetentionClass::LongTerm => (0, None),
-                kvik_model::registry::RetentionClass::Diagnostic { period } => (1, Some(period)),
-            };
+            // `format.md` A.6: field 20 goes with a dated field only, and field 7 with 8 and 27.
+            let dated = new.expected_interval.is_some() || new.lateness_bound.is_some();
             Ok(Decided::Entry(
                 Entry::ParameterChange(LogChange {
                     id: id.0,
-                    retention_class: Some(class),
+                    effective: dated.then_some(effective_from.0),
+                    expected_interval: new.expected_interval.map(Some),
+                    staleness: new.staleness.map(|n| (Some(n), s.def.staleness_set)),
+                    lateness_bound: new.lateness_bound,
+                    retention_class: class,
                     retention_period: period,
                     ..LogChange::default()
                 }),
@@ -269,6 +273,7 @@ impl Writer {
     }
 
     /// Decimal series are not supported yet: a raise or a policy change names an existing series or fails.
+    #[cfg(feature = "unstable")]
     pub(crate) fn decimal_only(&self, id: SeriesId) -> Result<(), Error> {
         self.writable()?;
         let d = lock(&self.decider);

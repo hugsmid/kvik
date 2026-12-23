@@ -8,19 +8,19 @@ use kvik_tree as kt;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-const T0: Nanos = 1_800_000_000 * SECOND + 17 * SECOND;
-const CAP: Nanos = 24 * HOUR;
+pub(super) const T0: Nanos = 1_800_000_000 * SECOND + 17 * SECOND;
+pub(super) const CAP: Nanos = 24 * HOUR;
 
 /// The readings of one series; `short` makes the next answer drop its first reading and say so.
 #[derive(Default)]
-struct Store {
-    facts: BTreeMap<Nanos, kt::Value>,
-    calls: u32,
-    short: bool,
+pub(super) struct Store {
+    pub(super) facts: BTreeMap<Nanos, kt::Value>,
+    pub(super) calls: u32,
+    pub(super) short: bool,
 }
 
 impl Store {
-    fn all(&self) -> Vec<Reading> {
+    pub(super) fn all(&self) -> Vec<Reading> {
         self.facts.iter().map(|(t, v)| (*t, v.clone())).collect()
     }
 }
@@ -50,7 +50,8 @@ impl Source for Store {
     }
 }
 
-enum Op {
+#[derive(Debug)]
+pub(super) enum Op {
     Put(Nanos, kt::Value),
     Drop(Nanos),
     At(Nanos),
@@ -58,7 +59,7 @@ enum Op {
     Reset,
 }
 
-fn oracle(p: &Params, all: &[Reading], width: Nanos, now: Nanos) -> kt::Node {
+pub(super) fn oracle(p: &Params, all: &[Reading], width: Nanos, now: Nanos) -> kt::Node {
     let start = now.saturating_sub(width);
     fold::window(p, fold::before(all, start), all, start, now, now)
 }
@@ -110,11 +111,11 @@ fn check(p: Params, width: Nanos, ops: &[Op]) -> Vec<super::Evaluated> {
     run(&mut f, &p, width, ops).unwrap()
 }
 
-fn g(x: f64) -> kt::Value {
+pub(super) fn g(x: f64) -> kt::Value {
     kt::Value::F64(x)
 }
 
-fn gauge() -> Params {
+pub(super) fn gauge() -> Params {
     Params::new(Kind::Gauge, None)
 }
 
@@ -424,7 +425,7 @@ fn coalesced_quarters_and_hours_are_aligned() {
 }
 
 /// Spans a source was asked for.
-struct Spans(Store, Vec<(Nanos, Nanos)>);
+pub(super) struct Spans(pub(super) Store, pub(super) Vec<(Nanos, Nanos)>);
 
 impl Source for Spans {
     fn readings(&mut self, s: u32, from: Nanos, to: Nanos) -> Sourced {
@@ -582,7 +583,7 @@ fn merged_minute_nodes_equal_the_fold_over_the_union_across_a_stale_gap_and_a_re
     }
 }
 
-fn kinds() -> impl Strategy<Value = Params> {
+pub(super) fn kinds() -> impl Strategy<Value = Params> {
     let s = prop_oneof![Just(None), (1i64..120).prop_map(|x| Some(x * SECOND))];
     let timing = prop_oneof![Just(Timing::Observed), Just(Timing::Scheduled)];
     prop_oneof![
@@ -624,14 +625,30 @@ fn widths() -> impl Strategy<Value = Nanos> {
 
 /// Drawn steps: (op, offset in ns from `now`, value). Offsets reach below the start (late facts, before), into the
 /// window, and ahead.
-fn steps() -> impl Strategy<Value = Vec<(u8, i64, u8)>> {
+pub(super) fn steps() -> impl Strategy<Value = Vec<(u8, i64, u8)>> {
     prop::collection::vec((0u8..16, any::<i64>(), any::<u8>()), 1..60)
 }
 
 fn ops_of(p: &Params, width: Nanos, steps: &[(u8, i64, u8)]) -> Vec<Op> {
+    ops_within(
+        p,
+        width,
+        width.min(3 * HOUR) * 2 + 10 * MINUTE,
+        width,
+        steps,
+    )
+}
+
+/// `span` is how far below `now` a drawn fact reaches, `jump` the least of the longest steps of `now`.
+pub(super) fn ops_within(
+    p: &Params,
+    width: Nanos,
+    span: Nanos,
+    jump: Nanos,
+    steps: &[(u8, i64, u8)],
+) -> Vec<Op> {
     let mut now = T0;
     let mut out = Vec::new();
-    let span = width.min(3 * HOUR) * 2 + 10 * MINUTE;
     let grid = p.interval.map_or(1, |iv| iv.length);
     // A1.6: drops and some puts land on facts already put, so withdrawals and revisions happen on every kind.
     let mut put: Vec<Nanos> = Vec::new();
@@ -652,7 +669,7 @@ fn ops_of(p: &Params, width: Nanos, steps: &[(u8, i64, u8)]) -> Vec<Op> {
                     0 => off.rem_euclid(SECOND),
                     1 => off.rem_euclid(5 * MINUTE),
                     2 => off.rem_euclid(width.min(HOUR) + 1),
-                    _ => width + off.rem_euclid(2 * HOUR),
+                    _ => jump + off.rem_euclid(2 * HOUR),
                 };
                 now += step;
                 out.push(At(now));

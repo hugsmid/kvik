@@ -63,9 +63,12 @@ impl Writer {
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
         loss::merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
-            self.driver.held(l)
-        });
+        lock(&self.acks).mark_with(
+            &mut out,
+            &self.repair,
+            self.env.clock.wall().0,
+            &|l, lost| self.knows(l, lost),
+        );
         (out, error, chunks)
     }
 
@@ -113,10 +116,11 @@ impl Writer {
         self.acknowledge(losses, seen)
     }
 
-    /// The driver's step (repair-85c 2.4): under `Automatic`, closes each loss whose stage 2 ended with outcome 2;
-    /// writes nothing while the store cannot write. Returns how many records were written.
+    /// The driver's step: closes each loss restored from its copies (Q-249), then, under `Automatic`, each loss whose
+    /// stage 2 ended with outcome 2; writes nothing while the store cannot write. Returns how many records were
+    /// written.
     pub(crate) fn drive_repair(&self) -> usize {
-        self.close_step().unwrap_or(0)
+        self.close_restored_losses() + self.close_step().unwrap_or(0)
     }
 
     fn close_step(&self) -> Result<usize, WriteError> {
@@ -436,8 +440,8 @@ impl Writer {
         use std::sync::atomic::Ordering::Relaxed;
         let mut m = MaintenanceStats::default();
         if let Some((creation, seal)) = waits {
-            m.creation_waits = Waits::from(creation);
-            m.seal_waits = Waits::from(seal);
+            m.creation_waits = Waits::of(creation);
+            m.seal_waits = Waits::of(seal);
         }
         if let Some(j) = &self.job {
             let r = lock(j);

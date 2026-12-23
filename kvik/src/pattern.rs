@@ -3,7 +3,7 @@
 //! [`overlap`] are total over any string, so a pattern the grammar refuses that a log already holds is read as built:
 //! each segment a literal, `*` alone the only wildcard (`format.md` A.6 field 55, Q-670 (b)).
 
-use crate::error::RouteError;
+use crate::error::PatternError;
 
 /// `format.md` A.6 field 55.
 const MAX_LEN: usize = 255;
@@ -11,20 +11,20 @@ const SEGMENTS: usize = 3;
 const ANY: &str = "*";
 
 /// Whether `pattern` is in the grammar, the reason it is refused if not.
-pub(crate) fn check(pattern: &str) -> Result<(), RouteError> {
+pub(crate) fn check(pattern: &str) -> Result<(), PatternError> {
     if pattern.len() > MAX_LEN {
-        return Err(RouteError::TooLong { len: pattern.len() });
+        return Err(PatternError::TooLong { len: pattern.len() });
     }
     let found = pattern.split('/').count();
     if found != SEGMENTS {
-        return Err(RouteError::Segments { found });
+        return Err(PatternError::Segments { found });
     }
     for s in pattern.split('/') {
         if s.is_empty() {
-            return Err(RouteError::EmptySegment);
+            return Err(PatternError::EmptySegment);
         }
         if s != ANY && s.contains('*') {
-            return Err(RouteError::PartialWildcard);
+            return Err(PatternError::PartialWildcard);
         }
     }
     Ok(())
@@ -78,14 +78,14 @@ mod tests {
             ("plant/*/power/", 4),
             ("/a/b/c", 4),
         ] {
-            assert_eq!(check(p), Err(RouteError::Segments { found }), "{p}");
+            assert_eq!(check(p), Err(PatternError::Segments { found }), "{p}");
         }
     }
 
     #[test]
     fn an_empty_segment_is_refused() {
         for p in ["/b/c", "a//c", "a/b/", "//", "*//*"] {
-            assert_eq!(check(p), Err(RouteError::EmptySegment), "{p}");
+            assert_eq!(check(p), Err(PatternError::EmptySegment), "{p}");
         }
     }
 
@@ -99,7 +99,7 @@ mod tests {
             "a/b/*c*",
             "**/b/c",
         ] {
-            assert_eq!(check(p), Err(RouteError::PartialWildcard), "{p}");
+            assert_eq!(check(p), Err(PatternError::PartialWildcard), "{p}");
         }
     }
 
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(p.len(), 255);
         assert_eq!(check(&p), Ok(()));
         let q = format!("{p}z");
-        assert_eq!(check(&q), Err(RouteError::TooLong { len: 256 }));
+        assert_eq!(check(&q), Err(PatternError::TooLong { len: 256 }));
     }
 
     #[test]
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(check(&p), Ok(()));
         let q = format!("{}/{}/{}", e(42), e(42), e(43));
         assert_eq!((q.len(), q.chars().count()), (256, 129));
-        assert_eq!(check(&q), Err(RouteError::TooLong { len: 256 }));
+        assert_eq!(check(&q), Err(PatternError::TooLong { len: 256 }));
     }
 
     #[test]

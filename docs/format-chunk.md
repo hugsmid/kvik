@@ -37,6 +37,7 @@ listed below is critical, `≥ 0x80` ignorable (`format.md` common rules). Ids 2
 | 9 | `scale` | `u8` 0–18 per row **with** `value_type = 2`, in row order | exactly when such a row exists | 0, 1 |
 | 10 | `generation` | `u32`, one per row | mandatory | 0, 1 |
 | 11 | `sequence` | `u64`, one per row | mandatory | 0, 2, 6 |
+| 12 | reserved, for the meaning a facts block will give it | | never in 1.0: critical, refused as unsupported (Q-13058) | |
 
 A value word is, by the row's `value_type`: the IEEE-754 bit pattern (1; every pattern, NaN payloads included); the
 two's-complement integer (2; never `i64::MIN`); the state index (3; at most `u16::MAX`); 0 or 1 (4); the text's
@@ -144,7 +145,7 @@ skipped element; any other body is not judged, and the check returns its decode 
 A body that fails one of these is invalid (for a block reached in a valid file, invalid content, `format.md` A.2):
 - `row_count` outside 1 ..= 4,096; a directory that does not fit or has a malformed length; ids not strictly
   ascending; payloads that do not end exactly at the end of the body;
-- a mandatory column missing; an encoding not allowed for its column (an unknown encoding included, and encodings
+- a mandatory column missing; an encoding of C.3 to C.8 not allowed for its column (encodings
   3–5 for a value column whose rows are not all `f64` or that holds no value word); a presence rule broken;
 - a payload that does not hold exactly its value count in its encoding: a plain payload of the wrong length; run-length
   form broken (C.4); in delta, a width above 64, a malformed LEB128, a frame cut short, non-zero padding bits or bytes
@@ -154,12 +155,14 @@ A body that fails one of these is invalid (for a block reached in a valid file, 
   bits; in compressed XOR, a declared length above the bound of C.8, a payload that is not exactly one frame with
   no dictionary and no content checksum (a skippable or second frame included), or a frame that does not decompress
   to exactly the declared length;
-- a value out of range: quality above 3, a value type outside 1–5, a scale above 18, `i64::MIN` in a decimal row, a
+- a value out of range: `i64::MIN` in a decimal row, a
   state index above `u16::MAX`, a bool other than 0 or 1, a text longer than 255 bytes or not UTF-8, texts that do not
   fill the heap exactly.
 
-Undefined flag bits (8–15) and an unknown critical column are a version refusal (`UnsupportedFormat`), not invalid
-content; undefined flag bits are refused before any per-row check. An unknown ignorable column is skipped whatever its
+Undefined flag bits (8–15), an unknown critical column, an encoding id above 6, a quality above 3, a value type outside
+1–5 and a scale above 18 are a version refusal (`UnsupportedFormat`), not invalid content; undefined flag bits are
+refused before any per-row check, and the other codes win over any check a body fails once its directory fits
+(`format.md`, Values this version does not define). An unknown ignorable column is skipped whatever its
 encoding byte; its payload is the extent its directory entry gives. A reader judges a block in this order: unknown critical element (walking the field or column list as far as it frames), then structure and order, then values; a file with a refusal anywhere in a block reports the refusal. A reader applies only these checks; a canonical check (writer
 output, golden files, a scrub) also requires the canonical body (C.10). A scaled-delta frame whose `g` is a proper divisor of the canonical one is valid and not canonical. The value count of each column comes from
 `row_count` and the flags and value types, never from a payload, and nothing is allocated from a length in the body

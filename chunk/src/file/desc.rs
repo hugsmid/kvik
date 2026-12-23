@@ -227,6 +227,17 @@ impl Description {
             4 => Level::Sparse,
             l => return Err(Bad::Unsupported(FileElement::Level(l))),
         };
+        if let Some(c) = got[usize::from(INPUTS)]
+            .filter(|raw| raw.len() % INPUT_LEN == 0)
+            .and_then(|raw| {
+                raw.as_chunks::<INPUT_LEN>()
+                    .0
+                    .iter()
+                    .find(|c| !matches!(c[0], 1 | 2))
+            })
+        {
+            return Err(Bad::Unsupported(FileElement::InputKind(c[0])));
+        }
         let i64_of = |v: &[u8]| i64::from_le_bytes(v.try_into().unwrap_or_default());
         let raw = got[usize::from(INPUTS)].ok_or(Bad::body("description inputs missing"))?;
         if raw.len() % INPUT_LEN != 0 || raw.len() / INPUT_LEN > MAX_INPUTS {
@@ -362,6 +373,14 @@ mod tests {
             Description::decode(&level),
             Err(Bad::Unsupported(FileElement::Level(5)))
         );
+        for kind in [0, 3] {
+            let mut d = sample();
+            d.inputs[1].kind = kind;
+            assert_eq!(
+                Description::decode(&d.encode()),
+                Err(Bad::Unsupported(FileElement::InputKind(kind)))
+            );
+        }
     }
 
     #[test]

@@ -6,6 +6,11 @@ use crate::durable::seed::WHOLE;
 /// A store whose lowest segment holds only the definition of a quiet series, then `note` defined and written over
 /// two more; the lowest compacted, recorded released and unlinked; closed. Returns the quiet series' id.
 fn quiet_released(name: &str) -> (Rig, SeriesId) {
+    quiet_released_after(name, |_, _| {})
+}
+
+/// [`quiet_released`] with what `then` writes in the released segment, after the quiet series' definition.
+fn quiet_released_after(name: &str, then: impl FnOnce(&Writer, SeriesId)) -> (Rig, SeriesId) {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -13,6 +18,7 @@ fn quiet_released(name: &str) -> (Rig, SeriesId) {
     let quiet = w
         .define(&SeriesSpec::new("a/b/quiet", Kind::Text, ""))
         .unwrap();
+    then(&w, quiet);
     r.clock.advance(SEAL + Duration::from_secs(1));
     w.define(&SeriesSpec::new("a/b/later", Kind::Text, ""))
         .unwrap();
@@ -59,6 +65,38 @@ fn an_unseeded_start_after_a_release_keeps_a_quiet_series_from_the_compacted_fil
         "and keeps it after the rewritten registry file"
     );
     w.shutdown().unwrap();
+}
+
+#[test]
+fn a_changed_parameter_survives_the_release_of_its_segment() {
+    use crate::series::{ParameterChange, SeriesKey};
+    use crate::time::Timestamp;
+    let mut shown = None;
+    let (r, quiet) = quiet_released_after("registry-parameters", |w, id| {
+        let every = ParameterChange::default().expected_interval(Duration::from_secs(120));
+        w.set_parameters(id, Timestamp::MIN, &every).unwrap();
+        let bound = ParameterChange::default().lateness_bound(Duration::from_secs(540));
+        w.set_parameters(id, Timestamp(0), &bound).unwrap();
+        shown = Some(w.series(&SeriesKey::Id(id)).unwrap());
+    });
+    for whole in [true, false] {
+        WHOLE.set(whole);
+        let w = Writer::open(&r.config);
+        WHOLE.set(false);
+        let w = w.unwrap();
+        assert_eq!(
+            w.series(&SeriesKey::Id(quiet)).ok(),
+            shown,
+            "unseeded {whole}"
+        );
+        let d = lock(&w.decider);
+        let s = d.registry.get(quiet.0).unwrap();
+        let dated = (s.lateness_bound_at(-1), s.lateness_bound_at(0));
+        assert_eq!(dated, (300_000_000_000, 540_000_000_000));
+        assert_eq!(s.def.staleness, Some(360_000_000_000));
+        drop(d);
+        w.shutdown().unwrap();
+    }
 }
 
 #[test]

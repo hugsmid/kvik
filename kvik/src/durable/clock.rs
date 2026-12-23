@@ -2,7 +2,8 @@
 //!
 //! `now` (spec §6) never runs backwards: max(system clock, previous value), advanced by the monotonic clock. Live
 //! staleness of an observed series (spec §5.4, Q-16) is measured on the monotonic clock since the call that last
-//! refreshed it was acknowledged; a reader process, and the writer before such a call, measure it in event time.
+//! refreshed it was acknowledged; a reader process, and the writer before such a call, measure `now` less the
+//! `received_at` of the live-state fact.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

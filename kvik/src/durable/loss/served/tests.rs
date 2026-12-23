@@ -158,3 +158,28 @@ fn a_position_in_a_withheld_range_is_reported() {
     assert_eq!(after(&c, &|_| true, lost(4, 4)).len(), 1);
     assert!(after(&c, &|_| true, lost(6, 9)).is_empty());
 }
+
+/// Q-12878: live files serve the whole range by the time a loss is restored; only these two states keep it.
+#[test]
+fn a_restored_loss_that_is_served_whole_stays_listed_with_its_whole_range() {
+    let at = |state, first, last| {
+        let l = LossReport {
+            state: Some(state),
+            ..lost(first, last)
+        };
+        after(&two_files(), &|_| true, l)
+    };
+    let restored = LossState::Closed(Closed::Restored { positions: 7 });
+    for s in [restored, LossState::Copying] {
+        for (first, last) in [(2, 6), (8, 12)] {
+            let v = at(s, first, last);
+            assert_eq!(v.len(), 1, "{s:?}");
+            assert_eq!(v[0].first, Some(Position::new(0, first)), "{s:?}");
+            assert_eq!(v[0].commit_time_before, Some(crate::Timestamp(5)));
+        }
+    }
+    for s in [Closed::Operator, Closed::ResendEnded] {
+        assert!(at(LossState::Closed(s), 2, 6).is_empty(), "{s:?}");
+    }
+    assert!(at(LossState::AwaitingOperator, 2, 6).is_empty());
+}

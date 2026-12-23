@@ -17,8 +17,13 @@ const MONDAY: i64 = 4 * DAY;
 const DELTAS: usize = 8;
 /// Two deltas merge once the oldest's last entry ends this long before `now` (Q-1551).
 const DELTA_AGE: i64 = 120 * MINUTE;
-/// A merged period overlaid by more parts than this is merged again.
+/// A merged period overlaid by at most this many parts is never merged again: a whole late day is over an eighth of
+/// a week part (Q-12766).
 const OVERLAID: usize = 4;
+/// A merged period overlaid by more parts than this is merged again whatever their bytes (Q-12766).
+const OVERLAID_MOST: usize = 32;
+/// Overlaying parts of at least one part in this many of the merged part's bytes merge it again (Q-12766).
+const OVERLAID_SHARE: u128 = 8;
 /// The most inputs one merge of a merged period overlaid by more parts takes, each holding a file open while it runs
 /// (Q-3135): beyond it the lowest-`seq` run of this many merges first, without roll-ups, and the rest next pass.
 pub const MERGE_INPUTS: usize = 64;
@@ -156,10 +161,10 @@ fn merged(root: &Root, d: i64) -> bool {
 
 /// The merges due under `root` at `now`, in order, each input in at most one (section 5 Merges): a part whose
 /// period crosses a day boundary and is no merged period is split by day (Q-1553); a merged period past its late
-/// window or settling time and overlaid by more than four parts is merged again; a day past its late window and
-/// not merged gets its day part, whatever its parts' class (Q-1820); eight
-/// deltas of a day, or two once the oldest is two hours old, merge into one; weeks, 13 and 52 weeks merge two
-/// weeks after they end.
+/// window or settling time is merged again once overlaid by more than 32 parts, or by more than four of at least
+/// an eighth of its largest part's bytes (Q-12766); a day past its late window and not merged gets its day part,
+/// whatever its parts' class (Q-1820); eight deltas of a day, or two once the oldest is two hours old, merge into
+/// one; weeks, 13 and 52 weeks merge two weeks after they end.
 pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
     let minute_from = now.saturating_sub(policy.minute_keep);
     let mut used: BTreeSet<u64> = BTreeSet::new();
@@ -210,12 +215,7 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
         if used.contains(&m.file_id) || now < t.due(m.period_start, policy) {
             continue;
         }
-        let over = root
-            .parts
-            .iter()
-            .filter(|r| r.file_id != m.file_id && inside(r, m.period_start, m.period_len))
-            .count();
-        if over > OVERLAID
+        if overlaid(root, m)
             && let Some(inputs) = whole(root, &used, m.period_start, m.period_len)
         {
             let period = vec![(m.period_start, m.period_len)];
@@ -273,6 +273,24 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
     plans
 }
 
+/// Whether the live parts inside `m`'s period are enough to merge it again. Of several merged parts of one period only
+/// the largest is asked: a small one, such as a run of late deltas merged, would count the real base as its overlay. A
+/// delta is never the base, however large (Q-12767).
+fn overlaid(root: &Root, m: &PartRef) -> bool {
+    let (mut parts, mut bytes) = (0, 0);
+    for r in root.parts.iter().filter(|r| r.file_id != m.file_id) {
+        let same = (r.period_start, r.period_len) == (m.period_start, m.period_len);
+        if same && r.class != Class::Delta && r.byte_len > m.byte_len {
+            return false;
+        }
+        if inside(r, m.period_start, m.period_len) {
+            parts += 1;
+            bytes += u128::from(r.byte_len);
+        }
+    }
+    parts > OVERLAID_MOST || (parts > OVERLAID && bytes * OVERLAID_SHARE >= u128::from(m.byte_len))
+}
+
 /// The lowest-`seq` run of at most [`MERGE_INPUTS`] of `inputs`, every live part of `period`, when there are more:
 /// a run that splits no `seq`, so no part outside it lies between its seqs. `None` to merge them all.
 fn oldest(root: &Root, inputs: &[u64]) -> Option<Vec<u64>> {
@@ -285,8 +303,9 @@ fn oldest(root: &Root, inputs: &[u64]) -> Option<Vec<u64>> {
         .filter(|r| inputs.contains(&r.file_id))
         .collect();
     parts.sort_by_key(|r| (r.seq, r.file_id));
-    // Q-3145: more than `OVERLAID` stay out besides the output, so the period is merged again, whole, with roll-ups.
-    let mut n = MERGE_INPUTS.min(parts.len() - OVERLAID - 1);
+    // Q-3145, Q-12768: more than `OVERLAID_MOST` stay out besides the output, so whatever their bytes the period is
+    // merged again, at last whole with roll-ups.
+    let mut n = MERGE_INPUTS.min(parts.len() - OVERLAID_MOST - 1);
     while n > 1 && parts[n].seq == parts[n - 1].seq {
         n -= 1;
     }

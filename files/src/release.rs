@@ -65,7 +65,7 @@ pub enum Held {
     LossOpen(RecordPosition),
     /// Item 8: no checked registry seed at or above the segment's last position.
     NoSeed,
-    /// Item 9: the segment holds a label change and no label part in force covers it (A.19 Release; Q-9986).
+    /// Item 9: the segment holds a label change and no label part covers it (`spec.md` §7 Release; Q-9986).
     NoLabelPart,
     /// Backup row 1 (precondition 1): no backup is attached in this run (Q-10246).
     BackupDetached,
@@ -144,8 +144,8 @@ pub struct Facts<'a> {
     pub labels_through: Option<u64>,
 }
 
-/// Item 9 (A.19 Release): a segment holding a label change waits for a covering part; with a backup always, as no
-/// part is uploaded yet (Q-9995).
+/// Item 9 (`spec.md` §7 Release): a segment holding a label change waits for a covering part; with a backup always, until
+/// label parts are built (Q-13177).
 pub fn label_part_missing(f: &Facts, last_sequence: u64) -> bool {
     f.has_labels && (f.backup.is_some() || f.labels_through.is_none_or(|t| t < last_sequence))
 }
@@ -168,6 +168,18 @@ pub struct Rules {
     pub release_after: Option<Duration>,
     /// The grace period on the monotonic clock.
     pub grace: Duration,
+}
+
+/// The live files whose range meets `range`: what may hold its positions.
+pub(crate) fn live_meeting(
+    c: &Catalogue,
+    range: (RecordPosition, RecordPosition),
+) -> impl Iterator<Item = &FileEntry> {
+    c.live().filter(move |h| {
+        h.description
+            .range
+            .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
+    })
 }
 
 /// 6.1's check, with backup design 3.3's rows when `f.backup` is `Some`.
@@ -206,14 +218,8 @@ pub fn release_check(
         return Err(Held::NotCompacted);
     }
     // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
-    let live: Vec<_> = c
-        .live()
-        .filter(|h| {
-            h.description.kind == kind::COMPACTED
-                && h.description
-                    .range
-                    .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
-        })
+    let live: Vec<_> = live_meeting(c, range)
+        .filter(|h| h.description.kind == kind::COMPACTED)
         .collect();
     // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
     let lost: Vec<FileRef> = c

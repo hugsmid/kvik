@@ -8,8 +8,7 @@ the [specification](../docs/spec.md). Two backends stand behind it, chosen with 
 
 > [!NOTE]
 > **Migration.** The default is now the durable backend. Choose `Backend::Model` explicitly
-> (`StoreConfig::backend`, and `ReaderConfig::backend` for its readers) for in-memory use. The `model-backend`
-> feature is empty and deprecated; it goes in the next release.
+> (`StoreConfig::backend`, and `ReaderConfig::backend` for its readers) for in-memory use.
 
 **Durable (`Backend::Durable`, the default).** The log engine of [`kvik-log`](../log/): `Store::open` runs the log's
 start (recovery, `spec.md` §3), rebuilds the series registry from the kept log and starts the `kvik-writer` and
@@ -46,12 +45,13 @@ last `Store` clone, which acts as a crash) restarts the store as it was left, so
 resyncs can be exercised in tests. `Reader::open` finds a store opened in the same process. It has no threads: its
 calls complete at once, except `Consumer::next`, which waits for a delivery, and `Store::emit`, which waits under
 back-pressure. Timers (window expiry, held-for and stale-for conditions, scheduled values taking effect) advance only
-when the store is called: before every emit and delivery poll, and on `Store::tick`, which is temporary and goes when
-the engine runs its own timers. A waiting call is woken by the next emit, routing change, confirmation or tick.
+when the store is called: before every emit and delivery poll, and on `Store::tick`, which runs due timers now.
+A waiting call is woken by the next emit, routing change, confirmation or tick.
 
 Only std types appear in signatures. The optional feature `jiff` adds conversions between the interface's time types
 and jiff 0.2's; the default feature `bundled-tzdb` embeds the time-zone database (the model backend embeds it in any
-case).
+case). Features whose name starts with `unstable` and `#[doc(hidden)]` items carry no compatibility promise
+([`docs/api.md`](../docs/api.md#what-10-promises)).
 
 ## Example
 
@@ -78,7 +78,7 @@ rules.
 |---|---|
 | Opening | `Store::open` with `create_if_missing`, one writer per directory (`OpenError::Locked`), configuration checked against its limits, site-zone check and `set_site_zone`, restart; `Reader::open(ReaderConfig)`, `refresh`, readers after the writer shuts down; `Store` clones and `shutdown(&self)` |
 | Environment | `Clock` (with `Monotonic`), `Fs`, `BootId`, `TzSource`/`TzRelease` and `Entropy` seams, each with a production and a test implementation; the backend uses the clock only |
-| Series | gauge, counter, boolean and named state, text, fixed-length interval series with a phase, versioned series; defining again, `Conflict` naming the differing field, `alias`, `retire`, `series` by id or name, a change of retention class. Other definition fields (record on change, counter rules, lateness bound, timing) are passed to the model unchanged |
+| Series | gauge, counter, boolean and named state, text, fixed-length interval series with a phase, versioned series; defining again, `Conflict` naming the differing field, `alias`, `retire`, `series` by id or name, changes of the lateness bound, expected interval and retention class. Other definition fields (record on change, counter rules, lateness bound, timing) are passed to the model unchanged |
 | Writing | `emit`, `emit_with` (`Intent::Revise`), `try_emit` returning a `Pending`; one `Outcome` per reading (recorded with its position and `outranked`, duplicate, refused); `Value::Absent` (of any supplied quality, which the duplicate rule keeps) and non-finite values recorded without a value; back-pressure as `Wait` (unsynchronised clock for host-stamped readings, critical disk), named in `stats().ingest.waiting` and health while it lasts; `EmitError::TooLarge` over the call limits |
 | Consuming | consumers by name; funnels by ids, name pattern (re-routed on definition and alias) or all; `unroute`; threshold, on-change, held-for and stale-for conditions, with or without a rolling operator; `next`, `try_next`, `confirm`; the `replayed`, `future` and `outranked` flags; overflow and catch-up; a consumer taken again replays then resyncs; resyncs in parts of at most 256 funnel states, confirmed by the last part, with nothing delivered until then; condition deliveries on the timer; `Consumer::try_emit` |
 | Reading | live state with staleness; rolling, relative, absolute and calendar windows in the site zone or a named zone; calendar day and month results; facts in the current, as-of (position or time) and history views, as a `Facts` iterator; the fact at a time (`Reader::at`), also for a versioned or forecast series; chart buckets (automatic and fixed steps) whose min and max are over readings only while the mean can come from a carried-in value; the interval containing a time; a snapshot of live state, series and losses at one cut; live sessions of `Latest` and `Tail` queries |
@@ -89,17 +89,11 @@ rules.
 Not supported by either backend (the durable backend refuses the same definitions and calls as the model, with the
 same errors):
 
-- **Decimal series** (`ValueType::Decimal`, `ValueType::decimal()`), so also `raise_scale`, the excess-precision
-  policy, `set_excess_precision` and `Refusal::ExcessPrecision`: defining one, raising a scale or changing a policy
-  returns `DefineError::NotSupportedYet`. The reference model has
-  no exact decimal values, and storing decimals as `f64` would not give the exact sums the specification promises.
-  `Value::Decimal` on an `f64` series is refused `WrongType`; `Outcome::Recorded.rounded`, `Outcome::Recorded.out_of_range` and the
-  `rounded` fact flag are never set, and the `out_of_range` count stays 0.
-- **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
-- **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`. **Backup from the store**
-  (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`, without which it is
-  `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
+- Decimal series, calendar-length interval series and partial restore are not in 1.0 ([roadmap](../docs/roadmap.md#after-10)).
+- **Parameter changes** of the staleness limit or the counter rules, and of the expected interval from a time later
+  than `Timestamp::MIN` where the staleness limit follows it: `DefineError::NotSupportedYet`.
+- **Backup from the store** (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`,
+  without which it is `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
@@ -121,7 +115,7 @@ Model backend:
   coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `loss_identities_rebuilt`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
   `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
-  time waited, `orphaned_facts`, `scale_raises`, `interval_displaced`, and `evaluations_unknown` and
+  time waited, `orphaned_facts`, and `evaluations_unknown` and
   `transitions_not_delivered`, which are not reported at all.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
   the reference model's embedded tzdata rather than through `Env::tz`.
@@ -130,10 +124,9 @@ Model backend:
 
 - **`ReaderState.stamp`** is always the zero stamp: the model has no resets. The durable backend gives the mark's.
 
-- **Gates** are judged by `kvik_model::gate::judge` over the log: a decimal set member is compared as its `f64`, a
-  named-state member on a gate whose series has no named states (every `each` gate) is `NotSupportedYet`, and after
-  a restart every transition after the last confirmed one comes again flagged `replayed`, with no replay bound
-  (Q-1583).
+- **Gates** are judged by `kvik_model::gate::judge` over the log: a named-state member on a gate whose series has no
+  named states (every `each` gate) is `NotSupportedYet`, and after a restart every transition after the last confirmed
+  one comes again flagged `replayed`, with no replay bound (Q-1583).
 
 Durable backend:
 
@@ -162,8 +155,11 @@ Durable backend:
   take local days from the time-zone rules the model embeds, not from the release `Env::tz` reports (Q-93 (c)).
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller
-  waits for it; a reader process, and a writer before its first such commit after opening, measure it in event
-  time (`now − t` of the live-state fact), as the model backend does after a restart (Q-16, Q-140).
+  waits for it; a reader process, and a writer before its first such commit after opening, measure `now` less the
+  `received_at` of the live-state fact, as the model backend does after a restart (Q-16, Q-140). With the system clock
+  set back across the restart the backends differ: this one starts `now` again from the system clock, so the series
+  reads fresh until that clock has passed the receipt by more than S; the model backend keeps its `now`, so its age
+  goes on from there (Q-12981).
 - The log's timers (group commit, mark sync, sealing) run on the process's monotonic clock, not on `Env::clock`,
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
 - A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
@@ -174,8 +170,8 @@ Durable backend:
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
   counted.
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `loss_identities_rebuilt`, the `Unknown` condition state, `scale_raises`,
-  `interval_displaced`, `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
+  it), `loss_identities_rebuilt`, the `Unknown` condition state,
+  `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
   view and returned by `export_orphaned`, but not counted yet).
 
 Different from `docs/api.md`:
@@ -187,7 +183,7 @@ Different from `docs/api.md`:
   result struct is `#[non_exhaustive]`, built with `new`, the setters, or `default()` and field assignment.
 - **Errors**: the backend adds `NotSupportedYet` to `DefineError`, `ConsumerError::NotSupportedYet`,
   `QueryError::Invalid` (a malformed query) and `QueryError::Closed`. `ConsumerError` carries the funnel-compilation
-  errors (`Route`, `Pattern` with its `RouteError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle`
+  errors (`Route`, `Pattern` with its `PatternError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle`
   refuses an alias that closes a cycle; the backup errors are `BackupError`.
 - **`Health::Closed`** after the writer shuts down, and **`Reason::ClockSkew`** (spec §9 row 5).
 - **`Backend`**, `StoreConfig::backend` and `ReaderConfig::backend` choose the backend.
@@ -207,7 +203,7 @@ Different from `docs/api.md`:
   stable-shapes principle); its futures are boxed (`SinkFuture`) so that `dyn BackupSink` works, it fails with
   `SinkError`, and `list` returns one page (`ListPage`) at a time. `Verified` (made only by `Verified::check`) is
   the proof of a copy in the deep tier.
-- **Added**: `Store::tick` (temporary), `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
+- **Added**: `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
   `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
   `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and

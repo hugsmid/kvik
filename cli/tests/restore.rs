@@ -1,4 +1,4 @@
-//! `kvik restore` on an in-memory bucket (restore-83 §2.5, Q-10262): its outcomes and exit statuses.
+//! `kvik restore` on an in-memory bucket (Q-10262): its outcomes and exit statuses.
 
 #[path = "common/bucket.rs"]
 mod bucket_support;
@@ -196,16 +196,6 @@ fn restore_without_a_bucket_or_key_or_with_a_pattern_exits_2() {
         assert!(matches!(e, kvik_cli::Error::Usage(_)), "{args}: {e}");
         assert_eq!(e.exit_code(), 2, "{args}");
     }
-}
-
-#[test]
-fn the_binary_refuses_restore_with_exit_2_as_it_has_no_sink() {
-    let f = Fixture::new();
-    let e = f
-        .run("restore --store d --bucket mem --key-file key --drill")
-        .unwrap_err();
-    assert!(matches!(e, kvik_cli::Error::Usage(_)), "{e}");
-    assert_eq!(e.exit_code(), 2);
 }
 
 /// `f`'s environment on the system file system, and a fresh directory under the target's temporary directory.

@@ -119,7 +119,7 @@ fn junk(r: &mut R, n: usize, abs: u64, dense_max: u32) -> Vec<u8> {
                     }
                     _ => 16,
                 };
-                let c = Commit {
+                let mut c = Commit {
                     generation: if r.chance(90) { 0 } else { 1 },
                     block_count: 1 + r.below(4) as u32,
                     first_sequence: 1 + r.below(50),
@@ -129,6 +129,9 @@ fn junk(r: &mut R, n: usize, abs: u64, dense_max: u32) -> Vec<u8> {
                     batch_crc32c: r.next() as u32,
                 }
                 .encode();
+                if r.chance(5) {
+                    c[44..].copy_from_slice(&(1u32 << r.below(32)).to_le_bytes());
+                }
                 let crc = if r.chance(75) { crc32c(&c) } else { 1 };
                 let len = if r.chance(92) { 48 } else { 40 };
                 starts.push(p);
@@ -154,6 +157,9 @@ fn junk(r: &mut R, n: usize, abs: u64, dense_max: u32) -> Vec<u8> {
                     .collect();
                 let s = 1 + r.below(r.1);
                 let mut b = raw_batch(&ID, abs + p as u64, &blocks, s, s, T0);
+                if r.chance(20) {
+                    set_commit_flags(&mut b, 1 << r.below(32));
+                }
                 if wrong < k {
                     let mut at = 0;
                     for blk in blocks.iter().take(wrong) {
@@ -299,6 +305,9 @@ fn build(r: &mut R, target: usize, large: bool) -> Vec<u8> {
                     b
                 }
             };
+            if r.chance(2) {
+                set_commit_flags(&mut b, 1 << r.below(32));
+            }
             if r.chance(12) {
                 let i = match r.below(4) {
                     0 => 12 + r.below(4) as usize,

@@ -49,6 +49,7 @@ pub enum Refusal {
     NotDeclared,
     /// More decimal places than the series' scale, under the policy
     /// `ExcessPrecision::Refuse` (spec §2.1).
+    #[doc(hidden)]
     #[error("needs decimal scale {scale_needed}")]
     ExcessPrecision {
         /// The scale the value needs.
@@ -172,13 +173,14 @@ pub enum OpenError {
     },
     /// A file has a newer major format version or an unknown critical
     /// element.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
@@ -320,12 +322,14 @@ pub enum DefineError {
     #[error("series is retired")]
     Retired,
     /// A scale raise that does not raise.
+    #[doc(hidden)]
     #[error("scale not raised: currently {current}")]
     ScaleNotRaised {
         /// The current scale.
         current: u8,
     },
     /// The largest stored magnitude would overflow at the new scale.
+    #[doc(hidden)]
     #[error("scale overflow: largest magnitude {largest_magnitude}")]
     ScaleOverflow {
         /// The largest magnitude stored.
@@ -383,17 +387,27 @@ pub enum QueryError {
     #[error("mark unreadable")]
     MarkUnreadable,
     /// A file has a newer major format version or an unknown critical element: a version refusal, never damage.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
         /// What was refused.
+        detail: String,
+    },
+    /// A sealed log segment's header disagrees with its file name (`format.md` A.12), found when the read first needed
+    /// it: nothing was taken from it.
+    #[error("{detail}")]
+    Misnamed {
+        /// The file.
+        file: PathBuf,
+        /// The field that disagrees and both values.
         detail: String,
     },
     /// A file is corrupt.
@@ -503,7 +517,7 @@ pub enum ConsumerError {
     /// A name pattern, in a funnel or in `emits`, is refused when routes are
     /// compiled (spec §4 Funnel).
     #[error("pattern refused: {0}")]
-    Pattern(RouteError),
+    Pattern(PatternError),
     /// A route or a change of `emits` would close a cycle between consumers
     /// (spec §4 Routing; an alias that would is [`DefineError::RouteCycle`]).
     /// Not produced by the model backend, which accepts only consumers that
@@ -542,7 +556,7 @@ pub enum ConsumerError {
 /// `/`-separated segments of a name, each a literal or `*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum RouteError {
+pub enum PatternError {
     /// Longer than 255 bytes (`format.md` A.6 field 55).
     #[error("{len} bytes, more than 255")]
     TooLong {
@@ -656,12 +670,8 @@ pub enum BackupError {
 
 /// The fields of an `UnsupportedFormat` refusal of `file`: version found, version supported, offset, detail.
 pub(crate) fn refusal(e: &kvik_log::FormatError) -> (u32, u32, Option<u64>, String) {
-    (
-        u32::from(e.found_major()),
-        u32::from(kvik_log::FORMAT_MAJOR),
-        e.offset(),
-        e.to_string(),
-    )
+    let (found, supported) = e.versions();
+    (found, supported, e.offset(), e.to_string())
 }
 
 impl OpenError {

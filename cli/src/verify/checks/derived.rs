@@ -202,7 +202,7 @@ pub(super) fn map_manifest_error(e: ManifestReadError) -> (&'static str, String)
 
 pub(super) fn map_record_error(e: RecordError) -> (&'static str, String) {
     match e {
-        RecordError::Unsupported(_) => ("A.3", format!("{e}")),
+        RecordError::Unsupported(_) => ("A.3", format!("{NEWER_VERSION} ({e})")),
         RecordError::Invalid(_) => ("A.14", format!("{e}")),
     }
 }

@@ -66,6 +66,17 @@ impl World {
         self.boot.set(Some([self.boot_count; 16]));
     }
 
+    pub fn mark(&self) -> kvik_log::mark::MarkSlot {
+        use kvik_log::store::{LOG_DIR, MARK, read_descriptor};
+        let dir = Path::new(&self.dir);
+        let store_id = read_descriptor(&*self.fs, dir).unwrap().store_id;
+        let bytes = self.fs.read(&dir.join(LOG_DIR).join(MARK)).unwrap();
+        kvik_log::mark::read_mark(&bytes, &store_id)
+            .unwrap()
+            .unwrap()
+            .1
+    }
+
     /// The bytes of the open segments, with their paths.
     pub fn segments(&self) -> Vec<(std::path::PathBuf, Vec<u8>)> {
         self.fs

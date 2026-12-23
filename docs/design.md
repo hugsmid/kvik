@@ -7,7 +7,8 @@ the status block in the [README](../README.md)). This note gives the intended di
 in [`spec.md`](spec.md).
 
 ## Requirements
-- **Solid first.** Nothing a consumer reacted to may differ from what is on disk. Every block is checksummed. On
+- **Solid first.** Nothing a consumer reacted to may differ from what is on disk; only a provisional stream, which an
+  application opens knowingly, shows readings before the sync. Every block is checksummed. On
   storage that honours sync, a crash at any point loses nothing that was acknowledged; on storage that does not,
   a loss is detected and reported (`possible_loss`, `data_lost`), never silent. One limit is accepted: a store whose
   file system is remounted within one boot can lose the one batch committed since the last mark sync, reported as
@@ -24,13 +25,14 @@ in [`spec.md`](spec.md).
 1. **Log.** Readings are validated, stamped and appended to the log in batches; a batch is synced before
    anything else sees it (group commit; a batch with nothing in flight is synced at once while the sync budget
    holds a sync, and batch syncs run at most one per interval, at least 2 ms, plus a burst of four), except a
-   batch of series at the faster durability level, seen once written, its sync starting within `max_unsynced`
+   batch of series at the faster durability level (after 1.0, roadmap 5.5b), seen once written, its sync starting within `max_unsynced`
    (spec §2.1 `durability`). Batches are committed on `kvik-writer`, or, with `log.commit_on_caller`, on the
    calling thread while no other commit runs (spec §3 Threads).
-2. **Delivery.** Only after its acknowledgement (the sync, or the write at the faster level), funnels deliver to
+2. **Delivery.** Only after its acknowledgement (the sync, or, after 1.0, the write at the faster level), funnels deliver to
    consumers and live state updates. A funnel is a route
    compiled from configuration: series selection, optional windowed operator, condition, consumer. A consumer
-   that falls behind catches up from the log; it never blocks the log or other consumers.
+   that falls behind catches up from the log; it never blocks the log or other consumers. Beside this, a provisional
+   stream hands over accepted readings before the sync and then says which were saved or withdrawn (spec §4).
 3. **Summary tree.** Per series, summaries over time: stored 1-minute and 15-minute nodes, calendar days and
    months in the site zone. The levels serve as roll-ups, as the path for chart drill-down, and as the basis for
    windowed operators: whole nodes in the middle, raw facts at the edges.

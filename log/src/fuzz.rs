@@ -278,3 +278,47 @@ pub fn decode_label(data: &[u8]) {
         );
     }
 }
+
+/// Feeds `data` to the cursor file and store descriptor decoders (`format.md` A.15, A.12), as a whole file and as the
+/// body of a checksum-valid block of each type; whatever decodes must encode to bytes that decode to the same value.
+/// Panics only if a check fails; never for any input.
+pub fn decode_control(data: &[u8]) {
+    use crate::cursor;
+    use crate::header::kind;
+    let mut id = [0u8; 16];
+    if let Some(s) = data.get(40..56) {
+        id.copy_from_slice(s);
+    }
+    let framed = |k: u8, t: u8| {
+        let mut f = FileHeader::new(k, 0, 0, 0, id).encode().to_vec();
+        crate::block::encode_block(t, 0, data, &mut f).expect("a fuzz input fits a block");
+        f
+    };
+    for f in [data.to_vec(), framed(kind::CURSOR, 0x30)] {
+        if let Ok(c) = cursor::decode(&f, &id) {
+            let mut again = cursor::encode_header(id, c.generation, 0).to_vec();
+            again.extend(cursor::encode_block(&c.state).expect("a decoded cursor encodes"));
+            assert_eq!(
+                cursor::decode(&again, &id).expect("again").state,
+                c.state,
+                "a cursor round-trips"
+            );
+        }
+    }
+    if let Some(c) = cursor::decode_checkpoint(data) {
+        let again = cursor::encode_checkpoint(&c).expect("a decoded checkpoint encodes");
+        assert_eq!(cursor::decode_checkpoint(&again), Some(c));
+    }
+    for f in [data.to_vec(), framed(kind::STORE, 0x01)] {
+        if let Ok(d) = crate::store::StoreDescriptor::decode(&f)
+            // `encode` cuts a longer software version.
+            && d.software.as_ref().is_none_or(|s| s.len() <= 255)
+            && let Ok(again) = d.encode()
+        {
+            assert_eq!(
+                crate::store::StoreDescriptor::decode(&again).expect("again"),
+                d
+            );
+        }
+    }
+}

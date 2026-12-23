@@ -19,6 +19,19 @@ pub enum FileElement {
     IndexFlags(u16),
     /// A commit-times column id below `0x80` that v1 does not define.
     TimesColumn(u8),
+    /// An encoding of a known commit-times column that v1 does not define.
+    TimesEncoding {
+        /// The column.
+        column: u8,
+        /// The encoding id.
+        encoding: u8,
+    },
+    /// The kind of an input of the description, none of those v1 defines.
+    InputKind(u8),
+    /// The value type of a chunk index entry's bounds, none of those v1 defines.
+    IndexValueType(u8),
+    /// The scale of a chunk index entry's bounds, above the greatest v1 defines.
+    IndexScale(u8),
     /// An unknown critical element of a data block (`docs/format-chunk.md` C.11).
     Data(crate::Element),
     /// An unknown critical element of an entries block (`format.md` A.6).

@@ -381,6 +381,7 @@ fn plan(
     let mut kept: Vec<usize> = segs.iter().map(|s| s.batches.len()).collect();
     let mut zero = Vec::new();
     let mut reset = false;
+    let mut mark_gone = false;
     // Complete batches beyond a readable mark of the current boot.
     // Rule 1: a recovery entry beyond the mark written by an earlier start that stopped before its mark (Q-117).
     let mut adopt_beyond: Option<(usize, usize)> = None;
@@ -464,10 +465,18 @@ fn plan(
                         HEADER_LEN as u64
                     }
                 };
+                // A mark whose segment is neither in use nor sealed, which a reader refuses (Q-13592), or ends before
+                // the mark's offset, where a reader takes the missing bytes as zeros (Q-13588): a reset point, whose
+                // entry moves the mark to a segment that holds it.
+                mark_gone = match in_use.iter().find(|&&i| segs[i].id.file_id == slot.file_id) {
+                    Some(&i) => segs[i].len < slot.offset,
+                    None => slot.file_id > sealed_last.map_or(0, |s| s.0),
+                };
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
                 reset = n == 1
+                    || mark_gone
                     || !unused_dirty.is_empty()
                     || targets.iter().any(|&i| {
                         segs[i].id.file_id >= slot.file_id && segs[i].last_nonzero > from_of(i)
@@ -490,7 +499,9 @@ fn plan(
                             .iter()
                             .any(|&u| segs[u].id.file_id > segs[i].id.file_id)
                         && b.offset == from
-                        && s.last_nonzero <= b.offset + rec.tail_bytes.max(b.end - b.offset)
+                        && s.last_nonzero
+                            <= b.offset
+                                .saturating_add(rec.tail_bytes.max(b.end - b.offset))
                         && !s
                             .tail_commits
                             .iter()
@@ -642,7 +653,10 @@ fn plan(
     }
     // Where writing resumes: the last segment in use, after its kept bytes, and after a lost region at its tail
     // below the mark, which is never overwritten.
-    let resume_in = last_in_use;
+    // An entry that moves a mark off a segment that is gone or short goes past that segment, never into an earlier one: there the
+    // next start would not find it beyond the mark, nor adopt it (Q-13593).
+    let resume_in = last_in_use
+        .filter(|&i| !mark_gone || mark_slot.is_some_and(|m| segs[i].id.file_id > m.file_id));
     let mut write_offset = match (resume_in, last_kept) {
         (Some(r), Some((i, j))) if r == i => segs[i].batches[j].end,
         _ => HEADER_LEN as u64,
@@ -698,7 +712,7 @@ fn plan(
                     // The tail it reported began where it was written; as the first batch of its segment it may have
                     // gone to a new segment, so then only its own length counts.
                     let reported = if j == 0 { 0 } else { rec.tail_bytes };
-                    let within = end <= b.offset + reported.max(b.end - b.offset);
+                    let within = end <= b.offset.saturating_add(reported.max(b.end - b.offset));
                     let later = s
                         .tail_commits
                         .iter()
@@ -1204,9 +1218,8 @@ pub(super) fn start(
     match p.rule {
         StartRule::SameBoot => {
             // Step 2: truncate after the mark; sync the truncated segments, those holding a lost range, and the
-            // directory. At a reset point (a complete batch or any non-zero byte beyond the mark) nothing is zeroed
-            // before the recovery entry is written (steps 5 and 6); an adopted entry is written again in place
-            // (Q-117).
+            // directory. At a reset point nothing is zeroed before the recovery entry is written (steps 5 and 6); an
+            // adopted entry is written again in place (Q-117).
             if !p.reset {
                 for &(i, from, to) in &p.zero {
                     if let Err(e) = zero_fill(&*files[&i], from, to) {
@@ -1487,7 +1500,7 @@ pub(super) fn start(
             };
             let builder: BatchBuilder = content.builder().expect("a recovery entry encodes");
             let need = builder.data_len() + 64;
-            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset + need);
+            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset.saturating_add(need));
             let mut header_after: Option<FileHeader> = None;
             // In a new segment when the open one is full, or when no segment is in use.
             let (file, id, at, path): (&dyn FsFile, SegmentIdentity, u64, PathBuf) = if fits {

@@ -1,0 +1,145 @@
+//! A sealed segment's name, checked against its header at first use (`format.md` A.12, Q-12687): nothing is taken from
+//! a segment, nor ruled out by its index, before its header agrees with its name.
+
+use std::collections::HashSet;
+
+use super::files::read_at_full;
+use super::{LogReader, ReaderError};
+use crate::fs::OpenMode;
+use crate::header::{FileHeader, HEADER_LEN};
+use crate::name::SegmentName;
+use crate::sealed_check::{Named, is_own, judge, listed_on_disk, named_by};
+
+/// Why nothing is taken from a sealed segment.
+#[derive(Debug)]
+pub(super) enum Refused {
+    /// It does not read, or it is listed and its header disagrees with its name.
+    Unreadable,
+    /// Its header does not decode.
+    Undecodable,
+    /// It is an identical copy of another segment.
+    Copy,
+    /// Its header refuses the call.
+    Error(ReaderError),
+}
+
+/// A segment as a call over a listing meets it.
+#[derive(Debug)]
+pub(super) enum Met<T> {
+    /// What was read of it, its header agreeing with its name.
+    Read(T),
+    /// Left to its own checks.
+    Unreadable,
+    /// A copy below the mark: left out.
+    Copy,
+}
+
+impl LogReader {
+    /// Judges segment `n` by `head`, its first bytes: [`Named::Refused`] is the error. An unsealed segment is judged
+    /// by its scan alone. The manifest is read only when they disagree.
+    pub(super) fn named(&self, n: SegmentName, head: &[u8]) -> Result<Named, ReaderError> {
+        if !n.sealed {
+            return Ok(Named::Own);
+        }
+        let header = head.get(..HEADER_LEN).and_then(FileHeader::decode);
+        if let Some(h) = &header {
+            if is_own(&self.store_id, &n, h) {
+                return Ok(Named::Own);
+            }
+            if h.store_id == self.store_id && self.verified.copy_of(n) == Some(named_by(h)) {
+                return Ok(Named::Copy);
+            }
+        }
+        let fs = &*self.cfg.fs;
+        let listed = |n: &SegmentName| {
+            listed_on_disk(fs, &self.cfg.dir, &self.store_id).contains(&(n.generation, n.file_id))
+        };
+        let path = self.log_dir.join(n.to_string());
+        let judged = judge(fs, &self.store_id, &n, &path, header.as_ref(), &listed);
+        match (judged, header) {
+            (Named::Refused(e), _) => Err(e.into()),
+            (Named::Copy, Some(h)) => {
+                self.verified.set_copy(n, named_by(&h));
+                Ok(Named::Copy)
+            }
+            (judged, _) => Ok(judged),
+        }
+    }
+
+    /// `read` of the segment a listing names `name`. A copy of a segment with the same file id in another generation
+    /// hides it, as a listing keeps one name a file id: `name` becomes the original's. A copy under the mark's name,
+    /// or one of a segment a lookup took a fact from, is unreadable: what stood there is gone.
+    pub(super) fn meet<T>(
+        &self,
+        name: &mut SegmentName,
+        mark_file: u64,
+        read: impl Fn(SegmentName) -> Result<T, Refused>,
+    ) -> Result<Met<T>, ReaderError> {
+        let mut got = read(*name);
+        if matches!(got, Err(Refused::Copy)) {
+            if name.file_id == mark_file {
+                return Ok(Met::Unreadable);
+            }
+            match self.hidden_by(*name) {
+                Some(original) => {
+                    *name = original;
+                    got = read(original);
+                }
+                None if self.caches.stood.contains(&name.file_id) => return Ok(Met::Unreadable),
+                None => return Ok(Met::Copy),
+            }
+        }
+        match got {
+            Ok(t) => Ok(Met::Read(t)),
+            Err(Refused::Error(e)) => Err(e),
+            Err(Refused::Unreadable | Refused::Undecodable | Refused::Copy) => Ok(Met::Unreadable),
+        }
+    }
+
+    /// Takes the copies already met out of a listing's `names`, as [`LogReader::meet`] does. One whose header no
+    /// longer names its original is forgotten, with what is cached under its file id, and stays (Q-12820).
+    pub(super) fn without_copies(&mut self, names: &mut Vec<SegmentName>, mark_file: u64) {
+        if !self.verified.any_copy() {
+            return;
+        }
+        let mut put_right = HashSet::new();
+        names.retain_mut(|n| {
+            let Some(original) = self.verified.copy_of(*n) else {
+                return true;
+            };
+            if n.file_id == mark_file {
+                return true;
+            }
+            if !self.still_names(*n, original) {
+                self.verified.forget_copy(*n);
+                put_right.insert(n.file_id);
+                return true;
+            }
+            self.hidden_by(*n).map(|original| *n = original).is_some()
+        });
+        if !put_right.is_empty() {
+            let mut keep: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
+            keep.retain(|id| !put_right.contains(id));
+            self.caches.keep_listed(&keep);
+        }
+    }
+
+    /// Whether the header under the name `n` names `original`.
+    fn still_names(&self, n: SegmentName, original: SegmentName) -> bool {
+        let mut head = [0u8; HEADER_LEN];
+        self.cfg
+            .fs
+            .open(&self.log_dir.join(n.to_string()), OpenMode::Read)
+            .and_then(|f| read_at_full(&*f, &mut head, 0))
+            .is_ok_and(|got| got == HEADER_LEN)
+            && FileHeader::decode(&head)
+                .is_some_and(|h| h.store_id == self.store_id && named_by(&h) == original)
+    }
+
+    /// The original of the copy `n`, if both have one file id.
+    fn hidden_by(&self, n: SegmentName) -> Option<SegmentName> {
+        self.verified
+            .copy_of(n)
+            .filter(|original| original.file_id == n.file_id)
+    }
+}

@@ -2,7 +2,8 @@
 //! `--live`), `tail`, `range`, `at`, `summary`, `health`, `info` and `verify`, which write nothing to the store directory
 //! but a temporary lease under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), and the writer's
 //! commands `rebuild` and `record-lost`, which open the store as its writer, `lost-check`, a reader's preview of
-//! `record-lost`, and `restore`, which [`restore::run`] runs on a sink the caller gives (Q-10262).
+//! `record-lost`, and `restore`, which runs on the S3 sink its arguments and the environment name (Q-10262);
+//! [`restore::run`] runs it on any sink.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -12,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod bucket;
 mod commands;
 mod files;
 mod live;
@@ -34,6 +36,8 @@ pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, Since
 pub enum Error {
     /// The command line is wrong.
     Usage(String),
+    /// `restore` cannot make its sink from the arguments and the environment; nothing was contacted or written.
+    Setup(String),
     /// The store could not be opened for reading.
     Open(kvik::OpenError),
     /// A read failed.
@@ -50,6 +54,9 @@ pub enum Error {
     Writer(String),
     /// `restore` failed; the directory holds what the restore wrote (`cli/README.md` Exit status).
     Restore(kvik::BackupError),
+    /// `restore` ended, with this many ranges of positions lost: the bucket no longer holds their files, or holds other
+    /// content under their keys. The ranges were written.
+    RestoredWithLosses(usize),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
     /// A statement of `kvik sql` failed while it ran (the pool exhausted, a division by zero).
@@ -70,12 +77,12 @@ pub const EXIT_TEMPFAIL: u8 = 75;
 pub const EXIT_REFUSED: u8 = 3;
 
 impl Error {
-    /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage or a
+    /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage or set-up or a
     /// verify that found errors, 3 for a refused `record-lost` or `lost-check`, 75 for an expired cut or a restore
     /// that may succeed when run again, else 1.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Error::Usage(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
+            Error::Usage(_) | Error::Setup(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
             Error::Query(kvik::QueryError::CutExpired) => EXIT_TEMPFAIL,
             Error::Output(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
             Error::Refused(_) => EXIT_REFUSED,
@@ -90,7 +97,7 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Usage(s) => write!(f, "{s}"),
+            Error::Usage(s) | Error::Setup(s) => write!(f, "{s}"),
             Error::Open(e) => write!(f, "cannot read the store: {e}"),
             Error::Query(kvik::QueryError::CutExpired) => {
                 write!(
@@ -115,7 +122,19 @@ impl std::fmt::Display for Error {
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
-            Error::Restore(e) => write!(f, "restore: {e}"),
+            Error::Restore(e) => {
+                write!(f, "restore: {e}")?;
+                match restore::advice(e) {
+                    Some(next) => write!(f, "\nnext: {next}"),
+                    None => Ok(()),
+                }
+            }
+            Error::RestoredWithLosses(n) => write!(
+                f,
+                "restore: not a whole restore: {n} range{} of positions lost, as the bucket no longer holds the file, \
+                 or holds one that does not verify",
+                if *n == 1 { "" } else { "s" }
+            ),
             Error::Sql(e) => write!(f, "{e}"),
             Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
@@ -182,10 +201,9 @@ pub fn run(
     match a.command {
         Command::Rebuild => return rebuild(&a, &env),
         Command::Restore { .. } => {
-            return Err(Error::Usage(
-                "restore is not supported yet by this binary: it has no sink; see cli/README.md"
-                    .into(),
-            ));
+            let done = bucket::restore(&a, &|name| std::env::var_os(name), &env, out);
+            out.flush()?;
+            return done;
         }
         Command::RecordLost(call) => {
             let done = lost::record(&a, call, &env, out);

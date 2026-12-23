@@ -170,7 +170,7 @@ fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 #[test]
 fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
-    use kvik_log::manifest::{read_manifest, released_segments};
+    use kvik_log::manifest::{ManifestError, read_manifest, released_segments};
     for v in [1u8, 4] {
         let (good, body) = manifest_with_residence(&[v]);
         let read = read_manifest(&good, &[2; 16]).unwrap();
@@ -181,14 +181,7 @@ fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
         );
         assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
     }
-    for bad in [
-        &[0u8][..],
-        &[2][..],
-        &[3][..],
-        &[5][..],
-        &[1, 1][..],
-        &[4, 4][..],
-    ] {
+    for bad in [&[2u8][..], &[3][..], &[1, 1][..], &[4, 4][..]] {
         let (m, body) = manifest_with_residence(bad);
         let read = read_manifest(&m, &[2; 16]).unwrap();
         assert_eq!(
@@ -197,7 +190,22 @@ fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
             "the log parser still passes the record over"
         );
         assert!(released_segments(&m, &read).is_empty());
-        assert!(Record::decode(record_type::RESIDENCE, false, &body).is_err());
+        assert!(matches!(
+            Record::decode(record_type::RESIDENCE, false, &body),
+            Err(RecordError::Invalid(_))
+        ));
+    }
+    // A residence a later version writes is no invalid record that a rebuild would leave out (Q-7300).
+    for later in [0u8, 5, 0xff] {
+        let (m, body) = manifest_with_residence(&[later]);
+        assert!(matches!(
+            read_manifest(&m, &[2; 16]),
+            Err(ManifestError::Unsupported(_))
+        ));
+        assert!(matches!(
+            Record::decode(record_type::RESIDENCE, false, &body),
+            Err(RecordError::Unsupported(_))
+        ));
     }
 }
 

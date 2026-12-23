@@ -11,8 +11,8 @@ use common::world::{World, drain, gauge, num};
 use common::{block_on, start};
 use kvik::env::{Env, ManualClock};
 use kvik::{
-    Backend, ConsumerError, DefineError, DeliveryKind, Funnel, Kind, RouteError, Select, SeriesId,
-    SeriesSpec, Start, Store, StoreConfig, ValueType,
+    Backend, ConsumerError, DefineError, DeliveryKind, Funnel, Kind, PatternError, Select,
+    SeriesId, SeriesSpec, Start, Store, StoreConfig, ValueType,
 };
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
@@ -48,7 +48,7 @@ fn names(p: &str) -> Funnel {
     Funnel::facts(Select::Names(p.into()))
 }
 
-fn refusal(r: Result<impl Sized, ConsumerError>) -> Option<RouteError> {
+fn refusal(r: Result<impl Sized, ConsumerError>) -> Option<PatternError> {
     match r {
         Err(ConsumerError::Pattern(e)) => Some(e),
         _ => None,
@@ -59,12 +59,12 @@ fn refusal(r: Result<impl Sized, ConsumerError>) -> Option<RouteError> {
 fn a_funnel_pattern_outside_the_grammar_is_refused_on_both_backends() {
     let long = format!("a/b/{}", "c".repeat(253));
     let cases = [
-        ("plant/line-*/power", RouteError::PartialWildcard),
-        ("plant/*", RouteError::Segments { found: 2 }),
-        ("a/b/c/d", RouteError::Segments { found: 4 }),
-        ("", RouteError::Segments { found: 1 }),
-        ("a//c", RouteError::EmptySegment),
-        (long.as_str(), RouteError::TooLong { len: 257 }),
+        ("plant/line-*/power", PatternError::PartialWildcard),
+        ("plant/*", PatternError::Segments { found: 2 }),
+        ("a/b/c/d", PatternError::Segments { found: 4 }),
+        ("", PatternError::Segments { found: 1 }),
+        ("a//c", PatternError::EmptySegment),
+        (long.as_str(), PatternError::TooLong { len: 257 }),
     ];
     for backend in [Backend::Model, Backend::Durable] {
         let s = store_on(backend);
@@ -168,7 +168,7 @@ fn an_emits_pattern_outside_the_grammar_is_refused_on_both_backends() {
         let emits = Select::Names("plant/line-*/power".into());
         assert_eq!(
             refusal(block_on(s.consumer("c", Start::Now, emits))),
-            Some(RouteError::PartialWildcard),
+            Some(PatternError::PartialWildcard),
             "{backend:?}"
         );
     }

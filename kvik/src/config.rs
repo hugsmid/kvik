@@ -226,6 +226,9 @@ impl StoreConfig {
         if i64::try_from(self.repair.resend_wait.as_nanos()).is_err() {
             return bad("repair.resend_wait", "below 292 years");
         }
+        if self.repair.lost_tries == 0 {
+            return bad("repair.lost_tries", "at least 1");
+        }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
             return bad("maintenance.cpu_share", "above 0 and at most 1");
@@ -359,6 +362,10 @@ pub struct RepairConfig {
     /// `repair.resend_wait`: how long a recorded loss is offered for re-sending after its latest lost-range record
     /// (default 24 h; 0 ends the stage at once, Q-242).
     pub resend_wait: Duration,
+    /// `repair.lost_tries`: how many lookups must find an object absent before it is judged lost (default 3, Q-82).
+    pub lost_tries: u32,
+    /// `repair.lost_over`: how long those lookups must span (default 10 minutes, Q-82).
+    pub lost_over: Duration,
 }
 
 impl Default for RepairConfig {
@@ -366,6 +373,8 @@ impl Default for RepairConfig {
         Self {
             acknowledge: RepairAcknowledge::Automatic,
             resend_wait: Duration::from_secs(24 * 60 * 60),
+            lost_tries: 3,
+            lost_over: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -380,6 +389,18 @@ impl RepairConfig {
     /// Sets `resend_wait`.
     pub fn resend_wait(mut self, resend_wait: Duration) -> Self {
         self.resend_wait = resend_wait;
+        self
+    }
+
+    /// Sets `lost_tries`.
+    pub fn lost_tries(mut self, lost_tries: u32) -> Self {
+        self.lost_tries = lost_tries;
+        self
+    }
+
+    /// Sets `lost_over`.
+    pub fn lost_over(mut self, lost_over: Duration) -> Self {
+        self.lost_over = lost_over;
         self
     }
 }
@@ -447,6 +468,8 @@ impl Default for ScrubConfig {
 pub struct BackupConfig {
     /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
     pub stall_after: Duration,
+    /// Whether each scheduled check of the bucket downloads and verifies one object (default on, Q-12785).
+    pub sample_download: bool,
 }
 
 impl BackupConfig {
@@ -455,12 +478,19 @@ impl BackupConfig {
         self.stall_after = stall_after;
         self
     }
+
+    /// Sets `sample_download`.
+    pub fn sample_download(mut self, sample_download: bool) -> Self {
+        self.sample_download = sample_download;
+        self
+    }
 }
 
 impl Default for BackupConfig {
     fn default() -> Self {
         Self {
             stall_after: Duration::from_secs(3_600),
+            sample_download: true,
         }
     }
 }
@@ -834,6 +864,13 @@ impl ReaderConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q-3207.
+    #[test]
+    fn commits_are_on_the_calling_thread_by_default_only_with_the_test_feature() {
+        let on = cfg!(feature = "unstable-commit-on-caller-default");
+        assert_eq!(LogConfig::default().commit_on_caller, on);
+    }
 
     #[test]
     fn the_bucket_warning_is_given_above_the_default_segment_size_only_and_names_the_ratio() {

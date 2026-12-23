@@ -221,8 +221,44 @@ pub fn encode_block(state: &CursorState) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
+/// The first latch state or gate point tag that A.15 does not define; `None` when the field list does not frame.
+#[cold]
+fn undefined_code(body: &[u8]) -> Option<Element> {
+    let (mut at, mut found) = (16, None);
+    while at < body.len() {
+        let h = body.get(at..at + 4)?;
+        let (id, len) = (u16_at(h, 0), usize::from(u16_at(h, 2)));
+        let v = body.get(at + 4..at + 4 + len)?;
+        at = (at + 4 + len).div_ceil(4) * 4;
+        let value = match (id, len) {
+            (2, LATCH_LEN) if v[28] > 3 => v[28],
+            (4, GATE_POINT_LEN) if v[0] > 2 => v[0],
+            _ => continue,
+        };
+        found = found.or(Some(Element::FieldValue {
+            entry_type: 0,
+            field: id,
+            value,
+        }));
+    }
+    found
+}
+
 /// A block body's state; `None` if it fails a check, a version refusal as an error.
 fn decode_body(body: &[u8], offset: u64) -> Result<Option<CursorState>, CursorError> {
+    match read_body(body, offset)? {
+        Some(state) => Ok(Some(state)),
+        None => match undefined_code(body) {
+            Some(element) => Err(CursorError::Unsupported(FormatError::Unsupported {
+                offset,
+                element,
+            })),
+            None => Ok(None),
+        },
+    }
+}
+
+fn read_body(body: &[u8], offset: u64) -> Result<Option<CursorState>, CursorError> {
     if body.len() < 16 {
         return Ok(None);
     }

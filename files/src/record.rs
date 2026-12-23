@@ -2,11 +2,11 @@
 //!
 //! A record is an A.2 block whose body is `epoch: u64`, `generation: u32`, reserved `u32`, `written_at: i64`, then a
 //! field list. Canonical writing puts a record's own fields in ascending id order, then field 100 (the old epoch of a
-//! record carried into a rebuilt manifest), then the ignorable fields it was read with, in their order.
+//! record carried into a rebuilt manifest), then the ignorable fields it was read with, by id.
 
 use kvik_log::Element;
 use kvik_log::block::{FLAG_SKIPPABLE, MAX_BODY_LEN, encode_block};
-use kvik_log::manifest::{LAYOUT_FLAGS, LossCause, LostRange, RecordPosition};
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition, undefined_value};
 
 use crate::corruption::Corruption;
 use kvik_log::mark::ResetStamp;
@@ -502,29 +502,10 @@ impl Record {
                 field,
             }));
         }
-        // An undefined layout flag is a version refusal before any field's content is checked, as the log reads it.
-        if t == record_type::PUBLISH
-            && let Some(f) = own
-                .iter()
-                .filter(|(id, _)| *id == 3)
-                .filter_map(|(_, v)| v.get(2).map(|f| f & !LAYOUT_FLAGS))
-                .find(|&f| f != 0)
-        {
-            return Err(RecordError::Unsupported(Element::LayoutFlags(f)));
-        }
-        // An undefined one-byte outcome is a version refusal before any other field's content is checked, as the
-        // log reads it (Q-7840).
-        if t == record_type::ACKNOWLEDGEMENT
-            && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
-            && !matches!(
-                *o,
-                OUTCOME_RESTORED..=OUTCOME_FROM_COPY | OUTCOME_REBUILT_IN_PLACE
-            )
-        {
-            return Err(RecordError::Unsupported(Element::Field {
-                entry_type: t,
-                field: 3,
-            }));
+        // A value the format does not define is a version refusal before any field's content is checked, as the log
+        // reads it (Q-7300, Q-7840).
+        if let Some(element) = undefined_value(t, list) {
+            return Err(RecordError::Unsupported(element));
         }
         let body = match t {
             record_type::EMPTY => Body::Empty,
@@ -591,7 +572,6 @@ impl Record {
                         if a.outcome.is_some() {
                             return Err(RecordError::Invalid("field 3 twice"));
                         }
-                        // The first field 3, if an undefined one-byte outcome, was refused above (Q-7300).
                         a.outcome = Some(match v {
                             [o] => *o,
                             _ => return Err(RecordError::Invalid("field 3 not 1 byte")),
@@ -622,7 +602,7 @@ impl Record {
         crate::residence::Residence::from_body(&body).transpose()?;
         crate::tier::TierGone::from_body(&body).transpose()?;
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
-        let ignorable = if known {
+        let mut ignorable: Vec<(u16, Vec<u8>)> = if known {
             fields::iter(list)
                 .filter(|&(id, _)| id >= 0x8000)
                 .filter(|&(id, _)| !(t == record_type::PUBLISH && id == FIELD_LEFT_OUT))
@@ -631,6 +611,8 @@ impl Record {
         } else {
             Vec::new()
         };
+        // Kept in the order `encode` writes them, so a record equals itself read back (Q-12966).
+        ignorable.sort_by_key(|(id, _)| *id);
         Ok(Self {
             epoch,
             generation,
@@ -895,6 +877,11 @@ fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
         !(OUTCOME_RESTORED..=OUTCOME_FROM_COPY).contains(&o) && o != OUTCOME_REBUILT_IN_PLACE
     }) {
         return Err("an outcome not yet decoded");
+    }
+    if a.seen.iter().any(|c| {
+        matches!(c, Corruption::File { file, .. } if !matches!(file.kind, kind::LOG_SEGMENT | kind::COMPACTED))
+    }) {
+        return Err("a corruption seen of a file of a kind a record may not name");
     }
     if a.restored.is_some() != (a.outcome == Some(OUTCOME_RESTORED)) {
         return Err("field 4 not present exactly with outcome 1");

@@ -2,6 +2,8 @@
 //! file's own description and trailer, so the catalogue plans, checks counts (compaction design §3.4) and finds
 //! C(g) without opening a file, and a rebuild restates it from the file.
 
+use kvik_log::manifest::LAYOUT_MAX_LEVEL;
+
 use crate::desc::{FileRef, kind};
 use crate::fields::{u32_at, u64_at};
 
@@ -13,8 +15,6 @@ const ENTRIES: u8 = 1;
 const SET_ASIDE: u8 = 2;
 const COMPLETE: u8 = 4;
 const NAME_RANGE: u8 = 8;
-/// The greatest level a file may have (`format-compacted.md` B.1: sparse).
-const MAX_LEVEL: u8 = 4;
 
 /// What publish record field 3 says about one published compacted file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -184,7 +184,7 @@ impl CompactedLayout {
     /// one generation in strictly ascending order with counts of at least 1 summing to at least `fact_count`, commit
     /// times ordered, and a name range ordered.
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.level > MAX_LEVEL {
+        if self.level > LAYOUT_MAX_LEVEL {
             return Err("a layout level undefined");
         }
         if self.period_len <= 0 || self.period_start.checked_add(self.period_len).is_none() {
