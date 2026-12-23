@@ -1,10 +1,13 @@
 //! A file recorded lost while the bucket was silent, and restored from its copy once it answers (Q-12876 to
 //! Q-12879; `spec.md` §8 Self-repair).
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::Position;
 use crate::config::{ReaderConfig, RepairAcknowledge, RepairConfig};
 use crate::durable::acks::catalogue;
+use crate::durable::compact::run::DATA_DIR;
 use crate::health::{Closed, LossKind, LossReport, LossState};
 use crate::read::View;
 use crate::store::Reader;
@@ -377,16 +380,36 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
     l.source.set(Answer::Copy);
     let file = l.f.file_ref();
     assert_eq!(step(&l.w), CopyStep::Fetched { file });
-    let (damaged, len) = (l.n(), manifest_len(&l.r));
-    let paths = l.r.fs.paths().len();
+    // The background threads write leases, derived files, the summary tree and the log beside the step.
+    let held = || -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut paths = l.r.fs.paths();
+        paths.retain(|p| {
+            p.starts_with(l.r.dir.join(DATA_DIR))
+                || [MANIFEST, kvik_log::store::STORE]
+                    .iter()
+                    .any(|n| *p == l.r.dir.join(n))
+        });
+        let read = |p: PathBuf| (p.clone(), l.r.fs.read(&p).unwrap());
+        paths.into_iter().map(read).collect()
+    };
+    let series_directories = || {
+        let all = kvik_log::directory::list(&l.r.fs, &l.r.dir).unwrap();
+        let there = all
+            .iter()
+            .any(|(family, ..)| *family == kvik_log::directory::Family::Series);
+        there && !kvik_log::directory::series_voided(&l.r.fs, &l.r.dir)
+    };
+    assert!(series_directories());
+    let mut files = held();
     slot(&l.w).wait().unwrap().set_synced(Box::new(|| (0, 0)));
     let refused = step(&l.w);
     assert!(
         matches!(&refused, CopyStep::Refused { file: g, .. } if *g == file),
         "{refused:?}"
     );
-    assert_eq!((l.n(), manifest_len(&l.r)), (damaged, len));
-    assert_eq!(l.r.fs.paths().len(), paths - 1, "only the copy went");
+    assert!(files.remove(&tmp(&l.r, &l.f)).is_some());
+    assert!(held() == files, "only the copy went");
+    assert!(series_directories());
     assert_eq!(l.r.fs.read(&tmp(&l.r, &l.f)), None);
     assert_eq!(step(&l.w), CopyStep::Idle, "handed back");
     assert!(matches!(l.state(), Some(LossState::AwaitingResend { .. })));

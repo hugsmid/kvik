@@ -251,6 +251,10 @@ Q-12526), is kept when it and every
 part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
 removed (Q-12457). Any other root of another stamp is refused and its parts removed.
 
+**Compatibility.** Nothing in a root or a part says which staleness limit its nodes were folded under. A build from
+before 1.0 that does not know a changed expected interval folds and serves the series under the old limit, and a tree
+it wrote is served here as it stands until this version rebuilds it (Q-13683).
+
 **Parts over one period.** The format sets no limit, and a reader takes any number. This version merges a settled
 period again once more than 32 parts overlay its largest, so at rest at most 33 lie over it (Q-12766).
 
