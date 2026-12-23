@@ -269,13 +269,17 @@ fn a_lookup_at_a_position_in_a_dropped_tail_answers_as_a_loss_before_and_after()
 
 #[test]
 fn a_reader_that_kept_the_old_last_sequence_still_judges_the_gap_after_a_dropped_tail() {
-    let (fs, _) = sealed();
+    let (fs, whole) = sealed();
     let all = batches(&fs, 2);
-    // Of a series the log does not hold, so that no segment is missed for a fact taken from it (Q-1066).
+    // A time segment 3 holds for another series only: the call may need it (Q-12696) and takes no fact from it
+    // (Q-1066).
+    let t = whole[&(batches(&fs, 3)[1].first + 1)].t;
     let absent = Wanted {
-        series_id: 1_000,
-        from: i64::MIN,
-        to: i64::MAX,
+        series_id: (1..=3)
+            .find(|s| whole.values().all(|r| (r.series_id, r.t) != (*s, t)))
+            .unwrap(),
+        from: t,
+        to: t,
     };
     let complete = |r: &mut LogReader| r.lookup(&[absent], &|_, _, _| false).unwrap().complete[0];
     let mut warm = reader(&fs, 1);
