@@ -4,7 +4,7 @@
 //! on.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -140,6 +140,8 @@ struct Info {
     /// [`LogWriter::en_route`] at the last publish, raised before `kvik-maint` is handed work; published with
     /// `sealed`, so a description is always either here or announced (Q-4281).
     en_route: bool,
+    /// [`LogWriter::on_way`] at the last publish: work handed on since was in it.
+    on_way: Arc<BTreeSet<u64>>,
 }
 
 /// A panic of a caller's turn, passed on at the shutdown as a writer thread's is (Q-3207 C-4).
@@ -412,6 +414,7 @@ impl Log {
         let cfg = writer.config().clone();
         let stats = writer.stats().clone();
         let en_route = writer.en_route();
+        let on_way = Arc::new(writer.on_way());
         let halt = writer.halt();
         let fs = writer.store().fs().clone();
         let commit_clock = writer.commit_clock();
@@ -444,6 +447,7 @@ impl Log {
                 stopped: false,
                 sealed: Vec::new(),
                 en_route,
+                on_way,
             }),
             progress_cv: Condvar::new(),
             progress_wakers: Mutex::new((0, BTreeMap::new())),

@@ -987,6 +987,7 @@ fn due_for_a_seal(fault: impl FnOnce(&MemFs)) -> H {
 fn assert_blocked_then_sealed(mut h: H) {
     assert!(h.w.fault().is_none());
     assert_eq!(h.w.reasons(), vec![Reason::SealBlocked { file_id: 1 }]);
+    assert!(h.w.on_way().contains(&1));
     assert!(!segments(&h.fs, false)[&1].0.sealed);
     h.advance(Duration::from_secs(10));
     h.step();

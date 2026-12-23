@@ -44,6 +44,7 @@ pub mod fit;
 mod gather;
 mod generation;
 mod maint;
+mod on_way;
 mod options;
 mod pacing;
 mod queue;
@@ -647,7 +648,8 @@ pub struct LogWriter {
     seals: Vec<SealJob>,
     blocked: Vec<(SealJob, Duration)>,
     seal_blocked: BTreeSet<u64>,
-    sealing: usize,
+    /// The segments whose seals run.
+    sealing: BTreeSet<u64>,
     /// Sealed segments no manifest record listed at the start, described one at a time (Q-221 (b)).
     unlisted: VecDeque<SegmentIdentity>,
     /// The segment being described, with the wait that preceded this try (zero for the first).
@@ -796,7 +798,7 @@ impl LogWriter {
             seals: r.seals,
             blocked: Vec::new(),
             seal_blocked: BTreeSet::new(),
-            sealing: 0,
+            sealing: BTreeSet::new(),
             unlisted: r.unlisted.into(),
             describing: None,
             describe_retry: Vec::new(),
@@ -1027,7 +1029,7 @@ impl LogWriter {
             .partition(|(_, at)| *at <= now);
         self.blocked = wait;
         out.extend(due.into_iter().map(|(j, _)| j));
-        self.sealing += out.len();
+        self.sealing.extend(out.iter().map(SealJob::file_id));
         out
     }
 
@@ -1101,7 +1103,7 @@ impl LogWriter {
         result: Result<SealedFile, SealError>,
         now: Duration,
     ) {
-        self.sealing = self.sealing.saturating_sub(1);
+        self.sealing.remove(&job.file_id());
         match result {
             Ok(f) => {
                 self.seal_blocked.remove(&job.file_id());
@@ -1136,7 +1138,7 @@ impl LogWriter {
 
     /// Whether seal jobs are ready to run or running; blocked seals waiting for their retry are not counted.
     pub fn seals_running(&self) -> bool {
-        !self.seals.is_empty() || self.sealing > 0
+        !self.seals.is_empty() || !self.sealing.is_empty()
     }
 
     fn check_disk(&mut self, now: Duration) {

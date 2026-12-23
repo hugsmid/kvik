@@ -390,7 +390,7 @@ proptest! {
 }
 
 #[test]
-fn no_segment_is_described_while_a_seal_is_ready_or_running() {
+fn no_segment_is_described_while_a_seal_is_ready_or_running_and_all_are_on_their_way() {
     let mut r = Rig::open(sealed_store(2));
     r.maint();
     r.fill(1);
@@ -399,14 +399,28 @@ fn no_segment_is_described_while_a_seal_is_ready_or_running() {
     drop(r);
     fs.inner.restart();
     let mut r = Rig::open(fs);
+    let before = r.w.on_way();
     let jobs = r.w.take_seal_jobs(r.now);
     assert_eq!(jobs.len(), 1);
+    assert_eq!(r.w.on_way(), before, "handed on is still on its way");
+    assert!(before.contains(&jobs[0].file_id()));
     assert!(r.w.take_unlisted(r.now).is_none());
+    let sealing = jobs[0].file_id();
     for job in jobs {
         let res = kvik_log::writer::seal_segment_described(&r.fs, &job, &r.w.halt());
         r.w.seal_done(job, res, r.now);
     }
-    assert!(r.w.take_unlisted(r.now).is_some());
+    assert!(!r.w.on_way().contains(&sealing));
+    let describing = r.w.take_unlisted(r.now).unwrap().file_id;
+    assert!(r.w.on_way().contains(&describing));
+    let described = describe(&r.fs.inner, describing).unwrap();
+    r.w.unlisted_done(Ok(described), r.now);
+    r.maint();
+    assert_eq!(
+        r.w.on_way().into_iter().collect::<Vec<_>>(),
+        r.w.stats().open_file_id.into_iter().collect::<Vec<_>>(),
+        "described ones are not"
+    );
 }
 
 #[test]
@@ -536,6 +550,7 @@ fn a_description_that_cannot_read_is_retried_after_the_interval_and_succeeds_onc
     assert!(next.is_some_and(|t| t <= due), "{next:?}");
     r.now = due - seal_rig::MS;
     assert!(r.w.take_unlisted(r.now).is_none());
+    assert!(r.w.on_way().contains(&ids[0]) && !r.w.on_way().contains(&ids[1]));
     r.fs.clear_failures();
     r.now = due;
     r.maint();

@@ -91,6 +91,11 @@ impl Watch {
         lock(&self.shared.info).en_route
     }
 
+    /// [`LogWriter::on_way`](super::super::LogWriter::on_way) as last published.
+    pub fn on_way(&self) -> Arc<std::collections::BTreeSet<u64>> {
+        lock(&self.shared.info).on_way.clone()
+    }
+
     /// Whether the writer thread has ended.
     pub fn stopped(&self) -> bool {
         lock(&self.shared.info).stopped
