@@ -150,15 +150,19 @@ impl Plan {
             return 0;
         }
         let n = usize::try_from(len - at).map_or(buf.len(), |r| r.min(buf.len()));
-        for (k, out) in buf[..n].iter_mut().enumerate() {
-            let p = at + k as u64;
-            *out = if p >= self.end {
-                self.seal[(p - self.end) as usize]
-            } else if self.zeroed.iter().any(|&(a, z)| a <= p && p < z) {
-                0
-            } else {
-                old[p as usize]
-            };
+        let (body, seal) =
+            buf[..n].split_at_mut(self.end.saturating_sub(at).min(n as u64) as usize);
+        if !body.is_empty() {
+            let to = at + body.len() as u64;
+            body.copy_from_slice(&old[at as usize..to as usize]);
+            let first = self.zeroed.partition_point(|z| z.1 <= at);
+            for &(a, z) in self.zeroed[first..].iter().take_while(|s| s.0 < to) {
+                body[(a.max(at) - at) as usize..(z.min(to) - at) as usize].fill(0);
+            }
+        }
+        if !seal.is_empty() {
+            let from = (at.max(self.end) - self.end) as usize;
+            seal.copy_from_slice(&self.seal[from..from + seal.len()]);
         }
         n
     }
