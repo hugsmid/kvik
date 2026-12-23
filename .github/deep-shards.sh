@@ -81,6 +81,7 @@ kvik-loss-open  kvik  durable_losses_open
 kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model
+kvik-restore-drill kvik restore_drill
 kvik-saved-points kvik saved_points --rest
 kvik-saved-points-01 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_01
 kvik-saved-points-02 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_02
