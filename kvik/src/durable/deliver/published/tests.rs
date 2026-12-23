@@ -100,13 +100,17 @@ fn consumer_statistics_are_as_of_the_last_call_that_changed_them() {
 
 /// A seed, a gate's history or a take's replay is read in the deliverer's turn (Q-13316).
 #[test]
-fn health_and_statistics_answer_while_the_deliverer_is_held() {
-    let (w, _) = open("held");
-    w.take_consumer("c", Start::Now, &Select::None).unwrap();
+fn emits_health_and_statistics_answer_while_the_deliverer_is_held() {
+    let (w, clock) = open("held");
+    let id = w.define(&gauge("plant/a/power")).unwrap();
+    w.take_consumer("c", Start::Now, &Select::All).unwrap();
     let held = w.hub().unwrap().hold();
     let (tx, rx) = mpsc::channel();
     let w2 = w.clone();
     let asker = std::thread::spawn(move || {
+        let r = Reading::new(id, clock.wall(), Value::F64(1.0));
+        w2.emit(&[r], Intent::Normal, false).unwrap();
+        assert!(may(&w2, &clock, id));
         w2.health();
         w2.stats();
         tx.send(w2.consumer_stats("c").is_some()).unwrap();

@@ -6,7 +6,7 @@ use std::time::Duration;
 use kvik_log::fs::FaultOp;
 
 use crate::backend::Error;
-use crate::config::StoreConfig;
+use crate::config::{LogConfig, MarkSync, StoreConfig};
 use crate::consume::{Condition, DeliveryId, DeliveryKind, Funnel, Select, Start};
 use crate::durable::pause::{Gate, Point};
 use crate::durable::tests::wait;
@@ -28,8 +28,14 @@ fn rig(name: &str) -> Rig {
     env.fs = Arc::new(fs.clone());
     env.background_timers = false;
     let dir = PathBuf::from(format!("durable-unit/cursors/{name}"));
+    // The mark is synced when a cursor file needs it, never by its timer.
+    let log = LogConfig {
+        mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
+        ..LogConfig::default()
+    };
     let config = StoreConfig::new(dir, "UTC")
         .create_if_missing(true)
+        .log(log)
         .env(env);
     Rig { fs, clock, config }
 }
@@ -105,7 +111,7 @@ fn nothing_follows_a_reset_points_resync_until_its_cursor_file_is_synced() {
 
 #[test]
 fn a_mark_sync_the_log_refuses_is_the_logs_fault_and_leaves_delivery_running() {
-    let r = rig("mark");
+    let r = rig("log-fault");
     let (w, id) = r.open();
     w.take_consumer("c", Start::Now, &Select::None).unwrap();
     let above = Funnel {
@@ -116,7 +122,7 @@ fn a_mark_sync_the_log_refuses_is_the_logs_fault_and_leaves_delivery_running() {
     w.route("c", &above).unwrap();
     r.emit(&w, id, 20.0);
     let at = ready(&w).0.unwrap();
-    r.fs.fail_nth(FaultOp::Sync, "mark", 0, ErrorKind::Other);
+    r.fs.fail_nth(FaultOp::Sync, "/MARK", 0, ErrorKind::Other);
     let got = w.confirm("c", at);
     assert!(matches!(got, Err(Error::ReadOnly(_))), "{got:?}");
     let hub = w.hub().unwrap();
