@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use kvik_log::manifest::LostRange;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
@@ -82,7 +81,6 @@ pub(crate) struct Job {
     dir: PathBuf,
     env: Env,
     latch: Arc<Latch>,
-    recorded: Vec<LostRange>,
     id: Identity,
     reset_after: Option<kvik_tree::write::PriorReset>,
     fresh: bool,
@@ -184,7 +182,6 @@ pub(crate) struct Parts {
     pub(crate) dir: PathBuf,
     pub(crate) env: Env,
     pub(crate) latch: Arc<Latch>,
-    pub(crate) recorded: Vec<LostRange>,
     pub(crate) id: Identity,
     /// The log start's reset (`DirectoryStart::reset_after` and `prior_stamp`).
     pub(crate) reset_after: Option<kvik_tree::write::PriorReset>,
@@ -201,7 +198,6 @@ impl Job {
             dir: p.dir,
             env: p.env,
             latch: p.latch,
-            recorded: p.recorded,
             id: p.id,
             reset_after: p.reset_after,
             fresh: p.fresh,
@@ -624,13 +620,14 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
+        let recorded = self.latch.recorded();
         let at = Opening {
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
-            lost: &self.recorded,
+            lost: &recorded,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let found = self.latch.found_ranges();

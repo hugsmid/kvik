@@ -12,7 +12,8 @@ impl Job {
     /// Whether a loss this run found, that no lost range of the manifest held at the start and no discard has
     /// answered for nodes of floor `floor`, begins at or below `k`.
     pub(super) fn lost_below(&self, k: LogPos, floor: u64) -> bool {
-        self.latch.unanswered_below(&self.recorded, k, floor)
+        self.latch
+            .unanswered_below(&self.latch.recorded(), k, floor)
     }
 
     /// Discards the tree if its nodes may hold facts of a loss at or below its K, as recorded at the cut of `v` or as

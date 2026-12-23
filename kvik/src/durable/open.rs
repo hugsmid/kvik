@@ -368,7 +368,6 @@ impl Writer {
                 dir: dir.clone(),
                 env: env.clone(),
                 latch: latch.clone(),
-                recorded: recorded.to_vec(),
                 id: tree_id,
                 reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
                     prior: ds.prior_stamp.unwrap_or_default(),

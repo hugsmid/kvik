@@ -103,13 +103,8 @@ impl View {
         &self.lost_ranges
     }
 
-    /// The catalogue at the cut's epoch.
-    pub(crate) fn chunks(&self) -> &Chunks {
-        &self.chunks
-    }
-
-    /// [`View::chunks`], shared by every view of one manifest.
-    pub(crate) fn shared_chunks(&self) -> &Arc<Chunks> {
+    /// The catalogue at the cut's epoch, shared by every view of one manifest.
+    pub(crate) fn chunks(&self) -> &Arc<Chunks> {
         &self.chunks
     }
 

@@ -88,7 +88,7 @@ impl TreeSeat {
     }
 
     /// Differs from an earlier answer once nodes taken before that one may hold facts of a loss found or recorded
-    /// since.
+    /// since. It differs after a change to the marks of compacted files too, which costs a fold seeded again.
     pub(crate) fn losses(&self) -> u64 {
         self.latch.changes()
     }

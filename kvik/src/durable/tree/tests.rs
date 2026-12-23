@@ -724,7 +724,6 @@ fn a_shutdown_before_the_first_step_with_no_reader_open_does_not_start_the_tree(
         dir: dir.clone(),
         env,
         latch: Arc::default(),
-        recorded: Vec::new(),
         id: kvik_tree::write::Identity {
             generation: 1,
             reset: Default::default(),

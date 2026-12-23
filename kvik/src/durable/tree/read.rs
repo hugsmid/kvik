@@ -498,7 +498,7 @@ fn found_below(
     if let Some(f) = &*last
         && f.changes == changes
         && Arc::ptr_eq(&f.recorded, v.lost_ranges())
-        && Arc::ptr_eq(&f.chunks, v.shared_chunks())
+        && Arc::ptr_eq(&f.chunks, v.chunks())
         && f.at == (k, floor)
     {
         return f.stands;
@@ -507,7 +507,7 @@ fn found_below(
     *last = Some(Found {
         changes,
         recorded: v.lost_ranges().clone(),
-        chunks: v.shared_chunks().clone(),
+        chunks: v.chunks().clone(),
         at: (k, floor),
         stands,
     });
