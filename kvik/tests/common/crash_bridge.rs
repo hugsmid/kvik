@@ -266,7 +266,7 @@ fn invalidate_last_batches(w: &World, n: usize) {
 }
 
 /// The log's zero fill of a new segment writes in chunks of this size; a batch write is smaller.
-const FILL_CHUNK: u64 = 1 << 20;
+const FILL_CHUNK: u64 = 64 << 10;
 
 /// Every fact position of the series, in order: positions differ between the backends, their order does not.
 pub fn positions(s: &Store, ids: &[SeriesId]) -> Vec<Position> {
