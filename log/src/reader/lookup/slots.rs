@@ -96,17 +96,15 @@ impl LogReader {
         loop {
             let mut names = listed.clone();
             self.fill_to_mark(&mut names, mark)?;
-            self.fill_above(&mut names, mark)?;
-            if let Some(past) = self.past {
-                names.retain(|n| (n.generation, n.file_id) > past);
-            }
-            self.without_copies(&mut names, mark.file_id);
+            self.leave_out(&mut names, mark);
             *seen = Seen::default();
             if mark.file_id > 0 && names.last().is_some_and(|n| n.file_id > mark.file_id) {
                 // Ids of this generation lie above every restored one (Q-268): these are not in order.
                 self.caches.give_up();
                 return Ok(Step::GivenUp);
             }
+            self.fill_above(&mut names, mark)?;
+            self.leave_out(&mut names, mark);
             self.caches.drop_slots();
             self.caches.slots = Some(Slots {
                 spans: self.caches.no_spans(),
@@ -140,6 +138,14 @@ impl LogReader {
         }
     }
 
+    /// Takes the segments that are not the reader's to read out of `names`: those before its start, and copies.
+    fn leave_out(&mut self, names: &mut Vec<SegmentName>, mark: &MarkSlot) {
+        if let Some(past) = self.past {
+            names.retain(|n| (n.generation, n.file_id) > past);
+        }
+        self.without_copies(names, mark.file_id);
+    }
+
     /// Gives the sealed segments of `names` up to the first one that is not a slot each; `None` if the summary is given
     /// up.
     fn fill_slots(
@@ -165,11 +171,7 @@ impl LogReader {
                     break;
                 }
                 Put::Absent => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(n.file_id, n.generation)
-                    {
-                        return Err(e);
-                    }
+                    self.unless_released(n.file_id, n.generation)?;
                 }
                 Put::GivenUp => return Ok(None),
             }

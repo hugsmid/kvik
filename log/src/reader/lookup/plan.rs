@@ -140,11 +140,7 @@ impl LogReader {
                 Ok(Step::Again) => Gaps::Again,
                 Ok(Step::GivenUp) => Gaps::GivenUp,
                 Err(ReaderError::SegmentMissing { file_id }) => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(file_id, mark.generation)
-                    {
-                        return Err(e);
-                    }
+                    self.unless_released(file_id, mark.generation)?;
                     p.out.complete.fill(false);
                     return Ok(true);
                 }
@@ -320,11 +316,7 @@ impl LogReader {
             Ok(None) => {}
             Ok(Some(_)) => p.out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, p.mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, p.mark.generation)?;
                 p.out.complete.fill(false);
             }
             Err(e) => return Err(e),
@@ -339,11 +331,7 @@ impl LogReader {
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, mark.generation)?;
                 p.out.complete.fill(false);
                 return Ok(());
             }

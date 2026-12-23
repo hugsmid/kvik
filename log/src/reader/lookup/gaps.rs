@@ -249,9 +249,7 @@ impl LogReader {
                 }
                 Ok(Some(Judged::Hole { .. })) => {}
                 Err(ReaderError::SegmentMissing { file_id }) => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(file_id, hole.generation)
-                    {
+                    if let Err(e) = self.unless_released(file_id, hole.generation) {
                         self.release_slots();
                         return Err(e);
                     }

@@ -85,11 +85,7 @@ impl LogReader {
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, mark.generation)?;
                 out.complete = false;
                 return Ok(out);
             }

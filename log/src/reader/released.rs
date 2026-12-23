@@ -23,6 +23,18 @@ impl LogReader {
         }
     }
 
+    /// Fails with `Released` if [`LogReader::missing_or_released`] finds segment `file_id` released.
+    pub(super) fn unless_released(
+        &mut self,
+        file_id: u64,
+        generation: u32,
+    ) -> Result<(), ReaderError> {
+        match self.missing_or_released(file_id, generation) {
+            e @ ReaderError::Released { .. } => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Forgets each segment a lookup took a fact from that is unlisted because the manifest names it released: its
     /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
     pub(super) fn unreleased_gone(

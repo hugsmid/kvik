@@ -126,7 +126,7 @@ impl SealedSpans {
     ) -> Pushed {
         let (base, last) = self.news(slot, s);
         let read = s.trusted().filter(|_| self.is_opaque(slot));
-        if !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
+        if !room(self.room_for(slot, read.map_or(&[], |(r, _)| r.records))) {
             return Pushed::Full;
         }
         let (prev, next) = self.neighbours(slot);
@@ -152,9 +152,9 @@ impl SealedSpans {
         if let Some(e) = self.opaque.get_mut(&slot) {
             (e.base, e.last) = (e.base || base, e.last || last);
         }
-        if let Some(r) = read {
+        if let Some((r, last)) = read {
             self.opaque.remove(&slot);
-            self.summarise(slot, s, &r);
+            self.summarise(slot, s, &r, last);
         }
         self.settle(room)
     }
