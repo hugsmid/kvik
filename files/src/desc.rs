@@ -125,11 +125,16 @@ impl FileDescription {
         Ok(())
     }
 
+    /// The length of [`FileDescription::encode`].
+    pub fn encoded_len(&self) -> usize {
+        FIXED + INPUT * self.inputs.len()
+    }
+
     /// The field value (`format.md` A.14): 0 kind `u8`; 1 class `u8`; 2 flags `u8` (bit 0: holds positions);
     /// 3 reserved; 4 generation `u32`; 8 `file_id` `u64`; 16 first position; 28 last position; 40 plaintext SHA-256;
     /// 72 input count `u32`; 76 reserved `u32`; 80 the inputs, 12 bytes each: kind `u8`, 3 reserved, `file_id` `u64`.
     pub fn encode(&self) -> Vec<u8> {
-        let mut b = vec![0u8; FIXED + INPUT * self.inputs.len()];
+        let mut b = vec![0u8; self.encoded_len()];
         b[0] = self.kind;
         b[1] = self.class as u8;
         b[4..8].copy_from_slice(&self.generation.to_le_bytes());

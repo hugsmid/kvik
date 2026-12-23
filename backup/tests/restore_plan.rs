@@ -17,6 +17,8 @@ use proptest::prelude::*;
 
 #[path = "restore_plan/files_back.rs"]
 mod files_back;
+#[path = "restore_plan/size.rs"]
+mod size;
 #[path = "restore_plan/withdrawn.rs"]
 mod withdrawn;
 

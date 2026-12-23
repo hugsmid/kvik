@@ -20,11 +20,14 @@ use crate::tier::DeepCopy;
 
 mod findings;
 mod parts;
+mod size;
 
 pub use findings::{MarkerFallback, RestoreFindings};
 pub use parts::{
-    Joined, Joining, PART_BODY_MAX, PartRecord, RestorePart, UNFINISHED, join, whole_restores,
+    Joined, Joining, PART_BODY_MAX, PartRecord, RestorePart, UNFINISHED, body_len, join,
+    whole_restores,
 };
+pub use size::record_bytes;
 
 /// One file a restore lists, with the copy it is restored from.
 #[derive(Clone, Debug, PartialEq, Eq)]

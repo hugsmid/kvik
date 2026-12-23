@@ -13,7 +13,7 @@ use crate::record::{Body, RECORD_PREFIX, Record, RecordError, record_type};
 pub const PART_BODY_MAX: usize = MAX_BODY_LEN as usize - 64;
 
 /// What [`RestoreFindings::push`](super::RestoreFindings::push) adds at most, to the first body.
-const FINDINGS_LEN: usize = field_len(8) + field_len(24);
+pub(super) const FINDINGS_LEN: usize = field_len(8) + field_len(24);
 
 /// Why a manifest or a set of records that ends inside a restore record is refused.
 pub const UNFINISHED: RecordError = RecordError::Invalid("a restore record without all its parts");
@@ -96,11 +96,12 @@ fn fields_of(b: &Body) -> Option<&[(u16, Vec<u8>)]> {
 }
 
 /// A field of `len` bytes with its header and padding.
-const fn field_len(len: usize) -> usize {
+pub(super) const fn field_len(len: usize) -> usize {
     (4 + len).next_multiple_of(4)
 }
 
-fn body_len(b: &Body) -> usize {
+/// The length of a restore record's body as written; of another body, the prefix alone.
+pub fn body_len(b: &Body) -> usize {
     let fields = fields_of(b).unwrap_or_default();
     RECORD_PREFIX
         + fields
@@ -202,7 +203,7 @@ impl RestoreRecord {
                 .push(l.clone());
         }
         for f in &self.files {
-            let mut len = field_len(FILE_FIXED + f.description.encode().len());
+            let mut len = field_len(FILE_FIXED + f.description.encoded_len());
             if restated(f) {
                 len += field_len(16);
             }
@@ -274,6 +275,11 @@ pub fn join(open: Option<Joining>, p: PartRecord) -> Result<Joined, RecordError>
 }
 
 impl Joining {
+    /// The generation the record is of.
+    pub fn generation(&self) -> u32 {
+        self.record.generation
+    }
+
     /// Whether `p` is the next part of the same record: its place, when it is.
     pub fn check(&self, p: &PartRecord) -> Result<RestorePart, RecordError> {
         let Some(part) = p.part else {
