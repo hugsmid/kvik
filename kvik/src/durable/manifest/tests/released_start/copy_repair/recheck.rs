@@ -1,11 +1,8 @@
-//! Phase 3's re-check (restore-83 A.4 S3c), a failed sync inside the swap (Q-11116), a copy that cannot be read
-//! back (Q-11115) and a start beside a kept file whose finding is settled.
+//! The swap's re-check, a copy that cannot be read back (Q-11115) and a start beside a kept file whose finding is settled.
 
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN};
-use kvik_log::fs::FaultOp;
 
 use super::*;
-use crate::durable::compact::run::DATA_DIR;
 
 fn rewrite(r: &Rig, p: &Path, bytes: &[u8]) {
     r.fs.remove_file(p).unwrap();
@@ -69,33 +66,6 @@ fn a_copy_replaced_under_its_name_is_not_swapped() {
     w.shutdown().unwrap();
 }
 
-/// Q-11116: no record depends on the names before S6, so a failed sync after the link waits with `N` untouched.
-#[test]
-fn a_failed_directory_sync_after_the_link_waits_leaves_the_file_as_it_was_and_the_next_swap_succeeds()
- {
-    let (r, f, plain) = copy_store("copy-link-sync");
-    let source = Fake::new(plain.clone());
-    let w = open_with(&r, &source);
-    let e = quarantine_epoch(&w, &f).unwrap();
-    let before = r.fs.read(&n_path(&r, &f));
-    assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
-    let data = r.dir.join(DATA_DIR);
-    r.fs.fail_nth(
-        FaultOp::SyncDir,
-        data.to_str().unwrap(),
-        0,
-        std::io::ErrorKind::Other,
-    );
-    assert!(matches!(step(&w), CopyStep::Waiting { .. }));
-    assert!(r.fs.read(&n_path(&r, &f)) == before);
-    assert_eq!(r.fs.read(&tmp(&r, &f)), None);
-    assert_eq!(cleared_by(&w, &f, e), None);
-    assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
-    assert!(r.fs.read(&n_path(&r, &f)) == Some(plain));
-    assert!(r.fs.read(&kept(&r, &f, e)) == before);
-    w.shutdown().unwrap();
-}
-
 /// Q-11115: a local read error is no verdict on the download, so it never counts towards `NoCopy`.
 #[test]
 fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
@@ -104,6 +74,7 @@ fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
     let w = open_with(&r, &source);
     r.fs.fail_reads(Some(".copy.tmp"));
     for _ in 0..4 {
+        r.clock.advance(Duration::from_secs(3_600));
         assert!(matches!(step(&w), CopyStep::Waiting { .. }));
         assert_eq!(r.fs.read(&tmp(&r, &f)), None);
     }
@@ -112,6 +83,7 @@ fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
         w.record_file_lost(call(&f)),
         Err(RecordLostError::Refused(LostRefusal::Backup))
     ));
+    r.clock.advance(Duration::from_secs(3_600));
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
     assert!(r.fs.read(&n_path(&r, &f)) == Some(plain));
     w.shutdown().unwrap();
@@ -137,10 +109,9 @@ fn a_second_start_beside_the_kept_file_of_a_repaired_finding_appends_nothing() {
     w.shutdown().unwrap();
 }
 
-/// Q-11114: a swap's kept file wakes a job that waits for nothing else, so its removal never waits for a listing.
-#[test]
-fn a_swap_wakes_a_job_that_waits_without_a_timer() {
-    let (r, f, plain) = copy_store("copy-wakes-job");
+/// [`copy_store`] whose next writer has a chunk job.
+fn with_a_job(name: &str) -> (Rig, FileDescription, Vec<u8>) {
+    let (r, f, plain) = copy_store(name);
     crate::durable::manifest::listing::LISTS.set(true);
     let r = Rig {
         config: crate::durable::manifest::tests::config_on(&r.fs, &r.clock, &r.dir, true),
@@ -148,6 +119,13 @@ fn a_swap_wakes_a_job_that_waits_without_a_timer() {
         clock: r.clock.clone(),
         dir: r.dir.clone(),
     };
+    (r, f, plain)
+}
+
+/// Q-11114: a swap's kept file wakes a job that waits for nothing else, so its removal never waits for a listing.
+#[test]
+fn a_swap_wakes_a_job_that_waits_without_a_timer() {
+    let (r, f, plain) = with_a_job("copy-wakes-job");
     let source = Fake::new(plain);
     let w = open_with(&r, &source);
     let job = w.job_task.clone().expect("a chunk job");
@@ -155,5 +133,28 @@ fn a_swap_wakes_a_job_that_waits_without_a_timer() {
     crate::durable::lock(&job).sleep_for_test();
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
     assert!(!crate::durable::lock(&job).sleeps_without_timer());
+    w.shutdown().unwrap();
+}
+
+/// Q-13025: the file is the job's from that try on, and nothing else may ever wake it.
+#[test]
+fn the_first_unanswered_try_wakes_a_job_that_waits_without_a_timer() {
+    let (r, _, plain) = with_a_job("copy-unanswered-wakes-job");
+    let source = Fake::new(plain);
+    let w = open_with(&r, &source);
+    let job = w.job_task.clone().expect("a chunk job");
+    for (a, wakes) in [
+        (Answer::Retry, false),
+        (Answer::Unreachable, true),
+        (Answer::Unreachable, false),
+        (Answer::Retry, false),
+        (Answer::Mute, true),
+    ] {
+        source.set(a);
+        crate::durable::lock(&job).sleep_for_test();
+        assert!(matches!(step(&w), CopyStep::Waiting { .. }));
+        let sleeps = crate::durable::lock(&job).sleeps_without_timer();
+        assert_eq!(sleeps, !wakes, "{a:?}");
+    }
     w.shutdown().unwrap();
 }

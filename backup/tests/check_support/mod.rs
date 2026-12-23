@@ -166,6 +166,9 @@ impl Run {
         let evicted = &self.evicted;
         let local = |f: FileRef| !evicted.contains(&f);
         let check = self.check.as_mut().unwrap();
+        if let Some(s) = block_on(check.ask(&mut self.h.port(), self.now)).did {
+            return s;
+        }
         block_on(check.step(&mut self.h.port(), self.now, wall, &local))
     }
 

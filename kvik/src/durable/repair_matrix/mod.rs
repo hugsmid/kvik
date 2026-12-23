@@ -111,6 +111,7 @@ impl Tasks {
             boot_id: config.env.boot.current().unwrap(),
             latch: w.latch.clone(),
             gauge: w.backup.gauge.clone(),
+            copy: w.copy.clone(),
         });
         let cell: ReportsCell = Arc::new(OnceLock::from(w.reports.clone()));
         Self {

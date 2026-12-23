@@ -238,6 +238,14 @@ impl StoreConfig {
         if i64::try_from(self.repair.suspect_within.as_nanos()).is_err() {
             return bad("repair.suspect_within", "below 292 years");
         }
+        // Twice the longest wait between two tries: shorter, it could pass between two answers.
+        let least = Duration::from_secs(10 * 60);
+        if self.repair.copy_wait < least || self.repair.copy_wait <= self.repair.lost_over {
+            return bad(
+                "repair.copy_wait",
+                "at least 10 minutes, and above `repair.lost_over`",
+            );
+        }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
             return bad("maintenance.cpu_share", "above 0 and at most 1");
@@ -380,6 +388,9 @@ pub struct RepairConfig {
     pub suspect_after: u32,
     /// The window of `suspect_after`, back from now (default 30 days).
     pub suspect_within: Duration,
+    /// `repair.copy_wait`: how long the backup must have said nothing of a damaged file's copy before the file may be
+    /// recorded lost (default 1 h; at least 10 minutes and above `lost_over`, Q-13022).
+    pub copy_wait: Duration,
 }
 
 impl Default for RepairConfig {
@@ -391,6 +402,7 @@ impl Default for RepairConfig {
             lost_over: Duration::from_secs(10 * 60),
             suspect_after: 2,
             suspect_within: Duration::from_secs(30 * 24 * 60 * 60),
+            copy_wait: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -429,6 +441,12 @@ impl RepairConfig {
     /// Sets `suspect_within`.
     pub fn suspect_within(mut self, suspect_within: Duration) -> Self {
         self.suspect_within = suspect_within;
+        self
+    }
+
+    /// Sets `copy_wait`.
+    pub fn copy_wait(mut self, copy_wait: Duration) -> Self {
+        self.copy_wait = copy_wait;
         self
     }
 }

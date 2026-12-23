@@ -27,12 +27,16 @@ enum Op {
     List,
 }
 
-/// The bucket, with each call's kind and key; calls of a kind held whose key holds a text wait.
+/// The bucket, with each call's kind and key; calls of a kind held whose key holds a text wait, those refused fail
+/// for now.
 #[derive(Default)]
 struct Watch {
     mem: MemSink,
     calls: Mutex<Vec<(Op, String)>>,
     held: Mutex<Vec<(Op, String)>>,
+    refused: Mutex<Vec<(Op, String)>>,
+    /// Downloads panic.
+    panics: AtomicBool,
     waiting: AtomicU64,
     wakers: Mutex<Vec<Waker>>,
 }
@@ -65,6 +69,19 @@ impl Watch {
         lock(&self.wakers).drain(..).for_each(Waker::wake);
     }
 
+    fn refuse(&self, op: Op, key: &str) {
+        lock(&self.refused).push((op, key.into()));
+    }
+
+    fn accepts(&self, op: Op, key: &str) -> Result<(), SinkError> {
+        let refused = lock(&self.refused);
+        if refused.iter().any(|(o, k)| *o == op && key.contains(k)) {
+            let reason = "refused for now".into();
+            return Err(SinkError::Transient { reason });
+        }
+        Ok(())
+    }
+
     fn turn<'a>(&'a self, op: Op, key: &'a str) -> Turn<'a> {
         lock(&self.calls).push((op, key.into()));
         Turn(self, op, key, false)
@@ -84,6 +101,7 @@ impl BackupSink for Watch {
     fn put<'a>(&'a self, key: &'a str, bytes: Arc<[u8]>, sha: [u8; 32]) -> SinkFuture<'a, Stored> {
         Box::pin(async move {
             self.turn(Op::Put, key).await;
+            self.accepts(Op::Put, key)?;
             self.mem.put(key, bytes, sha).await
         })
     }
@@ -96,6 +114,7 @@ impl BackupSink for Watch {
     fn get<'a>(&'a self, key: &'a str, r: Option<Range<u64>>) -> SinkFuture<'a, Vec<u8>> {
         Box::pin(async move {
             self.turn(Op::Get, key).await;
+            assert!(!self.panics.load(Ordering::SeqCst), "no such download");
             self.mem.get(key, r).await
         })
     }
@@ -766,3 +785,4 @@ mod copy_answers;
 mod local_files;
 mod long_step;
 mod steps;
+mod turns;

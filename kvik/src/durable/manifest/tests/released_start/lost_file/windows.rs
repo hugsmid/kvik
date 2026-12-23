@@ -1,13 +1,14 @@
 //! Windows from the summary tree over compacted files recorded lost, or serving a recorded loss (`spec.md` §5.6,
 //! Q-13286).
 
-use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
+use super::super::copy_repair::{n_path, step, swap};
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
+use crate::durable::repair_copy::fake::{Answer, Fake};
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::tree::job::latest_t;

@@ -18,6 +18,7 @@ use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use sha2::Digest;
 
+use super::run::block_on_until;
 use super::*;
 use crate::durable::restore::open_tests::{Rig, emit, gauge, shut};
 use crate::{CompactionConfig, Store, StoreConfig};
@@ -773,6 +774,7 @@ fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
         clock: Arc::new(crate::env::ManualClock::new(crate::time::Timestamp(0))),
         tuning: fast(),
         checker: None,
+        repairer: None,
     };
     (run, shared, stop, bell)
 }
@@ -938,6 +940,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
 mod alerts;
 mod bucket_check;
 mod bucket_objects;
+mod copy_source;
 mod drill;
 mod gauge;
 mod quarantine;

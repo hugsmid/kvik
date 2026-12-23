@@ -62,11 +62,6 @@ impl Writer {
         self.closing(|r, slot| r.close_step(|| slot.wait()))
     }
 
-    /// The first part of the driver's step alone, after a swap.
-    pub(super) fn close_restored_losses(&self) -> Result<usize, WriteError> {
-        self.closing(|r, slot| r.close_restored(|| slot.wait()))
-    }
-
     fn closing(
         &self,
         step: impl Fn(&loss::Reports, &Arc<manifest::Slot>) -> Result<usize, loss::StepError>,
