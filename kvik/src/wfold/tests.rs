@@ -483,7 +483,8 @@ fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
     let e = f.node(now, &mut s);
     assert_eq!(e.node, oracle(&gauge(), &s.all(), CAP, now));
     let span = usize::try_from(super::SEED_SPAN / SECOND).unwrap();
-    assert!(f.seed_peak() <= 2 * span + 2 * 60, "{}", f.seed_peak());
+    let peak = f.seed_peak().readings;
+    assert!(peak <= 2 * span + 2 * 60, "{peak}");
 }
 
 #[test]

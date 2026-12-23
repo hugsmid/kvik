@@ -155,7 +155,10 @@ kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_
 kvik-tree-reads-blocks-4 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4
 kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
-kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
+kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests:: durable::tree::dirty::within::
+kvik-wfold-tree kvik  lib         durable::wfold_tree::tests::generated::the_tree_backed_fold_
+kvik-wide-funnels kvik lib        durable::deliver::wide_tests::generated::wide_funnels_deliver_
+kvik-wide-losses kvik lib         durable::deliver::wide_tests::loss_generated::wide_windows_over_losses_
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_

@@ -62,21 +62,24 @@ struct Losses {
     error: Option<String>,
 }
 
-/// The deliverer's counts of decisions made without data and of regions nothing stands for (Q-750, Q-929).
-#[derive(Clone, Copy, Debug, Default)]
+/// The deliverer's counts of decisions made without data and of regions nothing stands for (Q-750, Q-929), and a
+/// window put off for long (Q-13583).
+#[derive(Clone, Debug, Default)]
 struct Unchecked {
     deliveries: u64,
     evaluations: u64,
     regions: u64,
+    deferral: Option<Reason>,
 }
 
 impl Unchecked {
     fn of(d: &super::deliver::Deliverer) -> Self {
-        let s = d.delivery_stats();
+        let (deliveries, evaluations) = d.unreadable();
         Self {
-            deliveries: s.unchecked,
-            evaluations: s.evaluations_unchecked,
+            deliveries,
+            evaluations,
             regions: d.regions_unreported(),
+            deferral: d.lasting_deferral(),
         }
     }
 }
@@ -148,6 +151,7 @@ impl Sources {
                 regions,
             });
         }
+        out.extend(d.deferral);
         let behind = self.tree.as_ref().and_then(|t| t.behind());
         out.extend(behind.map(|cause| Reason::TreeBehind { cause }));
         let wall = r.env.clock.wall().0;
@@ -259,8 +263,10 @@ impl Sources {
         }
         let now = hub.try_quiet(Unchecked::of);
         let mut last = lock(&self.last);
-        last.delivery = now.unwrap_or(last.delivery);
-        last.delivery
+        if let Some(now) = now {
+            last.delivery = now;
+        }
+        last.delivery.clone()
     }
 
     fn filling(&self, ask: Ask, mark_held: bool) -> Option<Reason> {
@@ -336,7 +342,9 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::CompactionBehind { .. } => reason::COMPACTION_BEHIND,
         Reason::CompactedFileDamaged { .. } => reason::COMPACTED_FILE_DAMAGED,
         Reason::Superseded { .. } => return None,
-        Reason::Other { .. } | Reason::ClockSkew(_) => reason::OTHER,
+        Reason::WindowDeferred { .. } | Reason::Other { .. } | Reason::ClockSkew(_) => {
+            reason::OTHER
+        }
     })
 }
 

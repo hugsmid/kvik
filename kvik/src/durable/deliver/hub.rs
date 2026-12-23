@@ -12,6 +12,7 @@ use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 use super::signal::Signal;
 use super::{Ctx, Deliverer, Stamp};
 use crate::durable::clock::Clocks;
+use crate::durable::wfold_tree::TreeSeat;
 use crate::env::Env;
 use kvik_log::writer::Position as LogPos;
 
@@ -151,6 +152,7 @@ impl Hub {
         let acked = std::mem::take(&mut *lock(&self.acked));
         // Kept by the deliverer whatever `f` does: a call that takes no batch must not drop an instant (Q-1119).
         d.note_acked(acked);
+        d.at(mono);
         let ctx = Ctx {
             watch: watch.as_ref(),
             env: &self.env,
@@ -176,6 +178,11 @@ impl Hub {
     #[cfg(test)]
     pub(crate) fn hold(&self) -> MutexGuard<'_, Deliverer> {
         lock(&self.deliverer)
+    }
+
+    /// Gives the window folds the stored nodes of `seat`.
+    pub(crate) fn tree(&self, seat: TreeSeat) {
+        lock(&self.deliverer).tree = Some(seat);
     }
 
     /// Records a cursor file fault.

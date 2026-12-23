@@ -22,7 +22,10 @@ use kvik_tree::set::{DAY, above_floors, keep};
 use super::blocks::BlockCache;
 use super::stretch::{Stretch, dirty_from_log};
 use crate::durable::lock;
+use crate::durable::loss::Latch;
+use crate::durable::read::chunks::Chunks;
 use crate::durable::read::cut::Cut;
+use crate::durable::read::view::View;
 use crate::env::Env;
 
 /// The longest stretch (K, P] a reader folds into its reads, in log positions: past it the reader takes facts
@@ -75,13 +78,22 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
-    fn new(cap: usize) -> Self {
+    /// No part open, and a block cache of `cap`.
+    pub(crate) fn new(cap: usize) -> Self {
         Parts {
             open: BTreeMap::new(),
             damaged: BTreeSet::new(),
             found_damaged: 0,
             blocks: BlockCache::new(cap),
         }
+    }
+
+    /// Lets go of the parts `root` does not list.
+    fn keep_listed(&mut self, root: &Root) {
+        let listed: BTreeSet<u64> = root.parts.iter().map(|r| r.file_id).collect();
+        self.open.retain(|f, _| listed.contains(f));
+        self.damaged.retain(|f| listed.contains(f));
+        self.blocks.retain(|f| listed.contains(&f));
     }
 
     fn damage(&mut self, file_id: u64) {
@@ -96,7 +108,7 @@ impl Parts {
 /// The tree at one cut.
 #[derive(Debug)]
 pub(crate) struct TreeAt {
-    root: Root,
+    root: Arc<Root>,
     fs: Arc<dyn Fs>,
     dir: PathBuf,
     parts: Arc<Mutex<Parts>>,
@@ -303,16 +315,29 @@ impl TreeAt {
         Miss::Damaged
     }
 
-    /// The tree of `root` in `dir` with an empty stretch and a block cache of `cap`.
-    #[cfg(test)]
-    pub(crate) fn of_root(root: Root, fs: Arc<dyn Fs>, dir: &Path, cap: usize) -> Self {
+    /// The tree of `root` in `dir` with an empty stretch, for a caller that knows itself what is dirty above K
+    /// (Q-12932); of the `parts` it keeps, those `root` does not list are let go.
+    pub(crate) fn of(
+        root: Arc<Root>,
+        fs: Arc<dyn Fs>,
+        dir: &Path,
+        parts: Arc<Mutex<Parts>>,
+    ) -> Self {
+        lock(&parts).keep_listed(&root);
         TreeAt {
             root,
             fs,
             dir: dir.to_path_buf(),
-            parts: Arc::new(Mutex::new(Parts::new(cap))),
+            parts,
             stretch: Arc::default(),
         }
+    }
+
+    /// [`TreeAt::of`] with no part open and a block cache of `cap`.
+    #[cfg(test)]
+    pub(crate) fn of_root(root: Root, fs: Arc<dyn Fs>, dir: &Path, cap: usize) -> Self {
+        let parts = Arc::new(Mutex::new(Parts::new(cap)));
+        TreeAt::of(Arc::new(root), fs, dir, parts)
     }
 
     /// Whether a fact in the stretch touches a quarter-hour of `series` in `[from, to)`.
@@ -354,6 +379,7 @@ pub(crate) struct Cache {
     #[cfg_attr(not(test), allow(dead_code))]
     decoded: u64,
     counted: RefCell<Counted>,
+    found: RefCell<Option<Found>>,
     /// When the directory was last listed.
     listed_at: Option<Instant>,
     list_every: Duration,
@@ -372,6 +398,7 @@ impl Cache {
             served: 0,
             decoded: 0,
             counted: RefCell::default(),
+            found: RefCell::default(),
             listed_at: None,
             list_every: LIST_EVERY,
             #[cfg(test)]
@@ -440,9 +467,9 @@ impl Cache {
 }
 
 /// The last [`lost_at`] and what it counted: every window asks it of the held root, and it hashes each record.
-type Counted = Option<(Arc<[LostRange]>, LogPos, u32)>;
+pub(crate) type Counted = Option<(Arc<[LostRange]>, LogPos, u32)>;
 
-fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u32 {
+pub(crate) fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u32 {
     let mut last = last.borrow_mut();
     if let Some((of, at, n)) = &*last
         && Arc::ptr_eq(of, lost)
@@ -455,35 +482,95 @@ fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u3
     n
 }
 
-/// Whether `r` may serve `cut`, whose manifest records `lost` losses at or below a K: of its store, generation and
-/// reset stamp, with K at or below P (T7's precondition), and folded without the same losses at or below K (Q-13286).
-fn fits(r: &Root, store_id: [u8; 16], cut: &Cut, lost: impl FnOnce(LogPos) -> u32) -> bool {
+/// The last [`Latch::unserved_below`] and what it was asked with: a store with damage no start has recorded would
+/// otherwise walk its compacted files at every window.
+#[derive(Debug)]
+struct Found {
+    changes: u64,
+    recorded: Arc<[LostRange]>,
+    chunks: Arc<Chunks>,
+    /// The root's K and floor.
+    at: (LogPos, u64),
+    stands: bool,
+}
+
+/// Whether a loss `latch` found stands at or below `k` over nodes of tree floor `floor` for a reader at `v`.
+fn found_below(
+    last: &RefCell<Option<Found>>,
+    latch: &Latch,
+    v: &View,
+    (k, floor): (LogPos, u64),
+) -> bool {
+    if !latch.unanswered_below(v.lost_ranges(), k, floor) {
+        return false;
+    }
+    let mut last = last.borrow_mut();
+    // Read before the losses: a change between the two is then met at the next call.
+    let changes = latch.changes();
+    if let Some(f) = &*last
+        && f.changes == changes
+        && Arc::ptr_eq(&f.recorded, v.lost_ranges())
+        && Arc::ptr_eq(&f.chunks, v.chunks())
+        && f.at == (k, floor)
+    {
+        return f.stands;
+    }
+    let stands = latch.unserved_below(v.lost_ranges(), k, floor, v.chunks());
+    *last = Some(Found {
+        changes,
+        recorded: v.lost_ranges().clone(),
+        chunks: v.chunks().clone(),
+        at: (k, floor),
+        stands,
+    });
+    stands
+}
+
+/// The one rule for every way to a root (spec §5.6): its nodes leave out as many losses at or below its K as the
+/// manifest records there, `recorded` of a K (Q-13286), and the process has found none there besides, `found` of a K
+/// and a floor (Q-13287).
+pub(crate) fn losses_fit(
+    r: &Root,
+    recorded: impl FnOnce(LogPos) -> u32,
+    found: impl FnOnce(LogPos, u64) -> bool,
+) -> bool {
+    r.lost == recorded(r.checkpoint) && !found(r.checkpoint, r.floor)
+}
+
+/// Whether `r` may serve `cut`: of its store, generation and reset stamp, with K at or below P (T7's precondition).
+fn fits(r: &Root, store_id: [u8; 16], cut: &Cut) -> bool {
     let p = cut.durable;
     r.header.generation == p.generation
         && r.header.store_id == store_id
         && r.reset == cut.stamp
         && r.checkpoint <= p
         && r.checkpoint.generation == p.generation
-        && r.lost == lost(r.checkpoint)
 }
 
-/// The tree for `cut`, if one may serve it.
+/// The tree for the cut of `v`, if one may serve it to a process whose losses `latch` holds.
 pub(crate) fn at_cut(
     cache: &Mutex<Cache>,
     dir: &Path,
     env: &Env,
     store_id: [u8; 16],
-    cut: &Cut,
-    lost: &Arc<[LostRange]>,
+    v: &View,
+    latch: &Latch,
 ) -> Option<Arc<TreeAt>> {
-    let p = cut.durable;
+    let p = v.cut().durable;
     let mut c = lock(cache);
-    c.keep_under(cut.stamp);
+    c.keep_under(v.cut().stamp);
     let root = match c.pinned() {
         Some(r) => r,
         None => {
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
-            let usable = |r: &Root| fits(r, store_id, cut, |k| count_lost(&c.counted, lost, k));
+            let usable = |r: &Root| {
+                fits(r, store_id, v.cut())
+                    && losses_fit(
+                        r,
+                        |k| count_lost(&c.counted, v.lost_ranges(), k),
+                        |k, floor| found_below(&c.found, latch, v, (k, floor)),
+                    )
+            };
             match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
@@ -499,12 +586,7 @@ pub(crate) fn at_cut(
         return None;
     }
     if c.root.as_ref().is_none_or(|r| r.seq != root.seq) {
-        let listed: BTreeSet<u64> = root.parts.iter().map(|r| r.file_id).collect();
-        let mut parts = lock(&c.parts);
-        parts.open.retain(|f, _| listed.contains(f));
-        parts.damaged.retain(|f| listed.contains(f));
-        parts.blocks.retain(|f| listed.contains(&f));
-        drop(parts);
+        lock(&c.parts).keep_listed(&root);
         c.root = Some(root.clone());
     }
     let k = root.checkpoint;
@@ -525,7 +607,7 @@ pub(crate) fn at_cut(
     c.stretch = Some((k, p, stretch.clone()));
     c.served += 1;
     Some(Arc::new(TreeAt {
-        root,
+        root: Arc::new(root),
         fs: env.fs.clone(),
         dir: dir.to_path_buf(),
         parts: c.parts.clone(),
@@ -559,7 +641,7 @@ mod tests {
     #[test]
     fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
         let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
-            super::fits(r, id, cut, |k| lost_at(lost, k))
+            super::fits(r, id, cut) && super::losses_fit(r, |k| lost_at(lost, k), |_, _| false)
         };
         let at = |generation, sequence| LogPos {
             generation,

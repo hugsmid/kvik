@@ -371,7 +371,8 @@ fn a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory() {
 }
 
 /// Q-13286, Q-13338: the tree of a restored store counts the losses recorded in the generation before it, and not one
-/// that is only reported; writer and reader agree across starts.
+/// that is only reported, over which a reader that found it takes facts (Q-13287); writer and reader agree across
+/// starts.
 #[test]
 fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_before() {
     let r = Rig::new();
@@ -405,31 +406,35 @@ fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_bef
         let of_tree = crate::durable::windows::nodes::NODES_USED.get() > used;
         (count.iter().sum::<u64>(), of_tree)
     };
-    let checked = |s: &Store, what: &str| {
+    let checked = |s: &Store, of_tree: bool, what: &str| {
         crate::settle_retry::settle_retrying(|| s.settle());
         let k = root();
         assert_eq!(k.checkpoint.generation, end.generation + 1, "{what}");
         assert_eq!(k.lost, kvik_tree::root::lost_at(&recorded(), k.checkpoint));
         assert_eq!(k.lost, 1, "{what}");
         let facts = positions(s, ids).len() as u64;
-        assert_eq!(day(), (facts, true), "{what}");
+        assert_eq!(day(), (facts, of_tree), "{what}");
         k.floor
     };
     // A window ends at the clock's now, and the source's facts are of its first half hour.
     r.clock.advance(Duration::from_secs(2 * 86_400));
     let s = r.open(DST).unwrap();
-    let floor = checked(&s, "the first start");
+    let floor = checked(&s, true, "the first start");
     shut(s);
     let s = r.open(DST).unwrap();
-    assert_eq!(checked(&s, "the next start"), floor, "the tree is kept");
+    assert_eq!(
+        checked(&s, true, "the next start"),
+        floor,
+        "the tree is kept"
+    );
     shut(s);
 
     damage(&r, in_segment(&old[1], Place::Middle));
     let s = r.open(DST).unwrap();
     assert_eq!(lost(&s).len(), 2);
-    assert!(checked(&s, "a loss reported and not recorded") > floor);
+    assert!(checked(&s, false, "a loss reported and not recorded") > floor);
     shut(s);
     let s = r.open(DST).unwrap();
-    checked(&s, "the start after it");
+    checked(&s, false, "the start after it");
     shut(s);
 }

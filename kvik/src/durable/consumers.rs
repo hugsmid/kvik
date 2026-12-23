@@ -209,7 +209,14 @@ impl Writer {
                 return Ok(Err(FunnelId(id)));
             }
             let id = view.consumers.get(name).map_or(0, |r| r.max_funnel) + 1;
-            let change = add_change(&view.registry, name, id, funnel, view.emits(name))?;
+            let change = add_change(
+                &view.registry,
+                name,
+                id,
+                funnel,
+                view.emits(name),
+                self.tree.is_some(),
+            )?;
             if let Some(cycle) = view.cycle_with(Some(&change), None) {
                 return Err(Error::RouteCycle(cycle.join(" -> ")));
             }

@@ -91,6 +91,7 @@ mod torn_tail_tests;
 mod tree;
 #[cfg(test)]
 mod wakes_tests;
+mod wfold_tree;
 pub(crate) mod windows;
 
 use std::collections::{BTreeMap, VecDeque};

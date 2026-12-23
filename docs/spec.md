@@ -267,14 +267,18 @@ moment it is recorded: it is **outranked** when a fact of higher rank for its ke
   value is recorded unchecked and becomes current; completing the entry later does not demote it. So a source that
   revises readings must be declared versioned.
 - **Local data that cannot be read** (Q-750). A local fact the check needs that cannot be read during a run (damage
-  found after the start, or a file that cannot be read) is treated as on no local tier: an arriving fact that matches
-  no fact the engine can read is recorded, flagged unchecked and counted `duplicates_unchecked`, with its rank judged
-  on the facts that can be read; ingest never stops for it. A delivery decided without such data (whether a fact was
+  found after the start, or a file that cannot be read) is treated as on no local tier: an arriving fact that matches no
+  fact the engine can read is recorded, flagged unchecked and counted `duplicates_unchecked`, with its rank judged on
+  the facts that can be read; ingest never stops for it. A delivery decided without such data (whether a fact was
   outranked when committed, or the facts a condition or live state is evaluated over) is flagged `unchecked` and
   counted, as is an evaluation made without such data whether or not it delivers. Either holds health degraded
-  (`local_data_unreadable`) until the next start. A damaged region the start passes over, or a consumer's read of the
-  log meets, that no lost range records also holds it degraded, at every start, until the region is repaired or
-  recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule 2).
+  (`local_data_unreadable`) until the next start. An evaluation put off only because the summary tree cannot answer
+  enough of a wide window yet (Q-12926) is flagged and counted alike, but does not hold health degraded that way: it
+  passes by itself, unless the store keeps no nodes for the series at all (Q-12928). A window deferred at every
+  evaluation for more than two checkpoint intervals of the tree (30 minutes) degrades health by a reason of its own
+  (`window_deferred`), until an evaluation of it has a value (Q-13583). A damaged region the start passes over, or a
+  consumer's read of the log meets, that no lost range records also holds it degraded, at every start, until the region
+  is repaired or recorded as lost (Q-755); its positions are out of the log meanwhile (§3 Recovery rule 2).
 
 ### 2.5 Quality, invalid values, clock
 - Bad-quality facts stay in views but are ignored by summaries and do not refresh staleness (§12 D6).
@@ -680,7 +684,15 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
   records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
-  stale. One no start has recorded is Q-13287.
+  stale. A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
+  that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
+  reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
+  (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no discard: the next checkpoint reads
+  without its facts. Delivery takes stored nodes by the same rule. A process that has not read the damage cannot know of
+  it, and may answer from the tree until it reads the damage or the loss is recorded; so may an evaluation or a query
+  already running when the loss is found. A loss whose facts a live compacted file serves (Q-10445) keeps no reader from
+  a root, but the writer's process discards the tree for it and rebuilds as for any other: until the rebuild has passed
+  them, delivery defers wide windows and readers take facts (Q-13584).
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.
@@ -777,7 +789,7 @@ rules, identities and resume.
 | Set and Change | **Set**: whether the value is identical (§2.4) to one of up to 64 values (`Match(b)`), with `hold_on` and `hold_off`. **Change**: the value itself (`Value(v)`), moving when it leaves the dead-band around the last state; for codes, at any change. |
 | Unknown and Stale | `Unknown` while the input has no value: no live-state fact yet, a value a Levels gate cannot compare, a window empty for its aggregate or covering less than `min_coverage` (thousandths of its width, default 500) (Q-1141). `Stale` once `stale_after` has passed since the series' last arrival, whatever the other state; a series with no arrival stays `Unknown`. An arrival is a fact not outranked and not bad quality or without a value (§2.5, §5.4), at its commit, or a future fact at its `t` (Q-1148). Entering either breaks every pending hold; crossings already made are kept (Q-1146). |
 | Transitions | In each direction, carrying `from`, `to`, the cause (a fact; a timer: a hold, staleness, a future fact taking effect or a window tick; or an entry), the input's value and its event time, and the commit-clock instant. An instance starts, at the watch or when its series joins, with a transition from none to its state then (state now at the watch). **Seed** (Q-1145 (b), Q-1390, Q-1560): with `L` the gate's longest hold, the instance is first judged, emitting nothing, as if watched with boundaries uncrossed at the start of the look-back `[T − min(2L, 24 h), T)`, `T` the start's commit time, over the series' state then (every fact committed before the look-back, as committed at its start) and its facts committed inside the look-back before the start entry; a backfilled or outranked fact is never taken as the live value. A value whose first reading inside the look-back is later than `T − L` completes its hold after the start, never before. A gate with no hold (`L` = 0) reads no history: its boundaries start uncrossed. The start's own evaluation is at `T` with the live-state value then; staleness is from the series' arrivals, those before the look-back counting as arriving at its start inside the seed, so a series stale throughout the look-back can complete a hold in the seed, as it would for a gate watched all along (Q-1561). A series leaving an `Each` ends its instance with a transition to none; an unwatch ends a gate with no transition. |
-| Durations | A hold, `stale_after`, a window's width and its cadence are at most ten years (365-day years); a longer one is refused (`Duration`), so no deadline overflows the clock. |
+| Durations | A hold, `stale_after`, a window's width and its cadence are at most ten years (365-day years); a longer one is refused (`Duration`), so no deadline overflows the clock. The durable backend refuses a gate window wider than 24 hours at `watch`, and changes nothing (Q-12930). A wider gate a store took before that limit stays in force and is judged as before, its whole width read from the log, without a bound, at each seed, reseed and replay; watching it again with the same spec returns its id, while after an unwatch or on a new store it is refused. |
 | Judgement | A function of the log alone on the **commit clock**: entries in position order, each evaluated at its batch's `commit_time`; holds, staleness, future facts taking effect and window ticks (whole multiples of a cadence, default 1 s) are timers on that clock, and a timer due at or before an entry's commit time is judged before the entry (Q-1144). A window is sampled on its series' facts and its ticks (Q-1147). |
 | Clock | Provisional (Q-1393): live judgement runs on the commit clock too, so live and replay agree. A timer due at `d` fires once every batch committed before `d` has been judged and the writer's commit clock has reached `d`; a forward step of the host clock completes holds and fires staleness at once, a backward step pauses timers until the host clock catches up (the commit clock never runs back). |
 | Identity | `(at, due, condition, series)`: `at` is the cause entry's position or, for a timer, the last position before it; `due` the timer's instant, none for an entry; `series` the instance's (Q-1142). Ids order transitions as delivered (by `at`, an entry's before its timers, then `due`, gate, series) and are stable: judging the log up to an entry, with timers up to an instant no later than the next entry's commit time, gives exactly the transitions the whole log gives up to there. |

@@ -98,3 +98,33 @@ fn sql_reports_a_failure_while_running_as_a_failure_not_usage() {
     assert!(matches!(e, kvik_cli::Error::Sql(_)), "{e}");
     assert_eq!(e.exit_code(), 1);
 }
+
+/// Spec §5.6, as `summary_over_unrecorded_damage_gives_the_facts_and_exits_with_the_loss` for `summary`.
+#[cfg(feature = "sql")]
+#[test]
+fn sql_over_unrecorded_damage_gives_the_facts_and_exits_with_the_loss() {
+    use kvik::{Reading, Value};
+
+    let mut f = Fixture::new();
+    f.shut();
+    f.reopen();
+    f.clock.advance(std::time::Duration::from_secs(4 * 3_600));
+    let peak = 7_777.25;
+    f.emit(&[Reading::new(f.ids[0], f.at(-3 * 3_600), Value::F64(peak))]);
+    f.emit(&[Reading::new(f.ids[0], f.at(-2 * 3_600), Value::F64(5.0))]);
+    f.store.as_ref().unwrap().settle().unwrap();
+    f.shut();
+    let tree = kvik::env::Fs::read_dir(&f.fs, &f.dir.join("tree")).unwrap();
+    assert!(!tree.is_empty());
+    // A window of less than a week is read from facts whatever the tree holds.
+    let q = "SELECT value FROM window('site/meter/power', TIMESTAMP '2025-12-25T00:00:00Z', \
+             TIMESTAMP '2026-01-02T00:00:00Z', 'max')";
+    let (before, done) = run(&f, &["sql", q, "--format", "csv"]);
+    done.unwrap();
+    assert!(before.contains("7777.25"), "{before}");
+    f.damage(peak);
+    let (out, done) = run(&f, &["sql", q, "--format", "csv"]);
+    assert!(!out.contains("7777.25") && out.contains("420"), "{out}");
+    let e = done.unwrap_err().to_string();
+    assert!(e.contains("data_lost corruption"), "{e}");
+}

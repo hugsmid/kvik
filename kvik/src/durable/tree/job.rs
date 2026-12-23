@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use kvik_log::manifest::LostRange;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
@@ -19,7 +18,7 @@ use kvik_tree::write::{Fact, Identity, Merge, Opening, TreeFiles, WriteError, fo
 use super::dirty::{Dirty, Key};
 use super::read::{STRETCH_MAX, past_stretch};
 use super::stretch::Scanning;
-use crate::durable::index::{Stored, log_pos};
+use crate::durable::index::Stored;
 use crate::durable::loss::Latch;
 use crate::durable::read::source::each_row;
 use crate::durable::read::view::View;
@@ -30,6 +29,7 @@ use crate::env::Env;
 
 mod day_pass;
 mod fill;
+mod losses;
 mod maintain;
 pub(crate) mod pace;
 mod settle;
@@ -83,7 +83,6 @@ pub(crate) struct Job {
     dir: PathBuf,
     env: Env,
     latch: Arc<Latch>,
-    recorded: Vec<LostRange>,
     id: Identity,
     reset_after: Option<kvik_tree::write::PriorReset>,
     fresh: bool,
@@ -157,8 +156,6 @@ struct State {
     last_step: Duration,
     last_ok: Option<Duration>,
     failed: Option<String>,
-    /// The ranges of the losses a discard this run already answered (Q-2182).
-    answered: Vec<(LogPos, LogPos)>,
     /// When the scrub is next due; `None` until the first maintenance after a start.
     scrub_due: Option<Duration>,
     /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound); the oversize report
@@ -187,7 +184,6 @@ pub(crate) struct Parts {
     pub(crate) dir: PathBuf,
     pub(crate) env: Env,
     pub(crate) latch: Arc<Latch>,
-    pub(crate) recorded: Vec<LostRange>,
     pub(crate) id: Identity,
     /// The log start's reset (`DirectoryStart::reset_after` and `prior_stamp`).
     pub(crate) reset_after: Option<kvik_tree::write::PriorReset>,
@@ -204,7 +200,6 @@ impl Job {
             dir: p.dir,
             env: p.env,
             latch: p.latch,
-            recorded: p.recorded,
             id: p.id,
             reset_after: p.reset_after,
             fresh: p.fresh,
@@ -268,8 +263,10 @@ impl Job {
         out
     }
 
-    /// Copies what `behind` reads out of `st`.
+    /// Copies what `behind` reads out of `st`, and gives the dirty set the root a maintenance unit or a
+    /// discard published; called before the state's lock is let go.
     fn publish(&self, st: &State) {
+        self.show_root(st);
         let mut h = lock(&self.health);
         h.failed.clone_from(&st.failed);
         h.first_step = st.first_step;
@@ -595,33 +592,6 @@ impl Job {
             .is_some_and(|f| matches!(f(false), Ok(Some(_))))
     }
 
-    /// Whether a loss this run found, that no lost range of the manifest held at the start and no discard in
-    /// `answered` answered, begins at or below `k` (Q-1429, Q-2182).
-    fn lost_below(&self, k: LogPos, answered: &[(LogPos, LogPos)]) -> bool {
-        let found: Vec<_> = self
-            .latch
-            .found()
-            .into_iter()
-            .filter(|l| {
-                let (Some(a), Some(b)) = (l.first, l.last) else {
-                    return true;
-                };
-                let (a, b) = (log_pos(a), log_pos(b));
-                !answered.iter().any(|&(lo, hi)| lo <= a && b <= hi)
-            })
-            .collect();
-        crate::durable::derived::lost_since(&found, &self.recorded, k)
-    }
-
-    /// The ranges of the losses found so far, for `answered`.
-    fn found_ranges(&self) -> Vec<(LogPos, LogPos)> {
-        self.latch
-            .found()
-            .iter()
-            .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
-            .collect()
-    }
-
     /// Starts the tree's files unless started, with the start's scan put in hand; a failure is recorded as the job's.
     fn started_in(&self, st: &mut State, synced: LogPos, now: Duration) -> Result<(), String> {
         if st.files.is_some() {
@@ -631,6 +601,10 @@ impl Job {
             Ok(scan) => {
                 st.failed = None;
                 st.due = Some(now + self.until_due());
+                if scan.is_none() {
+                    self.dirty
+                        .serve_from(st.files.as_ref().expect("started").root());
+                }
                 st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
                 Ok(())
             }
@@ -641,18 +615,6 @@ impl Job {
         }
     }
 
-    /// Discards the started tree because the log above K was released (A2.3 (e)).
-    fn discard_released(&self, st: &mut State, now: Duration) -> Result<(), String> {
-        let answered = self.found_ranges();
-        let files = st.files.as_mut().expect("started");
-        files
-            .discard(self.env.clock.wall().0, now)
-            .map_err(|e| format!("tree start: {e}"))?;
-        st.answered = answered;
-        self.arm_wake(files.root().checkpoint);
-        Ok(())
-    }
-
     /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
     fn start(
         &self,
@@ -660,21 +622,23 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
+        let recorded = self.latch.recorded();
         let at = Opening {
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
-            lost: &self.recorded,
+            lost: &recorded,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
+        let found = self.latch.found_ranges();
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {
-            self.lost_below(k, &[]) || far(k)
+            self.lost_below(k, 0) || far(k)
         })
         .map_err(|e| format!("tree start: {e}"))?;
         if report.discarded {
-            st.answered = self.found_ranges();
+            self.latch.answer(found, files.root().floor);
         }
         let k = files.root().checkpoint;
         st.files = Some(files);

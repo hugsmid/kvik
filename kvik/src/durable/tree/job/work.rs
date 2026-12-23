@@ -274,8 +274,12 @@ impl Job {
         // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
+        // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
+        let found = self.latch.found_ranges();
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
+        #[cfg(test)]
+        crate::durable::pause::at(&self.dir, crate::durable::pause::Point::TreeCut);
         let k = cut.v().cut().durable;
         let synced = match self.marks.get() {
             // Section 5 step 2: the root names K only once the mark on stable storage does (Q-2180).
@@ -294,15 +298,7 @@ impl Job {
         #[cfg(feature = "unstable-tree-gauges")]
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
-        let files = st.files.as_mut().expect("started");
-        let answered = self.found_ranges();
-        let unrecorded = self.lost_below(files.root().checkpoint, &st.answered);
-        let discarded = files
-            .meet_losses(cut.v().lost_ranges(), unrecorded, wall, now)
-            .map_err(|e| e.to_string())?;
-        if discarded {
-            st.answered = answered;
-        }
+        let discarded = self.meet_losses(st, cut.v(), found, now)?;
         // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.
         if discarded
             || !rebuild.is_empty()
@@ -414,7 +410,8 @@ impl Job {
         if !damaged.is_empty() {
             st.scrub_due = None;
         }
-        self.dirty.cleared(&ck.keys, &ck.days, &ck.rebuild, k);
+        self.dirty
+            .checkpointed((&ck.keys, &ck.days, &ck.rebuild), k, files.root());
         Ok(Unit::Done)
     }
 
@@ -486,6 +483,13 @@ impl Job {
         }
     }
 
+    /// Gives the dirty set the files' root, if it is serving one (Q-12932).
+    pub(super) fn show_root(&self, st: &State) {
+        if let Some(f) = &st.files {
+            self.dirty.root_moved(f.root());
+        }
+    }
+
     /// Ends the task in hand after its last unit: a scan fills the dirty set and makes the first checkpoint due
     /// (Q-2521), a checkpoint hands its cut to the maintenance unless it ran at a stop.
     pub(super) fn ended(&self, st: &mut State, h: InHand, now: Duration) -> Option<InHand> {
@@ -499,6 +503,8 @@ impl Job {
                     st.due = Some(now);
                 }
                 self.dirty.fill(&s.keys, &s.series);
+                self.dirty
+                    .serve_from(st.files.as_ref().expect("started").root());
                 None
             }
             Task::Checkpoint(ck) => {

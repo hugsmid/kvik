@@ -529,7 +529,6 @@ fn a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader() {
         dir: "tree-unit/no-start-reader".into(),
         env,
         latch: Arc::default(),
-        recorded: Vec::new(),
         id: kvik_tree::write::Identity {
             generation: 1,
             reset: Default::default(),
@@ -804,7 +803,6 @@ fn a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_failu
         dir: "tree-unit/unwired".into(),
         env,
         latch: Arc::default(),
-        recorded: Vec::new(),
         id: kvik_tree::write::Identity {
             generation: 1,
             reset: Default::default(),
