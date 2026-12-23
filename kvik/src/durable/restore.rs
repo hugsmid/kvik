@@ -238,17 +238,18 @@ fn store_above(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
             .is_ok()
     };
     let mut parts = dir.components();
-    // How far `dir` lies below what is left of `parts`: `.` and `a/..` lead back to it.
-    let mut below = 0_i64;
+    // From the end: the `..` with no name before them yet, and the names no `..` undoes.
+    let (mut pending, mut standing) = (0_usize, 0_usize);
     loop {
-        below += match parts.next_back()? {
-            Component::Normal(_) => 1,
-            Component::ParentDir => -1,
-            Component::CurDir => 0,
+        match parts.next_back()? {
+            Component::Normal(_) if pending > 0 => pending -= 1,
+            Component::Normal(_) => standing += 1,
+            Component::ParentDir => pending += 1,
+            Component::CurDir => {}
             Component::RootDir | Component::Prefix(_) => return None,
-        };
+        }
         let store = parts.as_path();
-        if below > 0 && holds(store) {
+        if pending == 0 && standing > 0 && holds(store) {
             let here = store.as_os_str().is_empty();
             return Some(if here { Path::new(".") } else { store }.to_path_buf());
         }
