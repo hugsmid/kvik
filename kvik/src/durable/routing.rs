@@ -426,6 +426,9 @@ pub(crate) fn add_change(
                     }
                 }
             };
+            if let Some(op) = &funnel.operator {
+                aggregate_allowed(&op.aggregate, s)?;
+            }
             // §4 Future facts, §6 Cadence.
             if s.spec.timing == Timing::Forecast {
                 if matches!(rc, RouteCondition::StaleFor { .. }) {
@@ -462,6 +465,19 @@ pub(crate) fn add_change(
 /// Widest funnel window (Q-8112): the gates' look-back; wider windows come with roadmap 7.3.
 pub(crate) const MAX_WIDTH: i64 = 86_400_000_000_000;
 
+/// The model backend's order of refusals: the state value's, then the kind's, and a forecast series' after both.
+fn aggregate_allowed(
+    aggregate: &Aggregate,
+    s: &crate::durable::registry::Series,
+) -> Result<(), Error> {
+    convert::aggregate(aggregate, Some(&s.spec))?;
+    crate::rules::aggregate_for(&s.spec, params(&s.def).kind, aggregate).map_err(|_| {
+        route_err("avg, integral, increase and time-in-state are refused on an interval series")
+    })?;
+    Ok(())
+}
+
+/// The operator of a funnel whose aggregate `aggregate_allowed` has taken.
 fn operator_in(
     op: &Operator,
     s: &crate::durable::registry::Series,
@@ -472,11 +488,6 @@ fn operator_in(
             "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",
         ));
     }
-    // The state value's own refusal, before the kind's.
-    convert::aggregate(&op.aggregate, Some(&s.spec))?;
-    crate::rules::aggregate_for(&s.spec, params(&s.def).kind, &op.aggregate).map_err(|_| {
-        route_err("avg, integral, increase and time-in-state are refused on an interval series")
-    })?;
     let (aggregate, state) = aggregate_code(&op.aggregate, Some(&s.spec))?;
     Ok(RouteOperator {
         aggregate,
