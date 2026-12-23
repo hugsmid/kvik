@@ -197,14 +197,12 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// A checkpointed root and what it serves.
+type Checkpointed = (Root, BTreeMap<Key, Seen>);
+
 /// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end; with the roots, the
 /// budget holds its retirements met.
-fn run(
-    rig: &mut ChunkRig,
-    v: usize,
-    spare: usize,
-    ops: &[Op],
-) -> (Vec<(Root, BTreeMap<Key, Seen>)>, u64) {
+fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> (Vec<Checkpointed>, u64) {
     let holds = |rig: &ChunkRig| rig.w.log().as_ref().unwrap().stats().sync_holds;
     let mut held = 0;
     let at = |ago: i64| -ago * MIN - 7 * S;
@@ -257,9 +255,7 @@ fn run(
 }
 
 /// For every key in two roots of one history: different bytes mean different versions.
-fn bytes_differ_implies_version_differs(
-    roots: &[(Root, BTreeMap<Key, Seen>)],
-) -> Result<(), TestCaseError> {
+fn bytes_differ_implies_version_differs(roots: &[Checkpointed]) -> Result<(), TestCaseError> {
     for (i, (ra, a)) in roots.iter().enumerate() {
         for (rb, b) in &roots[i + 1..] {
             for (k, x) in a {
@@ -322,9 +318,8 @@ fn history(ops: &[Op]) -> Result<u64, TestCaseError> {
     // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the tree's own
     // (Q-8285), so T3 compares the other series.
     let spare_id = u64::from(rig.ids[spare].0);
-    let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
-        (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
-    };
+    let without =
+        |(r, m): Checkpointed| (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect());
     assert_t3(&without(live), &without(checkpointed(&rig)));
     Ok(held)
 }
