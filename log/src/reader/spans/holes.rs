@@ -159,6 +159,37 @@ impl SealedSpans {
         self.settle(room)
     }
 
+    /// Takes `last` as the last sequence of a slot whose segment was replaced under its name, and notes the gap after it
+    /// again, up to `above`, the base of the slot after it. Its block keeps its spans, which only widens them (Q-12836).
+    pub(in crate::reader) fn reend(
+        &mut self,
+        slot: u32,
+        last: Option<u64>,
+        above: Option<u64>,
+        room: &mut dyn FnMut(usize) -> bool,
+    ) -> Pushed {
+        let Some(n) = self.name(slot).filter(|_| self.is_present(slot)) else {
+            return Pushed::Taken;
+        };
+        if !room(self.room_for(slot, &[])) {
+            return Pushed::Full;
+        }
+        if let Some(e) = self.opaque.get_mut(&slot) {
+            e.last = last.is_some();
+        }
+        self.holes.retain(|h| h.prev != n.file_id);
+        let end = End {
+            generation: n.generation,
+            file_id: n.file_id,
+            last_sequence: last,
+        };
+        match self.neighbours(slot).1.and_then(|k| self.name(k)) {
+            None => self.end = Some(end),
+            Some(n) => self.note(&end, n.generation, n.file_id, above.unwrap_or(0)),
+        }
+        self.settle(room)
+    }
+
     /// Forgets a slot whose segment is gone with no record of it. The gap is then between its neighbours: from past
     /// `below`, the last sequence of the one below, to `above`, the base of the one above. Without one below, the
     /// segment was the lowest and leaves none. Its block keeps its spans, which only widens them.

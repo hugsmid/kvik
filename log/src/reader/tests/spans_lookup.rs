@@ -20,6 +20,7 @@ use crate::writer::{
     init_generation,
 };
 
+mod replaced;
 mod summary;
 mod vanished;
 mod walk;
@@ -223,6 +224,8 @@ struct Seen {
     hidden: Mutex<(usize, Vec<String>)>,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
+    /// Once asked for: the file, the offset and the length of each read.
+    reads: Mutex<Option<Vec<(String, u64, usize)>>>,
 }
 
 impl Seen {
@@ -248,6 +251,7 @@ struct Watching {
 struct Watched {
     inner: Box<dyn FsFile>,
     seen: Arc<Seen>,
+    name: String,
     mark: Option<Vec<u8>>,
 }
 
@@ -260,6 +264,9 @@ impl FsFile for Watched {
             return Ok(n);
         }
         let n = self.inner.read_at(buf, offset)?;
+        if let Some(reads) = &mut *self.seen.reads.lock().unwrap() {
+            reads.push((self.name.clone(), offset, n));
+        }
         let head = buf.first_chunk::<BLOCK_HEADER_LEN>();
         let index = head.and_then(BlockHeader::decode).is_some_and(|h| {
             h.block_type == block_type::SEGMENT_INDEX && h.block_len() == buf.len() as u64
@@ -298,6 +305,7 @@ impl Fs for Watching {
             inner: self.inner.open(path, mode)?,
             seen: self.seen.clone(),
             mark: mark.filter(|_| name == MARK),
+            name: name.into_owned(),
         }))
     }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {

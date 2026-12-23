@@ -286,6 +286,68 @@ impl LogReader {
         }
     }
 
+    /// Forgets where the sealed segment `n` ended, as it was replaced under its name by one that ends elsewhere, and
+    /// notes the gap after it again from the files as they are.
+    pub(super) fn end_moved(&mut self, n: SegmentName) {
+        self.verified.forget((n.generation, n.file_id));
+        self.verified.uncover_above((n.generation, n.file_id));
+        self.caches.drop_index(n.file_id);
+        let Some(spans) = self.caches.spans() else {
+            return;
+        };
+        let Some(slot) = spans.slot_of(n.file_id) else {
+            return;
+        };
+        let beside = (Some(slot), spans.neighbours(slot).1);
+        let Some((last, above)) = self.ends_beside(beside, (true, true)) else {
+            // The gap cannot be noted, and the summary may not go on without it.
+            self.caches.drop_slots();
+            return;
+        };
+        self.caches
+            .change(0, |spans, room| spans.reend(slot, last, above, room));
+    }
+
+    /// Whether nothing is missing between the sealed segment `n`, once [`LogReader::end_moved`], and the next one
+    /// present up to `mark`, the mark's generation and segment, but what recorded losses hold (RC-8).
+    pub(super) fn end_explained(
+        &mut self,
+        n: SegmentName,
+        (generation, mark_file): (u32, u64),
+        lost: &dyn Fn(u64, u64, u64) -> bool,
+    ) -> Result<bool, ReaderError> {
+        let mut next = None;
+        for file_id in n.file_id + 1..=mark_file {
+            if let Some((found, f)) = self.probe(file_id, n.generation)? {
+                let base = self.segment_base(found, &*f)?;
+                if base.is_some() || self.verified.copy_of(found).is_none() {
+                    next = Some((found, base));
+                    break;
+                }
+            } else if n.generation < generation && self.probe(file_id, generation)?.is_some() {
+                break;
+            }
+        }
+        let Some((next, base)) = next else {
+            // The last of an older generation has no gap after it.
+            return Ok(n.generation < generation);
+        };
+        if base.is_none() || self.sealed_last(n)?.is_none() {
+            return Ok(false);
+        }
+        match self.range_hole(&[n, next], lost) {
+            Ok(hole) => Ok(hole.is_none()),
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                if let Err(e) = self.unless_released(file_id, n.generation) {
+                    self.release_slots();
+                    return Err(e);
+                }
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Marks incomplete each range that could need the segment of `slot`, which is gone (Q-12696).
     pub(super) fn needs_slot(&self, slot: u32, n: SegmentName, p: &mut Plan<'_>) {
         let index = self.caches.index.get(&n.file_id);

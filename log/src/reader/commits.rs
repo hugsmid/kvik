@@ -176,7 +176,7 @@ impl LogReader {
         let found = self.caches.last_committed(name.file_id, at, &query);
         self.caches.trim();
         Ok(match found {
-            _ if !read => Said::Unread,
+            _ if !read.whole => Said::Unread,
             Some(p) => Said::Found(p),
             None => Said::Later,
         })

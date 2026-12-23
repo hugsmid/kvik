@@ -23,10 +23,22 @@ pub(super) struct SegmentMap {
     /// Per series, by id, its facts in `batches` and their least and greatest `t`: an A.8 index of what is mapped,
     /// for [`LogReader::estimate`].
     pub(super) tally: Vec<IndexRecord>,
-    /// The file length, mark generation and mark segment at which a scan to the end of this segment, one before the
-    /// mark's, reached the end. The writer does not write such a segment while the mark stays in the same generation
-    /// and segment, so a lookup that finds all three unchanged has nothing new to scan.
-    pub(super) ended: Option<(u64, u32, u64)>,
+    /// Where a scan to the end of this segment, one before the mark's, reached it: a lookup that finds it unchanged has
+    /// nothing new to scan.
+    pub(super) ended: Option<Ended>,
+}
+
+/// The end of a segment before the mark's. The writer writes no such segment while the mark stays in its generation
+/// and segment, but a sealed file may be replaced under its name by one without its last batches, which is shorter
+/// (Q-13152), and an unsealed one be sealed at the length it had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ended {
+    pub(super) len: u64,
+    /// Whether it was read under its sealed name.
+    pub(super) sealed: bool,
+    /// The mark's generation and segment.
+    pub(super) generation: u32,
+    pub(super) mark_file: u64,
 }
 
 impl SegmentMap {
@@ -208,6 +220,10 @@ impl Caches {
         self.note_held(0);
     }
 
+    pub(super) fn drop_index(&mut self, file_id: u64) {
+        self.bytes -= self.index.remove(&file_id).map_or(0, |c| c.bytes);
+    }
+
     /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
     pub(super) fn rules_out(&mut self, file_id: u64, wanted: &[Wanted]) -> bool {
         let Some(c) = self.index.get_mut(&file_id) else {
@@ -316,8 +332,8 @@ impl Caches {
 
     /// Drops what is kept of one segment.
     pub(in crate::reader) fn drop_segment(&mut self, file_id: u64) {
-        let index = self.index.remove(&file_id).map_or(0, |c| c.bytes);
-        self.bytes -= index + self.maps.remove(&file_id).map_or(0, |c| c.bytes);
+        self.drop_index(file_id);
+        self.bytes -= self.maps.remove(&file_id).map_or(0, |c| c.bytes);
     }
 
     /// An empty summary.

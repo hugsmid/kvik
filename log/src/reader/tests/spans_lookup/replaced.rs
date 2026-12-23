@@ -1,0 +1,157 @@
+//! What a lookup makes of a sealed segment that ends elsewhere than when the reader last knew it (Q-13152), and that
+//! it takes no other for one.
+
+use std::collections::HashMap;
+
+use super::summary::{look, whole};
+use super::*;
+use crate::batch::SegmentIdentity;
+use crate::reader::continuity::Judged;
+use crate::reader::tests::continuity::record_lost;
+use crate::reseal::plan;
+
+/// Replaces sealed segment `n` by its plan without its last batch; that one's first and last sequence.
+fn drop_last(w: &World, n: SegmentName) -> (u64, u64) {
+    let id = SegmentIdentity {
+        store_id: [1; 16],
+        file_id: n.file_id,
+        generation: n.generation,
+    };
+    let old = w.fs.read(&w.path(n)).unwrap();
+    let last = *plan(&old, &id, &HashMap::new())
+        .unwrap()
+        .batches
+        .last()
+        .unwrap();
+    w.fs.poke(&w.path(n), last.offset as usize, &[0; 64]);
+    let old = w.fs.read(&w.path(n)).unwrap();
+    let new = plan(&old, &id, &HashMap::new()).unwrap().bytes(&old);
+    w.fs.remove_file(&w.path(n)).unwrap();
+    let f = w.fs.open(&w.path(n), OpenMode::CreateNew).unwrap();
+    f.write_at(&new, 0).unwrap();
+    (last.first_sequence, last.last_sequence)
+}
+
+/// One batch a minute of the one series: a time between two is in the segment's index and in none of its batches.
+#[test]
+fn a_segment_mapped_under_the_mark_is_not_read_again_once_sealed() {
+    let mut w = Timed::new();
+    w.series = 1;
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    let open = loop {
+        let open = w.log.stats().open_file_id;
+        w.advance(1);
+        if open.is_some() && w.log.stats().open_file_id != open {
+            break open;
+        }
+        look(&mut r, &[all_of(0)]);
+    };
+    while w.sealed().is_empty() {
+        std::thread::yield_now();
+    }
+    let n = w.sealed()[0];
+    assert_eq!(Some(n.file_id), open);
+    let (_, start, index, _) = index_of(&w, n);
+    let from = index.records[0].min_t + MINUTE / 2;
+    let between = [Wanted {
+        series_id: 0,
+        from,
+        to: from,
+    }];
+    *seen.reads.lock().unwrap() = Some(Vec::new());
+    let got = look(&mut r, &between);
+    assert!(whole(&got) && got.segments_read > 0);
+    let reads = seen.reads.lock().unwrap().take().unwrap();
+    let mut of = reads.iter().filter(|r| r.0 == n.to_string()).peekable();
+    assert!(of.peek().is_some());
+    assert!(
+        of.all(|&(_, at, len)| at as usize + len <= HEADER_LEN || at as usize >= start),
+        "{reads:?}"
+    );
+}
+
+/// The opens, the index reads and all reads of segments of a first lookup and of two more like it: through the series
+/// batches, whole, and by the walk.
+#[test]
+fn a_lookup_of_an_unchanged_store_opens_and_reads_the_same_the_second_time() {
+    for (lists_off, walks, costs) in [
+        (false, false, [(9, 6, 35), (5, 0, 3)]),
+        (true, false, [(10, 6, 36), (6, 0, 24)]),
+        (true, true, [(18, 6, 36), (5, 0, 24)]),
+    ] {
+        let mut w = Timed::new();
+        w.seal_in(6, 1);
+        let all = w.sealed();
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        if lists_off {
+            r.caches.lists_off();
+        }
+        if walks {
+            r.caches.spans_off();
+        }
+        *seen.reads.lock().unwrap() = Some(Vec::new());
+        let needs = &times_of(&w, all[2])[..1];
+        let got = [0; 3].map(|_| {
+            let got = look(&mut r, needs);
+            assert!(whole(&got) && !got.facts.is_empty());
+            assert_eq!(got.segments_listed > 0, !lists_off);
+            let (opens, indexes, _) = seen.take();
+            let reads = seen.reads.lock().unwrap().replace(Vec::new()).unwrap();
+            let of = |r: &&(String, _, _)| SegmentName::parse(&r.0).is_some();
+            (opens, indexes, reads.iter().filter(of).count())
+        });
+        assert_eq!(got, [costs[0], costs[1], costs[1]], "{lists_off} {walks}");
+    }
+}
+
+/// By the walk, which remembers each last sequence and each gap that recorded losses cover.
+#[test]
+fn the_end_of_a_replaced_segment_is_judged_again_without_a_summary() {
+    let mut w = Timed::new();
+    w.seal(4);
+    let n = w.sealed()[1];
+    let mut warm = w.reader();
+    warm.caches.spans_off();
+    let wanted = [all_of(1)];
+    assert!(whole(&look(&mut warm, &wanted)));
+    for _ in 0..2 {
+        let (first, last) = drop_last(&w, n);
+        for _ in 0..2 {
+            assert!(!whole(&look(&mut warm, &wanted)));
+            assert!(!whole(&look(&mut w.reader(), &wanted)));
+        }
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            assert!(whole(&look(&mut warm, &wanted)));
+        }
+        assert!(matches!(
+            warm.range_hole(&w.sealed(), &NONE),
+            Ok(None::<Judged>)
+        ));
+    }
+}
+
+/// Ids of a mark's generation lie above every restored one (Q-268); a store whose ids do not has no summary, and none
+/// of the ids between is tried for one.
+#[test]
+fn a_summary_given_up_for_ids_out_of_order_probes_none_of_them() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let last = *w.sealed().last().unwrap();
+    let (mut w, aside) = restore(w, 1);
+    w.advance(1);
+    let bytes = w.fs.read(&w.path(last)).unwrap();
+    for file_id in [w.mark().file_id + 1_000, w.mark().file_id + 2_000] {
+        let n = SegmentName { file_id, ..last };
+        let mut head = crate::header::FileHeader::decode(&bytes[..HEADER_LEN]).unwrap();
+        head.file_id = file_id;
+        let f = w.fs.open(&w.path(n), OpenMode::CreateNew).unwrap();
+        f.write_at(&bytes, 0).unwrap();
+        f.write_at(&head.encode(), 0).unwrap();
+    }
+    let (mut r, seen) = watched(&mut w, aside);
+    look(&mut r, &[all_of(1)]);
+    assert!(r.caches.given_up);
+    let opens = seen.take().0;
+    assert!(opens < 100, "{opens}");
+}

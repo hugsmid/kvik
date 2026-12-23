@@ -26,7 +26,8 @@ use crate::writer::Position;
 pub(super) struct Verified {
     bases: Mutex<BTreeMap<(u32, u64), u64>>,
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
-    /// Segments whose gap before them lost ranges cover; lost ranges are never withdrawn.
+    /// Segments whose gap before them lost ranges cover: they are never withdrawn, but the segment before may be replaced
+    /// by a shorter one.
     covered: Mutex<BTreeSet<(u32, u64)>>,
     /// Identical copies met, with the segment each is a copy of, so that the bytes are compared once.
     copies: Mutex<BTreeMap<(u32, u64), SegmentName>>,
@@ -77,6 +78,14 @@ impl Verified {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key);
+    }
+
+    /// Has the gaps before the segments of its generation above `key` judged again.
+    pub(super) fn uncover_above(&self, key: (u32, u64)) {
+        self.covered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k| k.0 != key.0 || k.1 <= key.1);
     }
 
     /// The segment `n` was found to be an identical copy of.
@@ -320,7 +329,7 @@ impl LogReader {
 
     /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it). A segment whose
     /// header does not decode still gives its trailer's, not kept, so that a hole after it is seen (Q-12818).
-    fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+    pub(super) fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         if let Some(last) = self.verified.last((n.generation, n.file_id)) {
             return Ok(Some(last));
         }

@@ -103,7 +103,7 @@ impl LogReader {
             };
             let read = self.lookup_segment(name, limit, &query, &mut out.facts);
             out.segments_read += 1;
-            if !read {
+            if !read.whole {
                 for i in at {
                     out.complete[i] = false;
                 }

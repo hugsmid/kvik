@@ -440,11 +440,16 @@ impl LogReader {
         if p.out.facts.len() > before {
             self.caches.stood.insert(name.file_id);
         }
-        if !read {
+        if !read.whole {
             self.released_under(name)?;
             for i in candidates {
                 p.out.complete[i] = false;
             }
+        }
+        if let Some(n) = read.moved
+            && !self.end_explained(n, (mark.generation, mark.file_id), p.lost)?
+        {
+            p.out.complete.fill(false);
         }
         // After each segment, so that a lookup over many segments holds at most the bound too.
         self.caches.trim();

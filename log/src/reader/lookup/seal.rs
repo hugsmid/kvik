@@ -188,6 +188,15 @@ fn index_at(f: &dyn crate::fs::FsFile, at: u64, trailer_offset: u64) -> Option<S
     })
 }
 
+/// Where the seal blocks of `f` start (A.9); `None` if its trailer does not read.
+pub(super) fn seal_start(f: &dyn crate::fs::FsFile) -> Option<u64> {
+    let (trailer, offset) = trailer_of(f)?;
+    Some(match trailer.index_offset {
+        0 => offset,
+        at => at,
+    })
+}
+
 /// The trailer at the end of `f` and its offset; `None` if it does not read.
 pub(in crate::reader) fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Trailer, u64)> {
     let len = f.len().ok()?;

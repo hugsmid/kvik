@@ -254,11 +254,16 @@ impl LogReader {
             if out.facts.len() > before {
                 self.caches.stood.insert(job.name.file_id);
             }
-            if !read {
+            if !read.whole {
                 self.released_under(job.name)?;
                 for &i in &job.candidates {
                     out.complete[i] = false;
                 }
+            }
+            if let Some(n) = read.moved
+                && !self.end_explained(n, (planned.generation, planned.mark_file), lost)?
+            {
+                out.complete.fill(false);
             }
             self.caches.trim();
             if planned.budget.over() {
