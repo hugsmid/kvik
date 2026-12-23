@@ -3,6 +3,7 @@
 use super::base::{LOWER, ONE, SEGMENT, TWO, UPPER};
 use super::restarts::{FIRST, ROW_3, SECOND, row_12};
 use super::seen::Raised;
+use super::segments::By;
 use super::*;
 use crate::durable::reader::facts::facts;
 use crate::durable::seed::WHOLE;
@@ -18,7 +19,7 @@ use std::time::Instant;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
-    for base in [Base::Kept, Base::Released] {
+    for base in [Base::Kept, Base::Released, Base::Sealed] {
         let mut p = Pair::new(base, quiet());
         let seen = p.seen();
         assert_eq!((seen.level, seen.reasons.len()), (Level::Ok, 0));
@@ -32,6 +33,12 @@ fn the_twin_and_the_store_agree_before_any_fault() {
             let f = p.file(role);
             p.tasks.check(f.file_id);
             p.tasks.job_turn();
+            p.compare();
+        }
+        for k in 0..p.twin.segments.len() {
+            p.find_segment(k, By::Check);
+            p.tasks.examine_turn();
+            assert_eq!((p.quarantines(k), p.lost_ranges(k).len()), (0, 0));
             p.compare();
         }
     }
@@ -77,7 +84,7 @@ fn repaired_without_loss(p: &mut Pair, role: usize) {
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(role)]));
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
-    p.tasks = Tasks::new(&p.w, &p.config);
+    p.tasks = Tasks::new(&p.w, &p.config, p.base);
     p.tasks.job_turn();
     assert!(lossless(p) && matches!(p.w.health(), Health::Ok));
     assert_eq!(alerts(p), [(false, None)]);
@@ -105,7 +112,7 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
 }
 
 /// Every fact of the gauge `r` reads.
-fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
+pub(super) fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
     let all = TimeRange::new(Timestamp(0), Timestamp(i64::MAX));
     facts(r.clone(), Built::get().power, all, View::History)?.collect()
 }
@@ -113,11 +120,7 @@ fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
 #[test]
 fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss() {
     let mut p = Pair::new(Base::Kept, quiet());
-    let hour = Duration::from_secs(3_600);
-    let ages = (hour, hour);
-    let (clocks, latch) = (p.w.clocks.clone(), p.w.latch.clone());
-    let r = DurableReader::open_with(Path::new(DIR), &p.config.env, ages, clocks, latch, None);
-    let follower = Arc::new(r.unwrap());
+    let follower = Arc::new(p.beside().unwrap());
     let whole = power(&follower).unwrap();
     assert!(!whole.is_empty());
     p.damage(TWO);
@@ -248,7 +251,7 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
             p.w = base::open(&p.config);
         }
         WHOLE.set(false);
-        p.tasks = Tasks::new(&p.w, &p.config);
+        p.tasks = Tasks::new(&p.w, &p.config, p.base);
         p.w.tick();
         p.tasks.repair_turn();
         assert_eq!(p.alerting(), 1);

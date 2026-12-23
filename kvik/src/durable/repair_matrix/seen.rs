@@ -14,6 +14,7 @@ impl Pair {
             error.map_or(Ok(losses), Err)
         })
         .iter()
+        .filter(|l| !self.twin.false_find(l))
         .map(|l| seen_loss(l, &self.twin))
         .collect();
         losses.sort_by(SeenLoss::order);
@@ -42,6 +43,7 @@ impl Pair {
             .map(|a| match a {
                 Alert::Corruption(c) => Asks::Corruption(numbers(c)),
                 Alert::StorageSuspect { corruptions, .. } => Asks::StorageSuspect(*corruptions),
+                Alert::Fault(_) => Asks::Fault,
                 a => panic!("no case raises {a:?}"),
             })
             .collect();
@@ -57,7 +59,7 @@ impl Pair {
         }
     }
 
-    /// The store's corruption `c` by its file's role and its place among that file's findings.
+    /// The store's corruption `c` by its file and its place among that file's findings.
     fn finding(&self, c: &CorruptionReport, every: &[(CorruptionReport, bool)]) -> Finding {
         let name = match &c.id {
             CorruptionId::File {
@@ -65,16 +67,20 @@ impl Pair {
                 file_id,
                 epoch,
             } => {
-                assert_eq!(*k, kind::COMPACTED, "no case damages a listed segment");
                 let before = every.iter().filter(|(o, _)| match &o.id {
                     CorruptionId::File {
+                        kind: j,
                         file_id: f,
                         epoch: e,
-                        ..
-                    } => f == file_id && e < epoch,
+                    } => (j, f) == (k, file_id) && e < epoch,
                     _ => false,
                 });
-                Name::File(role(&self.twin, *file_id), before.count())
+                if *k == kind::LOG_SEGMENT {
+                    Name::Segment(self.twin.segment(*file_id), before.count())
+                } else {
+                    assert_eq!(*k, kind::COMPACTED);
+                    Name::File(role(&self.twin, *file_id), before.count())
+                }
             }
             CorruptionId::Range(p) => Name::Range(self.twin.of(*p)),
             id => panic!("no case makes {id:?}"),
@@ -103,7 +109,11 @@ impl Pair {
             let name = match id {
                 Corruption::File(f, epoch) => {
                     let earlier = |c: &&ModelReport| matches!(c.id, Corruption::File(g, e) if g == f && e < epoch);
-                    Name::File(self.twin.role_of(f), reports.iter().filter(earlier).count())
+                    let n = reports.iter().filter(earlier).count();
+                    match self.twin.segment_of(f) {
+                        Some(k) => Name::Segment(k, n),
+                        None => Name::File(self.twin.role_of(f), n),
+                    }
                 }
                 Corruption::Range(p) => Name::Range(p),
             };
@@ -125,6 +135,7 @@ impl Pair {
                     recorded.then(|| Asks::Corruption(finding(*id)))
                 }
                 ModelAlert::StorageSuspect(n) => suspect(m, *n - found).map(Asks::StorageSuspect),
+                ModelAlert::Fault => Some(Asks::Fault),
                 a => panic!("no case raises {a:?}"),
             })
             .collect();
@@ -180,6 +191,7 @@ impl SeenLoss {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Name {
     File(usize, usize),
+    Segment(usize, usize),
     Range(P),
 }
 
@@ -195,6 +207,7 @@ pub(super) struct Finding {
 pub(super) enum Asks {
     Corruption(Finding),
     StorageSuspect(u32),
+    Fault,
 }
 
 /// A health reason the two are compared by.
@@ -203,7 +216,9 @@ pub(super) enum Raised {
     DataLost(P, P),
     StorageSuspect(u32),
     Damaged(usize),
-    /// Ranges the start could not read; the model reads none (Q-11334).
+    /// Kept while the damaged segment is listed, its loss closed or not (Q-12736).
+    SegmentDamaged(usize),
+    /// Regions the start could not read, recorded since or not; the model reads none (Q-11334, Q-12742).
     Unread(u64),
 }
 
@@ -212,16 +227,20 @@ pub(super) fn projected(h: &Health, twin: &Twin) -> (Level, BTreeSet<Raised>) {
     let (level, reasons) = match h {
         Health::Ok => (Level::Ok, &[][..]),
         Health::Degraded { reasons } => (Level::Degraded, &reasons[..]),
-        h => panic!("the store is up and writes: {h:?}"),
+        Health::ReadOnly { reasons, .. } => (Level::Fatal, &reasons[..]),
+        h => panic!("the store is up: {h:?}"),
     };
-    let raised = reasons
+    let kept = reasons
         .iter()
+        .filter(|r| !matches!(r, Reason::DataLost(l) if twin.false_find(l)));
+    let raised: BTreeSet<Raised> = kept
         .map(|r| match r {
             Reason::DataLost(l) => {
-                Raised::DataLost(twin.of(l.first.unwrap()), twin.of(l.last.unwrap()))
+                Raised::DataLost(twin.of(l.first.unwrap()), twin.of(twin.last(l).unwrap()))
             }
             Reason::StorageSuspect { corruptions, .. } => Raised::StorageSuspect(*corruptions),
             Reason::CompactedFileDamaged { file_id, .. } => Raised::Damaged(role(twin, *file_id)),
+            Reason::SegmentDamaged { file_id } => Raised::SegmentDamaged(twin.segment(*file_id)),
             Reason::LocalDataUnreadable {
                 readings: 0,
                 deliveries: 0,
@@ -231,11 +250,14 @@ pub(super) fn projected(h: &Health, twin: &Twin) -> (Level, BTreeSet<Raised>) {
             r => panic!("no rule for {r:?}"),
         })
         .collect();
-    (level, raised)
+    let excused = raised.is_empty() && !reasons.is_empty() && level == Level::Degraded;
+    (if excused { Level::Ok } else { level }, raised)
 }
 
 /// The model's losses, level and reasons as the store gives them. A quarantined compacted file is
-/// `CompactedFileDamaged`, which only degrades, until it is recorded lost (Q-13107). A loss the engine closed is
+/// `CompactedFileDamaged`, which only degrades, until it is recorded lost (Q-13107). A segment is `SegmentDamaged` from
+/// its quarantine record on, unless a compacted run holds its facts; the model's `SyncFailed` is the level of
+/// [`Health::ReadOnly`] and no reason (Q-13117). A loss the engine closed is
 /// acknowledged although its file's finding is not seen (Q-13111).
 pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Raised>) {
     let m = &twin.model;
@@ -265,15 +287,20 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
             ModelReason::StorageSuspect(n) => {
                 suspect(m, *n - recorded(m).1).map(Raised::StorageSuspect)
             }
+            ModelReason::SyncFailed => None,
+            ModelReason::Quarantined(f) if twin.segment_of(*f).is_some() => None,
             ModelReason::Quarantined(f) => {
                 (!lost.contains(f)).then(|| Raised::Damaged(twin.role_of(*f)))
             }
             r => panic!("no rule for {r:?}"),
         })
         .filter(|r| !closed.contains(r))
+        .chain(twin.quarantined_bare().map(Raised::SegmentDamaged))
         .chain((twin.unread > 0).then_some(Raised::Unread(twin.unread)))
         .collect();
-    let level = if raised.is_empty() {
+    let level = if m.is_read_only() {
+        Level::Fatal
+    } else if raised.is_empty() {
         Level::Ok
     } else {
         Level::Degraded
@@ -325,7 +352,7 @@ pub(super) fn seen_loss(l: &LossReport, twin: &Twin) -> SeenLoss {
     let absorbed = l.absorbed.iter().map(|p| twin.loss(*p));
     SeenLoss {
         identity,
-        range: (l.first.map(of), l.last.map(of)),
+        range: (l.first.map(of), twin.last(l).map(of)),
         kind: format!("{:?}", l.kind),
         cause: format!("{:?}", l.cause),
         recorded: l.recorded,

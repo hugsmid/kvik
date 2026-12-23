@@ -15180,6 +15180,58 @@ health. The maintenance thread then never closes it; a `tick`, `repair_done` or 
 closing record covers the loss.
 **Settle by.** Before self-repair is announced.
 
+## Q-13116 — The chunk job over damaged sealed segments in the matrix (lead)
+Lead, test method. A run of the chunk job compacts every listed segment, so one a case damages for having no compacted
+copy would have one, and the twin does not follow the run.
+**Provisional default (recommended).** On the store with sealed segments the matrix holds the job's runs. The job still
+records findings and gives marks back.
+**Settle by.** A row that compacts a segment beside a damaged one.
+
+## Q-13117 — A damaged segment and a read-only store in health (lead)
+Lead, test method. The model raises its fatal `Quarantined` for a damaged segment, and `SyncFailed` for a start whose
+sync failed. The store raises `SegmentDamaged`, which only degrades, from the quarantine record on and after the loss
+closed (Q-12736); for a segment a compacted run holds it raises nothing without a backup; and it is `ReadOnly`, with a
+fault that asks for attention, after such a start.
+**Provisional default (recommended).** The specification and the store are right. The matrix gives the model
+`SegmentDamaged` for each recorded quarantine of a segment no run holds, drops its `Quarantined`, and reads `SyncFailed`
+as the level of `ReadOnly` and no reason.
+**Settle by.** With Q-13107.
+
+## Q-13118 — What a find of segment damage is before its records (lead)
+Lead, test method. The model writes the finding and the loss when it finds the damage. The store holds a find in memory
+until the examination writes both, and forgets it at a restart; a read's find ends at the mark, not at the segment's
+end (Q-12743), and a find of the check gives no loss.
+**Provisional default (recommended).** The matrix compares after the examination, not between the damage and its find.
+After a start that writes it has the check find each damaged segment again whose records are not all written. A
+read-only store examines nothing: its find is compared with its end taken for the segment's, and a new reader, which may
+not have met the damage, is left out.
+**Settle by.** A store that keeps a find over a restart.
+
+## Q-13119 — A reader whose state a loss broke, over released definitions (lead)
+Lead, durability. A broken state answers from the fact index (Q-1006), which reads the kept log alone. Once the
+segments that define the series are released, that index holds no definition, so every read by series is
+`UnknownSeries` until the reader is opened again: the facts are there and none is served. It takes one damaged segment,
+and (a) a reader that had read past the segment before its loss was recorded, the store's own among them; (b) a new
+reader seeded from a series directory that ends right below the loss, until a newer directory is written; (c) once any
+read of the process met a region, every reader of the process that had read past it or is seeded past it, although a
+compacted run holds the segment or the device read found it whole.
+**Provisional default (recommended).** The matrix pins the three and reads facts through a new reader. The fact index
+should start from the compacted files' definitions as a seed does (Q-4401), and a withdrawn region should break nothing.
+Pinned by `a_reader_that_read_a_segment_recorded_lost_since_knows_no_series_of_the_released_log`,
+`a_new_reader_seeded_right_below_a_recorded_loss_knows_no_series_of_the_released_log` and
+`once_a_read_met_a_region_no_reader_of_the_process_knows_a_series_of_the_released_log`.
+**Settle by.** Before self-repair is announced.
+
+## Q-13120 — A find in a damaged segment that a compacted run holds (lead)
+Lead, durability. A segment damaged to its end gives a find that runs to the mark (Q-12743). The reports leave out what
+the compacted run serves (Q-10445) and keep the rest, so sound positions of the segments above are a loss in `Found`,
+and health is degraded. The examination records no loss for such a segment, so nothing ends the report: it lasts for the
+run, and each start whose scan meets the segment makes it again, until the segment is released.
+**Provisional default (recommended).** The matrix pins it and leaves such a report out of the compare. A find should end
+at its segment's described end, and one the examination answers with a covering run should leave the reports. Pinned by
+`a_read_of_a_damaged_segment_a_compacted_run_holds_reports_the_sound_positions_above_it_lost`.
+**Settle by.** Before self-repair is announced, with Q-12742.
+
 ## Q-12736 — Health of a quarantined segment whose loss is closed
 Lead, API. The model's health is `Ok` once a loss is closed; the store still holds a damaged file that the chunk job
 does not take and that keeps the segments after it on disk. **Provisional default (recommended).** `SegmentDamaged`
