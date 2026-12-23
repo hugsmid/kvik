@@ -1153,10 +1153,14 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
-  `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced or released; one
+  `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced, rebuilt in place (spec §8 Corrupt
+  block; the rebuild's record ends it, with no restart) or released; one
   that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls with no call that ends it (Q-10379), and is
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
-  whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
+  whose trailer does not read run to the end of the file, an upper bound (Q-12739); after a rebuild `LossReport.bytes`
+  still says how the damaged file was. The damaged file stays at `CorruptionReport.kept` until its corruption is seen,
+  and `kvik verify` warns of it. A `kvik verify` between the rebuild's rename and its record reports the segment's
+  hash and range as other than the manifest's; the record, by this run or the next start, ends that. The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades

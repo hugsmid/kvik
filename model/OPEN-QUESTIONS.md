@@ -15024,14 +15024,14 @@ stands, read from the catalogue and so across restarts, until the segment is rep
 undamaged compacted files hold in full raises it only on a store with a backup, where the upload is stalled on it;
 with none it leaves by the release, and only the alert names it. Pinned by
 `an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart` and
-`a_damaged_segment_under_a_compacted_run_records_no_loss`. **Settle by.** The rebuild of a damaged segment in place.
+`a_damaged_segment_under_a_compacted_run_records_no_loss`. **Kept by the rebuild in place**, whose record ends it, pinned by
+`a_damaged_segment_with_no_backup_is_recorded_rebuilt_compacted_and_released`. **Settle by.** Settled.
 
 ## Q-12737 — The stamp and id floor of a loss recorded while the store runs
 Lead, format. A start writes the stamp of the mark it read and an id floor. **Provisional default (recommended).** The
 running store writes the stamp its own start left in the mark, the zero stamp where there was no reset yet (absent
 would count as later than every reset, Q-124 (c)), its boot id, and id floor 0, as a file recorded lost and a manifest
-rebuild do. Pinned by `the_store_records_the_loss_of_a_segment_an_earlier_run_only_quarantined`. **Settle by.** The
-rebuild of a damaged segment in place.
+rebuild do. Pinned by `the_store_records_the_loss_of_a_segment_an_earlier_run_only_quarantined`. **Kept by the rebuild in place**, which writes no lost-range record. **Settle by.** Settled.
 
 ## Q-12738 — What resumes a loss not recorded before a restart
 Lead, durability. A crash after the quarantine record and before the lost-range record leaves no examination.
@@ -15040,7 +15040,8 @@ run, by the two-read rule of a reader's span; records that hold the region alrea
 there records nothing, clears no finding and counts nothing in `ScrubStats.transient`. Price: two reads of each such
 segment per run until it is replaced. Alternative: a marker record that ends the resume, which changes the format.
 Pinned by `a_finding_left_by_an_earlier_run_is_read_once_and_its_loss_recorded` and
-`a_finding_whose_file_reads_clean_records_nothing_and_stands`. **Settle by.** The rebuild of a damaged segment in place.
+`a_finding_whose_file_reads_clean_records_nothing_and_stands`. **Kept by the rebuild in place**: the segment is then rebuilt, which ends the price, pinned by
+`readers_see_the_same_facts_before_and_after_the_rebuild`. **Settle by.** Settled.
 
 ## Q-12739 — Which positions a damaged sealed segment lost
 Lead, durability. With the trailer unreadable, a damaged last batch is the scan's torn tail and no invalid region, and
@@ -15053,22 +15054,23 @@ positions after that batch are recorded with a byte length of zero at the end of
 refuses the file (another store, a newer version) records no loss: the file is quarantined on its hash and waits.
 Pinned by `after_the_region_records_every_position_is_held_or_recorded`,
 `a_segment_cut_where_a_batch_ends_loses_the_positions_after_it` and
-`a_damaged_last_batch_beside_an_unreadable_trailer_is_recorded_to_the_descriptions_last_position`. **Settle by.** The
-rebuild of a damaged segment in place.
+`a_damaged_last_batch_beside_an_unreadable_trailer_is_recorded_to_the_descriptions_last_position`. **Kept by the rebuild in place**, whose plan zeroes only bytes recorded lost, pinned by
+`grown_damage_goes_back_to_the_region_record`. **Settle by.** Settled.
 
 ## Q-12740 — A closed loss whose record is extended by bytes alone
 Lead, API. A start may record positions with no bytes of the segment, and the loss may be closed since. The compaction
 of the rebuilt segment needs the bytes recorded too, so a record that extends the same identity over them follows it;
 what closed the loss by an outcome the later record voids (`format.md` A.14) is open again. **Provisional default
 (recommended).** Accepted: the loss is reported again, never hidden. Pinned (the record) by
-`a_position_recorded_without_the_segments_bytes_is_recorded_again_with_them`. **Settle by.** The rebuild of a damaged
-segment in place.
+`a_position_recorded_without_the_segments_bytes_is_recorded_again_with_them`. **Kept by the rebuild in place.** **Settle by.** Settled.
 
 ## Q-12741 — A damaged segment under a compacted file recorded lost
 Lead, durability. The release lets a retired lost file stand for a holder (Q-7636), so a segment under one is
 "compacted" although no live file holds its rows. **Provisional default (recommended).** Such a file covers nothing:
 damage to the segment is recorded lost, since its bytes may have been the last of those rows. The two reports are one
-loss where their ranges meet (Q-1102). **Settle by.** The rebuild of a damaged segment in place.
+loss where their ranges meet (Q-1102). **Kept by the rebuild in place**, which leaves a segment that any compacted file names to the release, pinned by
+`a_segment_a_retired_compacted_file_names_is_not_rebuilt` and
+`a_segment_under_a_damaged_compacted_file_records_its_loss`. **Settle by.** Settled.
 
 ## Q-12742 — A damaged last batch found by the start's scan
 Lead, reads. The background scan of a seeded start stops at the seed. When the segment's last batch is damaged and no
@@ -15193,6 +15195,43 @@ finds its own plan under `N` accepts as its second name any whose epoch is the s
 record of such a loss, where that name is another file than `N`.
 **Pinned by** `a_crash_at_every_operation_on_a_segment_sealed_over_damage_ends_as_the_run_without_one`.
 **Settle by.** The review of the rebuild in place.
+
+## Q-13071 — A loss cut off the end of a rebuilt segment, under a compacted file that spans it
+Lead, durability. Open, given a default.
+**Scenario.** A segment over positions 5 to 7 loses 5 and is rebuilt over 6 to 7. One compaction takes it with the
+segments before and after it, into a file over 1 to 10 that holds nine positions. The publish record counts left-out
+positions inside a segment's range alone, so by its range that file served 5: the loss left `losses()` and health.
+**Provisional default (recommended).** The part of a recorded loss that lies outside the range of the rebuilt segment
+it names is withheld from every compacted file, as a segment's range is where positions were left out of it (Q-9540).
+The loss is listed until it is closed; one that a compacted file written before the rebuild does hold would be listed
+too, which says too much and never too little. Alternative: count the cut positions in the publish record.
+**Pinned by** `a_loss_cut_off_a_rebuilt_segment_stays_shown_once_a_compacted_file_spans_it`.
+**Settle by.** The review of the rebuild in place.
+
+## Q-13072 — The series directory of a run that records a loss it had already folded
+Lead, durability. Open, given a default.
+**Scenario.** A series directory counts the losses the root lists and is continued from what the run folded. A run folds
+a fact, then finds it lost, rebuilds its segment and reads the log directory again: the next series directory would
+count the loss as known and still vouch for the fact.
+**Provisional default (recommended).** The run writes no further series directory and removes those there are; the next
+start folds the log anew, once. Price: until then readers look series up in the log.
+**Pinned by** `a_loss_recorded_while_the_store_runs_ends_its_series_directories_once_the_log_directory_names_it` and
+`a_reread_is_asked_for_once_and_only_a_loss_the_run_did_not_start_with_ends_the_series_directory`.
+**Settle by.** The review of the rebuild in place.
+
+## Q-10919 — The file a rebuild kept, as its source (lead)
+Lead, durability. The damaged file stays as `log/N.damaged-<e>` beside the new one. The new one may be damaged again
+before its record is written. **Ruled.** Where the kept file then holds more batches than the renamed one, the rebuild
+takes it as its source, so no further loss is recorded; one damaged beyond the recorded losses is no source. Pinned by `a_renamed_file_damaged_before_its_record_is_rebuilt_from_the_file_it_replaced` and
+`a_kept_file_damaged_too_is_no_source_and_the_further_loss_is_recorded`. **Settle by.** Settled.
+
+## Q-10999 — A copy of a rebuilt segment on the mirror path or the cold tier (lead)
+Lead, durability. Outcome 6 leaves no tier but hot verified, so no such copy is trusted. **Ruled.** Nothing holds one:
+no step writes a segment to the cold tier, and `mirror_path` is not built. Whichever is built first replaces a stale
+copy by its ordinary copy step and never reads it as the segment. The bucket's copy is another matter: the old object
+stays and the new one has its own key (`format.md` A.17), pinned by
+`a_segment_damaged_after_its_upload_is_rebuilt_once_its_copy_is_judged_and_leaves_the_old_object`. **Settle by.**
+Settled.
 
 ## Q-12687 — When a reader checks a sealed segment's name (lead)
 Lead, format. A.12 had a reader compare every unlisted sealed segment's header with its name when it opens: one file
