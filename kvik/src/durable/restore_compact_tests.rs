@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kvik_backup::fake::{MemSink, block_on};
@@ -8,9 +9,11 @@ use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::store::read_descriptor;
 
 use super::*;
-use crate::CompactionConfig;
+use crate::durable::reader::DurableReader;
+use crate::durable::reader::facts::{at, facts};
 use crate::series::{IntervalLength, Kind, SeriesSpec, ValueType};
 use crate::types::SeriesId;
+use crate::{CompactionConfig, TimeRange};
 
 /// An interval series of one-second intervals: its compacted reach is a second, where an unknown series' is a point.
 fn interval(name: &str) -> SeriesSpec {
@@ -382,4 +385,60 @@ fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only
         Some(&(last + 1)),
         "log {log:?} data {data:?} next {next:?}"
     );
+}
+
+/// Q-13726: the reads of a restored store ask the log between C(g) of the generation before the restore and its own
+/// too, and answer as the log alone.
+#[test]
+fn a_restored_store_with_both_generations_compacted_reads_as_its_log_alone() {
+    let r = Rig::new();
+    let (a, g, _) = restored(&r);
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let dst = block_on(Store::open(config)).unwrap();
+    until("the restored facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
+    for i in 0..4 {
+        // Two of them revise restored facts.
+        emit(&dst, a, 2 + i, 100.0 + i as f64);
+    }
+    r.seal(&dst, DST);
+    until("nothing of the restored generation", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 8
+    });
+    emit(&dst, a, 3, 200.0);
+    emit(&dst, a, 7, 201.0);
+    shut(dst);
+    let hour = Duration::from_secs(3_600);
+    let reader = || DurableReader::open(Path::new(DST), &r.config(DST).env, hour, hour).unwrap();
+    let (chunks, log) = (Arc::new(reader()), Arc::new(reader()));
+    log.log_only.store(true, Ordering::Relaxed);
+    let v = chunks.snapshot().unwrap();
+    let through = v.chunks().through();
+    assert!(
+        through.len() == 2 && through.contains_key(&g),
+        "{through:?}"
+    );
+    let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
+    let read = |r: &Arc<DurableReader>, view| {
+        let f = facts(r.clone(), a, all, view).unwrap();
+        f.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let history = read(&log, View::History);
+    assert_eq!(history.len(), 10);
+    let mut views = vec![View::Current, View::History];
+    views.extend(history.iter().map(|f| View::AsOf(f.position)));
+    for view in views {
+        assert_eq!(read(&chunks, view), read(&log, view), "{view:?}");
+        for f in &history {
+            assert_eq!(
+                at(&chunks, a, f.t, view).unwrap(),
+                at(&log, a, f.t, view).unwrap(),
+                "{view:?} {:?}",
+                f.t
+            );
+        }
+    }
 }

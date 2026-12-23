@@ -358,6 +358,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13723 | §7 Readers; Q-12936, Q-12942 | A summary of sealed segments that begins at a lower bound (lead's default, open) |
 | Q-13724 | §7 Readers; Q-7517, Q-12942 | What is missing at or below the positions a lookup asks for (lead's default, open) |
 | Q-13725 | Q-1132, Q-13723 | An estimate over a summary that begins at a lower bound (lead's default, open) |
+| Q-13726 | §8 Restore; Q-13723 | The lower bound of a read in a store with an older generation (lead's default, open) |
 | Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
@@ -15478,6 +15479,16 @@ none.
 **Provisional default.** It counts what the summary holds, as it does over a released prefix. It sizes the parts of a
 read and is never a bound: a part that is too large overflows its budget and is split, and `max_scan` is counted as
 rows are read.
+**Settle by.** With Q-13723.
+
+## Q-13726 — The lower bound of a read in a store with an older generation (lead)
+Lead, reads. A read asks the log above C(g) for every generation g, so in a restored store it also asks for the span
+between C(g) of the older generation and the first position of the newer one. The lower bound of that part is C(g) of
+the older generation, and so the summary's floor (Q-13723) lies there: a new reader's first read still opens every kept
+segment of the newer generation, compacted or not.
+**Provisional default.** Right but slower, by what a first read cost before Q-13723. The answers are the log's: pinned
+as `a_restored_store_with_both_generations_compacted_reads_as_its_log_alone`. Leaving the span out needs to be sure that
+no segment of the older generation above C(g) is kept or missing.
 **Settle by.** With Q-13723.
 
 ## Q-13727 — `position_at` before the times of a summary that begins at a lower bound (lead)
