@@ -52,6 +52,8 @@ pub(crate) const POLICY: Policy = Policy {
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
 #[cfg(test)]
+pub(crate) use fill::latest_t;
+#[cfg(test)]
 pub(crate) use settle::PACED_WAIT;
 pub(crate) use settle::Unsettled;
 #[cfg(test)]
@@ -664,6 +666,7 @@ impl Job {
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
+            lost: &self.recorded,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {

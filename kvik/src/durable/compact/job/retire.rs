@@ -16,8 +16,9 @@ use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST};
 use super::super::super::lock;
 use super::super::super::release::{DeviceReadBack, leases_clear};
 use super::super::final_path;
-use super::super::run::{DATA_DIR, read_whole};
+use super::super::run::DATA_DIR;
 use super::{Compactor, GRACE, RETRY, State};
+use kvik_log::fs::read_whole;
 
 /// Bytes a read-back step reads.
 pub(super) const READ_BACK_PIECE: usize = 1 << 20;
@@ -247,7 +248,7 @@ impl Compactor {
     pub(super) fn written_at(&self) -> BTreeMap<u64, i64> {
         self.fs
             .open(&self.dir.join(MANIFEST), OpenMode::Read)
-            .and_then(|f| read_whole(&*f))
+            .and_then(|f| read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE))
             .ok()
             .and_then(|b| kvik_files::image::read(&b, &self.store_id).ok())
             .map(|i| {

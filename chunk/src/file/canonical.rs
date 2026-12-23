@@ -6,6 +6,7 @@
 use super::Position;
 use super::access::facts_of;
 use super::error::FileError;
+use super::held::Held;
 use super::layout::{Identity, Ignored};
 use super::parts::{Directory, IndexEntry, SET_ASIDE};
 use super::read::CompactedFile;
@@ -66,7 +67,7 @@ pub struct CanonicalCheck<S: ReadAt + Clone, R: Fn(u32) -> SeriesInfo> {
     /// Chunks in file order once read; directories are read as their chunk is reached.
     order: Vec<IndexEntry>,
     batches: Vec<Batch>,
-    held: Vec<Vec<u64>>,
+    held: Vec<Held>,
     /// The next index and commit-times block to read, until the writer starts.
     opening: Option<(usize, usize)>,
     /// The next chunk and data block.
@@ -100,7 +101,7 @@ impl<S: ReadAt + Clone, R: Fn(u32) -> SeriesInfo> CanonicalCheck<S, R> {
 
     /// [`Self::new`] for a file the caller has opened.
     pub fn from_file(file: CompactedFile<S>, registry: R) -> Self {
-        let order = Vec::with_capacity(file.listed_entries());
+        let order = file.room_for_index();
         Self {
             file,
             writer: None,
@@ -141,7 +142,7 @@ impl<S: ReadAt + Clone, R: Fn(u32) -> SeriesInfo> CanonicalCheck<S, R> {
             + self
                 .held
                 .iter()
-                .map(|b| 24 + 8 * b.capacity() as u64)
+                .map(|b| std::mem::size_of::<Held>() as u64 + b.bytes())
                 .sum::<u64>()
     }
 
@@ -162,15 +163,10 @@ impl<S: ReadAt + Clone, R: Fn(u32) -> SeriesInfo> CanonicalCheck<S, R> {
             }
             return Err(CanonicalError::Positions);
         };
-        let k = (p.1 - b.first_sequence) as usize;
-        let bits = &mut self.held[i];
-        if bits.is_empty() {
-            *bits = vec![0; ((b.last_sequence - b.first_sequence) as usize / 64) + 1];
-        }
-        if bits[k / 64] & (1 << (k % 64)) != 0 {
+        let (k, span) = (p.1 - b.first_sequence, b.last_sequence - b.first_sequence);
+        if !self.held[i].insert(k, span) {
             return Err(CanonicalError::Positions);
         }
-        bits[k / 64] |= 1 << (k % 64);
         Ok(())
     }
 
@@ -209,7 +205,11 @@ impl<S: ReadAt + Clone, R: Fn(u32) -> SeriesInfo> CanonicalCheck<S, R> {
             self.batches.clone(),
         )?;
         writer.reserve_index(self.order.len());
-        self.held = vec![Vec::new(); self.batches.len()];
+        self.held = self
+            .batches
+            .iter()
+            .map(|b| Held::new(b.last_sequence - b.first_sequence))
+            .collect();
         self.writer = Some(writer);
         self.opening = None;
         Ok(())

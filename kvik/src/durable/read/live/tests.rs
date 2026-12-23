@@ -241,25 +241,25 @@ pub(super) fn latest_is_static(w: &World, h: &Held) {
 
 /// What a consumer holds of one live read: what applying every event it was sent gives.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Held {
-    pub(super) latest: Option<Vec<(SeriesId, Live)>>,
-    pub(super) tail: Vec<Fact>,
+pub(crate) struct Held {
+    pub(crate) latest: Option<Vec<(SeriesId, Live)>>,
+    pub(crate) tail: Vec<Fact>,
     /// A `Facts` read's rows, in its order.
-    pub(super) facts: Option<Vec<Fact>>,
+    pub(crate) facts: Option<Vec<Fact>>,
     /// An `At` read's result.
-    pub(super) at: Option<Option<Fact>>,
+    pub(crate) at: Option<Option<Fact>>,
     /// A `Buckets` read's chart.
-    pub(super) chart: Option<ChartData>,
+    pub(crate) chart: Option<ChartData>,
     /// A `Calendar` read's result.
-    pub(super) window: Option<WindowResult>,
-    pub(super) lagged: Vec<(Position, Position)>,
-    pub(super) gaps: Vec<(Position, Position)>,
-    pub(super) resets: Vec<Position>,
-    pub(super) closed: bool,
+    pub(crate) window: Option<WindowResult>,
+    pub(crate) lagged: Vec<(Position, Position)>,
+    pub(crate) gaps: Vec<(Position, Position)>,
+    pub(crate) resets: Vec<Position>,
+    pub(crate) closed: bool,
 }
 
 impl Held {
-    pub(super) fn apply(&mut self, e: &LiveEvent) {
+    pub(crate) fn apply(&mut self, e: &LiveEvent) {
         match e {
             LiveEvent::Opened(Answer::Latest(v)) => self.latest = Some(v.clone()),
             LiveEvent::Opened(Answer::Tail) => {}
@@ -375,7 +375,7 @@ impl Held {
 }
 
 /// Applies a batch to the consumers of its live reads, checking the order of each read's events.
-pub(super) fn apply(held: &mut BTreeMap<LiveId, Held>, b: &UpdateBatch) {
+pub(crate) fn apply(held: &mut BTreeMap<LiveId, Held>, b: &UpdateBatch) {
     let mut last: BTreeMap<LiveId, u8> = BTreeMap::new();
     for (id, e) in &b.events {
         let r = crate::read::event_rank(e);

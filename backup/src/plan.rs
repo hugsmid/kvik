@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
+use kvik_files::catalogue::{Catalogue, FileEntry, Loss, Tier};
 use kvik_files::desc::{FileRef, kind};
-use kvik_files::record::{AckedLoss, Body, Record};
+use kvik_files::record::{AckedLoss, Body, OUTCOME_RESTORED, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::manifest::{LostRange, RecordPosition};
@@ -134,7 +134,10 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .collect();
     let scope = Scope {
         segments: &segments,
-        losses: src.losses().map(|l| l.extent()).collect(),
+        losses: src
+            .losses()
+            .filter_map(|l| carried_extent(src, l))
+            .collect(),
         after: input.recovery_after,
         reported: input.reported,
     };
@@ -179,6 +182,13 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     let mut acknowledgements: Vec<AckedLoss> = src
         .closings()
         .filter(|(_, c)| !src.closing_void(c))
+        // The loss it closed is not carried, and the entry alone would close a later loss of that identity.
+        .filter(|(id, c)| {
+            c.outcome != OUTCOME_RESTORED
+                || src
+                    .loss(*id)
+                    .is_none_or(|l| l.files.is_empty() || carried_extent(src, l).is_some())
+        })
         .map(|(identity, c)| AckedLoss {
             identity,
             first: c.first,
@@ -187,16 +197,17 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .collect();
     acknowledgements.sort();
     acknowledgements.dedup();
-    // Every identity's file-scoped losses, not one per file: two losses can name the same file (Q-8962).
+    // Every identity's file-scoped losses, not one per file: two losses can name the same file (Q-8962). A file listed
+    // again since is no loss: its rows would be withheld from the restored store (Q-12878).
     let mut file_losses: Vec<LostRange> = src
         .losses()
-        .flat_map(|l| l.files.iter())
+        .flat_map(|l| src.still_lost(l))
         .map(|f| f.record.clone())
         .collect();
     file_losses.sort_by_key(|l| (l.identity, l.file_id));
     let mut file_loss_acks: Vec<(RecordPosition, u64)> = src
         .losses()
-        .flat_map(|l| l.files.iter())
+        .flat_map(|l| src.still_lost(l))
         .filter(|f| src.seen().contains(&f.finding))
         .map(|f| (f.record.identity, f.record.file_id))
         .collect();
@@ -221,6 +232,15 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     record.check().map_err(PlanError::Invalid)?;
     let fetch = fetch_set(&record);
     Ok(RestorePlan { record, fetch })
+}
+
+/// The range of `l` a restore record carries: its log-scoped part and its files still lost.
+fn carried_extent(c: &Catalogue, l: &Loss) -> Option<(RecordPosition, RecordPosition)> {
+    l.log
+        .iter()
+        .chain(c.still_lost(l).map(|f| &f.record))
+        .map(|r| (r.first, r.last))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 /// The files a restore record fetches, in fetch order: the one list the planner, a resume and the restored

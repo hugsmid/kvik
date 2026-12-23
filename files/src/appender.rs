@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kvik_log::fs::{Fs, FsFile, OpenMode};
+use kvik_log::fs::{Fs, FsFile, OpenMode, read_file};
+use kvik_log::manifest::MAX_MANIFEST_FILE;
 
 use crate::catalogue::{Catalogue, CatalogueError};
 use crate::compaction::{Breach, Judgement, judge, publish_shape};
@@ -201,22 +202,6 @@ pub struct Appender {
     unlocated: BTreeSet<FileRef>,
 }
 
-pub(crate) fn read_file(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = f.len()?;
-    let mut b = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        let n = f.read_at(&mut b[at..], at as u64)?;
-        if n == 0 {
-            b.truncate(at);
-            break;
-        }
-        at += n;
-    }
-    Ok(b)
-}
-
 /// Removes a `MANIFEST.new` left by a crash, then syncs the directory (`format.md` A.12).
 pub(crate) fn remove_leftover(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
     let present = fs.read_dir(dir)?.iter().any(|e| e.name == MANIFEST_NEW);
@@ -262,7 +247,7 @@ impl Appender {
         fs.sync_dir(dir)?;
         remove_leftover(fs, dir)?;
         let path = dir.join(MANIFEST);
-        let bytes = read_file(fs, &path)?;
+        let bytes = read_file(fs, &path, MAX_MANIFEST_FILE)?;
         let image = read(&bytes, &store_id)?;
         if image.is_corrupt() || image.missing_restore_record().is_some() {
             return Ok(Opened::Corrupt(Box::new(image)));
@@ -342,30 +327,7 @@ impl Appender {
             return Err(AppendError::ReadOnly);
         }
         r.epoch = self.next_epoch;
-        if self.holds() && matches!(&r.body, Body::Acknowledgement(a) if a.rebuild.is_some()) {
-            return Err(AppendError::NotFinal);
-        }
-        self.catalogue.check(&r)?;
-        if let (Body::Publish(p), None) = (&r.body, r.old_epoch)
-            && p.published.iter().any(|d| d.kind == kind::COMPACTED)
-        {
-            if let Some(d) = p.published.iter().find(|d| {
-                d.kind == kind::COMPACTED && !p.layouts.iter().any(|l| l.file_ref() == d.file_ref())
-            }) {
-                return Err(AppendError::Unlaid(d.file_ref()));
-            }
-            if self.compaction.holds_compaction() {
-                return Err(AppendError::CompactionHeld);
-            }
-            publish_shape(p)?;
-            let mut after = self.catalogue.clone();
-            after.apply(&r)?;
-            match judge(&after) {
-                Judgement::Holds => {}
-                Judgement::Undecided(f) => return Err(AppendError::Undecided(f)),
-                Judgement::Broken(b) => return Err(b.into()),
-            }
-        }
+        self.check_record(&r)?;
         let bytes = r.encode()?;
         let next = self
             .next_epoch
@@ -387,6 +349,56 @@ impl Appender {
         self.synced = r.epoch;
         self.next_epoch = next;
         Ok(r.epoch)
+    }
+
+    /// Whether [`Appender::append`] of `body` would be refused now; writes nothing. What a swap asks before it changes
+    /// anything on disk (Q-12876).
+    pub fn check_append(&self, body: Body, written_at: i64) -> Result<(), AppendError> {
+        if self.faulted {
+            return Err(AppendError::ReadOnly);
+        }
+        let r = Record::new(self.next_epoch, self.generation, written_at, body);
+        self.check_record(&r)?;
+        r.encode()?;
+        self.next_epoch
+            .checked_add(1)
+            .map(|_| ())
+            .ok_or(AppendError::EpochsExhausted)
+    }
+
+    fn check_record(&self, r: &Record) -> Result<(), AppendError> {
+        if self.holds() && matches!(&r.body, Body::Acknowledgement(a) if a.rebuild.is_some()) {
+            return Err(AppendError::NotFinal);
+        }
+        self.catalogue.check(r)?;
+        if let (Body::Publish(p), None) = (&r.body, r.old_epoch)
+            && p.published.iter().any(|d| d.kind == kind::COMPACTED)
+        {
+            // A file listed again has the layout its first publish gave it, and no shape to match: what it replaced was
+            // retired then (Q-12876).
+            let relist = self.catalogue.is_relist(p);
+            if let Some(d) = p.published.iter().find(|d| {
+                d.kind == kind::COMPACTED
+                    && !p.layouts.iter().any(|l| l.file_ref() == d.file_ref())
+                    && !(relist && self.catalogue.layout(d.file_ref()).is_some())
+            }) {
+                return Err(AppendError::Unlaid(d.file_ref()));
+            }
+            if self.compaction.holds_compaction() {
+                return Err(AppendError::CompactionHeld);
+            }
+            if !relist {
+                publish_shape(p)?;
+            }
+            let mut after = self.catalogue.clone();
+            after.apply(r)?;
+            match judge(&after) {
+                Judgement::Holds => {}
+                Judgement::Undecided(f) => return Err(AppendError::Undecided(f)),
+                Judgement::Broken(b) => return Err(b.into()),
+            }
+        }
+        Ok(())
     }
 
     /// A [`Settled`] for the record of `epoch` if a later record has been synced.

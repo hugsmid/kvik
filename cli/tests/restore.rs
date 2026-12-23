@@ -232,6 +232,17 @@ fn a_restore_prints_what_it_passed_over_and_left_out() {
     let unnamed = "files in the bucket that no record names, left out: 1";
     assert_eq!(extra(), [passed.as_str(), unnamed]);
     said(&f, "full", "", sink.clone());
+    // The record holds both findings; every reader of the manifest takes it, before and after a
+    // writer opened the store.
+    f.run("verify --store full").unwrap();
+    let open = || {
+        let config = kvik::StoreConfig::new("full", "Etc/UTC").env(f.env.clone());
+        block_on(kvik::Store::open(config)).unwrap()
+    };
+    block_on(open().shutdown()).unwrap();
+    f.run("verify --store full").unwrap();
+    let r = open().stats().restore.report.unwrap();
+    assert_eq!((r.unnamed_files, r.marker_fallback.is_some()), (1, true));
     for k in sink.objects().keys() {
         if k.starts_with(&keys.records_prefix(1)) || k.starts_with(&keys.markers_prefix(1)) {
             sink.remove(k);
@@ -422,6 +433,50 @@ fn restore_on_system_fs(
     ))
     .unwrap();
     (f, env, dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_file_that_is_a_link_is_read() {
+    let (f, sink) = bucket();
+    let (env, dir) = on_system_fs(&f, "linked-key");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("key"), KEY).unwrap();
+    std::os::unix::fs::symlink("key", dir.join("link")).unwrap();
+    let args = [
+        "restore",
+        "--store",
+        dir.join("store").to_str().unwrap(),
+        "--bucket",
+        "mem",
+        "--key-file",
+        dir.join("link").to_str().unwrap(),
+    ]
+    .map(String::from);
+    let args = kvik_cli::Args::parse(&args, None).unwrap();
+    kvik_cli::restore::run(&args, sink, &env, &mut Vec::new()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn every_file_of_a_restored_store_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    fn check(p: &Path) {
+        let m = std::fs::metadata(p).unwrap();
+        let want = if m.is_dir() { 0o700 } else { 0o600 };
+        let mode = m.permissions().mode() & 0o777;
+        assert_eq!(mode, want, "{} is {mode:o}", p.display());
+        if m.is_dir() {
+            for e in std::fs::read_dir(p).unwrap() {
+                check(&e.unwrap().path());
+            }
+        }
+    }
+    let (_, _, dir) = restore_on_system_fs("private", kvik::RestoreMode::Full);
+    assert!(std::fs::read_dir(dir.join("log")).unwrap().count() > 0);
+    check(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Q-11530: a drill's directory on a file system with real directories opens and serves reads.

@@ -1,7 +1,8 @@
 [package]
 name = "kvik-backup"
 version = "0.1.0"
-description = "Backup and restore for the kvik time-series store: the envelope, object keys, upload and restore drivers"
+# Internal to `kvik`, which re-exports what an application needs.
+description = "Backup and restore for the kvik time-series store: the envelope, object keys, upload and restore drivers; outside kvik's 1.0 compatibility promise"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

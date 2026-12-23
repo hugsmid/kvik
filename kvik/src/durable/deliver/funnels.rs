@@ -40,6 +40,10 @@ impl Deliverer {
         rt.runners.retain(|f, _| funnels.contains_key(f));
         rt.emitted.retain(|f, _| funnels.contains_key(f));
         rt.evaluated.retain(|f, _| funnels.contains_key(f));
+        let gone: Vec<u32> = rt.skipped.keys().copied().collect();
+        for f in gone.into_iter().filter(|f| !funnels.contains_key(f)) {
+            self.stats.transitions_not_delivered += rt.settle_skipped(f, None);
+        }
         for (id, f) in funnels {
             if let (Some(c), Some(s)) = (&f.condition, f.condition_series())
                 && !rt.runners.contains_key(&id)
@@ -50,6 +54,21 @@ impl Deliverer {
             }
         }
         self.sync_folds();
+    }
+
+    /// Gives the running stale-for conditions over series `s` the staleness limit in force, which a parameter change
+    /// moved (spec §2.1, §6 Conditions).
+    pub(super) fn refresh_staleness(&mut self, s: u32) {
+        for (name, rt) in &mut self.consumers {
+            for (id, f) in self.view.funnels(name) {
+                if f.condition_series() == Some(s)
+                    && let Some(c) = &f.condition
+                    && let Some(r) = rt.runners.get_mut(&id)
+                {
+                    r.cond = model_condition(c, &self.view.registry, s);
+                }
+            }
+        }
     }
 
     /// Drops the folds no runner of an attached consumer reads (D3).
@@ -270,7 +289,8 @@ impl Deliverer {
     }
 
     /// Queues a condition delivery with the funnel's next sequence and the last position taken. A consumer that
-    /// is behind is not sent it; a full queue switches it to catch-up (`spec.md` §4 Overflow).
+    /// is behind is not sent it; a full queue switches it to catch-up (`spec.md` §4 Overflow). Either is counted
+    /// ([`super::skipped`]).
     pub(super) fn emit_trigger(
         &mut self,
         name: &str,
@@ -290,12 +310,15 @@ impl Deliverer {
             return;
         };
         if rt.behind.is_some() {
+            self.stats.transitions_not_delivered += rt.skip(funnel, state, cause);
             return;
         }
         if rt.queue.len() >= self.capacity {
             rt.behind = Some(next(head));
+            self.stats.transitions_not_delivered += rt.skip(funnel, state, cause);
             return;
         }
+        self.stats.transitions_not_delivered += rt.settle_skipped(funnel, Some(&state));
         let seq = self
             .sequences
             .entry((name.to_string(), funnel))

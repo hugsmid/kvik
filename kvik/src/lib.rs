@@ -51,14 +51,14 @@
 //! [`Consumer::next`], which waits for a delivery, and [`Store::emit`], which
 //! waits under back-pressure; its timers (window expiry, held-for and
 //! stale-for conditions, scheduled values) advance only when the store is
-//! called, and [`Store::tick`] is a temporary way to run them.
+//! called, and [`Store::tick`] runs those due now.
 //!
 //! # Example
 //!
 //! ```
 //! use std::time::Duration;
 //! use kvik::env::{Env, ManualClock};
-//! use kvik::{Aggregate, Backend, Kind, Reading, SeriesSpec, Store, StoreConfig, Value, ValueType, Window};
+//! use kvik::{Aggregate, Kind, Reading, SeriesSpec, Store, StoreConfig, Value, ValueType, Window};
 //!
 //! # fn block_on<F: std::future::Future>(f: F) -> F::Output {
 //! #     let mut f = std::pin::pin!(f);
@@ -67,10 +67,8 @@
 //! # }
 //! # block_on(async {
 //! let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
-//! // Windows are not on the durable backend yet: this example runs on the model.
 //! let config = StoreConfig::new("doc-example-store", "Europe/London")
 //!     .create_if_missing(true)
-//!     .backend(Backend::Model)
 //!     .env(Env::test(clock.clone()));
 //! let store = Store::open(config).await.unwrap();
 //!
@@ -141,22 +139,50 @@ mod gates;
 #[doc = include_str!("../../README.md")]
 struct RepositoryReadme;
 
+/// Code outside the crate neither matches these without a wildcard nor writes them as a literal (`docs/api.md` Stable
+/// shapes).
+///
+/// ```compile_fail,E0004
+/// fn all(c: kvik::PointCheck) {
+///     match c {
+///         kvik::PointCheck::Kept | kvik::PointCheck::VoidAbove(_) | kvik::PointCheck::Unknown => {}
+///     }
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let _ = kvik::Abandoned { segments: vec![], kept_inputs: vec![] };
+/// ```
+/// ```compile_fail,E0638
+/// fn parts(r: kvik::RecordedLoss) {
+///     let kvik::RecordedLoss { report: _, abandoned: _ } = r;
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let file = kvik::CompactedFile { generation: 0, file_id: 1 };
+/// let _ = kvik::RecordLost { file, accept_unreadable: false, abandon_sources: false };
+/// ```
+#[cfg(doctest)]
+struct StableShapes;
+
 pub mod env;
 
+#[cfg(feature = "unstable")]
 #[doc(hidden)]
 pub use backend::{ModelFault, model_fault};
 
 /// Parts of static `facts` reads read again after their shelf was emptied, over the process; a measurement hook for
 /// the read-shape rig, not API (Q-9970).
+#[cfg(feature = "unstable")]
 #[doc(hidden)]
 pub fn pass_rereads() -> u64 {
     durable::read::source::PASS_REREADS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(feature = "unstable")]
+pub use backup::RestoreScope;
 pub use backup::{
     BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreLoss, RestoreMode,
-    RestoreOptions, RestoreReport, RestoreScope, SinkError, SinkFuture, Stored, Verified,
-    VerifyError,
+    RestoreOptions, RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
@@ -182,8 +208,8 @@ pub use health::{
     Alert, BackupRefusal, BackupStats, BucketCheckStats, ClockJump, ClockStats, Closed,
     CompactionCause, ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats,
     FillLevel, Health, IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState,
-    MaintenanceStats, MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest,
-    RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
+    MaintenanceStats, ManifestHold, MarkState, MarkSyncMode, PathKind, PathStats, Reason,
+    ResendRequest, RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
@@ -197,10 +223,13 @@ pub use read::{
     ReaderState, Resolution, ResultFlags, Selection, SessionOptions, Snapshot, Statement,
     UpdateBatch, Updated, View, Window, WindowResult,
 };
+#[doc(hidden)]
+pub use series::CalendarUnit;
+#[cfg(feature = "unstable")]
+pub use series::ExcessPrecision;
 pub use series::{
-    CalendarUnit, ChangedAtKind, CounterRules, ExcessPrecision, IntervalLength, Kind,
-    ParameterChange, RetentionClass, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
-    ValueType,
+    ChangedAtKind, CounterRules, IntervalLength, Kind, ParameterChange, RetentionClass, SeriesInfo,
+    SeriesKey, SeriesSpec, StateValues, Timing, ValueType,
 };
 pub use store::{Consumer, LiveSession, Reader, Repairs, Store};
 pub use time::{LocalDate, LocalTime, ParseError, Span, TimeRange, Timestamp, ZoneName};

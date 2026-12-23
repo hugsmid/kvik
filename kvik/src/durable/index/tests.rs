@@ -41,6 +41,7 @@ const MARK: LogPos = LogPos {
 fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
+        generation: 0,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -48,6 +49,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
             first_sequence_after: after,
             cause: ScanCause::Corruption,
         },
+        through: None,
     }
 }
 
@@ -338,4 +340,28 @@ fn no_index_map_or_registry_file_holds_a_label_change() {
             .len(),
         1
     );
+}
+
+/// Q-13233: a position between two batches taken is in neither, whatever the time of the later one.
+#[test]
+fn a_position_in_a_gap_between_batches_has_no_commit_time() {
+    let p = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let two = |first| batch(first, vec![fact(0, 1.0), fact(1, 1.0)]);
+    let mut i = Index::without_facts();
+    i.apply(&[two(5), two(7), two(20)], MARK);
+    let at = |i: &Index| (3..=22).map(|s| i.commit_time_at(p(s))).collect::<Vec<_>>();
+    let mut want = vec![None; 20];
+    want[2..6].copy_from_slice(&[Some(5), Some(5), Some(7), Some(7)]);
+    want[17..19].copy_from_slice(&[Some(20); 2]);
+    assert_eq!(at(&i), want);
+    let void = ReadEvent::Void {
+        above: p(8),
+        cause: VoidCause::Rewritten,
+    };
+    i.apply(&[void, batch(9, vec![fact(2, 1.0); 13])], MARK);
+    assert_eq!(i.commit_time_at(p(9)), Some(9));
+    assert_eq!(i.commit_time_at(p(21)), Some(9));
 }

@@ -9,6 +9,7 @@
 
 use sha2::{Digest, Sha256};
 
+use super::joins::Joins;
 use super::{
     DerivedError, Frame, block_type, decode_frame, encode_frame, position_at, put_position,
     put_stamp, records, stamp_at,
@@ -505,6 +506,7 @@ impl Root {
             return Err(DerivedError::Invalid("root restored ends"));
         }
         let bad = || Err(DerivedError::Invalid("root groups"));
+        let joins = Joins::new(&self.lost, &self.restored);
         let mut sum: u64 = 0;
         for (i, g) in self.groups.iter().enumerate() {
             let full = g.segment_count as usize == GROUP_SEGMENTS;
@@ -521,7 +523,7 @@ impl Root {
                 0 => before(g.first.generation),
                 _ => self.groups[i - 1].last,
             };
-            if !joins(prev, g.first, &self.lost, &self.restored) {
+            if !joins.follow(prev, g.first) {
                 return bad();
             }
             sum += u64::from(g.segment_count);
@@ -538,6 +540,7 @@ pub use super::catalogue::{
     Catalogue, Listed, LogDirectory, catalogue_from_disk, group, known_records, load, ordered,
     read_trailer,
 };
+pub use super::joins::{contiguous, joins};
 
 /// The position before the first of `generation`, which the first segment listed joins.
 pub fn before(generation: u32) -> Position {
@@ -545,61 +548,6 @@ pub fn before(generation: u32) -> Position {
         generation,
         sequence: 0,
     }
-}
-
-/// Whether a segment starting at `next` follows one ending at `prev` with no sealed segment between (A.18
-/// Contiguity). Within a generation, `next` is the position after `prev` or lost ranges cover every position between
-/// them. Across generations, `next` starts its generation in the same way from sequence 1, `prev` reaches its
-/// generation's restored end, and no generation between them held a position.
-pub fn joins(prev: Position, next: Position, lost: &[LostEntry], restored: &[RestoredEnd]) -> bool {
-    if next.generation == prev.generation {
-        return next.sequence > prev.sequence
-            && covered(prev.generation, prev.sequence + 1, next.sequence - 1, lost);
-    }
-    if next.generation < prev.generation || next.sequence == 0 {
-        return false;
-    }
-    let between =
-        |r: &&RestoredEnd| r.generation > prev.generation && r.generation <= next.generation;
-    let end = restored
-        .iter()
-        .filter(between)
-        .filter(|r| r.end.0 == prev.generation)
-        .map(|r| r.end.1)
-        .min();
-    let skipped_held = restored
-        .iter()
-        .filter(between)
-        .any(|r| r.end.0 > prev.generation && r.end.0 < next.generation && r.end.1 > 0);
-    end.is_some_and(|e| prev.sequence >= e)
-        && !skipped_held
-        && covered(next.generation, 1, next.sequence - 1, lost)
-}
-
-/// Whether the lost ranges of `generation` between them cover every sequence from `from` to `to`.
-fn covered(generation: u32, from: u64, to: u64, lost: &[LostEntry]) -> bool {
-    let mut need = from;
-    while need <= to {
-        let reach = lost
-            .iter()
-            .filter(|l| l.first.generation == generation && l.first.sequence <= need)
-            .map(|l| l.last.sequence)
-            .filter(|&last| last >= need)
-            .max();
-        match reach {
-            Some(last) if last >= to => return true,
-            Some(last) => need = last + 1,
-            None => return false,
-        }
-    }
-    true
-}
-
-/// Whether a group's records follow one another with no sealed segment between them.
-pub fn contiguous(g: &Group, lost: &[LostEntry], restored: &[RestoredEnd]) -> bool {
-    g.segments
-        .windows(2)
-        .all(|w| joins(w[0].last(), w[1].first(), lost, restored))
 }
 
 #[cfg(test)]
@@ -722,62 +670,6 @@ mod tests {
 
     fn end(generation: u32, end: (u32, u64)) -> RestoredEnd {
         RestoredEnd { generation, end }
-    }
-
-    #[test]
-    fn lost_ranges_join_a_gap_only_when_they_cover_all_of_it_between_them() {
-        assert!(joins(p(0, 10), p(0, 31), &[lost(0, 11, 30)], &[]));
-        assert!(joins(
-            p(0, 10),
-            p(0, 31),
-            &[lost(0, 21, 30), lost(0, 11, 20)],
-            &[]
-        ));
-        assert!(joins(
-            p(0, 10),
-            p(0, 31),
-            &[lost(0, 5, 25), lost(0, 18, 40)],
-            &[]
-        ));
-        assert!(!joins(p(0, 10), p(0, 31), &[lost(0, 11, 20)], &[]));
-        assert!(!joins(p(0, 10), p(0, 31), &[lost(0, 15, 30)], &[]));
-        assert!(!joins(
-            p(0, 10),
-            p(0, 31),
-            &[lost(0, 11, 19), lost(0, 21, 30)],
-            &[]
-        ));
-        assert!(!joins(p(0, 10), p(0, 31), &[lost(1, 11, 30)], &[]));
-    }
-
-    #[test]
-    fn a_later_generation_joins_from_its_first_position_once_the_earlier_reaches_its_restored_end()
-    {
-        let ends = [end(1, (0, 100))];
-        assert!(joins(p(0, 100), p(1, 1), &[], &ends));
-        assert!(
-            joins(p(0, 120), p(1, 1), &[], &ends),
-            "a segment past the end, set aside"
-        );
-        assert!(!joins(p(0, 100), p(1, 500), &[], &ends));
-        assert!(joins(p(0, 100), p(1, 500), &[lost(1, 1, 499)], &ends));
-        assert!(
-            !joins(p(0, 50), p(1, 1), &[], &ends),
-            "51 to 100 restored and not listed"
-        );
-        assert!(
-            !joins(p(0, 100), p(1, 1), &[], &[]),
-            "no restore record for the change"
-        );
-        assert!(!joins(p(1, 1), p(0, 2), &[], &ends));
-    }
-
-    #[test]
-    fn a_skipped_generation_joins_only_when_it_held_no_position() {
-        let empty = [end(1, (0, 100)), end(2, (0, 100))];
-        assert!(joins(p(0, 100), p(2, 1), &[], &empty));
-        let held = [end(1, (0, 100)), end(2, (1, 40))];
-        assert!(!joins(p(0, 100), p(2, 1), &[], &held));
     }
 
     #[test]

@@ -69,6 +69,7 @@ impl Fill {
     /// Plans the walk over the range `backfill_next` names; `None` once nothing is left to cover.
     pub(super) fn plan(
         files: &mut TreeFiles,
+        r: &DurableReader,
         v: &View,
         range: (Option<i64>, Option<i64>),
         wall: i64,
@@ -81,7 +82,7 @@ impl Fill {
             None => {
                 let mut hi = from;
                 for &id in &ids {
-                    if let Some(t) = latest_t(v, id)? {
+                    if let Some(t) = latest_t(r, v, id)? {
                         hi = hi.max(day_floor(t).saturating_add(DAY));
                     }
                 }
@@ -231,7 +232,7 @@ impl Fill {
                 // A series with nothing at or above `from` has its newest fact below it at `latest_t`, unread; the
                 // plan then relies on `(t, from)` holding nothing, so `lo` drops with every arm.
                 self.lo = self.lo.min(a);
-                let last = match latest_t(v, id)? {
+                let last = match latest_t(r, v, id)? {
                     None => None,
                     Some(t) if t < self.from => Some(t),
                     Some(_) => {
@@ -370,10 +371,13 @@ impl Fill {
     }
 }
 
-fn latest_t(v: &View, id: u64) -> Result<Option<i64>, String> {
+/// No fact of series `id` is above it: a released one may be newer than the state's latest, and what the walk takes as
+/// empty is published as covered.
+pub(crate) fn latest_t(r: &DurableReader, v: &View, id: u64) -> Result<Option<i64>, String> {
     let id = u32::try_from(id).map_err(|e| e.to_string())?;
     let info = latest::series(v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
-    Ok(info.latest_t.map(|t| t.0))
+    let compacted = r.compacted_latest(v)?;
+    Ok(info.latest_t.map(|t| t.0).max(compacted.get(&id).copied()))
 }
 
 /// Series `id`'s facts with `t` in `[a, b)` at `v`'s cut; `None` for a series no longer in the registry.

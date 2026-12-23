@@ -118,7 +118,7 @@ pub(super) fn wait_started(st: &Store) {
     wait_started_of(&st.w);
 }
 
-fn wait_started_of(w: &Writer) {
+pub(super) fn wait_started_of(w: &Writer) {
     let job = w.tree.clone().expect("a tree job");
     let deadline = Instant::now() + HANG;
     while !job.started() {
@@ -266,13 +266,14 @@ pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) 
         .map(|e| e.name)
         .max()
         .expect("a root");
-    let root = Root::decode(&read_file(fs, &tree.join(newest)).unwrap()).unwrap();
+    let root =
+        Root::decode(&read_file(fs, &tree.join(newest), kvik_log::fs::NO_LIMIT).unwrap()).unwrap();
     let parts: Vec<Part> = root
         .parts
         .iter()
         .map(|r| {
             let path = tree.join(part_name(root.header.generation, r.file_id));
-            Part::decode(&read_file(fs, &path).unwrap()).unwrap()
+            Part::decode(&read_file(fs, &path, kvik_log::fs::NO_LIMIT).unwrap()).unwrap()
         })
         .collect();
     let vis = visible(&root, &parts).unwrap();
@@ -425,7 +426,8 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
         }),
         ..ParameterChange::default()
     };
-    st.w.set_parameters(id, &change).unwrap();
+    st.w.set_parameters(id, crate::time::Timestamp::MIN, &change)
+        .unwrap();
     let p = st.params();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
@@ -457,7 +459,8 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
     let tree = st.dir.join(DIR);
     for r in root.parts.iter().filter(|r| r.seq == root.seq) {
         let path = tree.join(part_name(root.header.generation, r.file_id));
-        let part = Part::decode(&read_file(&st.fs, &path).unwrap()).unwrap();
+        let part =
+            Part::decode(&read_file(&st.fs, &path, kvik_log::fs::NO_LIMIT).unwrap()).unwrap();
         assert!(
             part.runs.iter().all(|x| x.series != u64::from(id.0)),
             "no node of a series being rebuilt is written"
@@ -565,6 +568,7 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
         }
         assert!(Instant::now() < deadline, "no tree_behind");
     };
+    crate::durable::reasons::tests::agree(&st.w);
     assert!(
         behind.to_string().starts_with("summary tree behind: "),
         "{behind}"

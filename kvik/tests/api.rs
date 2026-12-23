@@ -1346,6 +1346,43 @@ fn on_change_and_held_for_conditions_on(b: Backend) {
     assert_eq!(by_funnel(drain(&mut c), held), vec![ConditionState::True]);
 }
 
+/// A pending `next` is woken by the tick itself, as polling a delivery runs the timers too (Q-12946).
+#[test]
+fn tick_runs_a_due_timer_now() {
+    for b in BACKENDS {
+        let clock = ManualClock::new(start());
+        let mut cfg = config_on(b, "tick-due", &clock);
+        cfg.env.background_timers = false;
+        let s = block_on(Store::open(cfg)).unwrap();
+        let g = block_on(s.define_series(gauge("a/b/level", 60))).unwrap();
+        let mut c = new_consumer(&s, "c");
+        block_on(c.route(Funnel {
+            series: Select::Ids(vec![g]),
+            operator: None,
+            condition: Some(Condition::held_for(50.0, Duration::from_secs(3))),
+        }))
+        .unwrap();
+        block_on(s.emit(&[num(g, 0, 60.0)])).unwrap();
+        assert!(drain(&mut c).is_empty(), "{b:?}: not held long enough yet");
+
+        let woken = Arc::new(Flag::default());
+        let mut next = Box::pin(c.next());
+        assert!(poll_once(next.as_mut(), &woken).is_pending(), "{b:?}");
+        clock.advance(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!woken.take(), "{b:?}: nothing ran the timer yet");
+        s.tick().unwrap();
+        assert!(woken.take_soon(), "{b:?}: the tick ran the timer");
+        match poll_once(next.as_mut(), &woken) {
+            Poll::Ready(Some(Delivery {
+                kind: DeliveryKind::Trigger(t),
+                ..
+            })) => assert_eq!(t.state, ConditionState::True, "{b:?}"),
+            other => panic!("{b:?}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn consumer_before_any_series() {
     for b in BACKENDS {
@@ -1816,6 +1853,36 @@ fn reads_of_unknown_and_retired_series_on(b: Backend) {
             assert_eq!(counts, vec![0, 2]);
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// Q-13028.
+#[test]
+fn a_cold_path_is_refused_as_not_supported_yet() {
+    for b in BACKENDS {
+        let mut tiers = kvik::TierConfig::default();
+        tiers.cold = Some("cold".into());
+        let dir = std::env::temp_dir().join(format!("kvik-cold-path-{b:?}-{}", std::process::id()));
+        let refused = kvik::StoreConfig::new(&dir, "Etc/UTC")
+            .create_if_missing(true)
+            .backend(b)
+            .tiers(tiers.clone());
+        match block_on(Store::open(refused)) {
+            Err(OpenError::Config { key, reason }) => {
+                assert_eq!((key, &*reason), ("tiers.cold", "not supported yet"));
+            }
+            other => panic!("{b:?}: {other:?}"),
+        }
+        assert!(!dir.exists(), "{b:?}: nothing is created");
+        let cfg = config_on(b, "cold-path", &ManualClock::new(start()));
+        // Accepted and not used (Q-13235).
+        tiers.cold = None;
+        tiers.eviction_age = Duration::ZERO;
+        tiers.fill_threshold = 2.0;
+        for tiers in [tiers, kvik::TierConfig::default()] {
+            let s = block_on(Store::open(cfg.clone().tiers(tiers))).unwrap();
+            block_on(s.shutdown()).unwrap();
+        }
     }
 }
 

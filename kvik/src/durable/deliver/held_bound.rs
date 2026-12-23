@@ -13,6 +13,7 @@ use crate::time::Timestamp;
 use crate::types::{Reading, SeriesId, Value};
 use crate::{Store, StoreConfig};
 
+mod bytes;
 mod generation;
 
 const T0: i64 = 1_767_225_600_000_000_000;
@@ -179,6 +180,20 @@ fn a_consumer_a_day_behind_at_the_open_catches_up_within_the_bound_once_in_order
     let peak = held_peak(&s);
     assert!(peak <= BOUND, "{peak} bytes held");
     block_on(s.shutdown()).unwrap();
+}
+
+/// `Env::delivery_records`, without which the tests that set it would hold the default at a seeded start.
+#[test]
+fn a_seeded_start_holds_the_records_the_environment_gives() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let dir = "held-bound-seeded";
+    let s = open(&env, dir);
+    emit(&s, 0, DAY);
+    block_on(s.shutdown()).unwrap();
+    let s = open_with(&env, dir, |c| c.env.delivery_records = Some(100));
+    assert!(s.stats().ingest.start_seeded);
+    let hub = s.writer().unwrap().hub.clone().unwrap();
+    assert_eq!(hub.run_quiet(|d, _| d.items_cap), 100);
 }
 
 #[test]

@@ -1,19 +1,25 @@
 //! Unknown critical elements in MANIFEST records (`format.md` A.14, common rules): the log's parser and this crate's
-//! refuse the same records as a version refusal.
+//! refuse the same records as a version refusal; and a file kind no record may name.
 
 mod support;
 
 use std::ops::RangeInclusive;
 
+use kvik_files::catalogue::Tier;
 use kvik_files::corruption::Corruption;
-use kvik_files::desc::{FileClass, FileDescription};
+use kvik_files::desc::{FileClass, FileDescription, kind};
 use kvik_files::image::ReadError;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
-    Body, FIELD_LEFT_OUT, LeftOut, Publish, Record, RecordError, record_type,
+    Acknowledgement, Body, EncodeError, FIELD_LEFT_OUT, LeftOut, OUTCOME_REBUILT_IN_PLACE, Publish,
+    Record, RecordError, Restated, record_type,
 };
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, Residence};
+use kvik_files::restore::{RestoreRecord, RestoredFile};
+use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::block::{FLAG_SKIPPABLE, encode_block};
 use kvik_log::manifest::{LossCause, ManifestError, read_manifest};
+use kvik_log::mark::ResetStamp;
 use kvik_log::{Element, FormatError};
 use proptest::prelude::*;
 use support::*;
@@ -684,4 +690,186 @@ fn every_reason_and_cause_a_writer_records_is_read_back_by_both_parsers() {
         .filter_map(|r| Some(r.lost.as_ref()?.cause))
         .collect();
     assert_eq!(read, causes);
+}
+
+/// Who refuses a description of an unknown file kind: `Record::encode`, or for these fields only the reader.
+#[derive(Clone, Copy, PartialEq)]
+enum Refuses {
+    Encoder,
+    Reader,
+}
+
+/// Each record that carries a file description, naming `d`.
+fn records_naming(d: &FileDescription) -> Vec<(&'static str, Refuses, Body)> {
+    use Refuses::*;
+    let copy = DeepCopy {
+        size: 9,
+        sha256: [7; 32],
+        restatement: 0,
+    };
+    let publish = |published, retired| {
+        Body::Publish(Publish {
+            published,
+            retired,
+            ..Publish::default()
+        })
+    };
+    let residence = |residence| {
+        let segments = vec![d.clone()];
+        Residence {
+            segments,
+            residence,
+        }
+        .to_body()
+    };
+    let restore = RestoreRecord {
+        generation: 1,
+        stamp: ResetStamp {
+            sequence: 1,
+            nonce: 5,
+        },
+        source_generation: 0,
+        restored_end: (0, 9),
+        carried_ends: vec![],
+        losses: vec![],
+        acknowledgements: vec![],
+        entry_losses: vec![],
+        files: vec![RestoredFile {
+            description: d.clone(),
+            tier: Tier::Hot,
+            copy: copy.clone(),
+        }],
+        file_losses: vec![],
+        file_loss_acks: vec![],
+        drill: false,
+    };
+    let mut v = vec![
+        ("0x21 field 1", Encoder, publish(vec![d.clone()], vec![])),
+        ("0x25 field 9", Encoder, restore.to_body()),
+        (
+            "0x26 field 1",
+            Reader,
+            Quarantine {
+                file: d.clone(),
+                reason: Reason::DamagedOnHot,
+                copy_tried: CopyTried::None,
+            }
+            .to_body(),
+        ),
+        (
+            "0x27 field 1",
+            Encoder,
+            CopyVerified {
+                file: d.clone(),
+                tier: Tier::Deep,
+                copy,
+            }
+            .to_body(),
+        ),
+        ("0x29 field 3", Encoder, residence(RESIDES_COLD)),
+    ];
+    if d.inputs.is_empty() {
+        v.extend([
+            ("0x22 field 1", Encoder, Body::Sealed(vec![d.clone()])),
+            (
+                "0x24 field 6",
+                Reader,
+                Body::Acknowledgement(Acknowledgement {
+                    outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+                    restated: Some(Restated {
+                        restatement: 1,
+                        description: d.clone(),
+                    }),
+                    ..Acknowledgement::default()
+                }),
+            ),
+            ("0x29 field 1", Encoder, residence(RELEASED_NO_COPY)),
+            ("0x29 field 4", Encoder, residence(RELEASED_DEEP)),
+        ]);
+    } else {
+        v.push(("0x21 field 2", Encoder, publish(vec![], vec![d.clone()])));
+    }
+    v
+}
+
+fn read_back(block: &[u8]) -> Result<(), RecordError> {
+    let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
+    let body = &block[16..16 + len];
+    let r = Record::decode(block[0], block[1] & FLAG_SKIPPABLE != 0, body)?;
+    Quarantine::from_body(&r.body).transpose().map(|_| ())
+}
+
+/// `block` with the description `from` it holds replaced by `to`, of the same length, and valid checksums.
+fn with_description(block: &[u8], from: &FileDescription, to: &FileDescription) -> Vec<u8> {
+    let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
+    let mut body = block[16..16 + len].to_vec();
+    let (from, to) = (from.encode(), to.encode());
+    let at = body.windows(from.len()).position(|w| w == from).unwrap();
+    body[at..at + from.len()].copy_from_slice(&to);
+    let mut out = Vec::new();
+    encode_block(block[0], block[1], &body, &mut out).unwrap();
+    out
+}
+
+/// Q-13177, `format.md` A.14 File description: a record naming an unknown file kind is a version refusal, so a label
+/// part (kind 18) named in one would shut an older binary out of the store.
+#[test]
+fn a_manifest_record_naming_kind_18_is_never_written() {
+    const LABEL_PART: u8 = 18;
+    let segment = segment(1, 1, 9);
+    let file = compacted(1, FileClass::Current, (1, 9), &[seg_ref(1), comp_ref(2)]);
+    let of_kind_18 = |d: &FileDescription| FileDescription {
+        kind: LABEL_PART,
+        ..d.clone()
+    };
+    let mut with_input = file.clone();
+    assert_eq!(with_input.inputs[1].kind, kind::COMPACTED);
+    with_input.inputs[1].kind = LABEL_PART;
+    for (good, bad) in [
+        (&segment, of_kind_18(&segment)),
+        (&file, of_kind_18(&file)),
+        (&file, with_input),
+    ] {
+        for ((what, refuses, valid), (_, _, naming)) in
+            records_naming(good).into_iter().zip(records_naming(&bad))
+        {
+            let block = Record::new(2, 0, T0, valid).encode().unwrap();
+            assert_eq!(read_back(&block), Ok(()), "{what}");
+            let written = Record::new(2, 0, T0, naming).encode();
+            match refuses {
+                Refuses::Encoder => assert!(
+                    matches!(written, Err(EncodeError::Invalid(_))),
+                    "{what}: {written:?}"
+                ),
+                Refuses::Reader => assert!(written.is_ok(), "{what}: {written:?}"),
+            }
+            let named = with_description(&block, good, &bad);
+            for verdict in [log_verdict(&named), files_verdict(&named)] {
+                assert!(
+                    matches!(
+                        verdict,
+                        Some(Element::FieldValue {
+                            value: LABEL_PART,
+                            ..
+                        })
+                    ),
+                    "{what}: {verdict:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `format.md` A.14 Restore: fields 17 and 18 are reserved for a partial restore.
+#[test]
+fn the_restore_records_reserved_fields_17_and_18_are_a_version_refusal() {
+    for field in [17u16, 18] {
+        let b = raw(record_type::RESTORE, &[(field, vec![0; 4])]);
+        let refused = Some(Element::Field {
+            entry_type: record_type::RESTORE,
+            field,
+        });
+        assert_eq!(log_verdict(&b), refused);
+        assert_eq!(files_verdict(&b), refused);
+    }
 }

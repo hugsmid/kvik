@@ -270,6 +270,19 @@ impl Fixture {
         (String::from_utf8(out).unwrap(), done)
     }
 
+    /// The table of `health`, whose exit status may be 1 only for a status file written while an emit waited: the
+    /// writer writes it again within a second of the wait's end.
+    pub fn health(&self) -> String {
+        let (out, done) = self.run_both("health", self.env.clone());
+        match done {
+            Err(kvik_cli::Error::Unhealthy { reasons }) => {
+                assert_eq!(reasons, ["status degraded", "ingest_waiting"], "{out}");
+            }
+            done => done.unwrap(),
+        }
+        out
+    }
+
     /// Every file of the store with its bytes.
     pub fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut v: Vec<_> = self
@@ -332,6 +345,7 @@ impl FillHold {
 pub struct Recording {
     inner: Arc<dyn Fs>,
     hold: Option<Arc<FillHold>>,
+    vanish: Vec<PathBuf>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -348,7 +362,16 @@ impl Recording {
         Recording {
             inner,
             hold: None,
+            vanish: Vec::new(),
             log: Arc::default(),
+        }
+    }
+
+    /// [`Recording::new`] that removes each of `vanish` once its directory has been listed.
+    pub fn vanishing(inner: Arc<dyn Fs>, vanish: Vec<PathBuf>) -> Self {
+        Recording {
+            vanish,
+            ..Recording::new(inner)
         }
     }
 
@@ -383,7 +406,11 @@ impl Fs for Recording {
         self.inner.create_dir_all(path)
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        self.inner.read_dir(path)
+        let listed = self.inner.read_dir(path)?;
+        for p in self.vanish.iter().filter(|p| p.parent() == Some(path)) {
+            self.inner.remove_file(p)?;
+        }
+        Ok(listed)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.note("rename from", from);

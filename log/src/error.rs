@@ -91,6 +91,10 @@ impl fmt::Display for Element {
     }
 }
 
+/// What every version refusal says to the user (`format.md` A.3).
+pub const NEWER_VERSION: &str =
+    "written by a newer version of kvik; open it with that version or a later one";
+
 /// A version refusal and the file that carries it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{}: {error}", file.display())]
@@ -106,7 +110,7 @@ pub struct Refusal {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FormatError {
     /// An unknown critical element in a checksum-valid structure (`format.md` A, common rules): a version refusal.
-    #[error("unsupported format at offset {offset}: {element}")]
+    #[error("{NEWER_VERSION} ({element}, at offset {offset})")]
     Unsupported {
         /// File offset of the structure holding the element.
         offset: u64,
@@ -144,14 +148,18 @@ pub enum FormatError {
 }
 
 impl FormatError {
-    /// The `format_major` a refusal found: the newer one for [`Element::FormatMajor`], else the supported one.
-    pub fn found_major(&self) -> u8 {
+    /// The versions found and supported: the file's major versions, or the mark's own for [`Element::MarkVersion`].
+    /// Equal when what was refused is an addition within the major version, or a file of another kind or store
+    /// (Q-13278).
+    pub fn versions(&self) -> (u32, u32) {
+        let major = u32::from(crate::FORMAT_MAJOR);
         match self {
-            Self::Unsupported {
-                element: Element::FormatMajor(v),
-                ..
-            } => *v,
-            _ => crate::FORMAT_MAJOR,
+            Self::Unsupported { element, .. } => match element {
+                Element::FormatMajor(v) => (u32::from(*v), major),
+                Element::MarkVersion(v) => (*v, crate::mark::MARK_VERSION),
+                _ => (major, major),
+            },
+            _ => (major, major),
         }
     }
 

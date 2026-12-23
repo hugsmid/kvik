@@ -261,11 +261,7 @@ pub fn faults(
     w.fs.poke(path, (64 + pick % 4_096) % len.max(1), b"XXXXXXXX");
     let mut refused = agree_or_refuse("damaged, fresh reader", &expected, &cells(&w.reader()))?;
     refused += agree_or_refuse("damaged, store", &expected, &cells(&durable.reader()))?;
-    let call = RecordLost {
-        file: *file,
-        accept_unreadable: true,
-        abandon_sources: false,
-    };
+    let call = RecordLost::new(*file).accept_unreadable(true);
     let recorded = block_on(durable.record_file_lost(call));
     let losses = durable.losses();
     if let Ok(report) = &recorded {

@@ -898,7 +898,9 @@ fn touching_recorded(name: &str) -> (World, Store, SeriesId, [Position; 4]) {
     let [a, b, c, d] = [at[1], at[2], at[3], at[4]];
     hand_record(&w, a, a, b);
     hand_record(&w, c, c, d);
-    let s = w.open();
+    // Two corruptions in the window degrade health by themselves, seen or not (Q-247); these tests are of the losses.
+    let repair = kvik::RepairConfig::default().suspect_after(3);
+    let s = block_on(Store::open(w.config().repair(repair))).unwrap();
     assert_eq!(
         data_lost(&s.losses()),
         vec![(a, Some(a), Some(b), true), (c, Some(c), Some(d), true)]

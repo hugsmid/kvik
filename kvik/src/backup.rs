@@ -1,11 +1,11 @@
 //! Backup and restore (spec §8; `docs/api.md` Backup and restore).
-//! [`Store::restore`](crate::Store::restore) restores `Full` and `Drill`;
-//! the other calls return
-//! [`BackupError::NotSupportedYet`](crate::BackupError::NotSupportedYet).
+//! [`Store::attach_backup`](crate::Store::attach_backup) backs a store up and
+//! [`Store::restore`](crate::Store::restore) restores one, `Full` or `Drill`.
 //! The sink trait and its types live in `kvik-sink-api` and are re-exported
 //! here unchanged; an S3-compatible implementation and an in-memory fake are
 //! in the `kvik-sink` crate.
 
+#[cfg(feature = "unstable")]
 use std::ops::Range;
 
 use crate::time::Timestamp;
@@ -39,10 +39,12 @@ pub enum RestoreMode {
     /// A drill: restore read-only, claim and upload nothing.
     Drill,
     /// Restore part of the store (roadmap 8.3f; `NotSupportedYet` until then).
+    #[cfg(feature = "unstable")]
     Partial(RestoreScope),
 }
 
 /// The part of a store a partial restore brings back (roadmap 8.3f).
+#[cfg(feature = "unstable")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RestoreScope {

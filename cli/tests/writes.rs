@@ -39,7 +39,11 @@ fn only_leases_written(f: &Fixture, writer_running: bool) {
         let mut env = f.env.clone();
         env.fs = Arc::new(rec.clone());
         let before = f.files();
-        f.run_in(cmd, env).unwrap();
+        match f.run_in(cmd, env) {
+            // What it says of the store is not this test's (`Fixture::health`).
+            Err(kvik_cli::Error::Unhealthy { .. }) => {}
+            done => drop(done.unwrap()),
+        }
         let after = f.files();
         let log = rec.log.lock().unwrap().clone();
         assert!(
@@ -82,7 +86,7 @@ fn the_tool_writes_only_under_leases_with_the_writer_running_and_shut() {
 fn the_tool_holds_a_lease_while_it_runs() {
     let f = Fixture::new();
     let before = leases_of(&f, &f.files()).len();
-    let out = f.run("health").unwrap();
+    let out = f.health();
     let held = out
         .lines()
         .find(|l| l.starts_with("leases"))
@@ -185,4 +189,25 @@ fn verify_no_lease_works_on_a_read_only_store() {
         ),
         "a lease that cannot be written is one error row (Q-7725), got {err:?}"
     );
+}
+
+/// Q-13041: a reading command's lease must be readable by a writer under another account.
+#[test]
+fn only_the_commands_that_write_run_with_private_files() {
+    let fs = |c: &str| {
+        let args: Vec<String> = c.split_whitespace().map(String::from).collect();
+        let env = kvik_cli::environment(&args, Some("store".into()));
+        kvik_cli::Args::parse(&args, Some("store".into())).unwrap();
+        format!("{:?}", env.fs)
+    };
+    for c in COMMANDS.iter().chain(&["lost-check 1 1"]) {
+        assert_eq!(fs(c), "SharedFs", "{c}");
+    }
+    for c in [
+        "rebuild",
+        "record-lost 1 1",
+        "restore --bucket mem --key-file key",
+    ] {
+        assert_eq!(fs(c), "StdFs", "{c}");
+    }
 }

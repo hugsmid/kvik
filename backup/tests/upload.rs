@@ -275,6 +275,68 @@ fn a_bucket_failing_each_call_in_turn_is_retried_with_backoff() {
 }
 
 #[test]
+fn the_queue_is_counted_while_every_put_fails() {
+    let mut h = three();
+    let mut d = h.driver();
+    let mut now = Duration::ZERO;
+    run_idle(&mut d, &mut now);
+    assert_eq!(d.progress().queued_files, 0);
+    h.kill_sink_from(Some(h.ops()));
+    let mut waiting = 0;
+    for len in [100, 200] {
+        h.seal(len);
+        waiting += 1;
+        match block_on(d.step(now)) {
+            Step::Retry { after, .. } => now += after,
+            s => panic!("{s:?}"),
+        }
+        let p = d.progress();
+        assert_eq!(p.queued_files, waiting);
+        assert!(p.queued_bytes > 0 && p.queued_records > 0, "{p:?}");
+    }
+    h.seal(300);
+    d.recount();
+    assert_eq!(d.progress().queued_files, waiting + 1);
+    assert_eq!(d.progress().retries, 2, "a recount calls no sink");
+    h.heal();
+    run_idle(&mut d, &mut now);
+    assert_eq!(d.progress().queued_files, 0);
+}
+
+#[test]
+fn the_queue_is_counted_when_the_bucket_was_never_reached() {
+    let h = three();
+    h.kill_sink_from(Some(0));
+    let mut d = h.driver();
+    assert!(matches!(
+        block_on(d.step(Duration::ZERO)),
+        Step::Retry { .. }
+    ));
+    let p = d.progress();
+    assert_eq!(p.queued_files, h.segments.len() as u64);
+    assert!(p.queued_bytes > 0);
+    assert_eq!(p.backed_up_through, None);
+}
+
+#[test]
+fn the_queue_is_counted_when_a_step_fails_for_good() {
+    let mut h = three();
+    let mut d = h.driver();
+    let mut now = Duration::ZERO;
+    run_idle(&mut d, &mut now);
+    let f = h.seal(100);
+    let key = Keys::new(ID).file(&f, 0);
+    h.sink.mem.set(&key, b"someone else's");
+    let s = run(&mut d, &mut now, 100);
+    assert!(matches!(s, Step::Failed(_)), "{s:?}");
+    assert_eq!(d.progress().queued_files, 1);
+    h.seal(200);
+    let s = block_on(d.step(now));
+    assert!(matches!(s, Step::Failed(_)), "{s:?}");
+    assert_eq!(d.progress().queued_files, 2);
+}
+
+#[test]
 fn retries_back_off_to_the_maximum_and_progress_resets_them() {
     let h = three();
     h.kill_sink_from(Some(0));

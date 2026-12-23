@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,9 +56,11 @@ fn compacted_in(fs: &MemFs, dir: &str, g: u32, series: u32) -> Vec<i64> {
             let name = p.file_name()?.to_str()?.to_owned();
             let id = name.strip_prefix(&prefix)?.strip_suffix(".kvc")?;
             let file_id = u64::from_str_radix(id, 16).ok()?;
-            let bytes =
-                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).ok()?)
-                    .ok()?;
+            let bytes = kvik_log::fs::read_whole(
+                &*fs.open(&p, OpenMode::Read).ok()?,
+                kvik_log::fs::NO_LIMIT,
+            )
+            .ok()?;
             let identity = Identity {
                 store_id,
                 generation: g,
@@ -122,6 +125,17 @@ fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_befor
 
 /// Releases a segment of the store in `dir`, attached to `sink` when given (3.3), and reads `a` back.
 fn released(r: &Rig, dir: &str, a: SeriesId, sink: Option<Arc<MemSink>>) -> Vec<Fact> {
+    released_after(r, dir, a, sink, |_| ())
+}
+
+/// `released`, with `then` run on the open store once a segment is released.
+fn released_after(
+    r: &Rig,
+    dir: &str,
+    a: SeriesId,
+    sink: Option<Arc<MemSink>>,
+    then: impl FnOnce(&Store),
+) -> Vec<Fact> {
     let mut config = r
         .config(dir)
         .compaction(CompactionConfig::default().enabled(true));
@@ -142,6 +156,7 @@ fn released(r: &Rig, dir: &str, a: SeriesId, sink: Option<Arc<MemSink>>) -> Vec<
     until("no segment released", r, &s, || {
         s.stats().maintenance.released_segments > 0
     });
+    then(&s);
     let facts = s
         .reader()
         .facts(a, Timestamp(0)..Timestamp(i64::MAX / 2), View::History)
@@ -406,4 +421,82 @@ fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only
         Some(&(last + 1)),
         "log {log:?} data {data:?} next {next:?}"
     );
+}
+
+/// `format.md` A.19: only `kvik verify` reads a label part in 1.0, so the bytes of these files need not be a part's.
+#[test]
+fn a_store_leaves_label_parts_untouched_through_its_whole_life() {
+    let with_ext = |r: &Rig, ext: &str| -> BTreeSet<PathBuf> {
+        let mut paths = r.fs.paths();
+        paths.retain(|p| p.extension().is_some_and(|e| e == ext));
+        paths.into_iter().collect()
+    };
+    for attached in [false, true] {
+        let r = Rig::new();
+        let s = r.open(SRC).unwrap();
+        let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+        for i in 0..4 {
+            emit(&s, a, i, i as f64);
+        }
+        r.seal(&s, SRC);
+        shut(s);
+
+        let labels = Path::new(SRC).join("registry/labels");
+        r.fs.create_dir_all(&labels).unwrap();
+        let parts: BTreeMap<PathBuf, Vec<u8>> = [
+            (0u64, 2u64, 1u64, vec![0x4c; 300]),
+            (2, 3, 0xffff_ffff, b"not a label part".to_vec()),
+        ]
+        .into_iter()
+        .map(|(after, through, id, bytes)| {
+            let path = labels.join(format!(
+                "00000000-{after:016x}-{through:016x}-{id:016x}.lab"
+            ));
+            let f = r.fs.open(&path, OpenMode::CreateNew).unwrap();
+            f.write_at(&bytes, 0).unwrap();
+            f.sync_all().unwrap();
+            (path, bytes)
+        })
+        .collect();
+        r.fs.sync_dir(&labels).unwrap();
+        r.fs.sync_dir(labels.parent().unwrap()).unwrap();
+        let untouched = |phase: &str| {
+            let now: BTreeMap<_, _> =
+                r.fs.paths()
+                    .into_iter()
+                    .filter(|p| p.starts_with(&labels))
+                    .map(|p| (p.clone(), r.fs.read(&p).unwrap()))
+                    .collect();
+            assert_eq!(now, parts, "{phase}, backup {attached}");
+        };
+
+        let before = with_ext(&r, "reg");
+        let sink = attached.then(|| Arc::new(MemSink::new()));
+        released_after(&r, SRC, a, sink.clone(), |s| {
+            let m = s.stats().maintenance;
+            assert!(m.rows_compacted > 0 && m.released_segments > 0, "{m:?}");
+            assert!(!with_ext(&r, "kvc").is_empty());
+            untouched("compaction and release");
+            block_on(s.define_series(interval("site/b/energy"))).unwrap();
+            r.seal(s, SRC);
+            until("the registry file not written again", &r, s, || {
+                !with_ext(&r, "reg").is_subset(&before)
+            });
+            untouched("a registry rewrite");
+        });
+        untouched("shutdown");
+        let hour = Duration::from_secs(3_600);
+        let reader =
+            crate::durable::reader::DurableReader::open(Path::new(SRC), &r.env(), hour, hour)
+                .unwrap();
+        untouched("a reader's open");
+        drop(reader);
+        shut(r.open(SRC).unwrap());
+        untouched("a second open and shutdown");
+        if let Some(sink) = sink {
+            let objects = sink.objects();
+            assert!(objects.keys().any(|k| k.contains("/log/")));
+            assert!(!objects.keys().any(|k| k.contains("/labels/")));
+        }
+    }
 }

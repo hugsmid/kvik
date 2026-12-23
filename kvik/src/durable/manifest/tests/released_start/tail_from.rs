@@ -32,7 +32,7 @@ fn tail(r: &Rig, start: crate::Start) -> (Vec<(Position, Position)>, Vec<Fact>) 
 }
 
 /// The position below the kept log's first batch: the last released.
-fn last_released(r: &Rig) -> Position {
+pub(super) fn last_released(r: &Rig) -> Position {
     let mut reader = log_reader(&r.dir, &r.config.env).unwrap();
     let first = reader
         .refresh()
@@ -47,7 +47,7 @@ fn last_released(r: &Rig) -> Position {
     Position::new(first.generation, first.sequence - 1)
 }
 
-fn history(r: &Rig, id: SeriesId) -> Vec<Fact> {
+pub(super) fn history(r: &Rig, id: SeriesId) -> Vec<Fact> {
     let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
     let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
     reader

@@ -12,7 +12,7 @@ use common::world::{World, gauge, num};
 use kvik::{Live, Quality, Reading, SeriesId, Store, Timestamp, View};
 use kvik_log::directory::logdir;
 use kvik_log::directory::series::SeriesDirectory;
-use kvik_log::directory::status::{StatusFile, counter, health};
+use kvik_log::directory::status::{StatusFile, counter, health, reason};
 use kvik_log::directory::{Family, read_latest};
 use kvik_log::fs::Fs as _;
 use kvik_log::writer::writer_catalogue;
@@ -53,6 +53,24 @@ fn wait_for(w: &World, seq: u64) -> SeriesDirectory {
     }
 }
 
+/// Waits for a status file: one looked for before the open has shared the store's state is looked for again only a
+/// poll later (`STATUS_POLL`), which a shutdown does not wait for.
+fn wait_status(w: &World) -> StatusFile {
+    let id = store_id(w);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
+            StatusFile::decode(b, &id)
+        })
+        .unwrap();
+        if let Some((_, st)) = st {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "no status file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Waits until at least `n` segments are sealed.
 fn wait_sealed(w: &World, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -75,18 +93,22 @@ fn emit(s: &Store, readings: &[Reading]) -> u64 {
         .map_or(0, |p| p.sequence)
 }
 
-/// The store's own reads agree with an entry: every fact up to `through`, the latest `t` and the live fact.
+/// The store's own reads agree with an entry: every fact up to `through`, the latest `t` and the live fact; a series
+/// with no entry has no fact up to `through`.
 fn check(s: &Store, d: &SeriesDirectory, ids: &[SeriesId]) {
     let all = Timestamp(0)..Timestamp(i64::MAX);
     let r = s.reader();
     for id in ids {
-        let e = d.entries.iter().find(|e| e.series_id == id.0).unwrap();
         let facts: Vec<_> = r
             .facts(*id, all.clone(), View::History)
             .unwrap()
             .map(Result::unwrap)
             .filter(|f| f.position.sequence <= d.through.sequence)
             .collect();
+        let Some(e) = d.entries.iter().find(|e| e.series_id == id.0) else {
+            assert!(facts.is_empty(), "series {id:?} has facts and no entry");
+            continue;
+        };
         assert_eq!(e.fact_count, facts.len() as u64, "series {id:?}");
         assert_eq!(e.orphan_count, 0);
         assert_eq!(
@@ -105,6 +127,19 @@ fn check(s: &Store, d: &SeriesDirectory, ids: &[SeriesId]) {
             );
         }
     }
+}
+
+/// Seals run in real time, so on a loaded machine one can come before a series' first reading.
+#[test]
+fn a_series_directory_sealed_before_the_first_reading_of_a_series_agrees_with_the_store() {
+    let w = World::new("derived-before-reading");
+    let s = open(&w);
+    let ids = [0, 1].map(|k| block_on(s.define_series(gauge(&format!("site/dev/m{k}")))).unwrap());
+    let first = emit(&s, &[num(ids[0], 0, 0.0)]);
+    let d = wait_for(&w, first);
+    emit(&s, &[num(ids[1], 0, 1.0)]);
+    check(&s, &d, &ids);
+    block_on(s.shutdown()).unwrap();
 }
 
 #[test]
@@ -131,6 +166,7 @@ fn the_series_directory_agrees_with_the_store_and_continues_after_a_reopen() {
         let d = wait_for(&w, 1);
         check(&s, &d, &ids);
     }
+    wait_status(&w);
     block_on(s.shutdown()).unwrap();
     let id = store_id(&w);
     let dir = Path::new(&w.dir);
@@ -143,7 +179,7 @@ fn the_series_directory_agrees_with_the_store_and_continues_after_a_reopen() {
     let (_, st) = read_latest(&*w.fs, dir, Family::Status, |b| StatusFile::decode(b, &id))
         .unwrap()
         .unwrap();
-    assert_eq!(st.flags, kvik_log::directory::status::flag::PARTIAL);
+    assert_eq!(st.flags, 0);
     assert!(st.counter(counter::BATCHES).is_some());
     // A reopened store continues from the file it finds and agrees again after more seals.
     let before = series_dir(&w).unwrap();
@@ -162,21 +198,9 @@ fn an_idle_store_gets_a_status_file() {
     for k in 0..3 {
         let w = World::new(&format!("derived-idle-{k}"));
         let s = open(&w);
-        let id = store_id(&w);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let st = loop {
-            let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
-                StatusFile::decode(b, &id)
-            })
-            .unwrap();
-            if let Some(st) = st {
-                break st.1;
-            }
-            assert!(Instant::now() < deadline, "no status file on an idle store");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let st = wait_status(&w);
         assert_eq!(st.health, health::OK);
-        assert_eq!(st.flags, kvik_log::directory::status::flag::PARTIAL);
+        assert_eq!(st.flags, 0);
         block_on(s.shutdown()).unwrap();
     }
 }
@@ -286,6 +310,24 @@ fn a_series_directory_counting_a_fact_found_lost_is_removed_while_the_store_idle
     check(&s, &d, &[g]);
     damage(&w, 2_222.5);
     assert_eq!(data_lost(&s), 1);
+    let id = store_id(&w);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = read_latest(&*w.fs, Path::new(&w.dir), Family::Status, |b| {
+            StatusFile::decode(b, &id)
+        })
+        .unwrap();
+        if st.as_ref().is_some_and(|(_, s)| {
+            s.health == health::DEGRADED && s.reasons.contains(&reason::DATA_LOST)
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the status file names no loss: {st:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Some(d) = series_dir(&w) {
         assert!(

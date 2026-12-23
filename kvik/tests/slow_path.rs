@@ -442,8 +442,9 @@ fn a_restart_across_several_parts_of_the_log_decides_as_before() {
     let ids: Vec<_> = (0..40)
         .map(|i| block_on(s.define_series(gauge(&format!("site/m{i}/power")))).unwrap())
         .collect();
-    // More than two parts of 65,536 items, two hours of one reading a second per series.
-    for chunk in (0..7_200).collect::<Vec<i64>>().chunks(400) {
+    // More than two parts of 65,536 items, and fewer than the 262,144 positions after which a directory is written
+    // before the stop (format A.18 Cadence): 100 minutes of one reading a second per series.
+    for chunk in (0..6_000).collect::<Vec<i64>>().chunks(400) {
         let readings: Vec<Reading> = chunk
             .iter()
             .flat_map(|&t| ids.iter().map(move |&id| num(id, t, t as f64)))
@@ -458,9 +459,9 @@ fn a_restart_across_several_parts_of_the_log_decides_as_before() {
     let probe = [
         num(ids[0], 10, 10.0),
         num(ids[1], 3_000, 3_000.0),
-        num(ids[2], 7_000, 7_000.0),
+        num(ids[2], 5_800, 5_800.0),
         num(ids[3], 10, 11.0),
-        num(ids[4], 7_199, 1.0),
+        num(ids[4], 5_999, 1.0),
     ];
     let ack = block_on(s.emit(&probe)).unwrap();
     let got: Vec<bool> = ack

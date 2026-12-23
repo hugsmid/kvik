@@ -2,8 +2,10 @@
 
 `kvik`, the command-line tool for a kvik store directory. Every command but `rebuild`, `record-lost` and `restore`
 opens a reader, never the store: in the store directory it writes only its lease under `leases/`, released when it
-ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). `rebuild` and `record-lost`
-open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory.
+ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). The lease takes the mode your
+umask gives, so that a writer under another account can read it; it holds no readings. `rebuild` and `record-lost`
+open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory. What
+these three create is private to your account (`docs/api.md` Environment seams).
 
 ```text
 kvik series  --store <dir> [pattern...]
@@ -81,7 +83,7 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
   `flags` (an empty cell where the series' kind has no such figure); a raw fact is a row with `from` and `to` its `t`
   and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
   `coverage_fraction`, `flags`.
-- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
+- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18). `status reason` rows are the store's own health reasons, as the writer last wrote them; `status partial true` means that the file's writer did not give them all.
 
 ## Restore drill
 
@@ -110,9 +112,9 @@ one you expect. It also says when claimed generations without records or unreada
 over, and when the bucket holds files that no record names.
 
 The drill passes when `restore` and `verify` both exit `0`, the time is right and the rows read are those expected.
-`restore` alone tells of files the bucket no longer holds, or holds damaged: it restores the rest, prints a `lost` line
-for each range of positions and exits `1`, and `verify` then passes, as the loss is recorded. Losses the source had
-recorded itself are in `kvik health`. After a disaster the
+`restore` alone tells of files the bucket no longer holds, or holds damaged: it restores the rest, prints a `lost`
+line for each range of positions and exits `1`, and `verify` then passes, as the loss is recorded. Losses the source
+had recorded itself are in `kvik health`. After a disaster the
 same commands without `--drill` bring the store back.
 
 | Setting | Read from, first match wins | When absent |
@@ -144,7 +146,10 @@ same commands without `--drill` bring the store back.
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
-- `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
+- `1`: any other failure; the reason is on stderr. For `health`: the table was written and the store needs attention,
+  by the tool's own read or by a status file no older than twice its interval, whose level is not `ok`; stderr names
+  the reasons. A stale, absent or partial status file fails nothing by itself, so check the age where a stopped writer
+  matters. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
   running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, as do
   `InService` (the directory holds a restored store that has been opened for writing since: nothing was changed) and

@@ -13,7 +13,7 @@ pub(super) fn verify_compacted(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), NO_LIMIT) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "B.1", format!("cannot read {rel}: {e}"));
@@ -115,7 +115,7 @@ pub(super) fn verify_chunk_index(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), NO_LIMIT) {
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "B.2", format!("cannot read {rel}: {e}"));
@@ -186,18 +186,12 @@ pub(super) fn map_chunk_file_error(
         ChunkFileError::Unsupported {
             element: ChunkElement::FormatMajor(_),
             ..
-        } => ("A.1", format!("{e}")),
-        ChunkFileError::Unsupported { .. } => ("A.3", format!("{e}")),
+        } => ("A.1", format!("{NEWER_VERSION} ({e})")),
+        ChunkFileError::Unsupported { .. } => ("A.3", format!("{NEWER_VERSION} ({e})")),
         ChunkFileError::Invalid {
             fault: ChunkFault::Data(de),
             ..
-        } => {
-            let clause = match de {
-                ChunkDecodeError::Unsupported(_) => "A.3",
-                _ => "C.11",
-            };
-            (clause, format!("{de}"))
-        }
+        } => ("C.11", format!("{de}")),
         ChunkFileError::Invalid {
             fault: ChunkFault::Entries(_),
             ..

@@ -11,7 +11,7 @@ use kvik_files::name;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
 use kvik_files::tier::{CopyVerified, DeepCopy};
-use kvik_log::fs::OpenMode;
+use kvik_log::fs::{OpenMode, read_exact};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
@@ -174,7 +174,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    /// [`Uploader::run_once`], with the queue counted however it ends (Q-13029).
     async fn run(&mut self, now: Duration) -> Step {
+        let step = self.run_once(now).await;
+        if !matches!(step, Step::Progress | Step::Idle) {
+            self.count_queue(&self.manifest.snapshot());
+        }
+        step
+    }
+
+    async fn run_once(&mut self, now: Duration) -> Step {
         if let Some(by) = self.superseded {
             return Step::Failed(UploadError::Superseded { by });
         }
@@ -566,17 +575,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         if len > self.cfg.max_object {
             return Err(Stop::Fail(EnvelopeError::TooLarge { size: len }.into()));
         }
-        let mut b = vec![0u8; usize::try_from(len).map_err(|e| io_stop(io::Error::other(e)))?];
-        let mut at = 0usize;
-        while at < b.len() {
-            match f.read_at(&mut b[at..], at as u64).map_err(io_stop)? {
-                0 => {
-                    return Err(io_stop(io::Error::from(io::ErrorKind::UnexpectedEof)));
-                }
-                n => at += n,
-            }
-        }
-        Ok(b)
+        read_exact(&*f, 0, len).map_err(io_stop)
     }
 
     /// Only a file that is not found is absent; one that does not open stays owed, and its step fails (Q-12778).
@@ -603,7 +602,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         n.unwrap_or(0)
     }
 
-    fn update_progress(&mut self, snap: &Catalogue) {
+    fn count_queue(&mut self, snap: &Catalogue) {
         let q: Vec<FileDescription> = queue(snap, |d| self.on_disk(d))
             .iter()
             .map(|e| e.description.clone())
@@ -615,11 +614,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
         self.progress.queued_files = q.len() as u64;
         self.progress.queued_bytes = bytes;
-        let Some(c) = self.cursor.as_ref() else {
-            return;
-        };
-        self.progress.queued_records = c.pending.len() as u64;
-        self.progress.backed_up_through = backed_up_through(c, snap);
+        if let Some(c) = self.cursor.as_ref() {
+            self.progress.queued_records = c.pending.len() as u64;
+        }
+    }
+
+    fn update_progress(&mut self, snap: &Catalogue) {
+        self.count_queue(snap);
+        if let Some(c) = self.cursor.as_ref() {
+            self.progress.backed_up_through = backed_up_through(c, snap);
+        }
     }
 }
 
@@ -637,5 +641,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
 
     fn progress(&self) -> Progress {
         self.progress.clone()
+    }
+
+    fn recount(&mut self) {
+        self.count_queue(&self.manifest.snapshot());
     }
 }

@@ -18,6 +18,7 @@
 //! Not here yet: starting at a time, timer sequences in the cursor file and the
 //! catch-up statistics (roadmap 5.3).
 
+mod age;
 mod confirm;
 mod folds;
 mod funnels;
@@ -32,6 +33,7 @@ mod recent;
 mod resync;
 mod seeded;
 mod signal;
+mod skipped;
 mod take;
 
 #[cfg(test)]
@@ -259,11 +261,15 @@ struct Rt {
     /// A void changed the funnels in force: the runners are synced at the next evaluation.
     stale_runners: bool,
     emitted: BTreeMap<u32, MState>,
+    /// Per condition funnel, the last transition not queued while behind, not counted yet ([`skipped`]).
+    skipped: BTreeMap<u32, MState>,
     /// The `now` of each condition funnel's last evaluation, to tell whether its timer is due.
     evaluated: BTreeMap<u32, i64>,
     // Durable state.
     has_cursor: bool,
     cursor: LogPos,
+    /// The commit time read from the log for a cursor below the seed, by the cursor's value ([`age`]).
+    age_read: Cell<Option<(LogPos, Option<i64>)>>,
     latches: BTreeMap<u32, Latch>,
     reset: Option<LogPos>,
     file_end: Option<u64>,
@@ -383,6 +389,10 @@ pub(crate) struct Deliverer {
     loading: bool,
     /// The index held every batch up to the mark the clean shutdown synced when the reader was closed.
     closed_complete: bool,
+    /// A shutdown has pumped: only [`Deliverer::flush_all`] writes a cursor file, under the store's lock (Q-13298).
+    stopping: bool,
+    /// Closed by a clean shutdown: the store's lock is released next, so no cursor file is written any more.
+    closed: bool,
     /// Records taken batches put in `items`.
     #[cfg(test)]
     records: u64,
@@ -595,6 +605,8 @@ impl Deliverer {
             stats: DeliveryStats::default(),
             loading: true,
             closed_complete: false,
+            stopping: false,
+            closed: false,
             side: None,
             #[cfg(test)]
             records: 0,
@@ -831,10 +843,11 @@ impl Deliverer {
     }
 
     /// Per-consumer statistics.
-    pub(crate) fn stats(&self, name: &str) -> Option<ConsumerStats> {
+    pub(crate) fn stats(&self, name: &str, ctx: &Ctx<'_>) -> Option<ConsumerStats> {
         let rt = self.consumers.get(name)?;
         Some(ConsumerStats {
             cursor: pos(rt.cursor),
+            cursor_age: self.cursor_age(rt, ctx),
             catching_up: rt.behind.is_some(),
             funnels: self.view.funnels(name).count(),
         })
@@ -868,8 +881,14 @@ impl Deliverer {
             .collect()
     }
 
-    /// Closes the log reader (its lease is deleted).
+    /// Leaves the cursor files to a clean shutdown's last write.
+    pub(crate) fn stopping(&mut self) {
+        self.stopping = true;
+    }
+
+    /// Closes the log reader (its lease is deleted); no cursor file is written from then on.
     pub(crate) fn close(&mut self) {
+        self.closed = true;
         if let Some(r) = self.reader.get_mut().take() {
             let _ = r.close();
         }

@@ -6,10 +6,10 @@
 use super::files::read_at_full;
 use super::{LogReader, ReaderError, io_err};
 use crate::block::{BLOCK_HEADER_LEN, BlockHeader};
-use crate::fs::{FileIdentity, FsFile, OpenMode};
+use crate::fs::{FileIdentity, FsFile, OpenMode, read_span};
 use crate::manifest::{
-    LostRange, Record, ReleasedPrefix, extend_released, read_manifest, read_records,
-    released_prefix,
+    LostRange, MAX_MANIFEST_FILE, Record, ReleasedPrefix, extend_released, read_manifest,
+    read_records, released_prefix,
 };
 use crate::store::MANIFEST;
 
@@ -73,7 +73,7 @@ impl ManifestWitness {
             .as_ref()
             .map_or(0, |(o, b)| o + b.len() as u64)
             .min(f.len()?);
-        Ok(Some(read_whole(f, end)?))
+        Ok(Some(span(f, 0, end)?))
     }
 }
 
@@ -102,9 +102,7 @@ pub fn manifest_moved(
     if len <= end {
         return Ok(false);
     }
-    let mut tail = vec![0u8; usize::try_from(len - end).map_err(std::io::Error::other)?];
-    let n = read_at_full(&*f, &mut tail, end)?;
-    tail.truncate(n);
+    let tail = span(&*f, end, len)?;
     match read_records(&tail, end, w.epoch) {
         Ok((records, _)) => Ok(!records.is_empty()),
         Err(e) => Err(std::io::Error::other(e.to_string())),
@@ -188,7 +186,7 @@ impl LogReader {
             HeldManifest::default()
         };
         if !same_file {
-            let bytes = read_whole(&*f, len).map_err(io_err(&path))?;
+            let bytes = span(&*f, 0, len).map_err(io_err(&path))?;
             let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
             next.lost = m.lost_ranges().cloned().collect();
             next.released = released_prefix(&bytes, &m);
@@ -203,11 +201,7 @@ impl LogReader {
                 .last()
                 .map(|r| (r.offset, record_bytes(&bytes, 0, r)));
         } else {
-            let tail_len = usize::try_from(len - held.valid_end)
-                .map_err(|e| io_err(&path)(std::io::Error::other(e)))?;
-            let mut tail = vec![0u8; tail_len];
-            let got = read_at_full(&*f, &mut tail, held.valid_end).map_err(io_err(&path))?;
-            tail.truncate(got);
+            let tail = span(&*f, held.valid_end, len).map_err(io_err(&path))?;
             let (records, end) =
                 read_records(&tail, held.valid_end, held.epoch).map_err(ReaderError::Manifest)?;
             if let Some(r) = records.last() {
@@ -223,6 +217,14 @@ impl LogReader {
     }
 }
 
+/// The manifest's bytes from `from` to `to`, `to` within [`MAX_MANIFEST_FILE`].
+fn span(f: &dyn FsFile, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+    if to > MAX_MANIFEST_FILE {
+        return Err(crate::fs::too_long(to, MAX_MANIFEST_FILE));
+    }
+    read_span(f, from, to.saturating_sub(from))
+}
+
 /// The bytes of record `r` in `bytes`, which start at file offset `base`; its padding past the end of the file is left
 /// out.
 fn record_bytes(bytes: &[u8], base: u64, r: &Record) -> Vec<u8> {
@@ -230,13 +232,6 @@ fn record_bytes(bytes: &[u8], base: u64, r: &Record) -> Vec<u8> {
         usize::try_from(o.saturating_sub(base)).map_or(bytes.len(), |o| o.min(bytes.len()))
     };
     bytes[at(r.offset)..at(r.end)].to_vec()
-}
-
-fn read_whole(f: &dyn FsFile, len: u64) -> std::io::Result<Vec<u8>> {
-    let mut b = vec![0u8; usize::try_from(len).map_err(std::io::Error::other)?];
-    let got = read_at_full(f, &mut b, 0)?;
-    b.truncate(got);
-    Ok(b)
 }
 
 #[cfg(test)]
@@ -274,6 +269,17 @@ mod tests {
 
     fn moved(fs: &MemFs, w: &ManifestWitness) -> std::io::Result<bool> {
         manifest_moved(fs, Path::new(M), w)
+    }
+
+    #[test]
+    fn a_span_ending_at_the_manifests_limit_is_read_and_one_past_it_refused() {
+        let (fs, bytes, _) = witnessed();
+        let f = fs.open(Path::new(M), OpenMode::Read).unwrap();
+        assert_eq!(span(&*f, 0, bytes.len() as u64).unwrap(), bytes);
+        let last = MAX_MANIFEST_FILE - 1;
+        assert!(span(&*f, last, MAX_MANIFEST_FILE).unwrap().is_empty());
+        let e = span(&*f, last, MAX_MANIFEST_FILE + 1).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
     }
 
     #[test]

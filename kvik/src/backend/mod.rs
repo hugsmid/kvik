@@ -10,10 +10,15 @@
 //! configured funnel that selects nothing, and binds consumer names to slots.
 
 pub(crate) mod convert;
+mod define;
 mod error;
 pub(crate) mod gates;
 pub(crate) mod live;
+pub(crate) mod parameters;
 pub(crate) mod reads;
+mod repair;
+#[cfg(test)]
+mod repair_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,8 +40,8 @@ use crate::env::{Clock, Monotonic};
 use crate::error::{Fault, Refusal, Wait};
 use crate::gate::GateInstanceState;
 use crate::health::{
-    ClockJump, ClockStats, ConsumerStats, DiskStats, Health, IngestStats, LogStats, LossCause,
-    LossKind, LossReport, MarkState, Reason, SeriesStats, Stats,
+    ClockJump, ClockStats, ConsumerStats, DiskStats, Health, IngestStats, LogStats, LossKind,
+    Reason, SeriesStats, Stats,
 };
 use crate::read::{
     Aggregate, ChartData, Facts, Live, LiveValue, ReaderState, Resolution, View, Window,
@@ -46,10 +51,9 @@ use crate::rules::{
     aggregate_for, auto_step, bucket, bucket_spans, calendar_window, chart_range, fixed_step,
     plain_span, window_result,
 };
-use crate::series::{
-    ExcessPrecision, IntervalLength, Kind, ParameterChange, RetentionClass, SeriesInfo, SeriesKey,
-    SeriesSpec, StateValues, Timing,
-};
+#[cfg(feature = "unstable")]
+use crate::series::ExcessPrecision;
+use crate::series::{IntervalLength, Kind, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing};
 use crate::time::{Span, TimeRange, Timestamp};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
 use convert::{dur, dur_nanos, fact_out, mpos, mquality, msid, mwait, nanos, pos, sid, ts};
@@ -100,7 +104,7 @@ impl Shared {
 
 /// A fault the model backend applies at the next open of a stopped store (spec §3 Recovery rule 3), so that tests
 /// can stand it beside a fault on the durable backend's file system.
-#[doc(hidden)]
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelFault {
     /// The machine loses power: what the mark had not synced is lost and the next start is a new boot.
@@ -121,7 +125,7 @@ pub enum ModelFault {
 
 /// Queues a fault for the next open of the in-memory store of `dir`. False if no such store exists or the fault
 /// names a consumer the store does not know.
-#[doc(hidden)]
+#[cfg(feature = "unstable")]
 pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
     let Some(shared) = lock(&STORES).get(dir).cloned() else {
         return false;
@@ -244,8 +248,6 @@ pub(crate) struct Slot {
     store_id: [u8; 16],
     clock_jumps: u64,
     last_jump: Option<ClockJump>,
-    /// Loss identities acknowledged.
-    acknowledged: BTreeSet<Position>,
     /// Applied at the next open.
     faults: Vec<ModelFault>,
 }
@@ -269,6 +271,7 @@ fn model_config(config: &StoreConfig) -> Result<km::engine::Config> {
         future_tolerance: dur_nanos(config.limits.future_tolerance)?,
         lateness_bound: dur_nanos(config.limits.default_lateness_bound)?,
         site_zone: config.time_zone.clone(),
+        repair: repair::model_repair(&config.repair)?,
         ..km::engine::Config::default()
     })
 }
@@ -288,13 +291,6 @@ fn msaved(p: crate::types::SavedPoint) -> km::recovery::SavedPoint {
             sequence: p.stamp.sequence,
             nonce: p.stamp.nonce,
         },
-    }
-}
-
-fn without_name(spec: &SeriesSpec) -> SeriesSpec {
-    SeriesSpec {
-        name: String::new(),
-        ..spec.clone()
     }
 }
 
@@ -338,7 +334,6 @@ impl Slot {
             store_id,
             clock_jumps: 0,
             last_jump: None,
-            acknowledged: BTreeSet::new(),
             faults: Vec::new(),
         })
     }
@@ -359,6 +354,7 @@ impl Slot {
         cfg.future_tolerance = fresh.future_tolerance;
         cfg.lateness_bound = fresh.lateness_bound;
         cfg.site_zone = fresh.site_zone;
+        cfg.repair = fresh.repair;
         self.mark_sync = mark_sync_mode(config);
         self.sync_clock();
         for c in self.consumers.values_mut() {
@@ -411,6 +407,7 @@ impl Slot {
                 convert::error,
             ));
         }
+        self.repair_step()?;
         // The monotonic clock of the last session says nothing about this
         // one: live staleness counts from `received_at` until the next commit.
         self.committed_mono.clear();
@@ -529,71 +526,6 @@ impl Slot {
 
     // ----- series -----
 
-    pub(crate) fn define(&mut self, epoch: u64, spec: SeriesSpec) -> Result<SeriesId> {
-        self.writable(epoch)?;
-        convert::check_name(&spec.name)?;
-        let d = convert::definition(&spec)?;
-        let defined = self.model.define_with(
-            &spec.name,
-            d.kind,
-            d.value_type,
-            &spec.unit,
-            d.staleness,
-            d.options,
-        );
-        let id = match defined {
-            Ok(id) => sid(id),
-            Err(km::engine::Error::Registry(km::registry::RegistryError::NameInUse(_))) => {
-                return Err(Error::Conflict(self.conflict(&spec)));
-            }
-            Err(e) => return Err(convert::error(e)),
-        };
-        if let Some(existing) = self.specs.get(&id) {
-            if without_name(existing) == without_name(&spec) {
-                return Ok(id);
-            }
-            return Err(Error::Conflict(self.conflict(&spec)));
-        }
-        if spec.retention != RetentionClass::LongTerm {
-            self.model
-                .set_retention(msid(id), d.retention)
-                .map_err(convert::error)?;
-        }
-        self.specs.insert(id, spec);
-        self.reroute_patterns()?;
-        self.wake_all();
-        Ok(id)
-    }
-
-    /// The first field in which `spec` differs from the live series of its
-    /// name.
-    fn conflict(&self, spec: &SeriesSpec) -> &'static str {
-        let existing = self
-            .model
-            .registry()
-            .ok()
-            .and_then(|r| r.resolve(&spec.name))
-            .and_then(|d| self.specs.get(&sid(d.id)));
-        let Some(e) = existing else {
-            return "definition";
-        };
-        if e.kind != spec.kind {
-            "kind"
-        } else if e.unit != spec.unit {
-            "unit"
-        } else if e.expected_interval != spec.expected_interval {
-            "expected_interval"
-        } else if e.staleness != spec.staleness {
-            "staleness"
-        } else if e.versioned != spec.versioned {
-            "versioned"
-        } else if e.timing != spec.timing {
-            "timing"
-        } else {
-            "definition"
-        }
-    }
-
     pub(crate) fn set_site_zone(
         &mut self,
         epoch: u64,
@@ -609,6 +541,7 @@ impl Slot {
         Ok(pos(p))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn raise_scale(&mut self, epoch: u64, id: SeriesId, _scale: u8) -> Result<()> {
         self.writable(epoch)?;
         self.spec(id)?;
@@ -617,6 +550,7 @@ impl Slot {
         ))
     }
 
+    #[cfg(feature = "unstable")]
     pub(crate) fn set_excess_precision(
         &mut self,
         epoch: u64,
@@ -628,35 +562,6 @@ impl Slot {
         Err(Error::NotSupportedYet(
             "decimal series and their excess-precision policy: the reference model has no exact decimal values",
         ))
-    }
-
-    pub(crate) fn set_parameters(
-        &mut self,
-        epoch: u64,
-        id: SeriesId,
-        _effective_from: Timestamp,
-        change: ParameterChange,
-    ) -> Result<()> {
-        self.writable(epoch)?;
-        self.spec(id)?;
-        if change.expected_interval.is_some()
-            || change.staleness.is_some()
-            || change.lateness_bound.is_some()
-            || change.counter.is_some()
-        {
-            return Err(Error::NotSupportedYet(
-                "parameter changes other than the retention class",
-            ));
-        }
-        if let Some(r) = change.retention {
-            self.model
-                .set_retention(msid(id), convert::retention(r)?)
-                .map_err(convert::error)?;
-            if let Some(s) = self.specs.get_mut(&id) {
-                s.retention = r;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn alias(&mut self, epoch: u64, id: SeriesId, name: &str) -> Result<()> {
@@ -984,13 +889,14 @@ impl Slot {
         Ok(Ok(Ack::new(outcomes)))
     }
 
-    /// Runs the timer evaluations due by the clock now (spec §4 Timers).
+    /// Runs the timer evaluations due by the clock now (spec §4 Timers), then self-repair's step (Q-12748).
     pub(crate) fn tick(&mut self, epoch: u64) -> Result<()> {
         if self.epoch != epoch {
             return Err(Error::Closed);
         }
         self.up()?;
         self.model.tick().map_err(convert::error)?;
+        self.repair_step()?;
         self.wake_all();
         Ok(())
     }
@@ -1670,58 +1576,6 @@ impl Slot {
             .unwrap_or(Position::ORIGIN)
     }
 
-    /// Each loss's state: the model's, and closed by an operator once this backend's own set holds it (Q-11594).
-    pub(crate) fn losses(&self) -> Vec<LossReport> {
-        let states: BTreeMap<Position, crate::health::LossState> = self
-            .model
-            .losses()
-            .into_iter()
-            .filter_map(|l| Some((pos(l.identity), loss_state(l.state?))))
-            .collect();
-        self.model
-            .disk
-            .lost_ranges()
-            .into_iter()
-            .map(|(a, b)| LossReport {
-                identity: pos(a),
-                kind: LossKind::DataLost,
-                cause: LossCause::Corruption,
-                first: Some(pos(a)),
-                last: Some(pos(b)),
-                file_id: None,
-                bytes: 0,
-                readable_commit_blocks: 0,
-                mark_state: MarkState::Readable,
-                boot_id: None,
-                commit_time_before: None,
-                commit_time_after: None,
-                cursors_missing: Vec::new(),
-                recorded: true,
-                acknowledged: self.acknowledged.contains(&pos(a)),
-                absorbed: Vec::new(),
-                state: Some(if self.acknowledged.contains(&pos(a)) {
-                    crate::health::LossState::Closed(crate::health::Closed::Operator)
-                } else {
-                    states
-                        .get(&pos(a))
-                        .copied()
-                        .unwrap_or(crate::health::LossState::Found)
-                }),
-            })
-            .collect()
-    }
-
-    pub(crate) fn acknowledge_losses(&mut self, epoch: u64, ids: &[Position]) -> Result<()> {
-        self.writable(epoch)?;
-        self.acknowledged.extend(ids.iter().copied());
-        Ok(())
-    }
-
-    /// The model backend finds no corruption, so there is nothing to name seen.
-    pub(crate) fn acknowledge_corruptions(&mut self, epoch: u64) -> Result<()> {
-        self.writable(epoch)
-    }
-
     /// No manifest record is ever rebuilt by the model backend, so there is
     /// nothing to acknowledge.
     pub(crate) fn acknowledge_manifest_rebuild(
@@ -1768,14 +1622,21 @@ impl Slot {
                 }
                 R::LowDisk => reasons.push(Reason::DiskLow { free }),
                 R::CriticalDisk => reasons.push(Reason::DiskCritical { free }),
-                R::UploadStalled | R::StorageSuspect(_) => {}
+                R::UploadStalled => {}
+                R::StorageSuspect(n) => reasons.push(self.suspect_reason(*n)),
                 R::ClockSkew(s) => reasons.push(Reason::ClockSkew(sid(*s))),
                 R::DataLost(a, _) => {
-                    if let Some(l) = losses.iter().find(|l| l.identity == pos(*a))
-                        && !l.acknowledged
-                    {
-                        reasons.push(Reason::DataLost(l.clone()));
-                    }
+                    reasons.extend(
+                        losses
+                            .iter()
+                            .find(|l| {
+                                l.kind == LossKind::DataLost
+                                    && !l.acknowledged
+                                    && l.first.unwrap_or(l.identity) == pos(*a)
+                            })
+                            .cloned()
+                            .map(Reason::DataLost),
+                    );
                 }
             }
         }
@@ -1823,7 +1684,6 @@ impl Slot {
                 sync_interval: std::time::Duration::ZERO,
                 sync_time: None,
                 manifest_rebuilds: 0,
-                loss_identities_rebuilt: 0,
             },
             disk: DiskStats {
                 free: self.model.free_bytes(),
@@ -1854,19 +1714,32 @@ impl Slot {
         Some(st)
     }
 
-    pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
+    pub(crate) fn consumer_stats(&mut self, name: &str) -> Option<ConsumerStats> {
+        let now = self.now();
         let c = self.consumers.get(name)?;
+        let at = self.model.disk.cursors.get(&c.id).copied();
         Some(ConsumerStats {
-            cursor: self
-                .model
-                .disk
-                .cursors
-                .get(&c.id)
-                .copied()
-                .map_or(Position::ORIGIN, pos),
+            cursor: at.map_or(Position::ORIGIN, pos),
+            cursor_age: at.and_then(|p| self.cursor_age(p, now)),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
         })
+    }
+
+    /// Now less the commit time of the batch that holds `p`; zero at the head.
+    fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
+        if pos(p) >= self.head() {
+            return Some(std::time::Duration::ZERO);
+        }
+        let batches = self.model.disk.files.values().flat_map(|f| &f.batches);
+        let committed = batches
+            .filter(|b| b.last().is_some_and(|e| e.position >= p))
+            .find_map(|b| b.first().filter(|e| e.position <= p))?
+            .received_at;
+        let age = now.0.saturating_sub(committed);
+        Some(std::time::Duration::from_nanos(
+            u64::try_from(age).unwrap_or(0),
+        ))
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.
@@ -1945,23 +1818,5 @@ impl Slot {
             self.sync_clock();
         }
         ts(self.model.now)
-    }
-}
-
-fn loss_state(s: km::recovery::LossState) -> crate::health::LossState {
-    use crate::health::{Closed, LossState};
-    use km::recovery::{LossState as M, Outcome};
-    match s {
-        M::Found => LossState::Found,
-        M::Copying => LossState::Copying,
-        M::AwaitingResend { until } => LossState::AwaitingResend {
-            until: Timestamp(until),
-        },
-        M::AwaitingOperator => LossState::AwaitingOperator,
-        M::Closed(Outcome::Restored(positions)) => {
-            LossState::Closed(Closed::Restored { positions })
-        }
-        M::Closed(Outcome::ResendEnded) => LossState::Closed(Closed::ResendEnded),
-        M::Closed(Outcome::Operator) => LossState::Closed(Closed::Operator),
     }
 }

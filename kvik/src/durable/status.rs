@@ -2,7 +2,7 @@
 
 use super::manifest::Rebuilds;
 use super::*;
-use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, PathStats, Waits};
+use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, Waits};
 use kvik_files::appender::AcknowledgeError;
 
 impl Writer {
@@ -15,79 +15,9 @@ impl Writer {
         self.loss_reports().0
     }
 
-    /// Every loss report this process holds, and why the files could not be read, if they could not: the reports
-    /// the files hold, then those of the start that could not record them, then those of this process's reads,
-    /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
-    /// it caught up (Q-926, Q-927).
+    /// [`loss::Reports::loss_reports`].
     pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let (mut out, error, chunks) = self.held_reports();
-        if out.iter().any(|l| l.kind == LossKind::DataLost)
-            && let Some(chunks) = chunks.or_else(|| {
-                read::chunks::Chunks::try_read(&*self.env.fs, &self.dir, &self.store_id, u64::MAX)
-                    .ok()
-                    .map(Arc::new)
-            })
-        {
-            loss::unserved(&mut out, &chunks, &|f| self.latch.serves(f));
-        }
-        (out, error)
-    }
-
-    /// The reports of [`Writer::loss_reports`] with served positions kept, and the watch's catalogue view.
-    fn held_reports(
-        &self,
-    ) -> (
-        Vec<LossReport>,
-        Option<String>,
-        Option<Arc<read::chunks::Chunks>>,
-    ) {
-        let (read, records, chunks) = {
-            let mut w = lock(&self.watch);
-            let read = match self.catch_up(&mut w) {
-                Ok(()) => Ok(w.reports()),
-                Err(e) => Err(reader::query_error(&self.dir, e)),
-            };
-            let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
-            (read, loss::identities(w.recorded()), chunks)
-        };
-        let (read, error) = match read {
-            Ok(v) => (v, None),
-            Err(e) => (Vec::new(), Some(e.to_string())),
-        };
-        // Q-11596: the watch passes over a removed segment the compacted files serve; the process's reader does not.
-        let error = error.or_else(|| {
-            let r = lock(&self.reader).clone()?;
-            r.missing().map(|e| e.to_string())
-        });
-        let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
-        loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
-        loss::merge(&mut out, found, &records);
-        loss::merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
-            self.driver.held(l)
-        });
-        (out, error, chunks)
-    }
-
-    /// Catches the loss watch up, passing over a missing segment that lies wholly at or below C(g) as the key lookups
-    /// pass over damage there (Q-11333).
-    fn catch_up(&self, w: &mut loss::Watch) -> Result<(), kvik_log::reader::ReaderError> {
-        loop {
-            let missing = match w.catch_up(&self.latch) {
-                Err(kvik_log::reader::ReaderError::SegmentMissing { file_id }) => file_id,
-                r => return r,
-            };
-            let gone = kvik_log::reader::ReaderError::SegmentMissing { file_id: missing };
-            let Some(g) = w
-                .chunks(&*self.env.fs, &self.dir, &self.store_id)
-                .and_then(|c| c.below_in(missing))
-            else {
-                return Err(gone);
-            };
-            if !w.pass_over(start::log_reader(&self.dir, &self.env)?, g, missing)? {
-                return Err(gone);
-            }
-        }
+        self.reports.loss_reports()
     }
 
     /// Acknowledges `data_lost` losses in one manifest record (W5): each one's extent under every identity it stands
@@ -95,7 +25,7 @@ impl Writer {
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let acks = lock(&self.acks).clone();
-        let held = self.held_reports().0;
+        let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
         let (losses, seen) = held
             .iter()
@@ -113,47 +43,34 @@ impl Writer {
         self.acknowledge(losses, seen)
     }
 
-    /// The driver's step (repair-85c 2.4): under `Automatic`, closes each loss whose stage 2 ended with outcome 2;
-    /// writes nothing while the store cannot write. Returns how many records were written.
+    /// The driver's step: closes each loss restored from its copies (Q-249), then, under `Automatic`, each loss whose
+    /// stage 2 ended with outcome 2; writes nothing while the store cannot write. Returns how many records were
+    /// written.
     pub(crate) fn drive_repair(&self) -> usize {
         self.close_step().unwrap_or(0)
     }
 
     fn close_step(&self) -> Result<usize, WriteError> {
+        self.closing(|r, slot| r.close_step(|| slot.wait()))
+    }
+
+    /// The first part of the driver's step alone, after a swap.
+    pub(super) fn close_restored_losses(&self) -> Result<usize, WriteError> {
+        self.closing(|r, slot| r.close_restored(|| slot.wait()))
+    }
+
+    fn closing(
+        &self,
+        step: impl Fn(&loss::Reports, &Arc<manifest::Slot>) -> Result<usize, loss::StepError>,
+    ) -> Result<usize, WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
-        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
         let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
             return Ok(0);
         };
-        if self.repair.acknowledge == crate::config::RepairAcknowledge::Manual {
-            return Ok(0);
-        }
-        let wall = self.env.clock.wall().0;
-        if repair::driver::due(&self.losses(), wall, &self.driver).is_empty() {
-            return Ok(0);
-        }
-        let hold = || slot.wait().map_err(|_| Error::Closed.write(&self.dir));
-        let before = {
-            let d = hold()?;
-            self.driver.note_catalogue(d.appender().catalogue());
-            repair::driver::closed(d.appender().catalogue())
-        };
-        let due = repair::driver::due(&self.losses(), wall, &self.driver);
-        if due.is_empty() {
-            return Ok(0);
-        }
-        // S4: a closing another writer added after `before` was read decides; the step writes only what is left.
-        let mut d = hold()?;
-        let now = repair::driver::closed(d.appender().catalogue());
-        let mut n = 0;
-        for l in &due {
-            n += repair::driver::close(&mut d, l, repair::driver::RESEND_ENDED, wall, |id| {
-                now.get(&id) > before.get(&id)
-            })
-            .map_err(|e| unwritable(&e.to_string()))?;
-            self.driver.forget(l);
-        }
-        Ok(n)
+        step(&self.reports, &slot).map_err(|e| match e {
+            loss::StepError::Busy(_) => Error::Closed.write(&self.dir),
+            loss::StepError::Refused(e) => Error::ReadOnly(e.to_string()).write(&self.dir),
+        })
     }
 
     /// `repair_done` (repair-85c 2.4): ends the stage of a loss awaiting re-send; others write nothing. Under
@@ -184,9 +101,21 @@ impl Writer {
         self.acknowledge(Vec::new(), seen)
     }
 
-    /// Every corruption no manifest record names as seen.
+    /// What asks for a person (`spec.md` §8 Attention).
     pub(crate) fn attention(&self) -> Vec<Alert> {
-        lock(&self.acks).alerts()
+        let mut out = lock(&self.acks).attention(&self.repair, self.env.clock.wall().0);
+        if self.closed.load(Ordering::SeqCst) {
+            return out;
+        }
+        out.extend(self.fault().map(|f| Alert::Fault(self.fault_of(&f))));
+        let since = self.backup.failed_since(&*self.env.clock);
+        out.extend(since.map(|since| Alert::BackupFailed { since }));
+        out
+    }
+
+    /// `Reason::StorageSuspect`, while it holds.
+    pub(crate) fn suspect(&self) -> Option<Reason> {
+        lock(&self.acks).suspect_reason(&self.repair, self.env.clock.wall().0)
     }
 
     fn acknowledge(
@@ -237,84 +166,7 @@ impl Writer {
         if self.closed.load(Ordering::SeqCst) {
             return Health::Closed;
         }
-        let mut reasons: Vec<Reason> = Vec::new();
-        if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
-            reasons.push(Reason::ManifestRebuilt { epoch, provisional });
-        }
-        if let Some(log) = self.log().as_ref() {
-            reasons.extend(log.reasons().into_iter().map(health_reason));
-        }
-        for &file_id in &lock(&self.counters).start_unreadable {
-            if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
-                reasons.push(Reason::SegmentUnreadable { file_id });
-            }
-        }
-        let (losses, error) = self.loss_reports();
-        reasons.extend(
-            losses
-                .into_iter()
-                .filter(|l| l.kind == LossKind::DataLost && !l.acknowledged)
-                .map(Reason::DataLost),
-        );
-        if let Some(error) = error {
-            reasons.push(Reason::LossesUnknown { error });
-        }
-        if let Some(r) = &self.restore {
-            reasons.extend(r.reports.iter().cloned().map(Reason::SetAside));
-        }
-        // Q-750, Q-755, Q-929: decisions made this run without data that could not be read, and damaged regions no
-        // lost range and no report of the process stands for, from their own counts (not `duplicates_unchecked`,
-        // which a fact on no local tier also raises).
-        let (readings, start_regions) = {
-            let c = lock(&self.counters);
-            (c.unchecked_readings, c.start_regions)
-        };
-        let (delivery, consumer_regions) = self
-            .hub
-            .as_ref()
-            .map(|h| h.run_quiet(|d, _| (d.delivery_stats(), d.regions_unreported())))
-            .unwrap_or_default();
-        let regions = start_regions + consumer_regions;
-        if readings + delivery.unchecked + delivery.evaluations_unchecked + regions > 0 {
-            reasons.push(Reason::LocalDataUnreadable {
-                readings,
-                deliveries: delivery.unchecked,
-                evaluations: delivery.evaluations_unchecked,
-                regions,
-            });
-        }
-        if let Some(cause) = self.tree.as_ref().and_then(|t| t.behind()) {
-            reasons.push(Reason::TreeBehind { cause });
-        }
-        if let Some((lag, cause)) = self
-            .job
-            .as_ref()
-            .and_then(|j| lock(j).behind(self.env.clock.wall().0))
-        {
-            reasons.push(Reason::CompactionBehind { lag, cause });
-        }
-        let mark_held = reasons
-            .iter()
-            .any(|r| matches!(r, Reason::DiskLow { .. } | Reason::DiskCritical { .. }));
-        if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
-            reasons.push(r);
-        }
-        let now = self.mono();
-        reasons.extend(
-            self.latch
-                .damage_reasons()
-                .into_iter()
-                .map(|r| self.copy.annotate(r, now)),
-        );
-        if let Some(s) = &self.scrub {
-            reasons.extend(
-                s.reasons()
-                    .into_iter()
-                    .filter(|r| !reasons.contains(r))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        reasons.extend(self.backup.reason(&*self.env.clock));
+        let reasons = self.sources.now();
         match (self.fault().map(|f| self.fault_of(&f)), reasons.is_empty()) {
             (Some(cause), _) => Health::ReadOnly { cause, reasons },
             (None, true) => Health::Ok,
@@ -335,6 +187,13 @@ impl Writer {
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
+        // Before the counters are taken: each may wait or read, and the status file's hook takes the counters.
+        let delivery = self
+            .hub
+            .as_ref()
+            .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
+            .unwrap_or_default();
+        let backup = self.backup.stats(|| self.sources.waiting());
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -346,6 +205,7 @@ impl Writer {
         };
         let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
         let paths = self
+            .sources
             .disk_look(true)
             .map(|(_, p)| vec![p])
             .unwrap_or_default();
@@ -368,6 +228,7 @@ impl Writer {
                 start_whole: c.start_whole,
                 start_seeded: c.start_seeded,
                 start_scanning: lock(&self.scan).as_ref().is_some_and(|s| !s.done()),
+                positions_above_seed: c.positions_above_seed,
             },
             log: LogStats {
                 durable: ls.as_ref().map_or(Position::ORIGIN, |s| pos(s.durable)),
@@ -384,15 +245,10 @@ impl Writer {
                 sync_interval: ls.as_ref().map_or(Duration::ZERO, |s| s.sync_interval),
                 sync_time: ls.as_ref().and_then(|s| s.sync_time),
                 manifest_rebuilds: self.rebuilds().count,
-                loss_identities_rebuilt: 0,
             },
             disk: DiskStats { free, paths },
             clock: ClockStats::default(),
-            delivery: self
-                .hub
-                .as_ref()
-                .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
-                .unwrap_or_default(),
+            delivery,
             maintenance,
             restore: self.restore_stats(),
             scrub: self
@@ -400,33 +256,8 @@ impl Writer {
                 .as_ref()
                 .map(|s| s.stats(self.env.clock.wall()))
                 .unwrap_or_default(),
-            backup: self.backup.stats(),
+            backup,
         }
-    }
-
-    /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
-    fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
-        let fs = &*self.env.fs;
-        let kvik_log::fs::Space { free, total } = fs.space(&self.dir).ok()?;
-        let ls = self.log().as_ref().map(Log::stats);
-        let low_mark = kvik_log::fs::low_mark(
-            (total > 0).then_some(total),
-            self.limits.disk_low.percent(),
-            self.limits.disk_low.bytes,
-        );
-        let mono = self.env.clock.monotonic().0 / 1_000_000_000;
-        let look = crate::disk::Look {
-            free,
-            total,
-            low_mark,
-            store_bytes: ls.as_ref().map_or(0, |s| s.bytes),
-            device: fs.device(&self.dir).ok().flatten(),
-            generation: ls.as_ref().map_or(0, |s| pos(s.durable).generation),
-            wall_secs: self.env.clock.wall().0.div_euclid(1_000_000_000),
-            mono_secs: i64::try_from(mono).unwrap_or(i64::MAX),
-            mark_held,
-        };
-        Some(lock(&self.disk).look(fs, &self.dir, look))
     }
 
     pub(super) fn maintenance_stats(
@@ -436,8 +267,8 @@ impl Writer {
         use std::sync::atomic::Ordering::Relaxed;
         let mut m = MaintenanceStats::default();
         if let Some((creation, seal)) = waits {
-            m.creation_waits = Waits::from(creation);
-            m.seal_waits = Waits::from(seal);
+            m.creation_waits = Waits::of(creation);
+            m.seal_waits = Waits::of(seal);
         }
         if let Some(j) = &self.job {
             let r = lock(j);
@@ -459,6 +290,7 @@ impl Writer {
             m.held_at_unlink = r.release.held_at_unlink;
             m.released_under_file_loss = r.release.released_under_file_loss;
             m.read_back_cache_kept = r.release.read_back_cache_kept;
+            m.release_errors = r.release.step_errors;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });
@@ -505,7 +337,6 @@ impl Writer {
             .as_ref()
             .map(|r| crate::health::RestoreStats {
                 report: Some(r.report.clone()),
-                ..Default::default()
             })
             .unwrap_or_default()
     }
@@ -531,7 +362,7 @@ pub(super) fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) ->
 }
 
 /// A log reason as a health reason; one this version does not name stays visible as [`Reason::Other`] (Q-221 (d)).
-fn health_reason(r: LogReason) -> Reason {
+pub(super) fn health_reason(r: LogReason) -> Reason {
     match r {
         LogReason::IngestWaiting(w) => Reason::IngestWaiting(wait_out(w)),
         LogReason::DiskLow { free } => Reason::DiskLow { free },

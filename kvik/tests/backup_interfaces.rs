@@ -65,7 +65,12 @@ fn backup_calls_take_owned_static_sinks_and_only_full_and_drill_restore() {
         ))
     };
     let partial = restore(RestoreMode::Partial(RestoreScope::default()));
-    assert!(matches!(partial, Err(BackupError::NotSupportedYet { .. })));
+    assert!(matches!(
+        partial,
+        Err(BackupError::NotSupportedYet {
+            what: "partial restore"
+        })
+    ));
     assert!(!dir.exists(), "a refused partial restore creates nothing");
     for mode in [RestoreMode::Full, RestoreMode::Drill] {
         let r = restore(mode.clone());

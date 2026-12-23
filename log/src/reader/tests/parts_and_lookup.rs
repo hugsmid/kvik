@@ -114,9 +114,9 @@ fn passed_over(fs: &Arc<MemFs>, file_id: u64) -> (u64, u64) {
         .events
         .into_iter()
         .filter_map(|e| match e {
-            ReadEvent::Corruption { file_id: f, region } if f == file_id => {
-                Some((region.start, region.end))
-            }
+            ReadEvent::Corruption {
+                file_id: f, region, ..
+            } if f == file_id => Some((region.start, region.end)),
             _ => None,
         })
         .collect();

@@ -18,10 +18,12 @@ use kvik_log::manifest::{LossCause, RecordPosition};
 mod bucket;
 mod cold;
 mod loss;
+mod relist;
 mod restate;
 use cold::check_gone;
 
-pub use loss::{Closing, Loss, LostFile};
+pub use loss::{Closing, LogRecord, Loss, LostFile};
+pub use relist::RestoredLoss;
 
 use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
@@ -183,6 +185,8 @@ pub struct Catalogue {
     found_at: BTreeMap<u64, i64>,
     /// Publish field `0x8001` by `(generation, file_id)`: never removed, as it is a fact about the segment.
     left_out: BTreeMap<(u32, u64), u64>,
+    /// Listings of files a loss names (Q-12876).
+    relisted: relist::Relisted,
     last_epoch: u64,
     generation: u32,
     /// Set only inside a replay, which refreshes the losses' states once at the end.
@@ -261,9 +265,14 @@ impl Catalogue {
                         file_id: e.file_id,
                     }));
                 }
-                self.check_publish(&p.published, &p.retired)
+                let trusted = unlisted_ok || r.old_epoch.is_some();
+                self.check_publish(
+                    &p.published,
+                    &p.retired,
+                    p.retired.is_empty().then_some(trusted),
+                )
             }
-            Body::Sealed(s) => self.check_publish(s, &[]),
+            Body::Sealed(s) => self.check_publish(s, &[], None),
             Body::Acknowledgement(a) => match &a.restated {
                 Some(rs) => self.check_restated(rs, unlisted_ok),
                 None => Ok(()),
@@ -286,7 +295,7 @@ impl Catalogue {
                 }
                 let listed: Vec<FileDescription> =
                     rr.files.iter().map(|f| f.description.clone()).collect();
-                self.check_publish(&listed, &[])
+                self.check_publish(&listed, &[], None)
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
@@ -314,7 +323,7 @@ impl Catalogue {
 
     fn apply_as(&mut self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
         self.check_as(r, unlisted_ok)?;
-        if matches!(r.body, Body::LostRange(_))
+        if matches!(r.body, Body::LostRange(_) | Body::Rebuild(_))
             || matches!(
                 &r.body,
                 Body::Other {
@@ -357,6 +366,7 @@ impl Catalogue {
                 }
             }
             Body::Publish(p) => {
+                self.apply_listing(r.epoch, p, unlisted_ok || r.old_epoch.is_some());
                 for e in &p.left_out {
                     self.left_out.insert((e.generation, e.file_id), e.positions);
                 }
@@ -388,7 +398,7 @@ impl Catalogue {
                         .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
             }
-            Body::LostRange(l) => self.record_loss(r.epoch, r.written_at, l),
+            Body::LostRange(l) => self.record_loss(r.epoch, r.identity_epoch(), r.written_at, l),
             Body::Acknowledgement(a) => {
                 self.apply_ack(r.epoch, a);
                 if let Some(rs) = &a.restated {
@@ -468,7 +478,7 @@ impl Catalogue {
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
-            self.record_loss(epoch, written_at, l);
+            self.record_loss(epoch, epoch, written_at, l);
         }
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);
@@ -479,11 +489,13 @@ impl Catalogue {
         self.restores.push(rr);
     }
 
-    /// Checks a record that publishes `published` and retires `retired`.
+    /// Checks a record that publishes `published` and retires `retired`; `relist` is whether a listing of a file again is
+    /// trusted, `None` where the record cannot be one.
     fn check_publish(
         &self,
         published: &[FileDescription],
         retired: &[FileDescription],
+        relist: Option<bool>,
     ) -> Result<(), CatalogueError> {
         for d in published.iter().chain(retired) {
             if let Some(e) = self.files.get(&d.file_ref())
@@ -497,6 +509,7 @@ impl Catalogue {
                 .files
                 .get(&d.file_ref())
                 .is_some_and(|e| e.retired.is_some())
+                && !relist.is_some_and(|t| self.may_relist(d, t))
             {
                 return Err(CatalogueError::Republished(d.file_ref()));
             }
@@ -513,7 +526,12 @@ impl Catalogue {
                     || self.files.get(f).is_some_and(FileEntry::is_live))
         };
         // Invariant 14 as the records can show it: no live compacted file names a live compacted file as input.
-        for d in published.iter().filter(|d| d.kind == kind::COMPACTED) {
+        // A trusted listing retires its inputs itself.
+        for d in published
+            .iter()
+            .filter(|d| d.kind == kind::COMPACTED)
+            .filter(|d| relist != Some(true) || !self.lists_again(d))
+        {
             if let Some(i) = d
                 .inputs
                 .iter()
@@ -592,7 +610,10 @@ impl Catalogue {
 
     /// The files listed at `epoch`, for a reader that took it.
     pub fn at_epoch(&self, epoch: u64) -> Vec<&FileEntry> {
-        self.files.values().filter(|e| e.live_at(epoch)).collect()
+        self.files
+            .values()
+            .filter(|e| e.live_at(epoch) && !self.absent_at(e.description.file_ref(), epoch))
+            .collect()
     }
 
     /// The files live after the last record.
@@ -646,7 +667,7 @@ impl Catalogue {
         self.left_out.get(&(g, file_id)).copied()
     }
 
-    /// The wall time of the quarantine or lost-range record of `epoch`.
+    /// The wall time of the quarantine, lost-range or rebuild record of identity epoch `epoch`.
     pub fn found_at(&self, epoch: u64) -> Option<i64> {
         self.found_at.get(&epoch).copied()
     }

@@ -56,8 +56,6 @@ enum Damage {
     Other,
     /// A byte of a recovery entry's batch, with every fact a refresh took before it.
     Entry(BTreeSet<Seen>),
-    /// A header field that refuses the segment, with every fact a refresh took before it outside the segment.
-    Refused(BTreeSet<Seen>),
 }
 
 pub(super) struct World {
@@ -294,24 +292,61 @@ fn check(
         .filter(|f| in_range(f, &both))
         .collect();
     prop_assert_eq!(&mine, &theirs);
-    let mine: BTreeSet<Seen> = got
-        .facts
-        .iter()
-        .map(seen)
-        .filter(|f| in_range(f, &got.complete))
-        .collect();
     let refreshed = match damage {
-        Damage::Entry(before) | Damage::Refused(before) => before.clone(),
+        Damage::Entry(before) => before.clone(),
         _ => w.refreshed(),
     };
+    holds_only(&got, wanted, refreshed)
+}
+
+/// Checks a lookup against the facts `refreshed`, all of them for each complete range.
+fn holds_only(
+    got: &Lookup,
+    wanted: &[Wanted],
+    refreshed: BTreeSet<Seen>,
+) -> Result<(), TestCaseError> {
+    let in_range = |f: &Seen| {
+        wanted
+            .iter()
+            .zip(&got.complete)
+            .any(|(r, k)| *k && r.series_id == f.1 && r.from <= f.2 && f.2 <= r.to)
+    };
+    let mine: BTreeSet<Seen> = got.facts.iter().map(seen).filter(in_range).collect();
     // A range left incomplete may lack facts, but holds none a refresh does not take.
     prop_assert!(got.facts.iter().all(|f| refreshed.contains(&seen(f))));
-    let want: BTreeSet<Seen> = refreshed
-        .into_iter()
-        .filter(|f| in_range(f, &got.complete))
-        .collect();
+    let want: BTreeSet<Seen> = refreshed.into_iter().filter(in_range).collect();
     prop_assert_eq!(mine, want);
     Ok(())
+}
+
+/// Sealed segment `name`'s header now refuses it (its kind if `kind`, else its identity): a fresh reader's lookup
+/// fails naming it (Q-12699, Q-12816); the reader under test fails the same way or, from what it read before, finds
+/// what a refresh took outside the segment (`before`).
+fn check_refused(
+    w: &mut World,
+    a: &mut LogReader,
+    wanted: &[Wanted],
+    (name, kind): (SegmentName, bool),
+    before: BTreeSet<Seen>,
+) -> Result<(), TestCaseError> {
+    let refused = |r: &Result<Lookup, ReaderError>| match r {
+        Err(ReaderError::Store(crate::store::StoreError::SegmentMisnamed { file, .. })) => {
+            !kind && *file == name.to_string()
+        }
+        Err(ReaderError::Store(crate::store::StoreError::Unsupported { file, .. })) => {
+            kind && *file == Path::new(crate::store::LOG_DIR).join(name.to_string())
+        }
+        _ => false,
+    };
+    let fresh = w.reader().lookup(wanted, &|_, _, _| false);
+    prop_assert!(refused(&fresh), "{:?}", fresh);
+    match a.lookup(wanted, &|_, _, _| false) {
+        Ok(got) => holds_only(&got, wanted, before),
+        e => {
+            prop_assert!(refused(&e), "{:?}", e);
+            Ok(())
+        }
+    }
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -389,7 +424,7 @@ proptest! {
                         .into_iter()
                         .filter(|f| !(first..=last).contains(&f.0.sequence))
                         .collect();
-                    check(&mut w, &mut a, &wanted, &Damage::Refused(outside))?;
+                    check_refused(&mut w, &mut a, &wanted, (name, field == 4), outside)?;
                 } else if len > 2 * HEADER_LEN {
                     let off = HEADER_LEN + at.index(len / 2 - HEADER_LEN);
                     let in_entry = w
@@ -455,7 +490,7 @@ fn a_recovery_entry_mapped_before_its_batch_was_damaged_keeps_voiding_for_that_r
     let events = w.reader().refresh().unwrap().events;
     assert!(events.iter().any(|e| matches!(
         e,
-        ReadEvent::Corruption { file_id: f, region } if *f == file_id
+        ReadEvent::Corruption { file_id: f, region, .. } if *f == file_id
             && region.start as usize <= start && end <= region.end as usize
     )));
     assert!(!events.iter().any(|e| matches!(e, ReadEvent::Void { .. })));

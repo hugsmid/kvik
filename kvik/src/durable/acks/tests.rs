@@ -340,6 +340,15 @@ fn quarantined(d: &FileDescription) -> Body {
     .to_body()
 }
 
+fn lost_in_bucket(d: &FileDescription) -> Body {
+    Quarantine {
+        file: d.clone(),
+        reason: QReason::LostInBucket,
+        copy_tried: CopyTried::Deep,
+    }
+    .to_body()
+}
+
 fn published(files: &[FileDescription]) -> Body {
     let n = files.len() as u32;
     Body::Publish(Publish {
@@ -597,7 +606,9 @@ fn acknowledging_beside_busy_takers_of_the_slot_never_reports_the_store_closed()
     w.shutdown().unwrap();
 }
 
+mod alerts;
 mod driver;
 mod model_states;
 mod states;
 mod store_states;
+mod turn;

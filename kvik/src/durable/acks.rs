@@ -1,21 +1,22 @@
 //! What the manifest says is acknowledged and seen, read from the catalogue only (corruption-ack design 3.1 B1,
 //! section 5; `spec.md` §8 Acknowledging a loss, Attention).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::corruption::Corruption;
-use kvik_files::desc::FileRef;
+use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::AckedLoss;
 use kvik_log::fs::Fs;
-use kvik_log::manifest::RecordPosition;
+use kvik_log::manifest::{LossCause, RecordPosition};
 
 use super::loss;
-use super::loss::stage::{StageFacts, stage};
-use crate::config::RepairConfig;
-use crate::health::{Alert, Closed, CorruptionId, CorruptionReport, LossState};
-use crate::{LossReport, Position, Timestamp};
+use super::loss::stage::{Held, StageFacts, stage};
+use super::repair_copy::StillLost;
+use crate::config::{RepairAcknowledge, RepairConfig};
+use crate::health::{Alert, Closed, CorruptionId, CorruptionReport, LossState, Reason};
+use crate::{LossReport, Position, Span, Timestamp};
 
 /// The acknowledgement state of one catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,9 +41,14 @@ struct Latest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Recorded {
     acknowledged: bool,
-    log: bool,
-    findings: Vec<Corruption>,
-    written_at: i64,
+    /// The corruptions it came from.
+    causes: Vec<Corruption>,
+    /// What stage 2's wait runs from (Q-10377).
+    recorded_at: i64,
+    /// The files still lost under it.
+    lost: Vec<StillLost>,
+    /// Whether every file is listed again and no record closes it yet (Q-249).
+    restored: bool,
 }
 
 fn closed(c: &kvik_files::catalogue::Closing) -> Closed {
@@ -78,59 +84,73 @@ impl Acks {
                 (position(id), l)
             })
             .collect();
-        let losses = c
+        let restored: BTreeSet<_> = c.restored_losses().iter().map(|r| r.identity).collect();
+        let segments = segment_findings(c);
+        let losses: BTreeMap<_, _> = c
             .losses()
             .map(|l| {
                 let r = Recorded {
                     acknowledged: l.acknowledged,
-                    log: l.log.is_some(),
-                    findings: l.files.iter().map(|f| f.finding).collect(),
-                    written_at: l.written_at,
+                    causes: causes(l, &segments),
+                    recorded_at: c
+                        .copy_judged_at(l)
+                        .map_or(l.written_at, |t| t.max(l.written_at)),
+                    lost: c.still_lost(l).map(|f| StillLost::of(c, f.file)).collect(),
+                    restored: restored.contains(&l.identity()),
                 };
                 (position(l.identity()), r)
             })
             .collect();
-        let loss_of = |c2: &Corruption| match c2 {
-            Corruption::Loss(id) => Some(position(*id)),
-            Corruption::File { .. } => c
-                .losses()
-                .find(|l| l.files.iter().any(|f| f.finding == *c2))
-                .map(|l| position(l.identity())),
-            Corruption::Record(_) => None,
-        };
-        // A loss with no log-scoped part is the corruption of its files' findings, not of its range.
+        let mut caused: BTreeMap<Corruption, Position> = BTreeMap::new();
+        for (id, r) in &losses {
+            for k in &r.causes {
+                caused.entry(*k).or_insert(*id);
+            }
+        }
+        // Spec §8 Attention: a corrupt manifest record is named by its rebuild's identity epoch, which dates it; a
+        // rebuild of a manifest with none names no presumed epoch.
+        let records = c
+            .rebuilds()
+            .filter(|r| r.record.presumed_epoch != 0)
+            .map(|r| {
+                let k = Corruption::Record(r.identity_epoch);
+                (k, r.acknowledged || c.seen().contains(&k))
+            });
         let corruptions = c
             .corruptions()
-            .filter(|(k, _)| match k {
-                Corruption::Loss(id) => c.loss(*id).is_some_and(|l| l.log.is_some()),
-                _ => true,
-            })
+            .filter(|(k, _)| !matches!(k, Corruption::Loss(_)) || caused.contains_key(k))
+            .chain(records)
             .map(|(k, seen)| {
-                let (id, epoch, repaired, kept) = match k {
+                let (id, found_at, repaired, kept) = match k {
                     Corruption::File { file, epoch } => (
                         CorruptionId::File {
                             kind: file.kind,
                             file_id: file.file_id,
                             epoch: Some(epoch),
                         },
-                        Some(epoch),
+                        c.found_at(epoch),
                         file_repaired(c, file, epoch),
                         kept_of(c, &k, seen),
                     ),
                     Corruption::Loss(id) => (
                         CorruptionId::Range(position(id)),
-                        c.loss(id).and_then(|l| l.epochs.first().copied()),
+                        c.loss(id)
+                            .and_then(|l| l.log_named.first())
+                            .map(|r| r.written_at),
                         false,
                         None,
                     ),
-                    Corruption::Record(epoch) => {
-                        (CorruptionId::ManifestRecord { epoch }, None, false, None)
-                    }
+                    Corruption::Record(epoch) => (
+                        CorruptionId::ManifestRecord { epoch },
+                        c.found_at(epoch),
+                        false,
+                        None,
+                    ),
                 };
                 let report = CorruptionReport {
                     id,
-                    found_at: Timestamp(epoch.and_then(|e| c.found_at(e)).unwrap_or(0)),
-                    loss: loss_of(&k),
+                    found_at: Timestamp(found_at.unwrap_or(0)),
+                    loss: caused.get(&k).copied(),
                     repaired,
                     kept,
                 };
@@ -174,35 +194,71 @@ impl Acks {
 
     /// Sets `state` and `acknowledged` on each report (repair-85c 2.3): `acknowledged` is `state` closed.
     pub(crate) fn mark(&self, reports: &mut [LossReport], repair: &RepairConfig, now: i64) {
-        self.mark_with(reports, repair, now, &|_| (false, false));
+        self.mark_with(reports, repair, now, &|_, _| Held::default());
     }
 
-    /// `mark`, with `held(l)` giving whether `l` is guarded and whether `repair_done` ended its wait (repair-85c 2.4).
+    /// Whether a loss waits only for its closing record of outcome 1.
+    pub(crate) fn any_restored(&self) -> bool {
+        self.losses.values().any(|r| r.restored)
+    }
+
+    /// `mark`, with `held` giving what the process knows of a loss, from the files still lost under it.
     pub(crate) fn mark_with(
         &self,
         reports: &mut [LossReport],
         repair: &RepairConfig,
         now: i64,
-        held: &dyn Fn(&LossReport) -> (bool, bool),
+        held: &dyn Fn(&LossReport, &[StillLost]) -> Held,
     ) {
         for l in reports {
-            let (guarded, done) = held(l);
-            let recorded_at = std::iter::once(l.identity)
+            let records: Vec<_> = std::iter::once(l.identity)
                 .chain(l.absorbed.iter().copied())
-                .filter_map(|i| self.losses.get(&i).map(|r| r.written_at))
-                .max();
+                .filter_map(|i| self.losses.get(&i))
+                .collect();
+            let lost: Vec<_> = records
+                .iter()
+                .flat_map(|r| r.lost.iter().copied())
+                .collect();
+            let held = held(l, &lost);
+            let recorded_at = records.iter().map(|r| r.recorded_at).max();
             let facts = StageFacts {
                 closing: self.closing(l),
-                copy_pending: false,
-                recorded_at,
+                copy_pending: held.copying || records.iter().any(|r| r.restored),
+                recorded_at: recorded_at.max(held.judged),
                 repair,
                 now,
-                guarded,
-                done,
+                guarded: held.guarded,
+                done: held.done,
             };
             l.state = stage(l, &facts);
             l.acknowledged = matches!(l.state, Some(LossState::Closed(_)));
         }
+    }
+
+    /// The recorded open identities whose wait passed by `now`, that `noted` ends or, under `Manual` too, whose files are
+    /// all listed again (Q-249): a superset of what the driver's step closes, without reading the log (Q-12045).
+    pub(crate) fn due(
+        &self,
+        repair: &RepairConfig,
+        now: i64,
+        noted: impl Fn(Position) -> bool,
+    ) -> BTreeSet<Position> {
+        let automatic = repair.acknowledge == RepairAcknowledge::Automatic;
+        let wait = i64::try_from(repair.resend_wait.as_nanos()).unwrap_or(i64::MAX);
+        self.losses
+            .iter()
+            .filter(|(_, r)| !r.acknowledged)
+            .filter(|(id, r)| {
+                r.restored
+                    || automatic && (r.recorded_at.saturating_add(wait) <= now || noted(**id))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Whether a recorded loss is not acknowledged.
+    pub(crate) fn any_open(&self) -> bool {
+        self.losses.values().any(|r| !r.acknowledged)
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
@@ -224,13 +280,8 @@ impl Acks {
             .collect();
         let seen = ids
             .iter()
-            .filter_map(|i| self.losses.get(i).map(|r| (i, r)))
-            .flat_map(|(i, r)| {
-                r.log
-                    .then_some(Corruption::Loss(record_position(*i)))
-                    .into_iter()
-                    .chain(r.findings.iter().copied())
-            })
+            .filter_map(|i| self.losses.get(i))
+            .flat_map(|r| r.causes.iter().copied())
             .collect();
         (losses, seen)
     }
@@ -244,6 +295,40 @@ impl Acks {
             .collect()
     }
 
+    /// The number of corruptions found within `repair.suspect_within` of `now`, seen or not, once it reaches
+    /// `repair.suspect_after` (Q-247); counted from the records at each call (repair-85c I-13).
+    pub(crate) fn suspect(&self, repair: &RepairConfig, now: i64) -> Option<(u32, Span)> {
+        let within = Span::try_from(repair.suspect_within).unwrap_or(Span(i64::MAX));
+        let since = now.saturating_sub(within.0);
+        let n = self
+            .corruptions
+            .iter()
+            .filter(|(_, _, r)| r.found_at.0 >= since)
+            .count();
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        (n >= repair.suspect_after.max(1)).then_some((n, within))
+    }
+
+    /// [`Self::suspect`] as a health reason.
+    pub(crate) fn suspect_reason(&self, repair: &RepairConfig, now: i64) -> Option<Reason> {
+        let (corruptions, within) = self.suspect(repair, now)?;
+        Some(Reason::StorageSuspect {
+            corruptions,
+            within,
+        })
+    }
+
+    /// [`Self::alerts`], then `StorageSuspect` while it holds.
+    pub(crate) fn attention(&self, repair: &RepairConfig, now: i64) -> Vec<Alert> {
+        let suspect =
+            self.suspect(repair, now)
+                .map(|(corruptions, within)| Alert::StorageSuspect {
+                    corruptions,
+                    within,
+                });
+        self.alerts().into_iter().chain(suspect).collect()
+    }
+
     /// The corruptions `ids` name that the records show; others are left out.
     pub(crate) fn resolve(&self, ids: &[CorruptionId]) -> Vec<Corruption> {
         self.corruptions
@@ -252,6 +337,45 @@ impl Acks {
             .map(|(k, _, _)| *k)
             .collect()
     }
+}
+
+/// Every finding of a log segment with a position range: `(first, last, epoch, finding)`.
+fn segment_findings(c: &Catalogue) -> Vec<(RecordPosition, RecordPosition, u64, Corruption)> {
+    c.findings()
+        .filter_map(|k| {
+            let Corruption::File { file, epoch } = k else {
+                return None;
+            };
+            let (first, last) = (file.kind == kind::LOG_SEGMENT)
+                .then(|| c.file(file)?.description.range)
+                .flatten()?;
+            Some((first, last, epoch, k))
+        })
+        .collect()
+}
+
+/// The corruptions `l` came from (`spec.md` §8 Attention): its lost files' findings, and for its log-scoped part the
+/// latest finding, before each record, of the segment holding that record's first position; its own range where its
+/// first record has none, whatever later records name (Q-12749). A truncated tail is none.
+fn causes(
+    l: &kvik_files::catalogue::Loss,
+    segments: &[(RecordPosition, RecordPosition, u64, Corruption)],
+) -> Vec<Corruption> {
+    let mut out: Vec<Corruption> = Vec::new();
+    let first = l.log_named.first();
+    if first.is_some_and(|r| r.cause != LossCause::TruncatedTail) {
+        for (i, r) in l.log_named.iter().enumerate() {
+            let found = segments
+                .iter()
+                .filter(|(a, b, e, _)| *e < r.identity_epoch && *a <= r.first && r.first <= *b)
+                .max_by_key(|(_, _, e, _)| *e)
+                .map(|(_, _, _, k)| *k);
+            let own = (i == 0).then(|| Corruption::Loss(l.identity()));
+            out.extend(found.or(own).filter(|k| !out.contains(k)));
+        }
+    }
+    out.extend(l.files.iter().map(|f| f.finding));
+    out
 }
 
 /// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
@@ -283,7 +407,7 @@ pub(crate) fn catalogue(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<
             kvik_log::fs::OpenMode::Read,
         )
         .ok()?;
-    let bytes = super::compact::read_whole(&*f).ok()?;
+    let bytes = super::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE).ok()?;
     let image = kvik_files::image::read(&bytes, store_id).ok()?;
     Catalogue::replay(image.records()).ok()
 }

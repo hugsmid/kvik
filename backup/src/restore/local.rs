@@ -12,10 +12,10 @@ use kvik_files::image;
 use kvik_files::record::{Body, Record};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::{MANIFEST, MANIFEST_NEW};
-use kvik_log::fs::OpenMode;
+use kvik_log::fs::{OpenMode, read_file};
 use kvik_log::header::{FileHeader, kind};
-use kvik_log::manifest::LostRange;
-use kvik_log::mark::read_mark;
+use kvik_log::manifest::{LostRange, MAX_MANIFEST_FILE};
+use kvik_log::mark::{self, read_mark};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOCK, LOG_DIR, MARK, STORE};
 use kvik_log::writer::is_first_mark;
@@ -50,19 +50,6 @@ pub(crate) enum Found {
     NotEmpty,
 }
 
-fn read(local: &LocalStore, name: &str) -> io::Result<Vec<u8>> {
-    let f = local.fs.open(&local.dir.join(name), OpenMode::Read)?;
-    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        match f.read_at(&mut b[at..], at as u64)? {
-            0 => b.truncate(at),
-            n => at += n,
-        }
-    }
-    Ok(b)
-}
-
 fn names(local: &LocalStore, dir: &Path) -> io::Result<BTreeSet<String>> {
     match local.fs.read_dir(dir) {
         Ok(es) => Ok(es.into_iter().map(|e| e.name).collect()),
@@ -84,7 +71,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
     if !present.contains(MANIFEST) {
         return Ok(Found::NotEmpty);
     }
-    let bytes = read(local, MANIFEST)?;
+    let bytes = read_file(&*local.fs, &local.dir.join(MANIFEST), MAX_MANIFEST_FILE)?;
     let Some(h) = FileHeader::decode(&bytes).filter(|h| h.kind == kind::MANIFEST) else {
         return Ok(Found::NotEmpty);
     };
@@ -147,7 +134,7 @@ pub(crate) fn in_service(
     {
         return Ok(true);
     }
-    let bytes = match read(local, &format!("{LOG_DIR}/{MARK}")) {
+    let bytes = match mark::read_file(&*local.fs, &local.dir.join(LOG_DIR).join(MARK)) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),

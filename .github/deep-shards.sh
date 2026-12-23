@@ -59,11 +59,13 @@ log-writer      log   writer
 log-recovery    log   recovery    --rest
 log-kill-long   log   recovery    --ignored kill_loop_long
 log-reader      log   reader
+log-reader-swap log   reader_swap
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
 log-pacing      log   pacing
 log-directories log   directories
+log-reread      log   directories_reread
 log-scan-differential log scan_differential
 log-body-check  log   body_check
 log-label-entry log   label_entry
@@ -132,7 +134,7 @@ backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
 log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach
-log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
+log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted directory::joins::tests::merged_ranges_answer_
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
@@ -161,7 +163,7 @@ kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_ta
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
 kvik-live-charts kvik lib        durable::read::live::charts_model::
-kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
+kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_ durable::fast::tests::after::a_lag_never_points_past_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
@@ -169,6 +171,7 @@ kvik-compact    kvik  lib         durable::compact::tests::every_input_position_
 kvik-gates-core kvik  lib         gates::differential::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
 kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
+kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
 '
 
 cd "$(dirname "$0")/.."

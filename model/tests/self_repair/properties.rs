@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_model::engine::{
-    Alert, Corruption, Error, FileId, Model, Reason, RecordLost, RepairConfig,
+    Alert, Corruption, Error, FileId, ManifestOp, Model, Reason, RecordLost, RepairConfig,
 };
 use kvik_model::recovery::{Loss, LossKind, LossState, Outcome};
 use kvik_model::types::{DAY, MINUTE, Nanos, Position, SECOND, SeriesId};
@@ -95,6 +95,7 @@ struct Cover {
     copying_acknowledged: usize,
     suspect: usize,
     files_lost: usize,
+    files_restored: usize,
 }
 
 struct World {
@@ -415,6 +416,10 @@ impl World {
             }
             let was = self.states.insert(l.identity, l.state).flatten();
             cover.restored += usize::from(restored(l.state) && !restored(was));
+            let of_file = self.m.disk.manifest.iter().any(|r| {
+                matches!(r.op, ManifestOp::FileLost { identity, .. } if l.identities().any(|i| i == identity))
+            });
+            cover.files_restored += usize::from(of_file && restored(l.state) && !restored(was));
             cover.relost += usize::from(restored(was) && !restored(l.state));
         }
         for (id, o) in &self.closed {
@@ -565,8 +570,8 @@ proptest! {
 
 /// Guards the history property: the generator reaches losses restored in
 /// full, re-lost after that, objects judged lost, second findings of a file,
-/// late copies of closed losses, acknowledgements during stage 1 and a
-/// suspect store.
+/// late copies of closed losses, acknowledgements during stage 1, losses of
+/// files restored in full and a suspect store.
 #[test]
 fn s8_self_repair_history_coverage() {
     use proptest::strategy::ValueTree;
@@ -582,7 +587,7 @@ fn s8_self_repair_history_coverage() {
     assert!(cover.restored > 100 && cover.relost > 75 && cover.judged > 150);
     assert!(cover.second_findings > 30 && cover.late_copies > 20);
     assert!(cover.copying_acknowledged > 10 && cover.suspect > 500);
-    assert!(cover.files_lost > 200);
+    assert!(cover.files_lost > 200 && cover.files_restored > 20);
 }
 
 #[test]

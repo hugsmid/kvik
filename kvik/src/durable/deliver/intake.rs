@@ -18,7 +18,9 @@ impl Deliverer {
                 // A region below the mark: the writer's next start records the loss; positions in it are never
                 // delivered.
                 ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { file_id, region } => {
+                ReadEvent::Corruption {
+                    file_id, region, ..
+                } => {
                     self.stats.corruptions += 1;
                     self.damaged.insert(file_id, region.start, region.end);
                 }
@@ -450,6 +452,9 @@ impl Deliverer {
                     if let Some(s) = gate_history::defined(&e).or(gate_history::params_changed(&e))
                     {
                         self.folds.get_mut().registry_changed(s);
+                    }
+                    if let Some(s) = gate_history::params_changed(&e) {
+                        self.refresh_staleness(s);
                     }
                     if let Entry::Recovery(r) = &e {
                         let after = LogPos {

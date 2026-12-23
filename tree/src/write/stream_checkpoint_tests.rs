@@ -155,7 +155,7 @@ fn damage(w: &World, f: &TreeFiles, cut: bool) -> u64 {
 
 fn damage_part(w: &World, r: crate::root::PartRef, cut: bool) -> u64 {
     let path = w.dir.join(super::DIR).join(part_name(1, r.file_id));
-    let mut b = super::read_file(&*w.fs, &path).expect("the part");
+    let mut b = super::read_file(&*w.fs, &path, kvik_log::fs::NO_LIMIT).expect("the part");
     if cut {
         b.truncate(b.len() - 1);
     } else {
@@ -460,6 +460,7 @@ fn counted(w: &mut World) -> Gauge {
             wall: w.wall,
             now: w.now,
             reset_after: None,
+            lost: &[],
         },
         |_| false,
     )

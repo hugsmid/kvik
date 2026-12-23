@@ -2,6 +2,8 @@
 //! other duties, so ingest never waits for it; a log dropped on its own maintenance thread does not wait for itself;
 //! a hook that panics is counted and leaves the store writable.
 
+mod dirs_rig;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -214,7 +216,8 @@ fn ingest_does_not_wait_while_the_directories_are_first_built() {
             r
         })
     };
-    while !watch.stopped() {
+    // Not `stopped()`: the shutdown asks the maintenance thread only after it, and a read granted between builds on.
+    while !watch.maint_stop_asked() {
         std::thread::yield_now();
     }
     while !done.load(Ordering::SeqCst) {
@@ -371,5 +374,79 @@ fn a_seal_is_listed_soon_although_the_timed_mark_sync_is_an_hour_away() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    log.shutdown().unwrap();
+}
+
+/// Asked for a reread through a flag; keeps the handle that wakes the maintenance thread.
+#[derive(Default)]
+struct Asks {
+    reread: AtomicBool,
+    wake: Mutex<Option<kvik_log::writer::MaintWake>>,
+}
+
+impl kvik_log::writer::SealHook for Asks {
+    fn series(
+        &self,
+        _: kvik_log::writer::Position,
+        _: i64,
+    ) -> Option<kvik_log::writer::SeriesEntries> {
+        None
+    }
+    fn reread(&self) -> bool {
+        self.reread.swap(false, Ordering::SeqCst)
+    }
+    fn wake_with(&self, wake: kvik_log::writer::MaintWake) {
+        *self.wake.lock().unwrap() = Some(wake);
+    }
+}
+
+#[test]
+fn a_reread_asked_through_the_hook_runs_at_its_wake() {
+    let fs = MemFs::new();
+    let new = NewStore {
+        store_id: dirs_rig::STORE_ID,
+        created_at: T0,
+        site_zone: "Etc/UTC".into(),
+        tzdata: "2026a".into(),
+        software: "kvik test".into(),
+    };
+    let store = StoreDir::open(Arc::new(fs.clone()), &dirs_rig::dir(), Some(&new)).unwrap();
+    let w = LogWriter::open(store, cfg(), Some([5; 16]), Duration::ZERO, T0).unwrap();
+    let hook = Arc::new(Asks::default());
+    let opts = DirectoryOptions {
+        hook: Some(hook.clone()),
+        status_interval: None,
+    };
+    let log = Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap();
+    ingest(&log, 200, 0);
+    let listed = |fs: &MemFs| {
+        let id = &dirs_rig::STORE_ID;
+        let cat = kvik_log::writer::writer_catalogue(fs, &dirs_rig::dir(), id, 0).unwrap();
+        kvik_log::directory::logdir::load(fs, &dirs_rig::dir(), id, &cat)
+            .unwrap()
+            .filter(|d| d.groups.iter().all(Option::is_some))
+            .map_or(Vec::new(), |d| d.segments().cloned().collect())
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let at = Instant::now();
+        while !done() {
+            assert!(at.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait("every sealed segment listed", &|| {
+        let n = listed(&fs).len();
+        n > 3 && n == sealed(&fs)
+    });
+    let before = listed(&fs)[2].clone();
+    dirs_rig::change(&fs, before.file_id, dirs_rig::Shape::Head);
+    assert!(listed(&fs).is_empty(), "the group describes the old file");
+    hook.reread.store(true, Ordering::SeqCst);
+    hook.wake.lock().unwrap().as_ref().unwrap().wake();
+    wait("the group read again", &|| !listed(&fs).is_empty());
+    let after = listed(&fs)[2].clone();
+    assert_eq!(after.file_id, before.file_id);
+    assert!(after.first_sequence > before.first_sequence);
+    assert!(!hook.reread.load(Ordering::SeqCst));
     log.shutdown().unwrap();
 }

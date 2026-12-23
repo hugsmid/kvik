@@ -30,6 +30,8 @@ pub mod envelope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod fetch;
+#[doc(hidden)]
+pub mod fuzz;
 pub mod keys;
 pub mod marker;
 pub mod plan;

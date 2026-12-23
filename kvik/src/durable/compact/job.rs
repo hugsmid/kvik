@@ -153,6 +153,8 @@ pub(crate) struct Report {
     pub(crate) bytes: Arc<counting::Bytes>,
     /// The release executor's statistics (chunk track design §6.2 C3f2).
     pub(crate) release: crate::durable::release_executor::ReleaseStats,
+    /// The sealed segments no record lists, as the lister last saw them.
+    pub(crate) unlisted: Arc<super::super::manifest::unlisted::Unlisted>,
 }
 
 /// Health degrades above this lag (compaction design §4 The lag limit).
@@ -291,8 +293,10 @@ impl Compactor {
             };
             Releaser::new(p.env_clock.monotonic(), rules)
         });
+        let mut lister = p.lister;
+        lister.report_to(report.clone());
         Self {
-            lister: p.lister,
+            lister,
             ctx: p.ctx,
             fs: Arc::new(counting::Counting { inner: p.fs, bytes }),
             dir: p.dir,

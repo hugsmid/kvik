@@ -694,3 +694,29 @@ fn every_position_of_a_run_of_ignored_entries_is_checked_against_its_batch() {
         Fault::Mismatch("entry receive time")
     );
 }
+
+#[test]
+fn a_batch_wider_than_its_rows_is_checked_in_the_memory_its_rows_take() {
+    let mut c = sample(1).settle();
+    let last = c.batches.last_mut().unwrap();
+    last.last_sequence += 1 << 50;
+    let (bytes, _) = c.write();
+    let registry = |s| c.info(s);
+    let mut check =
+        kvik_chunk::file::CanonicalCheck::new(bytes.as_slice(), &c.id, registry).unwrap();
+    let mut most = 0;
+    while !check.step().unwrap() {
+        most = most.max(check.held_bytes());
+    }
+    assert!(most < 1 << 24, "{most} bytes held");
+}
+
+#[test]
+fn a_chunk_naming_more_rows_than_its_blocks_hold_is_refused_before_they_are_allocated() {
+    let c = sample(1).settle();
+    let (bytes, _) = c.write();
+    let f = CompactedFile::open(bytes.as_slice(), &c.id, None).unwrap();
+    let mut e = f.index().unwrap()[0];
+    e.row_count = u32::MAX;
+    assert_eq!(fault(f.read_chunk(&e)), Fault::Mismatch("chunk directory"));
+}

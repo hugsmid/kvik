@@ -7,6 +7,7 @@ mod passed;
 pub(crate) mod released;
 mod seeded;
 mod served;
+mod shutdown;
 mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
@@ -217,6 +218,10 @@ impl Writer {
             series: series_counters,
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
+            positions_above_seed: seeded.as_ref().map_or(0, |(_, _, through, _)| {
+                let durable = writer.stats().durable.sequence;
+                durable.saturating_sub(through.sequence)
+            }),
             start_regions: passed.unrecorded(&recorded, &standing)
                 + scanned_regions
                 + served_unread,
@@ -270,7 +275,10 @@ impl Writer {
                     found: u32::from(kvik_log::FORMAT_MAJOR),
                     supported: u32::from(kvik_log::FORMAT_MAJOR),
                     offset: None,
-                    detail: "a manifest record the log's start accepted".into(),
+                    detail: format!(
+                        "{} (a manifest record the log's start accepted)",
+                        kvik_log::NEWER_VERSION
+                    ),
                 });
             }
             None => None,
@@ -315,7 +323,7 @@ impl Writer {
                 let d = d.map(|mut d| {
                     d.set_delivery_memory(
                         config.limits.delivery_memory,
-                        config.env.delivery_records,
+                        config.env.delivery_records(),
                     );
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
@@ -348,9 +356,9 @@ impl Writer {
             }
         };
         let dirty = Arc::new(tree::Dirty::default());
-        #[cfg(feature = "tree-gauges")]
+        #[cfg(feature = "unstable-tree-gauges")]
         let tree_off = tree::gauge::tree_off();
-        #[cfg(not(feature = "tree-gauges"))]
+        #[cfg(not(feature = "unstable-tree-gauges"))]
         let tree_off = false;
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
@@ -448,12 +456,20 @@ impl Writer {
                 check: scrub_handle.clone(),
             })
         });
-        let task = (job.is_some() || scrub.is_some()).then(|| Task {
-            task: Box::new(super::scrub::Maintenance::new(
-                job.clone().map(compact::job::Shared),
-                examine,
-                scrub,
-            )),
+        let turn_reports: super::repair::turn::ReportsCell = Arc::default();
+        let turn = opening
+            .as_ref()
+            .filter(|_| super::repair::turn::runs())
+            .map(|_| super::repair::turn::Turn::new(slot_cell.clone(), turn_reports.clone()));
+        let task = (job.is_some() || scrub.is_some() || turn.is_some()).then(|| Task {
+            task: Box::new(
+                super::scrub::Maintenance::new(
+                    job.clone().map(compact::job::Shared),
+                    examine,
+                    scrub,
+                )
+                .with_repair(turn),
+            ),
             share,
         });
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
@@ -517,14 +533,6 @@ impl Writer {
                 move |n| lock(&c).start_regions += n,
             )
         });
-        hook.share(
-            log.watch(),
-            counters.clone(),
-            own_fault.clone(),
-            env.fs.clone(),
-            &dir,
-            slot_count,
-        );
         if let Some(h) = &hub {
             hook.registry(cover_registry(
                 h.clone(),
@@ -568,13 +576,60 @@ impl Writer {
             }
             None => None,
         };
+        let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
+        let watch = Arc::new(Mutex::new(watch));
+        let copy = Arc::<super::repair_copy::Shared>::default();
+        let reports = Arc::new(super::loss::Reports {
+            dir: dir.clone(),
+            env: env.clone(),
+            store_id: descriptor.store_id,
+            watch: watch.clone(),
+            reader: reader.clone(),
+            start_losses,
+            latch: latch.clone(),
+            acks: acks.clone(),
+            repair: config.repair,
+            driver: driver.clone(),
+            copy: copy.clone(),
+            closed: closed.clone(),
+            dropped: dropped.clone(),
+            own_fault: own_fault.clone(),
+            log: log.watch(),
+            hub: hub.as_ref().map(Arc::downgrade).unwrap_or_default(),
+            failed: AtomicBool::new(false),
+        });
+        let backup = Arc::new(super::backup::Backup::new(
+            config.backup,
+            config.scrub.period,
+            gauge,
+        ));
+        let sources = Arc::new(super::reasons::Sources {
+            reports: reports.clone(),
+            counters: counters.clone(),
+            rebuilds: manifest.as_ref().map(|m| m.rebuilds.clone()),
+            held: manifest.as_ref().and_then(|m| m.hold.as_ref()?.reason()),
+            appends: manifest.as_ref().is_some_and(|m| m.slot.is_some()),
+            tree: tree_job.clone(),
+            job: job_report.clone(),
+            scrub: scrub_handle.clone(),
+            copy: copy.clone(),
+            set_aside: restore
+                .as_ref()
+                .map(|r: &super::Restore| r.reports.clone())
+                .unwrap_or_default(),
+            limits: config.limits.clone(),
+            disk: Mutex::default(),
+            backup: backup.clone(),
+            last: Mutex::default(),
+        });
+        hook.share(sources.clone(), slot_count);
         let w = Arc::new(Writer {
             restore,
-            copy: Arc::default(),
+            copy,
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
+            driver,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -598,8 +653,8 @@ impl Writer {
             clocks,
             hub,
             latch,
-            watch: Mutex::new(watch),
-            start_losses,
+            watch,
+            reports: reports.clone(),
             registry_written,
             scan: Mutex::new(scan),
             bucket_warning: config.log.bucket_warning(),
@@ -611,11 +666,11 @@ impl Writer {
             job_task: job,
             scrub: scrub_handle,
             published,
-            disk: Mutex::default(),
+            sources,
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, config.scrub.period, gauge),
+            backup,
             lists_segments,
         });
         if rebuild_owed {
@@ -643,6 +698,7 @@ impl Writer {
             })?;
         }
         w.drive_repair();
+        let _ = turn_reports.set(reports);
         Ok(w)
     }
 
@@ -754,7 +810,7 @@ impl Writer {
         })
     }
 
-    /// Clean shutdown: final commit and mark sync, threads joined, lock released.
+    /// Clean shutdown: final commit and mark sync, threads joined, the last files written, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
         // Before the slot closes: the upload thread takes it (backup-81d 3.1).
@@ -770,59 +826,32 @@ impl Writer {
         let Some(log) = log else {
             return Ok(());
         };
-        let hub_fault = || self.hub.as_ref().and_then(|h| lock(&h.fault).clone());
         // The deliverer takes what is acknowledged, so that the series directory the shutdown writes covers it (A.18
         // Cadence).
         if let Some(h) = &self.hub {
-            h.run(|d, c| d.pump(c));
+            h.run(|d, c| {
+                d.pump(c);
+                d.stopping();
+            });
         }
-        // The registry file again, up to the mark the clean shutdown synced, while the store's lock is held: from the
-        // deliverer's index once it has taken the log up to that mark.
-        let shut = log.shutdown_then(|w| {
-            if lock(&self.own_fault).is_some() || hub_fault().is_some() {
-                return Ok(());
-            }
-            let _written = lock(&self.registry_written);
-            let floor = w.stats().max_series_id;
-            let mut file = None;
-            if let Some(h) = &self.hub {
-                h.run(|d, c| file = d.registry_file(c, floor));
-            }
-            match file {
-                Some(file) => kvik_log::registry::write(
-                    &*self.env.fs,
-                    &self.dir,
-                    self.store_id,
-                    self.env.clock.wall().0,
-                    &file,
-                )
-                .map(|_| ()),
-                None => Ok(()),
-            }
-        });
+        let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.
         lock(&self.watch).close();
         drop(lock(&self.scan).take());
-        // Every cursor file whose state changed, after the last mark sync; consumers waiting are woken.
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::ShutdownStopped);
+        // Again when the shutdown returned a fault, which writes no file: another writer may hold the lock by now, so no
+        // later call may write one either (Q-13298). Consumers waiting are woken.
         if let Some(h) = &self.hub {
             h.close();
-            if shut.is_ok()
-                && let Err(e) = h.run(|d, c| {
-                    let r = d.flush_all(c);
-                    d.close();
-                    r
-                })
-            {
-                h.failed(&e);
-            }
-            h.run(|_, _| ());
+            h.run(|d, _| d.close());
         }
         // A call offered before the log shut down is published under the decision lock: once it is free, every
         // such call is in the ring before the streams are told to close.
         drop(lock(&self.decider));
         self.fast.close();
         let written = shut.map_err(|f| WriteError::ReadOnly(self.fault_of(&f)))?;
-        if let Some(f) = hub_fault() {
+        if let Some(f) = self.hub_fault() {
             return Err(WriteError::ReadOnly(self.fault_of(&f)));
         }
         if let Err(e) = written {

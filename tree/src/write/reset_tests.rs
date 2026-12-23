@@ -10,7 +10,7 @@ use kvik_log::writer::Position;
 use super::tests::{World, id, pos};
 use super::*;
 
-const TORN: ResetStamp = ResetStamp {
+pub(super) const TORN: ResetStamp = ResetStamp {
     sequence: 9,
     nonce: 5,
 };
@@ -25,6 +25,16 @@ fn start(
     reset: ResetStamp,
     reset_after: Option<PriorReset>,
 ) -> Result<(TreeFiles, StartReport), WriteError> {
+    start_with(fs, dir, reset, reset_after, &[])
+}
+
+pub(super) fn start_with(
+    fs: &Arc<MemFs>,
+    dir: &Path,
+    reset: ResetStamp,
+    reset_after: Option<PriorReset>,
+    lost: &[LostRange],
+) -> Result<(TreeFiles, StartReport), WriteError> {
     TreeFiles::start(
         fs.clone(),
         dir,
@@ -35,17 +45,18 @@ fn start(
             wall: 0,
             now: Duration::ZERO,
             reset_after,
+            lost,
         },
         |_| false,
     )
 }
 
-fn after(prior: ResetStamp, after: Position) -> Option<PriorReset> {
+pub(super) fn after(prior: ResetStamp, after: Position) -> Option<PriorReset> {
     Some(PriorReset { prior, after })
 }
 
 /// The root files on disk, by `seq`, decoded.
-fn roots(fs: &MemFs, dir: &Path) -> Vec<Root> {
+pub(super) fn roots(fs: &MemFs, dir: &Path) -> Vec<Root> {
     let mut v: Vec<Root> = fs
         .paths()
         .iter()
@@ -58,7 +69,7 @@ fn roots(fs: &MemFs, dir: &Path) -> Vec<Root> {
 }
 
 /// A settled tree under the default stamp: roots at K = 2 and K = 4.
-fn settled() -> World {
+pub(super) fn settled() -> World {
     let mut w = World::new();
     w.append(&[(0, 0, Some(1.0)), (1, 0, Some(2.0))]);
     w.sync();

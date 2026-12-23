@@ -137,6 +137,14 @@ fn summary_gives_buckets_points_and_calendar_windows_of_several_series() {
     );
 }
 
+#[test]
+fn a_calendar_day_past_the_time_range_is_an_error() {
+    let e = Fixture::new()
+        .run("summary site/meter/power --from 2262-04-10T00:00:00Z --to 2262-04-11T12:00:00Z --calendar day --zone Etc/UTC")
+        .unwrap_err();
+    assert!(e.to_string().contains("outside the time range"), "{e}");
+}
+
 fn kvc(fs: &MemFs, dir: &Path) -> usize {
     fs.read_dir(&dir.join("data"))
         .map(|v| v.iter().filter(|e| e.name.ends_with(".kvc")).count())

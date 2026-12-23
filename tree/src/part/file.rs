@@ -1,10 +1,10 @@
 //! A part read by block: the trailer and directory root at open, a directory block when first asked for, a nodes
 //! block when a key in it is. Which checks run when is Q-2390.
 
-use std::io;
 use std::sync::{Arc, OnceLock};
 
-use kvik_log::fs::FsFile;
+use kvik_log::block::BLOCK_HEADER_LEN;
+use kvik_log::fs::{FsFile, read_exact};
 use kvik_log::header::{FileHeader, HEADER_LEN};
 use kvik_log::writer::Position;
 
@@ -13,7 +13,9 @@ use super::{
     ARRAY_PREFIX, Class, DIRECTORY_RECORD, DIRECTORY_ROOT_RECORD, END_MARKER, Entry, KIND, KNOWN,
     block_type,
 };
-use crate::frame::{FileError, LEVEL_RECORD, Refusal, block_in, expect_type, header, width_of};
+use crate::frame::{
+    FileError, LEVEL_RECORD, MAX_BODY, Refusal, block_in, expect_type, header, width_of,
+};
 use crate::level::Level;
 use crate::read::PartError;
 use crate::root::PartRef;
@@ -94,8 +96,8 @@ impl PartFile {
         if len < hl + 16 {
             return Err(refused(len.saturating_sub(8), Refusal::EndMarker));
         }
-        let h = header(&read(&*file, 0, hl)?, KIND)?;
-        let tail_bytes = read(&*file, len - 16, 16)?;
+        let h = header(&read_exact(&*file, 0, hl)?, KIND)?;
+        let tail_bytes = read_exact(&*file, len - 16, 16)?;
         if &tail_bytes[8..] != END_MARKER {
             return Err(refused(len - 8, Refusal::EndMarker));
         }
@@ -108,7 +110,7 @@ impl PartFile {
         {
             return Err(refused(tail, Refusal::TrailerOffset));
         }
-        let buf = read(&*file, trailer_at, tail - trailer_at)?;
+        let buf = read_exact(&*file, trailer_at, tail - trailer_at)?;
         let t = block_in(&buf, trailer_at, trailer_at, tail)?;
         if t.next != tail {
             return Err(refused(tail, Refusal::TrailerOffset));
@@ -129,7 +131,7 @@ impl PartFile {
         if tr.root_at < hl || !tr.root_at.is_multiple_of(8) || tr.root_at >= trailer_at {
             return Err(refused(root_field, Refusal::Summary));
         }
-        let buf = read(&*file, tr.root_at, trailer_at - tr.root_at)?;
+        let buf = read_block(&*file, tr.root_at, trailer_at)?;
         let b = block_in(&buf, tr.root_at, tr.root_at, trailer_at)?;
         expect_type(&b, block_type::DIRECTORY_ROOT, KNOWN)?;
         if b.next != trailer_at {
@@ -242,8 +244,8 @@ impl PartFile {
 
     /// The nodes block of `r`, read, checked against `r` and decoded.
     pub fn read(&self, r: &DirRecord) -> Result<NodesBlock, PartError> {
-        let buf = read(&*self.file, r.offset, u64::from(r.len))?;
         let end = r.offset + u64::from(r.len);
+        let buf = read_block(&*self.file, r.offset, end)?;
         let b = block_in(&buf, r.offset, r.offset, end)?;
         expect_type(&b, block_type::NODES, KNOWN)?;
         if b.next != end {
@@ -322,10 +324,10 @@ impl PartFile {
             .roots
             .get(i + 1)
             .map_or(self.trailer.root_at, |n| n.offset);
-        let len = end
-            .checked_sub(root.offset)
-            .ok_or(refused(root.offset, Refusal::DirectoryRoot))?;
-        let buf = read(&*self.file, root.offset, len)?;
+        if end < root.offset {
+            return Err(refused(root.offset, Refusal::DirectoryRoot));
+        }
+        let buf = read_block(&*self.file, root.offset, end)?;
         let b = block_in(&buf, root.offset, root.offset, end)?;
         expect_type(&b, block_type::DIRECTORY, KNOWN)?;
         if b.next != end {
@@ -449,16 +451,38 @@ fn array(body: &[u8], size: usize, body_at: u64) -> Result<Vec<&[u8]>, PartError
     Ok(body[ARRAY_PREFIX..].chunks_exact(size).collect())
 }
 
-fn read(file: &dyn FsFile, at: u64, len: u64) -> io::Result<Vec<u8>> {
-    let len = usize::try_from(len).map_err(|_| io::Error::other("read too long"))?;
-    let mut buf = vec![0; len];
-    let mut done = 0;
-    while done < len {
-        let n = file.read_at(&mut buf[done..], at + done as u64)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        done += n;
+/// The bytes from `at` to `end`, where one block must lie; refused unread where they are more than one may hold.
+fn read_block(file: &dyn FsFile, at: u64, end: u64) -> Result<Vec<u8>, PartError> {
+    let len = end - at;
+    if len > (BLOCK_HEADER_LEN + MAX_BODY) as u64 {
+        return Err(refused(at + 4, Refusal::BodyLength));
     }
-    Ok(buf)
+    Ok(read_exact(file, at, len)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvik_log::fs::{Fs, MemFs, OpenMode};
+
+    #[test]
+    fn a_span_of_the_longest_block_is_read_and_one_byte_more_refused() {
+        let fs = MemFs::new();
+        let f = fs.open("f".as_ref(), OpenMode::CreateNew).unwrap();
+        let longest = (BLOCK_HEADER_LEN + MAX_BODY) as u64;
+        f.set_len(longest + 1).unwrap();
+        assert_eq!(read_block(&*f, 0, longest).unwrap().len() as u64, longest);
+        let got = read_block(&*f, 0, longest + 1);
+        assert!(
+            matches!(
+                got,
+                Err(PartError::Decode(FileError {
+                    at: 4,
+                    refusal: Refusal::BodyLength
+                }))
+            ),
+            "{:?}",
+            got.err()
+        );
+    }
 }

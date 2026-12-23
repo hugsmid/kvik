@@ -60,6 +60,7 @@ pub enum Refusal {
     NotDeclared,
     /// More decimal places than the series' scale, under the policy
     /// `ExcessPrecision::Refuse` (spec §2.1).
+    #[doc(hidden)]
     #[error("needs decimal scale {scale_needed}")]
     ExcessPrecision {
         /// The scale the value needs.
@@ -87,7 +88,7 @@ pub enum Wait {
 }
 
 /// A fault: a failed write or sync. The store is read-only after one.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
     /// An I/O operation failed.
@@ -105,12 +106,6 @@ pub enum Fault {
     SyncFailed {
         /// The file.
         path: PathBuf,
-    },
-    /// A manifest record is corrupt and no copy can be checked for.
-    #[error("manifest record of epoch {epoch} is corrupt")]
-    ManifestCorrupt {
-        /// Its epoch.
-        epoch: u64,
     },
     /// No space left.
     #[error("no space for {path:?}")]
@@ -175,21 +170,16 @@ pub enum OpenError {
         /// The field that disagrees and both values.
         detail: String,
     },
-    /// A file's store id does not match.
-    #[error("store id of {file:?} does not match")]
-    StoreIdMismatch {
-        /// The file.
-        file: PathBuf,
-    },
     /// A file has a newer major format version or an unknown critical
     /// element.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
@@ -223,12 +213,6 @@ pub enum OpenError {
     Corrupt {
         /// The file.
         file: PathBuf,
-    },
-    /// The platform lacks what the engine needs.
-    #[error("unsupported platform: {reason}")]
-    UnsupportedPlatform {
-        /// Why.
-        reason: String,
     },
     /// A reader could not read the mark.
     #[error("mark unreadable")]
@@ -331,12 +315,14 @@ pub enum DefineError {
     #[error("series is retired")]
     Retired,
     /// A scale raise that does not raise.
+    #[doc(hidden)]
     #[error("scale not raised: currently {current}")]
     ScaleNotRaised {
         /// The current scale.
         current: u8,
     },
     /// The largest stored magnitude would overflow at the new scale.
+    #[doc(hidden)]
     #[error("scale overflow: largest magnitude {largest_magnitude}")]
     ScaleOverflow {
         /// The largest magnitude stored.
@@ -394,17 +380,27 @@ pub enum QueryError {
     #[error("mark unreadable")]
     MarkUnreadable,
     /// A file has a newer major format version or an unknown critical element: a version refusal, never damage.
-    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
+    #[error("{file:?}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
-        /// The version found.
+        /// The file's major version, or the mark's own version for `log/MARK`.
         found: u32,
-        /// The version supported.
+        /// The version supported; equal to `found` when an addition within the major version, or a file of another kind or
+        /// store, was refused (Q-13278).
         supported: u32,
         /// The file offset of the refused structure, where there is one.
         offset: Option<u64>,
         /// What was refused.
+        detail: String,
+    },
+    /// A sealed log segment's header disagrees with its file name (`format.md` A.12), found when the read first needed
+    /// it: nothing was taken from it.
+    #[error("{detail}")]
+    Misnamed {
+        /// The file.
+        file: PathBuf,
+        /// The field that disagrees and both values.
         detail: String,
     },
     /// A file is corrupt.
@@ -681,12 +677,8 @@ pub enum BackupError {
 
 /// The fields of an `UnsupportedFormat` refusal of `file`: version found, version supported, offset, detail.
 pub(crate) fn refusal(e: &kvik_log::FormatError) -> (u32, u32, Option<u64>, String) {
-    (
-        u32::from(e.found_major()),
-        u32::from(kvik_log::FORMAT_MAJOR),
-        e.offset(),
-        e.to_string(),
-    )
+    let (found, supported) = e.versions();
+    (found, supported, e.offset(), e.to_string())
 }
 
 impl OpenError {

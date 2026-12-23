@@ -15,6 +15,7 @@ use crate::name::SegmentName;
 use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Within};
 use crate::writer::{Position, SystemClock};
 
+mod gone;
 mod released;
 mod segment_search;
 
@@ -95,7 +96,7 @@ pub(super) fn record_released(fs: &MemFs, segs: &[SegmentName]) {
     append(fs, RECORD_RESIDENCE, &fields);
 }
 
-fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
+pub(super) fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
     let bytes = manifest(fs);
     let epoch = read_manifest(&bytes, &STORE).unwrap().last_epoch() + 1;
     let l = LostRange {

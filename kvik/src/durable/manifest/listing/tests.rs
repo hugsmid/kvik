@@ -18,6 +18,7 @@ use crate::health::{Health, Reason};
 use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
+use kvik_log::writer::Reason as LogReason;
 
 /// On the log's own clock: a segment holding a batch is sealed this long after it came into use.
 const SEAL: Duration = Duration::from_millis(200);
@@ -585,6 +586,77 @@ fn a_lister_is_stuck_only_when_stopped_unset_empty_or_waiting_for_a_description(
     w.shutdown().unwrap();
 }
 
+fn blocked(w: &Writer) -> Vec<(u64, u64)> {
+    match w.health() {
+        Health::Degraded { reasons } => reasons
+            .iter()
+            .filter_map(|r| match r {
+                Reason::ListingBlocked { file_id, waiting } => Some((*file_id, *waiting)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_segment_still_to_be_described_holds_back_others_but_is_not_named_as_stopping_the_listing() {
+    let sealed = BTreeSet::from([(0, 1), (0, 2), (0, 3), (0, 4)]);
+    let u = Unlisted::of(&sealed, |id| id == 1, |_, id| id != 2, |_, id| id * 10);
+    assert_eq!(u.first, BTreeMap::from([(0, (2, 2))]));
+    assert_eq!(u.blocked(&[]), []);
+    let other = LogReason::SealBlocked { file_id: 2 };
+    assert_eq!(u.blocked(&[other]), []);
+    let waiting = u.waiting(&[], |_| panic!("every length is known"));
+    assert_eq!((waiting.files, waiting.bytes), (3, 90));
+    for r in [
+        LogReason::SegmentDamaged { file_id: 2 },
+        LogReason::SegmentUnreadable { file_id: 2 },
+    ] {
+        let named = Reason::ListingBlocked {
+            file_id: 2,
+            waiting: 2,
+        };
+        assert_eq!(u.blocked(std::slice::from_ref(&r)), [named]);
+        assert_eq!(u.waiting(&[r], |_| 0).files, 3, "counted once");
+    }
+}
+
+#[test]
+fn two_generations_that_stop_give_a_reason_each() {
+    let sealed = BTreeSet::from([(0, 1), (0, 2), (1, 3), (1, 4), (1, 5)]);
+    let u = Unlisted::of(&sealed, |_| false, |_, id| id != 1 && id != 4, |_, _| 1);
+    let log = [1, 4].map(|file_id| LogReason::SegmentDamaged { file_id });
+    let named = [1, 4].map(|file_id| Reason::ListingBlocked {
+        file_id,
+        waiting: 1,
+    });
+    assert_eq!(u.blocked(&log), named);
+}
+
+#[test]
+fn a_damaged_last_segment_is_counted_as_waiting_and_not_named_as_stopping_the_listing() {
+    let r = rig("damaged-last");
+    let w = r.open(false);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    w.shutdown().unwrap();
+    drop(w);
+    let (g, last) = *r.sealed_files().last().unwrap();
+    damage(&r, g, last);
+    let len = r.fs.read(&r.segment_path(g, last)).unwrap().len() as u64;
+    let w = r.open_with(true, ScrubConfig { period: None });
+    r.until("the start's description fails", || damaged(&w, last));
+    r.until("the segments below never listed", || {
+        r.listed(&w.store_id).len() + 1 == r.sealed_files().len()
+    });
+    assert_eq!(blocked(&w), []);
+    let waiting = w.sources.waiting();
+    assert_eq!((waiting.files, waiting.bytes), (1, len));
+    w.shutdown().unwrap();
+}
+
 /// Writes `bytes` into the log as sealed segment 1000 of the generation of the first sealed segment.
 fn put_sealed_1000(r: &Rig, bytes: &[u8]) -> (kvik_log::name::SegmentName, Vec<u8>) {
     let log = r.dir.join(LOG_DIR);
@@ -659,6 +731,52 @@ fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
     orig.push(0);
     put_sealed_1000(&r, &orig);
     assert!(sealed_in_log(&r.fs, &r.dir, store_id).is_err());
+}
+
+#[test]
+fn a_segment_sealed_shorter_in_place_is_listed_the_same_from_the_memo() {
+    LISTS.set(false);
+    let r = rig("memo-shorter");
+    let w = r.open(true);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    for t in 2..6 {
+        emit(&w, id, t, &format!("R-{t:04}"));
+    }
+    r.seal(&w, id, 6);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    // An identical copy of the first segment, which the memo sets aside.
+    let (copy, _) = put_sealed_1000(&r, &[]);
+    let (generation, file_id) = r.sealed_files()[1];
+    // The memo is of the unlisted segments: the one replaced is among them, then is not.
+    for listed in [vec![], vec![(generation, file_id)]] {
+        let listed = listed.into_iter().collect();
+        let list = || sealed_in_log_listed(&r.fs, &r.dir, store_id, &listed).unwrap();
+        let before = list();
+        assert!(before.contains(&(generation, file_id)));
+        assert!(!before.contains(&(copy.generation, copy.file_id)));
+        let p = r.segment_path(generation, file_id);
+        let mut bytes = r.fs.read(&p).unwrap();
+        let ident = SegmentIdentity {
+            store_id,
+            file_id,
+            generation,
+        };
+        let plan = |b: &[u8]| kvik_log::reseal::plan(b, &ident, &Default::default()).unwrap();
+        let last = *plan(&bytes).batches.last().unwrap();
+        bytes[last.offset as usize + 20] ^= 0xff;
+        let new = plan(&bytes).bytes(&bytes);
+        assert!(new.len() < bytes.len());
+        let side = p.with_extension("copy.tmp");
+        let f = r.fs.open(&side, kvik_log::fs::OpenMode::CreateNew).unwrap();
+        f.write_at(&new, 0).unwrap();
+        f.sync_all().unwrap();
+        r.fs.rename(&side, &p).unwrap();
+        assert_eq!(list(), before, "{listed:?}");
+        assert_eq!(list(), before, "{listed:?}");
+    }
 }
 
 #[test]

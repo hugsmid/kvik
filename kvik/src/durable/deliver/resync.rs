@@ -103,6 +103,7 @@ impl Deliverer {
         self.gate_resynced(name);
         let rt = self.consumers.get_mut(name).expect("looked up above");
         rt.evaluated = runners.keys().map(|id| (*id, ctx.now)).collect();
+        self.stats.transitions_not_delivered += rt.settle_resync(&emitted);
         rt.runners = runners;
         rt.emitted = emitted;
         rt.resume = None;
@@ -297,9 +298,14 @@ impl Deliverer {
     /// On re-attaching to live after catch-up, a condition whose state differs from the last state emitted is sent.
     /// A windowed funnel's trigger carries the node's value and coverage at this instant (A1.5 S7, Q-9631).
     fn reattach(&mut self, name: &str, ctx: &Ctx<'_>) {
-        let Some(rt) = self.consumers.get(name) else {
+        let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
+        for (id, r) in &rt.runners {
+            if rt.emitted.get(id) == Some(&r.state()) && rt.skipped.remove(id).is_some() {
+                self.stats.transitions_not_delivered += 1;
+            }
+        }
         let changed: Vec<(u32, MState)> = rt
             .runners
             .iter()

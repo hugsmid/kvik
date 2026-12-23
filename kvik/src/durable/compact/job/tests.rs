@@ -423,8 +423,8 @@ fn a_store_out_of_room_makes_no_run_and_reports_compaction_behind_after_an_hour(
     let m = w.stats().maintenance;
     assert!(m.lag >= Duration::from_secs(2 * 3_600), "{m:?}");
     let (creation, seal) = w.log().as_ref().unwrap().maint_wait_totals();
-    assert_eq!(m.seal_waits, crate::health::Waits::from(seal));
-    assert_eq!(m.creation_waits, crate::health::Waits::from(creation));
+    assert_eq!(m.seal_waits, crate::health::Waits::of(seal));
+    assert_eq!(m.creation_waits, crate::health::Waits::of(creation));
     w.shutdown().unwrap();
 }
 
@@ -848,6 +848,7 @@ fn a_segment_the_planner_stalls_at_is_reported_past_the_lag_limit() {
         behind_cause(w.health()),
         Some(CompactionCause::Stalled { file_id: first })
     );
+    crate::durable::reasons::tests::agree(&w);
     w.shutdown().unwrap();
 }
 
@@ -1409,8 +1410,8 @@ fn the_maintenance_statistics_take_creation_and_seal_waits_each_from_its_own_kin
         longest: Duration::from_millis(ms),
     };
     let m = w.maintenance_stats(Some((t(1, 3), t(2, 5))));
-    assert_eq!(m.creation_waits, crate::health::Waits::from(t(1, 3)));
-    assert_eq!(m.seal_waits, crate::health::Waits::from(t(2, 5)));
+    assert_eq!(m.creation_waits, crate::health::Waits::of(t(1, 3)));
+    assert_eq!(m.seal_waits, crate::health::Waits::of(t(2, 5)));
     w.shutdown().unwrap();
 }
 

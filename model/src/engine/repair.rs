@@ -110,7 +110,7 @@ impl Model {
         if self.copy_pending(l) {
             return LossState::Copying;
         }
-        let until = self.resend_until(l.identity);
+        let until = self.resend_until(l);
         if self.held(l) && self.resend_ended(l.identity, until) {
             LossState::AwaitingOperator
         } else {
@@ -134,15 +134,30 @@ impl Model {
             })
     }
 
-    fn resend_until(&self, identity: Position) -> Nanos {
-        let at = self
+    /// The wait after the later of the loss's latest lost-range record and the latest record judging the copy of a
+    /// file still lost under it lost in the bucket, so a request is offered before the loss closes (Q-10377).
+    fn resend_until(&self, l: &Loss) -> Nanos {
+        let recorded = self
             .disk
             .lost_records()
-            .iter()
-            .filter(|r| r.identity == identity)
-            .map(|r| r.at)
-            .max()
-            .unwrap_or(self.wall);
+            .into_iter()
+            .filter(|r| r.identity == l.identity)
+            .map(|r| r.at);
+        let lost: BTreeSet<FileId> = self
+            .disk
+            .lost_files()
+            .into_iter()
+            .filter(|(_, id, _)| l.identities().any(|i| i == *id))
+            .map(|(f, ..)| f)
+            .collect();
+        let judged = self.disk.manifest.iter().filter_map(|r| match r.op {
+            ManifestOp::Quarantine {
+                file,
+                cause: QuarantineCause::LostInBucket,
+            } if lost.contains(&file) => Some(r.at),
+            _ => None,
+        });
+        let at = recorded.chain(judged).max().unwrap_or(self.wall);
         at.saturating_add(self.config.repair.resend_wait)
     }
 
@@ -155,14 +170,20 @@ impl Model {
                 .is_some_and(|v| v.resend_done.contains(&identity))
     }
 
-    /// Whether a quarantined file holding the loss's first position may
-    /// still get a copy to swap in (stage 1).
+    /// Whether a quarantined file holding the loss's first position, or one
+    /// lost under it, may still get a copy to swap in (stage 1).
     fn copy_pending(&self, l: &Loss) -> bool {
         let Some(first) = l.first else {
             return false;
         };
+        let lost = self.disk.lost_files();
         self.disk.quarantined.iter().any(|f| {
-            self.disk.copy_may_come(*f) && self.disk.files[f].entries().any(|e| e.position == first)
+            let of_loss = || {
+                lost.iter()
+                    .any(|(g, id, _)| g == f && l.identities().any(|i| i == *id))
+            };
+            self.disk.copy_may_come(*f)
+                && (self.disk.files[f].entries().any(|e| e.position == first) || of_loss())
         })
     }
 
@@ -260,16 +281,23 @@ impl Model {
     }
 
     /// Closes as restored in full every recorded, open `data_lost` whose
-    /// range the file `f` now holds again (§8 Self-repair stage 1). Returns
-    /// how many were closed.
+    /// range the file `f` now holds again (§8 Self-repair stage 1); a loss of
+    /// files, once every one of them is listed again (Q-12876) and only if it
+    /// has no log-scoped part (Q-12879). Returns how many were closed.
     pub(super) fn close_restored(&mut self, f: FileId) -> usize {
-        let held: BTreeSet<Position> = self.disk.files[&f].entries().map(|e| e.position).collect();
-        // A copy coming back does not end a file-scoped loss (Q-7086).
+        let of = |f: &FileId| self.disk.files[f].entries().map(|e| e.position);
         let lost = self.disk.lost_files();
+        let log = self.disk.log_losses();
         let restored: Vec<(Loss, u64)> = self
             .losses()
             .into_iter()
-            .filter(|l| l.kind == LossKind::DataLost && l.recorded && !l.acknowledged)
+            // By state: a closed loss whose finding is unseen reads as not
+            // acknowledged (Q-7030) and stays closed (Q-246).
+            .filter(|l| {
+                l.kind == LossKind::DataLost
+                    && l.recorded
+                    && !matches!(l.state, Some(LossState::Closed(_)))
+            })
             .filter(|l| {
                 !lost
                     .iter()
@@ -277,6 +305,15 @@ impl Model {
             })
             .filter_map(|l| {
                 let (from, to) = (l.first?, l.last?);
+                let ids: Vec<Position> = l.identities().collect();
+                let files = self.disk.files_of_loss(&ids);
+                let held: BTreeSet<Position> = if files.is_empty() {
+                    of(&f).collect()
+                } else if files.contains(&f) && !ids.iter().any(|id| log.contains_key(id)) {
+                    files.iter().flat_map(of).collect()
+                } else {
+                    return None;
+                };
                 let n = held.range(from..=to).count() as u64;
                 let whole = held.contains(&from) && held.contains(&to);
                 whole.then_some((l, n))
@@ -416,10 +453,12 @@ impl Model {
             });
             let own = corrupt(l.cause).then_some(l.identity);
             for id in own.into_iter().chain(absorbed.copied()) {
-                let mut causes: Vec<Corruption> = records
+                // The latest finding, before each record, of the file holding
+                // its first position.
+                let found: Vec<Option<Corruption>> = records
                     .iter()
                     .filter(|r| r.identity == id)
-                    .filter_map(|r| {
+                    .map(|r| {
                         out.iter()
                             .filter_map(|c| match c.id {
                                 Corruption::File(f, Some(e)) if e < r.epoch && holds(f, r.from) => {
@@ -431,6 +470,10 @@ impl Model {
                             .map(|(_, id)| id)
                     })
                     .collect();
+                // The first record alone decides whether the range is a
+                // corruption of its own (Q-12749).
+                let mut unnamed = !matches!(found.first(), Some(Some(_)));
+                let mut causes: Vec<Corruption> = found.into_iter().flatten().collect();
                 let first = if id == l.identity {
                     l.first
                 } else {
@@ -440,14 +483,16 @@ impl Model {
                         .map(|r| r.from)
                         .min()
                 };
-                if let Some(first) = first.filter(|_| causes.is_empty()) {
-                    causes.extend(
-                        out.iter()
-                            .map(|c| c.id)
-                            .filter(|c| matches!(c, Corruption::File(f, None) if holds(*f, first))),
-                    );
+                if let Some(first) = first.filter(|_| unnamed) {
+                    let unrecorded: Vec<Corruption> = out
+                        .iter()
+                        .map(|c| c.id)
+                        .filter(|c| matches!(c, Corruption::File(f, None) if holds(*f, first)))
+                        .collect();
+                    unnamed = unrecorded.is_empty();
+                    causes.extend(unrecorded);
                 }
-                if causes.is_empty() {
+                if unnamed {
                     let c = Corruption::Range(id);
                     out.push(CorruptionReport {
                         id: c,

@@ -6,11 +6,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::files::read_at_full;
-use super::{LogReader, ReaderError, View, io_err};
-use crate::fs::{FsFile, OpenMode};
+use super::lookup::trailer_of;
+use super::named::Refused;
+use super::{Fingerprint, LogReader, ReaderError, View, io_err};
+use crate::fs::{FsFile, read_file};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{
+    LostRange, MAX_MANIFEST_FILE, ManifestRead, listed_segments, read_manifest, released_segments,
+};
+use crate::mark::MarkSlot;
 use crate::name::SegmentName;
+use crate::sealed_check::Named;
 use crate::setaside::SetAside;
 use crate::store::MANIFEST;
 use crate::writer::Position;
@@ -24,6 +30,8 @@ pub(super) struct Verified {
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
     /// Segments whose gap before them lost ranges cover; lost ranges are never withdrawn.
     covered: Mutex<BTreeSet<(u32, u64)>>,
+    /// Identical copies met, with the segment each is a copy of, so that the bytes are compared once.
+    copies: Mutex<BTreeMap<(u32, u64), SegmentName>>,
     #[cfg(test)]
     pub(super) header_reads: AtomicU64,
 }
@@ -66,13 +74,55 @@ impl Verified {
             .insert(key);
     }
 
-    /// Keeps a sealed segment's last sequence, read from its trailer.
+    /// The segment `n` was found to be an identical copy of.
+    pub(super) fn copy_of(&self, n: SegmentName) -> Option<SegmentName> {
+        self.copies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(n.generation, n.file_id))
+            .copied()
+    }
+
+    pub(super) fn any_copy(&self) -> bool {
+        !self
+            .copies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
+    pub(super) fn set_copy(&self, n: SegmentName, original: SegmentName) {
+        self.copies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((n.generation, n.file_id), original);
+    }
+
+    pub(super) fn forget_copy(&self, n: SegmentName) {
+        self.copies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(n.generation, n.file_id));
+    }
+
+    /// Keeps a sealed segment's last sequence, read from its trailer; only once its header agrees with its name.
     pub(super) fn set_last(&self, key: (u32, u64), last: u64) {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key, last);
     }
+}
+
+/// What a segment's header gives a continuity check.
+pub(super) enum Base {
+    At(u64),
+    /// Not yet taken into use.
+    Unused,
+    /// An identical copy of another segment ([`Named::Copy`]): as if absent.
+    Copy,
+    /// Invalid, or left to the segment's own checks ([`Named::Unreadable`]).
+    Unreadable,
 }
 
 /// What a difference between a segment's base and the position expected before it is, after one more manifest read.
@@ -136,78 +186,103 @@ fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
 
 impl LogReader {
     /// The segment's `base_sequence`, from its header once and from [`Verified`] after; `None` for a header that cannot
-    /// tell (invalid, or not yet in use).
+    /// tell (invalid, not yet in use, a copy's, or a listed segment's that disagrees with its name). Fails for a
+    /// misnamed segment ([`LogReader::named`]).
     pub(super) fn segment_base(
         &self,
         n: SegmentName,
         f: &dyn FsFile,
     ) -> Result<Option<u64>, ReaderError> {
-        if let Some(base) = self.verified.base((n.generation, n.file_id)) {
-            return Ok(Some(base));
-        }
-        let path = self.log_dir.join(n.to_string());
-        let mut b = [0u8; HEADER_LEN];
-        let got = read_at_full(f, &mut b, 0).map_err(io_err(&path))?;
-        Ok(self.note_base(n, &b[..got]))
+        Ok(match self.read_base(n, f)? {
+            Base::At(base) => Some(base),
+            _ => None,
+        })
     }
 
-    /// [`LogReader::segment_base`], failing for a present segment whose header does not decode: unreadable, not
-    /// absent (Q-10842). A valid header with no base yet is `None`.
+    /// [`LogReader::segment_base`], failing for a present segment whose header does not decode, or disagrees with a
+    /// name the manifest lists: unreadable, not absent (Q-10842). A valid header with no base yet is `None`, and so is
+    /// a copy but under `mark_file`, the mark's segment.
     pub(super) fn segment_base_or_unreadable(
         &self,
         n: SegmentName,
         f: &dyn FsFile,
+        mark_file: u64,
     ) -> Result<Option<u64>, ReaderError> {
-        if let Some(base) = self.segment_base(n, f)? {
-            return Ok(Some(base));
+        match self.read_base(n, f)? {
+            Base::At(base) => Ok(Some(base)),
+            Base::Unused => Ok(None),
+            Base::Copy if n.file_id != mark_file => Ok(None),
+            Base::Copy | Base::Unreadable => {
+                let path = self.log_dir.join(n.to_string());
+                Err(io_err(&path)(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid segment header",
+                )))
+            }
+        }
+    }
+
+    fn read_base(&self, n: SegmentName, f: &dyn FsFile) -> Result<Base, ReaderError> {
+        if let Some(base) = self.verified.base((n.generation, n.file_id)) {
+            return Ok(Base::At(base));
         }
         let path = self.log_dir.join(n.to_string());
         let mut b = [0u8; HEADER_LEN];
         let got = read_at_full(f, &mut b, 0).map_err(io_err(&path))?;
-        match b.get(..got).and_then(FileHeader::decode) {
-            Some(_) => Ok(None),
-            None => Err(io_err(&path)(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid segment header",
-            ))),
-        }
+        self.note_base(n, &b[..got])
     }
 
-    /// [`LogReader::segment_base`] from `head`, the segment's first bytes as already read.
-    fn note_base(&self, n: SegmentName, head: &[u8]) -> Option<u64> {
+    /// [`LogReader::read_base`] from `head`, the segment's first bytes as already read; kept only once they agree with
+    /// its name.
+    fn note_base(&self, n: SegmentName, head: &[u8]) -> Result<Base, ReaderError> {
         let key = (n.generation, n.file_id);
         if let Some(base) = self.verified.base(key) {
-            return Some(base);
+            return Ok(Base::At(base));
         }
         #[cfg(test)]
         self.verified.header_reads.fetch_add(1, Ordering::Relaxed);
-        let base = head
-            .get(..HEADER_LEN)
-            .and_then(FileHeader::decode)
-            .map(|h| h.base_sequence)
-            .filter(|&s| s >= 1);
-        if let Some(s) = base {
-            self.verified.set_base(key, s);
+        match self.named(n, head)? {
+            Named::Copy => return Ok(Base::Copy),
+            Named::Own => {}
+            Named::Unreadable | Named::Refused(_) => return Ok(Base::Unreadable),
         }
-        base
+        Ok(self.keep_base(n, head))
+    }
+
+    /// The base in `head`, the header of `n`, kept: only for one [`LogReader::named`] found [`Named::Own`].
+    pub(super) fn keep_base(&self, n: SegmentName, head: &[u8]) -> Base {
+        match head.get(..HEADER_LEN).and_then(FileHeader::decode) {
+            None => Base::Unreadable,
+            Some(h) if h.base_sequence == 0 => Base::Unused,
+            Some(h) => {
+                self.verified
+                    .set_base((n.generation, n.file_id), h.base_sequence);
+                Base::At(h.base_sequence)
+            }
+        }
     }
 
     /// The positions a pass entering `n` afresh, whose first bytes are `head`, has not met: [`expected`] up to below
-    /// its base (RC-8); not yet judged.
+    /// its base (RC-8); not yet judged. A copy, or a listed segment whose header disagrees with its name, gives none
+    /// and is left to the scan's own refusal.
     pub(super) fn gap_before(
         &self,
         view: &View,
         n: SegmentName,
         head: &[u8],
-    ) -> Option<(u64, u64)> {
-        let expect = expected(view, n.generation, &self.cfg.set_aside)?;
-        let base = self.note_base(n, head)?;
-        (base > expect).then(|| (expect, base - 1))
+    ) -> Result<Option<(u64, u64)>, ReaderError> {
+        let Some(expect) = expected(view, n.generation, &self.cfg.set_aside) else {
+            return Ok(None);
+        };
+        Ok(match self.note_base(n, head)? {
+            Base::At(base) if base > expect => Some((expect, base - 1)),
+            _ => None,
+        })
     }
 
     /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands. `placed`:
-    /// the pass follows a position already taken or seeded, so a released gap is positions it needed: the segment
-    /// below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
+    /// the pass follows a position of `n`'s generation already taken or seeded, so a released gap is positions it
+    /// needed: the segment below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
     pub(super) fn judge_gap(
         &self,
         (first, last): (u64, u64),
@@ -227,12 +302,102 @@ impl LogReader {
         })
     }
 
-    /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it).
-    fn sealed_last(&self, n: SegmentName) -> Option<u64> {
-        let key = (n.generation, n.file_id);
-        self.verified
-            .last(key)
-            .or_else(|| self.read_trailer(n).map(|(_, t, _)| t.last_sequence))
+    /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it). A segment whose
+    /// header does not decode still gives its trailer's, not kept, so that a hole after it is seen (Q-12818).
+    fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+        if let Some(last) = self.verified.last((n.generation, n.file_id)) {
+            return Ok(Some(last));
+        }
+        match self.read_trailer(n) {
+            Ok((_, t, _)) => Ok(Some(t.last_sequence)),
+            Err(Refused::Error(e)) => Err(e),
+            Err(Refused::Undecodable) => Ok(self
+                .open_segment(n)?
+                .and_then(|(_, f)| trailer_of(&*f))
+                .map(|(t, _)| t.last_sequence)),
+            Err(Refused::Copy | Refused::Unreadable) => Ok(None),
+        }
+    }
+
+    /// The manifest read once, its bytes with it; empty where there is none.
+    fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
+        let path = self.cfg.dir.join(MANIFEST);
+        let bytes = match read_file(&*self.cfg.fs, &path, MAX_MANIFEST_FILE) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(io_err(&path)(e)),
+        };
+        let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
+        Ok((bytes, m))
+    }
+
+    /// Whether a pass may go on past `gone`, the absent segment of the last of `unread`, the remembered batches after
+    /// `above` that no longer read (Q-13146). Each run of absent segments among theirs is judged by itself: recorded
+    /// losses must hold every position from its first segment's base, where known, up to the next segment present, whose
+    /// own batches are read again. Never for the mark's segment, another generation's, one the manifest names released
+    /// (Q-13147), or where the next one's base cannot be read.
+    pub(super) fn lost_up_to_next<'a>(
+        &self,
+        unread: impl Iterator<Item = &'a Fingerprint>,
+        gone: SegmentName,
+        above: Position,
+        mark: &MarkSlot,
+    ) -> Result<bool, ReaderError> {
+        let g = mark.generation;
+        let (bytes, m) = self.manifest_now()?;
+        if gone.generation != g || released_segments(&bytes, &m).contains(&(g, gone.file_id)) {
+            return Ok(false);
+        }
+        let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
+        let mut before = above;
+        let mut present = None;
+        // The segment found present after the last run judged: the batches of those below it are judged.
+        let mut next = 0;
+        for fp in unread {
+            if fp.file_id < next {
+                continue;
+            }
+            if present == Some(fp.segment) || self.open_segment(fp.segment)?.is_some() {
+                present = Some(fp.segment);
+                before = fp.last;
+                continue;
+            }
+            if fp.segment.generation != g || before.generation != g {
+                return Ok(false);
+            }
+            let from = match self.verified.base((g, fp.file_id)) {
+                Some(base) => before.sequence.min(base - 1),
+                None => before.sequence,
+            }
+            .saturating_add(1);
+            // Q-13159: past the names a pass looks for, the segment is missing.
+            let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
+            let mut after = None;
+            for file_id in (fp.file_id.saturating_add(1)..=mark.file_id).take(limit) {
+                after = self.probe(file_id, g)?;
+                if after.is_some() {
+                    break;
+                }
+            }
+            let Some((n, f)) = after else {
+                return Ok(false);
+            };
+            let held = self
+                .segment_base(n, &*f)?
+                .is_some_and(|base| base > from && covered(&lost, g, from, base - 1));
+            if !held || n.file_id > gone.file_id {
+                return Ok(held);
+            }
+            next = n.file_id;
+        }
+        Ok(false)
+    }
+
+    /// The last sequence in force that segment `n` of an earlier generation can hold: its own last or, if lower, the
+    /// end restored of its generation; `None` where neither is known.
+    pub(super) fn in_force_through(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+        let restored = self.cfg.set_aside.through_of(n.generation);
+        Ok(self.sealed_last(n)?.into_iter().chain(restored).min())
     }
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
@@ -245,19 +410,7 @@ impl LogReader {
         first: u64,
         last: u64,
     ) -> Result<Judged, ReaderError> {
-        let path = self.cfg.dir.join(MANIFEST);
-        let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
-            Ok(f) => {
-                let len = f.len().map_err(io_err(&path))?;
-                let mut b = vec![0u8; usize::try_from(len).unwrap_or(0)];
-                let got = read_at_full(&*f, &mut b, 0).map_err(io_err(&path))?;
-                b.truncate(got);
-                b
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io_err(&path)(e)),
-        };
-        let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
+        let (bytes, m) = self.manifest_now()?;
         let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         if covered(&lost, n.generation, first, last) {
             return Ok(Judged::Covered);
@@ -315,7 +468,7 @@ impl LogReader {
                     None => None,
                 },
             };
-            let (Some(base), Some(last)) = (base, self.sealed_last(p)) else {
+            let (Some(base), Some(last)) = (base, self.sealed_last(p)?) else {
                 continue;
             };
             // A region at the next segment's head that the caller takes as lost starts at the missing positions

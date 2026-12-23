@@ -314,7 +314,7 @@ fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
     use kvik_log::fs::OpenMode;
     let path = r.dir.join(MANIFEST);
     let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
-    let bytes = super::super::super::run::read_whole(&*f).unwrap();
+    let bytes = kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT).unwrap();
     let image = read_image(&bytes, id).unwrap();
     let n = image.records.len();
     assert!(matches!(

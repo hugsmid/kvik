@@ -1,7 +1,8 @@
 [package]
 name = "kvik-export"
 version = "0.1.0"
-description = "Parquet export of kvik facts (roadmap 6.4; schema in docs/export.md)"
+# The signatures carry arrow's and parquet's types, whose major versions come often.
+description = "Parquet export of kvik facts (roadmap 6.4; schema in docs/export.md); outside kvik's 1.0 compatibility promise"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

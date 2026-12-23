@@ -27,14 +27,14 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::block::{BLOCK_HEADER_LEN, BlockHeader, encode_block as frame};
+use crate::block::{BLOCK_HEADER_LEN, BlockHeader, MAX_BODY_LEN, encode_block as frame};
 use crate::bytes::{u16_at, u32_at, u64_at};
 use crate::crc::crc32c;
 use crate::entries::consumer_name_ok;
 use crate::error::{Element, EncodeError, FormatError};
+use crate::fs::read_file;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
-use crate::store::read_all;
 use crate::writer::Position;
 use crate::writer::sources::{PositionSource, SourceContext, SourceReport};
 
@@ -54,6 +54,10 @@ pub const CURSORS_DIR: &str = "cursors";
 pub const CURSOR_BLOCK: u8 = 0x30;
 /// The size past which a cursor file is written again (A.15).
 pub const REWRITE_AT: u64 = 16 << 20;
+/// The longest cursor file: a header, one checkpoint block and one state block, as one written again holds, whatever
+/// their size.
+pub const MAX_CURSOR_FILE: u64 =
+    HEADER_LEN as u64 + 2 * (BLOCK_HEADER_LEN as u64 + MAX_BODY_LEN as u64);
 
 /// The latched state of a condition funnel (field 2, `spec.md` §6 Latch).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -417,7 +421,7 @@ pub fn read(
     store_id: &[u8; 16],
     consumer: &str,
 ) -> Result<Option<CursorFile>, CursorError> {
-    match read_all(fs, &path(store_dir, consumer)) {
+    match read_file(fs, &path(store_dir, consumer), MAX_CURSOR_FILE) {
         Ok(bytes) => decode(&bytes, store_id).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(CursorError::Unreadable),

@@ -50,6 +50,8 @@ pub(crate) struct Index {
     facts: PMap<u32, PMap<(i64, LogPos), Stored>>,
     /// Each batch's last position and commit time.
     commits: PMap<LogPos, i64>,
+    /// The first position, by the last, of each batch that does not follow the one taken before it.
+    after_gap: BTreeMap<LogPos, LogPos>,
     finder: Finder,
     /// Facts are not kept, only each series' [`Summary`] (roadmap 11.0: the writer's start and the deliverer need the
     /// registry and the commit times, not the facts).
@@ -349,6 +351,14 @@ impl Index {
             }
             sequence += item.sequences();
         }
+        let follows = self.commits.last().is_some_and(|(p, _)| {
+            (p.generation, p.sequence + 1) == (b.first.generation, b.first.sequence)
+        });
+        if follows {
+            self.after_gap.remove(&b.last);
+        } else {
+            self.after_gap.insert(b.last, b.first);
+        }
         self.commits.insert(b.last, b.commit_time);
         if let Some(f) = &self.fold {
             f.batch(b);
@@ -364,6 +374,7 @@ impl Index {
         self.entries.retain(|p, _| keep(p));
         let taken = self.commits.len();
         self.commits.retain(|p, _| keep(p));
+        self.after_gap.retain(|p, _| keep(p));
         self.stale |= self.no_facts && self.commits.len() != taken;
         if self
             .facts
@@ -517,7 +528,20 @@ impl Index {
         self.commit_at(at).unwrap_or_default()
     }
 
-    /// The commit time of the batch holding `p`, if it is kept.
+    /// The commit time of the batch that holds `p`, or `None` where no batch taken does (released, lost or below a
+    /// seed).
+    pub(crate) fn commit_time_at(&self, p: LogPos) -> Option<i64> {
+        let (last, t) = self
+            .commits
+            .range(Bound::Included(&p), Bound::Unbounded)
+            .next()?;
+        self.after_gap
+            .get(last)
+            .is_none_or(|first| *first <= p)
+            .then_some(*t)
+    }
+
+    /// The commit time of the first batch kept that ends at or after `p`.
     pub(crate) fn commit_time_of(&self, p: LogPos) -> Option<i64> {
         self.commits
             .range(std::ops::Bound::Included(&p), std::ops::Bound::Unbounded)

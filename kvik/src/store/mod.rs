@@ -27,7 +27,9 @@ use crate::read::{
     Aggregate, CalendarPeriod, CalendarWindow, ChartData, Facts, Live, ReaderState, Resolution,
     View, Window, WindowResult,
 };
-use crate::series::{ExcessPrecision, ParameterChange, SeriesInfo, SeriesKey, SeriesSpec};
+#[cfg(feature = "unstable")]
+use crate::series::ExcessPrecision;
+use crate::series::{ParameterChange, SeriesInfo, SeriesKey, SeriesSpec};
 use crate::time::{TimeRange, Timestamp, ZoneName};
 use crate::types::{Ack, Fact, FactRow, Intent, Pending, Position, Reading, SeriesId};
 
@@ -203,9 +205,14 @@ impl Store {
             _r => Err(DefineError::Write(drill_refusal())))
     }
 
-    /// Changes a series' parameters from an effective event time (spec
-    /// §2.1). Both backends support only the retention class, which takes
-    /// effect at its position.
+    /// Changes a series' parameters (spec §2.1): the lateness bound for
+    /// readings with `t` at or after `effective_from`, the expected interval
+    /// and the retention class. The staleness limit, unless it was set,
+    /// follows the expected interval, which is then taken from
+    /// [`Timestamp::MIN`] only. The retention class takes effect at once,
+    /// whatever `effective_from` says. A change of the staleness limit itself
+    /// or of the counter rules is not supported yet; a refused call changes
+    /// nothing.
     pub async fn set_parameters(
         &self,
         id: SeriesId,
@@ -217,12 +224,13 @@ impl Store {
             m => m.shared
                 .with(|s| s.set_parameters(m.epoch, id, effective_from, change))
                 .map_err(|e| e.define(dir)),
-            d => d.set_parameters(id, &change).map_err(|e| e.define(dir)),
+            d => d.set_parameters(id, effective_from, &change).map_err(|e| e.define(dir)),
             _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Raises a decimal series' scale from this entry's position on. Not
     /// supported yet by either backend, which have no decimal series.
+    #[cfg(feature = "unstable")]
     pub async fn raise_scale(&self, id: SeriesId, scale: u8) -> Result<(), DefineError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -234,6 +242,7 @@ impl Store {
     /// Changes a decimal series' excess-precision policy from this entry's
     /// position on (spec §2.1 `excess precision`). Not supported yet by
     /// either backend, which have no decimal series.
+    #[cfg(feature = "unstable")]
     pub async fn set_excess_precision(
         &self,
         id: SeriesId,
@@ -383,15 +392,18 @@ impl Store {
         }
     }
 
-    /// Runs the timer evaluations due by the clock now: window expiry,
-    /// held-for and stale-for conditions, scheduled values taking effect
-    /// (spec §4 Timers, §6 Cadence).
+    /// Runs due timers now: window expiry, held-for and stale-for
+    /// conditions, scheduled values taking effect, by the clock's time (spec
+    /// §4 Timers, §6 Cadence).
     ///
-    /// **Temporary.** With the model backend timers advance only when the
-    /// store is called: here, and before every emit and delivery poll. The
-    /// durable backend runs self-repair's step here (closing a loss whose
-    /// re-send stage ended), as it does at each open and in `repair_done`
-    /// (Q-12045). This call will go.
+    /// Both backends also run self-repair's step here (closing a loss that is
+    /// restored from its copies or whose re-send stage ended), and the
+    /// durable backend writes the cursor files that are due. It runs its
+    /// timers and that step itself about once a second (Q-12045), the timers
+    /// unless [`Env::background_timers`](crate::env::Env::background_timers)
+    /// is off. The model backend runs them only when the store is called:
+    /// here, and before every emit and delivery poll; self-repair's step only
+    /// here and at its open (Q-12748).
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -510,9 +522,10 @@ impl Store {
 
     /// The open re-send requests (`spec.md` §8 Self-repair stage 2): each
     /// open request at the first call, then each new or changed one, once per
-    /// `(identity, first, last, until)`. The model backend offers none yet.
-    /// `next` returns `None` while none is open, so a `for` loop ends at the
-    /// first quiet moment; call `next` again later for more.
+    /// `(identity, first, last, until)`. The model backend names no receive
+    /// times and no series. `next` returns `None` while none is open, so a
+    /// `for` loop ends at the first quiet moment; call `next` again later for
+    /// more.
     pub fn repairs(&self) -> Repairs {
         Repairs {
             store: self.clone(),
@@ -526,7 +539,9 @@ impl Store {
     /// nothing. Refused while read-only and in a drill.
     pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError> {
         by_backend!(self,
-            _m => Ok(()),
+            m => m.shared
+                .with(|s| s.repair_done(m.epoch, identity))
+                .map_err(|e| e.write(self.dir_path())),
             d => d.repair_done(identity),
             _r => Err(drill_refusal()))
     }
@@ -558,10 +573,12 @@ impl Store {
             r => r.reader().lost_check(file, abandon_sources))
     }
 
-    /// Every corruption nobody has named seen (spec §8 Attention); empty:
-    /// nobody needs to look.
+    /// What asks for a person now (spec §8 Attention): each corruption
+    /// nobody has named seen, repeated corruption, a fault and a failed or
+    /// stalled backup; empty: nobody needs to look. The model backend
+    /// attaches no backup and never reports one failed (Q-12747).
     pub fn attention(&self) -> Vec<Alert> {
-        by_backend!(self, _m => Vec::new(), d => d.attention(), r => r.reader().attention())
+        by_backend!(self, m => m.shared.with(|s| s.attention()), d => d.attention(), r => r.reader().attention())
     }
 
     /// Names corruptions seen, so that they stop alerting; an id the
@@ -571,7 +588,7 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared
-                .with(|s| s.acknowledge_corruptions(m.epoch))
+                .with(|s| s.acknowledge_corruptions(m.epoch, ids))
                 .map_err(|e| e.write(dir)),
             d => d.acknowledge_corruptions(ids),
             _r => Err(drill_refusal()))
@@ -628,7 +645,7 @@ impl Store {
     /// Restore) and returns what it restored once every file is installed or
     /// recorded lost and the generation's first mark is written. Holds the
     /// directory's lock for the whole call. `options` is a [`RestoreMode`](crate::RestoreMode), or names the store
-    /// too. `Partial` is not supported yet.
+    /// too.
     pub async fn restore<S: BackupSink + 'static>(
         dir: impl Into<PathBuf>,
         sink: S,
@@ -761,7 +778,8 @@ impl Iterator for Repairs {
     fn next(&mut self) -> Option<crate::ResendRequest> {
         let open = match &self.store.inner {
             StoreInner::Durable(d) => d.resend_requests(),
-            StoreInner::Model(_) | StoreInner::Drill(_) => Vec::new(),
+            StoreInner::Model(m) => m.shared.with(|s| s.resend_requests()),
+            StoreInner::Drill(_) => Vec::new(),
         };
         open.into_iter()
             .find(|r| self.given.insert(crate::durable::repair::driver::key(r)))

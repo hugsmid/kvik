@@ -323,6 +323,7 @@ impl TreeFiles {
         let b = read_file(
             &*self.fs,
             &self.dir.join(part_name(self.id.generation, r.file_id)),
+            r.byte_len,
         )
         .ok()?;
         if b.len() as u64 != r.byte_len {

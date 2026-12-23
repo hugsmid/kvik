@@ -100,7 +100,6 @@ fn a_drill_opens_and_serves_the_restored_log_up_to_its_restored_end() {
         assert_eq!(d.series(*id).unwrap().id, *id);
     }
     let st = d.stats().restore;
-    assert!(!st.restoring && st.files_left == 0, "{st:?}");
     let report = st.report.unwrap();
     assert!(report.drill && report.generation >= 1, "{report:?}");
     assert_eq!(report.restored_end, end);

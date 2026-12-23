@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::parts_and_lookup::{reader, store};
 use crate::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
-use crate::mark::{MARK_LEN, MarkSlot, SLOT_LEN, SLOT_OFFSETS, read_mark};
+use crate::mark::{
+    MARK_LEN, MarkSlot, ResetStamp, SLOT_LEN, SLOT_OFFSETS, encode_mark_file, read_mark,
+};
 use crate::reader::{LogReader, ReaderConfig};
 use crate::store::MARK;
 use crate::writer::SystemClock;
@@ -271,4 +273,25 @@ fn a_lookup_whose_retries_run_out_does_not_lower_a_mark_another_lookup_raised_me
         })
         .unwrap();
     assert_eq!(next.counter, hi);
+}
+
+#[test]
+fn a_mark_at_the_counter_last_read_under_another_reset_stamp_has_moved() {
+    let (fs, log) = store(2);
+    log.shutdown().unwrap();
+    let mut r = reader(&fs, 1);
+    r.refresh().unwrap();
+    assert!(!r.mark_moved().unwrap());
+    let path = Path::new("s").join(crate::store::LOG_DIR).join(MARK);
+    let (_, m) = read_mark(&fs.read(&path).unwrap(), &[1; 16])
+        .unwrap()
+        .unwrap();
+    let reset = MarkSlot {
+        stamp: ResetStamp::new_at(m.last_sequence),
+        ..m
+    };
+    fs.poke(&path, 0, &encode_mark_file([Some(reset), None]));
+    assert!(r.mark_moved().unwrap());
+    assert_eq!(r.refresh().unwrap().state.stamp, reset.stamp);
+    assert!(!r.mark_moved().unwrap());
 }

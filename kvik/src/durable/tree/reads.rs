@@ -15,7 +15,7 @@ use kvik_tree::set::{Policy, merge, next_root, plan};
 use kvik_tree::write::{DIR, Identity, Opening, TreeFiles, part_name, root_name};
 use proptest::prelude::*;
 
-use super::tests::{open, open_hand, open_with, wait};
+use super::tests::{open, open_hand, open_with, wait, wait_started_of};
 use crate::durable::reader::DurableReader;
 use crate::durable::windows::nodes::{MINUTES_USED, NODES_USED};
 use crate::durable::{Writer, buckets_of, windows};
@@ -162,6 +162,8 @@ impl Rig {
         } else {
             open(&fs, &clock, &dir)
         };
+        // Q-1832: a start's scan that meets the definitions marks the series for rebuild, and a stop rebuilds none.
+        wait_started_of(&w);
         let ids = SHAPES
             .iter()
             .map(|&s| (w.define(&spec(s, every)).unwrap(), s))
@@ -560,6 +562,7 @@ impl Rig {
             wall: now,
             now: Duration::ZERO,
             reset_after: None,
+            lost: &[],
         };
         let (mut files, _) =
             TreeFiles::start(Arc::new(self.fs.clone()), &self.dir, id, at, |_| false).unwrap();

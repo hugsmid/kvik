@@ -47,8 +47,6 @@ pub(crate) enum DriveError {
 }
 
 /// Why the chunk job may not run in this process although the manifest opened or was found unusable.
-// The causes are read by the job's health reason (design 4.1 C1c2, Q-3630).
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) enum Hold {
     /// The catalogue's rule is undecided or a provisional rebuild holds runs (design 4.1 C1a).
@@ -59,6 +57,24 @@ pub(crate) enum Hold {
     Contradicts(String),
     /// The start's clean-up of `data/` failed (Q-3632).
     CleanUp(io::Error),
+}
+
+impl Hold {
+    /// The health reason; an undecided rule raises none, as a rebuild it waits for has its own (Q-13231).
+    pub(crate) fn reason(&self) -> Option<crate::Reason> {
+        use crate::health::ManifestHold as C;
+        let cause = match self {
+            Hold::Undecided => return None,
+            Hold::Corrupt => C::Corrupt,
+            Hold::Contradicts(detail) => C::Contradicts {
+                detail: detail.clone(),
+            },
+            Hold::CleanUp(e) => C::CleanUp {
+                error: e.to_string(),
+            },
+        };
+        Some(crate::Reason::ManifestHeld { cause })
+    }
 }
 
 /// The highest position `body` names, if any (M-2).
@@ -139,6 +155,12 @@ impl StoreManifest {
         let epoch = self.on_result(r)?;
         self.published.announce(epoch);
         Ok(epoch)
+    }
+
+    /// Whether [`StoreManifest::append`] of `body` would be refused now; writes nothing.
+    pub(crate) fn check_append(&self, body: Body, written_at: i64) -> Result<(), DriveError> {
+        self.check_mark(&body)?;
+        Ok(self.appender.check_append(body, written_at)?)
     }
 
     /// Appends a `0x26` reason 1 naming log segment `file_id`, built from the catalogue's entry at the append: only
@@ -612,6 +634,7 @@ mod corrupt_start;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
+pub(crate) mod unlisted;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 
 #[cfg(test)]

@@ -96,10 +96,13 @@ impl kvik_log::writer::Clock for ReaderClock {
     }
 }
 
+/// The newest `t` of each series.
+pub(crate) type NewestTimes = Arc<BTreeMap<u32, i64>>;
+
 /// See the module documentation.
 #[derive(Debug)]
 pub(crate) struct DurableReader {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     env: Env,
     /// For the loss states it reports (`ReaderConfig::repair`).
     repair: crate::config::RepairConfig,
@@ -137,6 +140,8 @@ pub(crate) struct DurableReader {
     searched: Mutex<BTreeMap<u32, latest::Searched>>,
     /// Live values found in the log because a state could not tell.
     searches: AtomicU64,
+    /// [`DurableReader::compacted_latest`] and the manifest epoch it was read at.
+    compacted_latest: Mutex<Option<(u64, NewestTimes)>>,
     /// The first round continued a series directory.
     seeded: AtomicBool,
     /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
@@ -329,6 +334,7 @@ impl DurableReader {
             rows_read: AtomicBool::new(false),
             searched: Mutex::new(BTreeMap::new()),
             searches: AtomicU64::new(0),
+            compacted_latest: Mutex::new(None),
             #[cfg(test)]
             lookups_made: AtomicU64::new(0),
             #[cfg(test)]
@@ -401,7 +407,14 @@ impl DurableReader {
         if self.no_tree.load(Ordering::Relaxed) {
             return None;
         }
-        super::tree::read::at_cut(&self.tree, &self.dir, &self.env, self.store_id, v.cut())
+        super::tree::read::at_cut(
+            &self.tree,
+            &self.dir,
+            &self.env,
+            self.store_id,
+            v.cut(),
+            v.lost_ranges(),
+        )
     }
 
     /// Starts its tree state again with a block cache of `cap` bytes of weight.
@@ -496,6 +509,11 @@ impl DurableReader {
         self.end(v)
     }
 
+    /// The longest a cut lives and a live session goes uncalled.
+    pub(crate) fn cut_max_age(&self) -> Duration {
+        self.cut_max_age
+    }
+
     /// The shared tail of the live sessions on this reader.
     pub(crate) fn hub(&self) -> &Hub {
         &self.hub
@@ -545,8 +563,9 @@ impl DurableReader {
                 &self.dir.join(kvik_log::store::MANIFEST),
                 kvik_log::fs::OpenMode::Read,
             )
-            .and_then(|f| crate::durable::compact::read_whole(&*f))
-        {
+            .and_then(|f| {
+                crate::durable::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE)
+            }) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e.to_string())),
@@ -628,11 +647,14 @@ impl DurableReader {
         {
             return Ok(v.clone());
         }
-        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
-            if let Some(c) = tail.and_then(Collector::failed) {
-                self.hub.finish(Some(c), self.monotonic(), self.cut_max_age);
+        let lag = |c: Option<Collector>| {
+            if c.is_some() {
+                self.hub.finish(c, self.monotonic(), self.cut_max_age);
                 self.hub.ring_pending();
             }
+        };
+        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
+            lag(tail.and_then(Collector::failed));
             e
         };
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
@@ -672,8 +694,9 @@ impl DurableReader {
                 },
             );
             match taken {
+                // Both reseeds end the round before the seed is tried: a failed one must not lose the lag (Q-1203).
                 Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     log.restart();
                     w.latest = None;
                 }
@@ -684,7 +707,7 @@ impl DurableReader {
                 Err(ReaderError::SegmentMissing { file_id })
                     if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
                 {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     w.latest = None;
                     passed_over = true;
                 }
@@ -828,6 +851,28 @@ impl DurableReader {
         self.lock().part = part;
     }
 
+    /// The greatest `t` of each series the compacted files hold at `v`'s cut. The latest state may lack a released
+    /// fact (Q-11597), also one that continues a series directory: a start over the kept log alone writes such.
+    pub(crate) fn compacted_latest(&self, v: &View) -> Result<NewestTimes, String> {
+        let epoch = v.chunks().epoch();
+        let mut kept = super::lock(&self.compacted_latest);
+        if let Some((e, held)) = &*kept
+            && *e == epoch
+        {
+            return Ok(held.clone());
+        }
+        let read = super::read::chunk_source::latest_by_series(
+            &*self.env.fs,
+            &self.dir,
+            self.store_id,
+            v.chunks(),
+        )
+        .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
+        let read = Arc::new(read);
+        *kept = Some((epoch, read.clone()));
+        Ok(read)
+    }
+
     /// Live values found in the log because a state could not tell.
     #[cfg(test)]
     pub(crate) fn searches(&self) -> u64 {
@@ -940,13 +985,12 @@ impl DurableReader {
     /// read, and the lost ranges this reader's reads found, less the positions live compacted files serve (Q-10445).
     /// `state` and `acknowledged` are the catalogue's (F-1, Q-7042): unreadable, nothing reads as closed.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
-        let mut out = self.with_latest(|v| {
+        self.with_latest(|v| {
             let mut out = losses_of(v);
+            self.mark(&mut out);
             super::loss::unserved(&mut out, v.chunks(), &|f| self.latch.serves(f));
             Ok(out)
-        })?;
-        self.mark(&mut out);
-        Ok(out)
+        })
     }
 
     /// Sets `state` and `acknowledged` on `reports` from the manifest as read now.
@@ -955,9 +999,15 @@ impl DurableReader {
             .mark(reports, &self.repair, self.env.clock.wall().0);
     }
 
-    /// Every corruption no manifest record names as seen.
+    /// What the manifest shows for a person, by this reader's own `repair` keys: a reader knows no fault and no backup.
     pub(crate) fn attention(&self) -> Vec<crate::health::Alert> {
-        self.acks().alerts()
+        self.acks().attention(&self.repair, self.env.clock.wall().0)
+    }
+
+    /// `Reason::StorageSuspect` by this reader's own `repair` keys, while it holds.
+    pub(crate) fn suspect(&self) -> Option<crate::health::Reason> {
+        self.acks()
+            .suspect_reason(&self.repair, self.env.clock.wall().0)
     }
 
     /// `lost_check` from the catalogue and an unsynced listing, writing nothing; it cannot see the chunk job or the

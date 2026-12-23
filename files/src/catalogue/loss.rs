@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kvik_log::manifest::{LostRange, RecordPosition};
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
 use super::Catalogue;
 use crate::corruption::Corruption;
@@ -59,9 +59,24 @@ pub struct Loss {
     pub acknowledged: bool,
     /// The latest `written_at` of the records that name it (repair-85c R-4).
     pub written_at: i64,
+    /// Every log-scoped record as attention reads it, in order.
+    pub log_named: Vec<LogRecord>,
     /// Every log-scoped record as `(epoch, first, last)`, in order.
     log_records: Vec<(u64, RecordPosition, RecordPosition)>,
     latest: LostRange,
+}
+
+/// One log-scoped lost-range record, for the corruption it names (`spec.md` §8 Attention).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogRecord {
+    /// Its identity epoch, comparable with a finding's.
+    pub identity_epoch: u64,
+    /// When it was written.
+    pub written_at: i64,
+    /// Its first position.
+    pub first: RecordPosition,
+    /// Its cause.
+    pub cause: LossCause,
 }
 
 /// A compacted file lost under a loss (`0x23` fields 14 and 15).
@@ -107,7 +122,20 @@ impl Loss {
 }
 
 impl Catalogue {
-    pub(super) fn record_loss(&mut self, epoch: u64, written_at: i64, l: &LostRange) {
+    pub(super) fn record_loss(
+        &mut self,
+        epoch: u64,
+        identity: u64,
+        written_at: i64,
+        l: &LostRange,
+    ) {
+        let back: BTreeSet<FileRef> = self
+            .losses
+            .get(&l.identity)
+            .into_iter()
+            .flat_map(|x| x.files.iter().filter(|f| self.is_back(f)))
+            .map(|f| f.file)
+            .collect();
         let loss = self.losses.entry(l.identity).or_insert_with(|| Loss {
             log: None,
             files: Vec::new(),
@@ -117,6 +145,7 @@ impl Catalogue {
             log_acknowledged: false,
             acknowledged: false,
             written_at,
+            log_named: Vec::new(),
             log_records: Vec::new(),
             latest: l.clone(),
         });
@@ -135,7 +164,13 @@ impl Catalogue {
                     .unwrap_or(0);
                 let finding = Corruption::File { file, epoch: at };
                 match loss.files.iter_mut().find(|f| f.file == file) {
-                    Some(f) => f.latest_epoch = epoch,
+                    Some(f) => {
+                        // Lost again after it was listed again: the new finding is the one to see (Q-7030).
+                        if back.contains(&file) {
+                            f.finding = finding;
+                        }
+                        f.latest_epoch = epoch;
+                    }
                     None => loss.files.push(LostFile {
                         file,
                         record: l.clone(),
@@ -156,6 +191,12 @@ impl Catalogue {
                     None => l.clone(),
                 };
                 loss.log = Some(widened);
+                loss.log_named.push(LogRecord {
+                    identity_epoch: identity,
+                    written_at,
+                    first: l.first,
+                    cause: l.cause,
+                });
                 loss.log_records.push((epoch, l.first, l.last));
                 loss.log_spans.push((l.file_id, l.offset, l.length));
                 loss.log_epoch.get_or_insert(epoch);
@@ -208,6 +249,9 @@ impl Catalogue {
                 self.cleared.insert(*c);
                 if let Corruption::File { file, .. } = c {
                     self.refresh_quarantined(*file);
+                    if a.outcome == Some(OUTCOME_FROM_COPY) {
+                        self.prove_listing(*file);
+                    }
                 }
             }
         }
@@ -351,26 +395,26 @@ impl Catalogue {
         self.cleared.contains(c)
     }
 
-    /// Every file a file-scoped lost-range record names, each once.
+    /// Every file a file-scoped lost-range record names and no later record lists again (Q-12876), each once.
     pub fn lost_files(&self) -> impl Iterator<Item = &LostFile> {
         let mut once = BTreeSet::new();
         self.losses
             .values()
-            .flat_map(|l| l.files.iter())
+            .flat_map(|l| self.still_lost(l))
             .filter(move |f| once.insert(f.file))
     }
 
-    /// The epoch of the earliest record naming `f` lost, under any identity.
+    /// The epoch of the earliest record naming the lost file `f`, under any identity.
     pub fn lost_file_epoch(&self, f: FileRef) -> Option<u64> {
         self.losses
             .values()
-            .flat_map(|l| l.files.iter())
+            .flat_map(|l| self.still_lost(l))
             .filter(|l| l.file == f)
             .map(|l| l.epoch)
             .min()
     }
 
-    /// Whether a file-scoped lost-range record names `f`.
+    /// Whether `f` is one of [`Catalogue::lost_files`].
     pub fn is_lost_file(&self, f: FileRef) -> bool {
         self.lost_files().any(|l| l.file == f)
     }
@@ -388,7 +432,7 @@ pub(super) type Findings = BTreeMap<FileRef, BTreeSet<u64>>;
 
 /// Whether `ranges` together hold every position of `first..=last`; positions follow one another within a generation.
 /// Sorted, disjoint ranges covering what `ranges` covers; ranges that abut join.
-fn union(
+pub(super) fn union(
     mut ranges: Vec<(RecordPosition, RecordPosition)>,
 ) -> Vec<(RecordPosition, RecordPosition)> {
     ranges.sort();
@@ -407,7 +451,7 @@ fn union(
 }
 
 /// Whether one range of a [`union`] holds `first..=last`.
-fn inside(
+pub(super) fn inside(
     union: &[(RecordPosition, RecordPosition)],
     first: RecordPosition,
     last: RecordPosition,

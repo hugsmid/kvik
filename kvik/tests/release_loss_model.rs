@@ -33,6 +33,7 @@ enum Op {
     Scrub,
     LostCheck(u8, bool),
     RecordLost(u8, bool),
+    FileBack(u8),
     Advance(Nanos),
     Synced(bool),
     Release,
@@ -53,6 +54,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Scrub),
         1 => (any::<u8>(), any::<bool>()).prop_map(|(k, a)| Op::LostCheck(k, a)),
         3 => (any::<u8>(), any::<bool>()).prop_map(|(k, a)| Op::RecordLost(k, a)),
+        1 => any::<u8>().prop_map(Op::FileBack),
         6 => prop_oneof![1 => Just(HOUR), 1 => Just(DAY), 3 => Just(8 * DAY)].prop_map(Op::Advance),
         1 => prop_oneof![4 => Just(true), 1 => Just(false)].prop_map(Op::Synced),
         6 => Just(Op::Release),
@@ -84,6 +86,7 @@ struct Cover {
     d4: u64,
     log_scoped_over_lost_file: u64,
     whole_segment_losses: u64,
+    files_back: u64,
 }
 
 struct Run {
@@ -241,6 +244,34 @@ impl Run {
                         self.restarted_since_call = false;
                         self.after_record(f);
                     }
+                }
+            }
+            // The bucket holds the copy for the swap only: these histories have no backup. A lost file is swapped only
+            // while its retired name is on disk, which the store always keeps and the model may remove.
+            Op::FileBack(k) => {
+                let d = &self.m.disk;
+                let lost: Vec<FileId> = d
+                    .lost_files()
+                    .into_iter()
+                    .map(|(f, ..)| f)
+                    .filter(|f| d.hot.contains(f))
+                    .collect();
+                if lost.is_empty() {
+                    return;
+                }
+                let f = lost[k as usize % lost.len()];
+                let Some(hash) = self.m.disk.manifest_hash(f) else {
+                    return;
+                };
+                let copy = self.m.disk.files[&f].clone();
+                self.m.disk.bucket.objects.insert(f, (hash, copy));
+                let back = self.m.restore_file(f);
+                self.m.disk.bucket.objects.remove(&f);
+                if back {
+                    let v = self.view();
+                    let r = pair(&self.m, f);
+                    assert!(!v.c.is_lost_file(r) && v.c.file(r).unwrap().is_live());
+                    cover.files_back += 1;
                 }
             }
             Op::Advance(d) => self.m.advance(d),
@@ -680,6 +711,7 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
         ),
         ("D-4", c.d4, 1200),
         ("whole-segment log losses", c.whole_segment_losses, 40),
+        ("lost files listed again", c.files_back, 7),
         (
             "released over a log-scoped loss",
             c.released_over_log_loss,
@@ -876,4 +908,29 @@ fn a_gap_record_names_the_segment_it_was_cut_from_not_segment_zero() {
         Advance(8 * DAY),
     ]);
     assert_eq!(c.gap_losses, 1);
+}
+
+#[test]
+fn a_lost_file_that_is_back_covers_its_segment_again_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        Corrupt(7),
+        Scrub,
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        FileBack(0),
+        Ingest(0, 1),
+        Seal,
+        RemoveRetired,
+        Advance(8 * DAY),
+        RemoveRetired,
+        Release,
+    ]);
+    assert_eq!(c.files_back, 1);
+    assert_eq!((c.released, c.released_under_loss), (2, 0));
 }

@@ -131,7 +131,10 @@ pub(crate) fn scan_below(
             latch.note(&found);
         }
         for e in &u.events {
-            if let ReadEvent::Corruption { file_id, region } = e {
+            if let ReadEvent::Corruption {
+                file_id, region, ..
+            } = e
+            {
                 out.regions.insert(*file_id, region.start, region.end);
             }
         }
