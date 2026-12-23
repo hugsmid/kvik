@@ -1345,8 +1345,9 @@ root names is not that root's. A part not used is read from the segments by a re
 **Series directory body** (48 bytes, then the entries): 0 `through` (12); 12 `lost` `u32`, the positions of `through`'s
 generation at or below it that the root's lost ranges (the manifest's, merged by identity) covered when it was
 written, saturating at `u32::MAX`; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
-time the candidates and pending facts are judged at (the later of the write time and every `received_at` the entries
-cover); 40 count `u32`; 44 `record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
+time the candidates and pending facts are judged at (the latest of the write time, every `received_at` the entries
+cover and, after a start that took the state of released facts, the wall clock it took them at); 40 count `u32`; 44
+`record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
 and hold the series' state as of `through` (`spec.md` §7 Derived files). After a start over a released prefix the
 latest state of the released facts (latest `t`, lateness reference, candidate, pending fact and last arrival) comes
 from the compacted files, the counts from the kept log alone (Q-13618, Q-13620). A file is a function of the kept log only

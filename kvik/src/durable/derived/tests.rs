@@ -303,6 +303,7 @@ fn follows_the_whole_log(h: &[Vec<Gen>], cut: usize, later: i64, skew: i64) {
             .fact_series()
             .map(|id| (id, state_below(&released, &kept, id, now)))
             .collect(),
+        now,
     );
     for b in &h[cut..] {
         fold.batch(b);
@@ -423,7 +424,7 @@ fn a_clock_stepped_back_after_the_start_leaves_the_candidate_of_released_facts_j
     }
 }
 
-/// Receive times rise within a generation only (`format.md` A.4 `commit_time`).
+/// Receive times rise within a generation only (`format.md` A.7 `commit_time`).
 #[test]
 fn released_facts_are_judged_at_the_latest_receive_time_up_to_each() {
     let h = history(&[good(1, 0), good(1, 5)]);

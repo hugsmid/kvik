@@ -15121,8 +15121,10 @@ released reading as new.
 directory is written: a series whose released facts may be its newest gets their state from its newest compacted rows,
 and any other is marked unsure up to its released facts' latest `t` until a later good fact, or for good when that `t`
 is ahead of the clock at the start: a kept fact ahead that falls due says nothing of a released one ahead. A series
-whose newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read. A
-seeded start does nothing more than before.
+whose newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read.
+The directory is never judged earlier than the start's clock, since a fact in force before then may not have been read:
+a clock ahead at the start and corrected after would otherwise leave a pending fact and no value. A seeded start does
+nothing more than before.
 A start from the log reads one block for each series whose newest fact is released: about 15 µs a series in memory, so
 within noise for 100 such series and about 0.15 s more for 10,000 (`docs/measurements/chunks-step3-release.md`).
 **Settle by.** Roadmap 8.4.

@@ -174,9 +174,11 @@ impl SeriesFold {
     }
 
     /// Takes the states of the facts below the kept log, before its first batch (`format.md` A.18): `applied` stays
-    /// at the origin, so that every kept fact is folded on them.
-    pub(crate) fn below(&self, states: BTreeMap<u32, State>) {
-        lock(&self.fold).series = states;
+    /// at the origin, so that every kept fact is folded on them. They are judged at `now`, and nothing after earlier.
+    pub(crate) fn below(&self, states: BTreeMap<u32, State>, now: i64) {
+        let mut f = lock(&self.fold);
+        f.horizon = f.horizon.max(now);
+        f.series = states;
     }
 
     /// The last arrival of each series whose last fact cannot have been outranked.
@@ -258,8 +260,8 @@ impl SeriesFold {
         }
     }
 
-    /// The entries as of a position at or below `limit`, judged at the later of `written_at` and every receive
-    /// time folded.
+    /// The entries as of a position at or below `limit`, judged at the latest of `written_at`, every receive
+    /// time folded and the time [`SeriesFold::below`] was given.
     pub(crate) fn entries(&self, limit: LogPos, written_at: i64) -> Option<SeriesEntries> {
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);

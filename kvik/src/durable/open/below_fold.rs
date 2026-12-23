@@ -89,7 +89,7 @@ pub(super) fn complete(
     };
     match files.states(index, &compacted.below) {
         Ok((states, arrivals)) => {
-            hook.fold.below(states);
+            hook.fold.below(states, now);
             restored.arrivals = arrivals;
         }
         Err(Unreadable) => derived::passed_over(hook),

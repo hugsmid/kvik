@@ -548,6 +548,11 @@ fn a_directory_written_once_a_clock_ahead_at_the_start_stepped_back_is_judged_at
     unseeded_start(&r);
     let got = entry(&r, ids[0]).unwrap();
     assert_eq!(got.candidate.map(|c| c.t), Some(ahead), "{got:?}");
+    let live = reader(&r).live(ids[0]).map(|v| format!("{v:?}"));
+    assert!(
+        live.as_ref().is_ok_and(|v| v.contains("IN-FORCE")),
+        "{live:?}"
+    );
 }
 
 fn reader(r: &Rig) -> Reader {
