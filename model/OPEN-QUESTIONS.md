@@ -17001,8 +17001,7 @@ is verified in deep, is not recorded lost, and has its records uploaded, and tog
 Every one of them is needed, since files of one run cover the same range with different series (Q-12783). The finding,
 its alert and health still tell of the lost object. The figure steps back when a merge replaces a verified file over
 such a segment, until the merge's output is uploaded and verified. A segment that is not released still stops the
-figure. Alternative:
-the figure stops, and says exactly what a restore of today brings back.
+figure. Alternative: the figure stops, and says exactly what a restore of today brings back.
 Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
 **Settle by.** The interface freeze before 1.0.
 
@@ -17024,8 +17023,8 @@ followed upwards: symbolic links are not resolved, and for a relative path nothi
 at. The path is read from its end: a `.` changes nothing, a `..` cancels the next name before it that no other `..` has
 cancelled, and every other name stands. What is left of the path counts as a directory above only when no `..` is
 waiting for its name and at least one name stands. So the directory itself, however written, is never taken for one
-above it, and a restore into `.` can be resumed and run again; `../restores/today` is not inside the working directory. Alternative: resolve the path first, which
-needs a call the file system interface does not have.
+above it, and a restore into `.` can be resumed and run again; `../restores/today` is not inside the working directory.
+Alternative: resolve the path first, which needs a call the file system interface does not have.
 Tests: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`,
 `a_store_directory_does_not_lie_inside_itself_however_its_path_is_written`,
 `every_path_of_dots_and_names_finds_the_store_above_it_and_no_other`; `cli/tests/restore_binary.rs`
