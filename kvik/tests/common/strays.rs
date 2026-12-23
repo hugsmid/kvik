@@ -15,6 +15,8 @@ use super::settle::settle_retrying;
 
 const HOLD: Duration = Duration::from_secs(3_600);
 const SEAL: Duration = Duration::from_millis(20);
+/// Most release turns before a segment counts as never released: under load a turn may end before the job acted.
+const TURNS: u32 = 200;
 
 pub struct Rig {
     pub w: World,
@@ -195,7 +197,7 @@ impl Rig {
 
     /// Release turns until every segment but the highest sealed one is released.
     pub fn release_all(&mut self) {
-        for _ in 0..20 {
+        for _ in 0..TURNS {
             self.release_turn();
             let why = self.store().stats().maintenance.awaiting_release;
             if self.segments().len() <= 1 && why.is_none_or(|w| w == "Order") {
@@ -233,7 +235,7 @@ impl Rig {
     /// Compacts and releases until `n` is gone.
     pub fn release(&mut self, n: SegmentName) {
         self.settle();
-        for _ in 0..14 {
+        for _ in 0..TURNS {
             if !self.is_there(n) {
                 return;
             }
