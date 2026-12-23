@@ -136,3 +136,6 @@ Moved out of 1.0; not counted above. The format keeps room for each.
 - Hourly export by position
 - Label parts (`format.md` A.19): writing, merging and rebuilding them, and release and compaction over them (Q-9986,
   Q-13177); until then a sealed segment holding label changes is not released
+- Joined log files: sealed segments joined into one file (`format.md` A.14 `0x2C`; Q-13538)
+- The manifest snapshot: a manifest that begins with what its earlier records amount to (A.14 `0x2D`; Q-13539)
+- A restore record in parts, for a store that lists more files than one record holds (A.14 `0x25` field 19; Q-292)
