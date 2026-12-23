@@ -160,8 +160,8 @@ pub struct Catalogue {
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
     released: BTreeMap<FileRef, u64>,
-    /// Each moved file's tier, with the identity epoch of the move that put it there (Q-10161).
-    placed: BTreeMap<FileRef, (u64, Tier)>,
+    /// The latest move of each moved file (Q-10161).
+    placed: BTreeMap<FileRef, cold::Placed>,
     /// The identity epoch of the copy record that last marked a file verified in a tier, fresh records only.
     marked: BTreeMap<(FileRef, Tier), u64>,
     /// TIER GONE records by identity epoch.
@@ -574,6 +574,12 @@ impl Catalogue {
     /// The log segments residence records name, each with the epoch of the first record naming it.
     pub fn released(&self) -> &BTreeMap<FileRef, u64> {
         &self.released
+    }
+
+    /// The epoch in this manifest of the latest move (`0x29` value 2 or 3) of `f`, by which leases and irreversibility
+    /// are judged: a rebuilt manifest gives a carried move a new one.
+    pub fn moved_at(&self, f: FileRef) -> Option<u64> {
+        self.placed.get(&f).map(|p| p.epoch)
     }
 
     /// The files listed at `epoch`, for a reader that took it.

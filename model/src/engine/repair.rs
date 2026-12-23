@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
+use super::{Error, FileClass, FileId, Locality, ManifestOp, ManifestRecord, Model};
 use crate::recovery::{Acknowledged, Loss, LossCause, LossKind, LossState, Outcome};
 use crate::types::{HOUR, MINUTE, Nanos, Position};
 
@@ -595,6 +595,13 @@ impl Model {
         let cfg = self.config.repair;
         let mut judged = Vec::new();
         for f in missing {
+            // An absent tier is no evidence of a loss: judged once it is back.
+            if self.disk.locality(f) != Locality::Hot
+                && self.disk.cold_away
+                && self.disk.cold.contains(&f)
+            {
+                continue;
+            }
             let v = self.vol_mut()?;
             let tries = v.lookups.entry(f).or_default();
             tries.push(wall);

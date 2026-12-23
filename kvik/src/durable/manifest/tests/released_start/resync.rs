@@ -233,3 +233,91 @@ fn a_start_after_a_file_loss_recorded_below_every_cursor_sends_the_consumer_noth
     );
     block_on(s.shutdown()).unwrap();
 }
+
+/// Q-12517, X-7: a new generation whose first segment is released gives a catch-up from before the restore a resync
+/// at its boundary, and nothing of the generation is replayed from a later position.
+#[test]
+fn a_catch_up_from_before_a_restore_into_a_released_start_of_the_new_generation_gets_a_resync_and_no_replay()
+ {
+    use crate::durable::restore::open_tests as restored;
+    use kvik_backup::fake::MemSink;
+    const DST: &str = "restored";
+    let rr = restored::Rig::new();
+    let config = |dir: &str| {
+        let mut c = rr.config(dir);
+        c.log.min_sync_interval = Duration::ZERO;
+        c.limits.consumer_queue = 16;
+        c.env.delivery_records = Some(64);
+        c
+    };
+    let s = block_on(Store::open(config("source"))).unwrap();
+    let id = block_on(s.define_series(restored::gauge("a/b/one"))).unwrap();
+    let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    drop(c);
+    (0..200).for_each(|k| restored::emit(&s, id, k, 0.0));
+    rr.seal(&s, "source");
+    restored::shut(s);
+    let sink = Arc::new(MemSink::new());
+    rr.upload("source", &sink);
+    let end = rr.restore(DST, sink).unwrap();
+    let r = Rig {
+        fs: rr.fs.clone(),
+        clock: rr.clock.clone(),
+        dir: DST.into(),
+        config: config(DST),
+    };
+    // `compact_and_release` lists the segments itself.
+    listing::LISTS.set(false);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    for part in 0..3 {
+        let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+        (0..100).for_each(|k| restored::emit(&s, id, 1_000 * (part + 1) + k, 0.0));
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            s.tick().unwrap();
+            w.log().as_ref().unwrap().stats().sealed_segments > sealed
+        });
+    }
+    let new = sealed_names(&r)
+        .iter()
+        .position(|n| n.generation > end.generation)
+        .unwrap();
+    // The old generation's segments are compacted with it and kept; a record names segments of one generation.
+    let gone = compact_and_release(&r, &w, new + 1, false).split_off(new);
+    let released = Residence {
+        segments: gone.clone(),
+        residence: RELEASED_NO_COPY,
+    };
+    slot(&w)
+        .wait()
+        .unwrap()
+        .append(released.to_body(), 12)
+        .unwrap();
+    unlink(&r, &gone);
+
+    let mut c = block_on(s.consumer("c", Start::Time(Timestamp(0)), Select::None)).unwrap();
+    let mut take = || {
+        let (mut facts, mut causes) = (Vec::new(), Vec::new());
+        while let Some(d) = c.try_next().unwrap() {
+            match &d.kind {
+                DeliveryKind::Fact(f) => facts.push(f.position),
+                DeliveryKind::Resync(p) => causes.push(p.cause),
+                _ => {}
+            }
+            block_on(c.confirm(d.id)).unwrap();
+        }
+        (facts, causes)
+    };
+    let (facts, causes) = take();
+    assert_eq!(facts.len(), 200, "the old generation, all of it");
+    assert!(facts.iter().all(|p| p.generation == end.generation));
+    assert_eq!(causes.last(), Some(&ResyncCause::CursorBehindLog));
+    assert_eq!(s.stats().delivery.refresh_errors, 0);
+    restored::emit(&s, id, 9_000, 0.0);
+    let (facts, causes) = take();
+    assert_eq!((facts.len(), causes.len()), (1, 0), "live after the resync");
+    assert!(facts[0].generation > end.generation);
+    restored::shut(s);
+}

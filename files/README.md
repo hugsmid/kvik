@@ -12,4 +12,4 @@ The manifest of the kvik time-series store (`docs/spec.md` §7 Manifest, `docs/f
   deep cannot answer, the provisional rebuild and its holds, and writing a fetched copy of a corrupt record back.
 
 The local files, the verification of an output against its inputs and the losses the scan of the log finds are
-injected; the store wires them in roadmap 6.3b. Not published.
+injected by the store (roadmap 6.3b). Not published.

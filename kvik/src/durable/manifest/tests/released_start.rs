@@ -741,6 +741,7 @@ mod image;
 mod keys;
 mod lease_scan;
 mod live_charts;
+mod live_reseed;
 mod live_rows;
 #[cfg(test)]
 mod lost_file;

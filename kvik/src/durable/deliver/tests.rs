@@ -312,6 +312,7 @@ mod bounded {
         let late: Vec<(Option<u64>, bool)> = d
             .facts_between(LogPos::default(), next(d.head), &ctx)
             .unwrap()
+            .0
             .into_iter()
             .filter(|(s, _, _)| s.row.series_id == 2 && s.row.t == T0 + 10 * S)
             .map(|(s, o, u)| {
@@ -1048,7 +1049,7 @@ impl Deliverer {
             mono: 0,
         };
         self.facts_between(at, next(self.head), &ctx)
-            .map(|v| v.into_iter().map(|(s, _, _)| s).collect())
+            .map(|(v, _)| v.into_iter().map(|(s, _, _)| s).collect())
             .map_err(|e| format!("{e:?}"))
     }
 }

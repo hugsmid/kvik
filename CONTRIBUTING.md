@@ -1,13 +1,15 @@
 # Contributing
 
-kvik is at the design stage: the repository holds the specification and a reference model; the engine does not
-exist yet. Changes go through pull requests against `main`.
+kvik is in development and not released: the repository holds the specification, a reference model and the engine
+built against them; [`docs/roadmap.md`](docs/roadmap.md) gives the status by item. Changes go through pull requests
+against `main`.
 
 ## Before opening a pull request
 ```bash
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+bash scripts/comment-check.sh
 ```
 CI checks formatting, lints and documentation on Linux, runs the tests on Linux, macOS and Windows, split by package
 into the shards listed in `.github/test-shards.sh`, and runs the property tests in release mode with many more cases
@@ -24,6 +26,8 @@ unless the table names them, so give a slow group a place there.
   changes).
 - **Code.** Rust stable as pinned in `rust-toolchain.toml`, 2024 edition, `#![forbid(unsafe_code)]`. Keep commits
   small and focused; write commit messages in the imperative mood.
+- **Comments.** Only what the code cannot say: a pointer to `docs/` or a question in `model/OPEN-QUESTIONS.md`, an
+  invariant, a non-obvious why; never a document that is not in this repository (`scripts/comment-check.sh`).
 - **Writing.** British English; concise.
 - **Data.** Fixtures must not contain real device identifiers, locations or personal data.
 

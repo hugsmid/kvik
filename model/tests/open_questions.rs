@@ -631,11 +631,10 @@ fn q72_replay_off_the_machine_recorded_unchecked_although_the_index_holds_it() {
     .unwrap();
     m.seal_active();
     m.compact(None).unwrap();
-    m.upload();
-    // Fill pressure moves the current detail; the revision chunks leave at
+    // Fill pressure moves the current detail; the revision chunks move at
     // 90 days. Only the registry's chunk stays.
     m.advance(91 * 24 * HOUR);
-    m.housekeeping().unwrap();
+    move_to_cold_and_take_it_away(&mut m);
     assert!(m.disk.local_positions().iter().all(|p| p.sequence <= 2));
     let r = m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
     assert_eq!((r.positions.len(), m.counters.duplicates_unchecked), (1, 1));
