@@ -318,9 +318,18 @@ impl Deliverer {
 
     /// Runs the timers of every condition funnel that is due (`spec.md` §4 Timers, §6 Cadence).
     pub(crate) fn tick(&mut self, ctx: &Ctx<'_>) {
-        let names: Vec<String> = self.consumers.keys().cloned().collect();
+        // Every poll ticks: only consumers with something to evaluate are visited.
+        let names: Vec<String> = self
+            .consumers
+            .iter()
+            .filter(|(_, rt)| rt.stale_runners || !rt.runners.is_empty())
+            .map(|(n, _)| n.clone())
+            .collect();
         for n in names {
             self.evaluate(&n, None, ctx);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

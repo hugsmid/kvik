@@ -348,6 +348,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12697 | §7 Readers; Q-12696 | A reader's first lookup and the budgets of its reads (ruled by the lead) |
 | Q-12836 | §7 Readers; `format.md` A.8 | The index of a sealed segment that is rewritten (ruled by the lead) |
 | Q-12837 | §7 Readers; Q-9400, Q-12937 | Who decides what a released segment means for a lookup (ruled by the lead) |
+| Q-12886 | §3 Group commit; `api.md` Writing | The sync budget sets the rate of a backlog sent one reading a call (provisional: leave the budget) |
+| Q-12887 | §4 Overflow | One lock for every consumer of the deliverer (provisional: leave it) |
 | Q-12936 | §7 Readers; Q-1066, Q-12696 | Two passes of one read, and a segment that vanished between them (lead's default, open) |
 | Q-12937 | §7 Readers; Q-9400 | A chosen segment that was released (lead's default, open) |
 | Q-12938 | §2.3 As-of time; §7 Readers | `position_at` and the summary of sealed segments (lead's default, open) |
@@ -14983,10 +14985,11 @@ whether to count bytes when entries grow.
 ## Q-12517 — A catch-up across a restore's generations (lead)
 
 Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
-generation restores everything up to the kept log in one read, as before the bound (Q-12516).
-**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
-**Settle by.** Bound it when a generation's last position is known to the deliverer.
-
+generation restored everything up to the kept log in one read, past the bound (Q-12516).
+**Ruled (lead).** It reads the log in chunks as one within a generation does, whatever its length. The read that finds
+nothing more of its generation ends just before the first position of the generation that follows. Order, once-only
+delivery, resyncs and flags are those of an unbounded catch-up.
+**Settle by.** Settled.
 
 ## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
 
@@ -15004,6 +15007,15 @@ Lead, test method. The delivery oracles need a bound of a few records to cross i
 **Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
 count is ever wanted.
 **Settle by.** The next public API review.
+
+## Q-12596 — A rewrite drops the kept side read (lead)
+
+Lead, delivery. A consumer far behind keeps one side read of the log across polls (Q-12556). A rewrite can void
+positions inside it, and enough facts can be taken before the consumer's next poll that its position is again read from
+the log.
+**Ruled (lead).** The rewrite drops the kept read, whoever owns it, and the next poll reads the log again.
+**Why.** A kept read would hand out what the rewrite withdrew: a voided route in it would apply to every later fact.
+**Settle by.** Settled; pinned by a voided route inside a kept read.
 
 ## Q-12456 — A clean shutdown after a torn-tail recovery left the next start unseeded (lead)
 Lead, durability. A start that recovers a torn tail writes a recovery entry and a new reset stamp; it keeps the series
@@ -15343,6 +15355,37 @@ without one until the mark's reset stamp or generation changes. The copy a push 
 against the bytes too (Q-12940). Pinned as `a_summary_that_cannot_be_halved_further_is_given_up` and, end to end,
 `a_summary_given_up_falls_back_to_the_walk`.
 **Settle by.** Settled.
+
+## Q-12886 — The sync budget sets the rate of a backlog sent one reading a call (lead)
+
+Lead, durability and wear. After an outage 8 callers send 22,800 readings again, one a call, each waiting for its
+acknowledgement. Every batch then holds 8 readings and the budget allows one batch sync an interval: on a device that
+syncs in 0.93 ms (interval 7.4 ms) this takes 21.1 s, 92 % of it waiting for the budget, and the same with no consumer
+(`docs/measurements/catch-up.md`).
+**Options**, with the most batch syncs a second that device can then be given for as long as callers keep it busy, and
+the least it writes a day at one 4 KiB page a sync (inferred, not measured):
+(a) Leave the budget: 135 a second, 44 GiB a day.
+(b) A multiplier of 4 for 8: 270 a second, 89 GiB a day, whatever the load; the backlog takes half as long.
+(c) No wait while callers are queued behind the budget: only the device's own speed is left as a bound, about 1,100 a
+second and 360 GiB a day, and callers that wait for each acknowledgement are always queued, so a steady load of them
+never comes back under the budget.
+The backlog itself needs about the same 2,850 batch syncs under (a) and (b), and up to four times as many without a
+budget, when fewer calls share a batch: what differs is the bound over time.
+**Provisional default.** (a), with `api.md` Writing telling a caller with a backlog to put many readings in a call or
+keep several calls in flight: 100 readings a call sent the same backlog 40 times as fast, with a hundredth of the syncs.
+**Settle by.** A source that must send a backlog one reading a call from a few callers, and cannot batch.
+
+## Q-12887 — One lock for every consumer of the deliverer (lead)
+
+Lead, throughput. All consumers are handed deliveries and confirm them under one lock, and each consumer behind live
+walks every record of the kept log for the few it is routed. Scenario: 20 consumers with 62 routes over 38 series
+drain an hour of 1 Hz readings already in the log at 105,000 deliveries a second together, where one consumer alone
+takes 235,000 (`docs/measurements/catch-up.md`): an hour takes 2.1 s, four hours 18 s.
+**Options.** (a) Leave it. (b) A lock per consumer beside the shared log. (c) One read of the log shared by the
+consumers behind. (d) Several deliveries handed out for one hold of the lock. Each changes how overflow, resyncs and
+the bound on the records held (Q-12516, Q-12556) are kept.
+**Provisional default.** (a): a drain is far faster than any rate readings arrive at.
+**Settle by.** A use that needs more than the measured rate; then a design for (b) to (d) before any code.
 
 ## Q-12936 — Two passes of one read, and a segment that vanished between them (lead)
 Lead, reads. A read made in several passes failed when a segment one pass had listed was gone from a later pass's list.
