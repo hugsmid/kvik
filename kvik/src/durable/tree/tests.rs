@@ -118,7 +118,7 @@ pub(super) fn wait_started(st: &Store) {
     wait_started_of(&st.w);
 }
 
-fn wait_started_of(w: &Writer) {
+pub(super) fn wait_started_of(w: &Writer) {
     let job = w.tree.clone().expect("a tree job");
     let deadline = Instant::now() + HANG;
     while !job.started() {

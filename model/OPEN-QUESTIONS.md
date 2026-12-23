@@ -1435,8 +1435,8 @@ restored in full with that file's count, before any re-send request is offered. 
 from "lost again": a lost-range record written after the closing record opens the loss again (§8 Self-repair), so a
 torn closing record must not be given again over a later re-loss.
 **Rule.** From the records alone: an open loss of files is closed as restored in full when every file it names is
-listed again above the latest record naming it lost and none has an uncleared finding of its hot copy, with the sum of
-their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
+listed again above the latest record naming it lost and each has a finding of its hot copy, all of them cleared
+(Q-13684), with the sum of their recorded position counts. The rule runs after the swap and first in every step of the driver, the start's
 included, under `Manual` too; until then the loss is `Copying`, so nothing requests, waits for or acknowledges it. A
 lost-range record after the listing makes the file lost again, so a torn closing record is not given over a re-loss.
 Pinned as `a_torn_restored_closing_is_given_again_with_the_same_count`,
@@ -15785,7 +15785,7 @@ and the listing does not see it. The other files of its period may have been mer
 beside a file whose range spans its own and holds none of its positions; reads, the counts and the next merge take it
 as any other live file (`a_file_back_beside_a_merge_of_its_neighbours_is_served_counted_and_merged_again`).
 The model's `FileBack` is that record; before it a copy never ended a loss of files in the model.
-A binary without the rule refuses the manifest, which is safe: it cannot retire the file again.
+A binary without the rule holds its manifest writer, which is safe: it cannot retire the file again (Q-13685).
 **Settle by.** The store's swap of a recorded lost file, with its crash tests.
 
 ## Q-12877 — When a loss whose copy may answer is `Copying` (lead)
@@ -16904,3 +16904,41 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13683 — Whether a tree root carries the staleness limit it was folded under (lead)
+Lead, format. A build from before 1.0 drops the expected interval of a parameter change it does not know. It then folds
+the series under the old limit, and this version takes the tree it wrote: with the interval of a series changed to
+2 hours, the aggregates of a day differ and `kvik verify` finds nothing wrong. A limit in the root would
+let a start refuse such a tree and fold it again.
+**Provisional default (recommended).** No. Every build from 1.0 knows both fields, so only a build from before 1.0 folds
+under another limit; `format-tree.md` T.12 says so.
+**Settle by.** The second pass of the format freeze.
+
+## Q-13684 — When a publish of a lost file is its listing (lead)
+Durability. A rebuild restates a lost file as a publish and then a retirement (Q-7036). With the retirement damaged too,
+the next rebuild read the publish as the listing of Q-12876: the file was live again, and with no quarantine record left
+its loss was offered for closing as restored in full, though no copy had been swapped in.
+**Settled.** A publish that retires nothing lists a lost file again only when an earlier record describes the file. Where
+none does, it counts once a later record shows the swap: the clearing of a finding of the file from its copy (outcome 5)
+with no retirement of the file between, or in a rebuild a closing record of outcome 1 over the loss. A loss is offered
+for closing as restored only when each of its files has a quarantine record that says its hot copy was damaged, and
+every such finding is cleared.
+Tests: `files/tests/relist.rs` `a_clearing_after_a_retirement_proves_no_publish_from_before_it`,
+`a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
+`a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored`; kvik
+`a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice`.
+
+## Q-13685 — What a build without the relist rule does with a relist (lead)
+Lead, format. The publish of Q-12876 has no new field, so an older build does not refuse the store as a newer one. Its log
+parser takes the record and its catalogue does not: the store opens with its manifest writer held, a reader reports no
+fault, and `kvik verify` reports damage under A.14.
+**Provisional default (recommended).** No new critical field: the held writer keeps the older build from changing the
+manifest, and only builds from before 1.0 lack the rule. `format.md` A.14 says what they do.
+**Settle by.** The store's use of a copy source, which writes the first such record.
+
+## Q-13686 — The fault types of the in-memory file system (lead)
+API. `env::MemFs` is the test side of the file system seam, but `FaultOp`, `MemOp` and `SyncHook`, which its methods take
+or return, had no name in `kvik`: `fail_nth` could not be called from outside.
+**Settled.** `env` exports the three, and they are part of the promise with `MemFs`; `MemOp` is `#[non_exhaustive]`. Behind
+`unstable`, a program could not test its own use of a store against a full disk or a failed sync on a default build.
+Test: `kvik/tests/public_shapes.rs`.

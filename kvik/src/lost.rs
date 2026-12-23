@@ -13,6 +13,7 @@ pub struct CompactedFile {
 
 /// The arguments of `Store::record_file_lost`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordLost {
     /// The file to record lost.
     pub file: CompactedFile,
@@ -23,8 +24,32 @@ pub struct RecordLost {
     pub abandon_sources: bool,
 }
 
+impl RecordLost {
+    /// Records `file` lost, with neither flag.
+    pub fn new(file: CompactedFile) -> Self {
+        Self {
+            file,
+            accept_unreadable: false,
+            abandon_sources: false,
+        }
+    }
+
+    /// Sets [`RecordLost::accept_unreadable`].
+    pub fn accept_unreadable(mut self, accept: bool) -> Self {
+        self.accept_unreadable = accept;
+        self
+    }
+
+    /// Sets [`RecordLost::abandon_sources`].
+    pub fn abandon_sources(mut self, abandon: bool) -> Self {
+        self.abandon_sources = abandon;
+        self
+    }
+}
+
 /// What a call with `abandon_sources` passed over instead of refusing; in memory only, never recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Abandoned {
     /// Local log segments whose range meets the file's, by file id; released `release_after` after the call.
     pub segments: Vec<u64>,
@@ -34,6 +59,7 @@ pub struct Abandoned {
 
 /// The success value of `Store::record_file_lost`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordedLoss {
     /// The loss as reported.
     pub report: crate::health::LossReport,

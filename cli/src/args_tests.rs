@@ -12,11 +12,8 @@ fn record_lost_and_lost_check_take_the_file_and_each_flag_into_their_own_field()
         file_id: 2,
     };
     let rec = |a, b| {
-        Command::RecordLost(kvik::RecordLost {
-            file: f,
-            accept_unreadable: a,
-            abandon_sources: b,
-        })
+        let call = kvik::RecordLost::new(f);
+        Command::RecordLost(call.accept_unreadable(a).abandon_sources(b))
     };
     for (line, want) in [
         ("record-lost 1 2", rec(false, false)),

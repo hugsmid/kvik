@@ -105,6 +105,7 @@ fn rank(c: PointCheck, p: Position) -> Option<Position> {
         PointCheck::Kept => Some(p),
         PointCheck::VoidAbove(x) => Some(x),
         PointCheck::Unknown => None,
+        _ => panic!("{c:?}"),
     }
 }
 
@@ -370,6 +371,7 @@ impl Rig {
                             }
                         }
                         PointCheck::Unknown => seen.unknown += 1,
+                        _ => panic!("{got:?}"),
                     }
                 }
             }
@@ -398,6 +400,7 @@ impl Rig {
                     }
                     PointCheck::Kept => dp.position.min(head),
                     PointCheck::VoidAbove(x) => x.min(head),
+                    _ => panic!("{answer:?}"),
                 };
                 let (mut d, mut m) = (d.unwrap(), m.unwrap());
                 seen.started += 1;

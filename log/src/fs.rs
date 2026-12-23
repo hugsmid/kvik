@@ -19,7 +19,7 @@ mod mem;
 mod std_fs;
 mod whole;
 
-pub use mem::{FaultOp, MemFs, MemOp};
+pub use mem::{FaultOp, MemFs, MemOp, SyncHook};
 pub use std_fs::{SharedFs, StdFs};
 pub use whole::{NO_LIMIT, read_exact, read_file, read_span, read_whole, too_long};
 

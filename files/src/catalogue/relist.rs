@@ -17,6 +17,9 @@ use crate::record::Publish;
 pub(super) struct Relisted {
     /// The epoch of each file's latest listing written after a record named it lost.
     listed: BTreeMap<FileRef, u64>,
+    /// The epoch of a publish of a lost file no earlier record describes: the listing of a damaged image, or the
+    /// publish a rebuild restates before its retirement (Q-13684).
+    unproven: BTreeMap<FileRef, u64>,
     /// The epochs each file was retired for before it was listed again: from the retirement to below the listing.
     absent: BTreeMap<FileRef, Vec<(u64, u64)>>,
 }
@@ -92,7 +95,12 @@ impl Catalogue {
             }
             for f in p.published.iter().map(FileDescription::file_ref) {
                 if self.naming(f).next().is_some() {
-                    self.relisted.listed.insert(f, epoch);
+                    if self.files.contains_key(&f) {
+                        self.relisted.listed.insert(f, epoch);
+                        self.relisted.unproven.remove(&f);
+                    } else {
+                        self.relisted.unproven.insert(f, epoch);
+                    }
                 }
                 if let Some(from) = self.files.get_mut(&f).and_then(|e| e.retired.take()) {
                     let windows = self.relisted.absent.entry(f).or_default();
@@ -100,15 +108,16 @@ impl Catalogue {
                 }
             }
         }
-        // A rebuild that restates the publish of a file still lost retires it in the next record: that publish was
-        // no listing.
-        if p.published.is_empty() {
-            for f in p.retired.iter().map(FileDescription::file_ref) {
-                let first = self.files.get(&f).and_then(|e| e.published);
-                if first.is_some() && self.relisted.listed.get(&f).copied() == first {
-                    self.relisted.listed.remove(&f);
-                }
-            }
+        for d in &p.retired {
+            self.relisted.unproven.remove(&d.file_ref());
+        }
+    }
+
+    /// Applies the clearing of a finding of `f` from its copy: the swap of a lost file writes it after the listing, so
+    /// a publish that alone does not show one is one (Q-13684).
+    pub(super) fn prove_listing(&mut self, f: FileRef) {
+        if let Some(epoch) = self.relisted.unproven.remove(&f) {
+            self.relisted.listed.insert(f, epoch);
         }
     }
 
@@ -135,10 +144,10 @@ impl Catalogue {
             .max()
     }
 
-    /// The open losses of files to close as restored in full: every file listed again with no uncleared finding of
-    /// its hot copy. A closing record closes by range whatever identity it names, so a log-scoped part or a file still
-    /// lost in any loss whose range meets it keeps it open (Q-12879). One an operator or the wait closed is never
-    /// restored (Q-246).
+    /// The open losses of files to close as restored in full: every file listed again, its hot copy found damaged and
+    /// every such finding cleared (Q-13684). A closing record closes by range whatever identity it names, so a
+    /// log-scoped part or a file still lost in any loss whose range meets it keeps it open (Q-12879). One an operator
+    /// or the wait closed is never restored (Q-246).
     pub fn restored_losses(&self) -> Vec<RestoredLoss> {
         let closed = self.closed_ranges();
         self.losses
@@ -149,7 +158,7 @@ impl Catalogue {
                     m.log.is_none()
                         && m.files
                             .iter()
-                            .all(|f| self.is_back(f) && !self.damaged_on_hot(f.file))
+                            .all(|f| self.is_back(f) && self.healed(f.file))
                 })
             })
             .filter_map(|l| {
@@ -166,6 +175,12 @@ impl Catalogue {
                 })
             })
             .collect()
+    }
+
+    /// Whether a quarantine record says the hot copy of `f` was damaged, and every such finding is cleared.
+    fn healed(&self, f: FileRef) -> bool {
+        let hot = |e: &u64| self.finding_reasons.get(e) == Some(&Reason::DamagedOnHot);
+        self.findings.get(&f).is_some_and(|v| v.iter().any(hot)) && !self.damaged_on_hot(f)
     }
 
     /// The finding of the retired compacted file `f` that a swap of its copy clears before `f` is listed again: the

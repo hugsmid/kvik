@@ -172,7 +172,8 @@ impl Clock for ManualClock {
 // ----- file system -----
 
 pub use kvik_log::fs::{
-    DirEntry, FileIdentity, Fs, FsFile, MemFs, OpenMode, SharedFs, Space, StdFs,
+    DirEntry, FaultOp, FileIdentity, Fs, FsFile, MemFs, MemOp, OpenMode, SharedFs, Space, StdFs,
+    SyncHook,
 };
 
 // ----- boot identity -----

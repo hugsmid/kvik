@@ -47,6 +47,7 @@ pub enum FaultOp {
 
 /// A recorded operation of [`MemFs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MemOp {
     /// What was done.
     pub op: FaultOp,
