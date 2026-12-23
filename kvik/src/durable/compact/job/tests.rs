@@ -1237,6 +1237,17 @@ fn to_publish(r: &Rig, job: &mut Compactor) {
     });
 }
 
+/// Steps `job` until its outputs are published: the store's own lister can hold the slot, and a step that finds it
+/// held publishes nothing until its retry, a minute of the real clock away.
+fn publish(r: &Rig, job: &mut Compactor) {
+    to_publish(r, job);
+    r.until("outputs published", || {
+        job.publish_at = None;
+        job.step();
+        !matches!(job.state, State::Publish(..))
+    });
+}
+
 fn drive_slot(
     slot: &Arc<super::super::super::manifest::Slot>,
 ) -> super::super::super::manifest::Driver {

@@ -15966,6 +15966,39 @@ Tests: `a_mark_at_the_counter_last_read_under_another_reset_stamp_has_moved` (`l
 (`kvik/src/durable/read/live/discards.rs`).
 **Settle by.** Settled.
 
+## Q-12963 — The durable differential asserted keyed floors that a fresh seed can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `the_durable_backend_decides_as_the_model_does` failed at 64 histories under a seed from the environment:
+"some call repeats or outranks a reading of the plain gauge and one of the versioned series (Q-11384)". Of 40 seeds, 14
+miss that floor and one the Q-705 floor. An unseeded run draws the built-in seed's histories, which meet both, so only
+seeded runs below the deep run's count failed.
+**Decision.** Fixed histories, compared as the property's own are, meet each keyed floor under any seed and count. The
+generated histories are asked for both floors whenever the seed is the built-in one, as before, and under another seed
+from 1,024 histories (4,096 cases) up; the deep runs draw more. No history is dropped and what is compared is unchanged.
+Tests: `fixed_histories_meet_every_keyed_floor`, `the_durable_backend_decides_as_the_model_does`.
+**Settle by.** Settled.
+
+## Q-12964 — Hand-stepped job tests took one step to publish while the store's lister could hold the slot
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_compacted_file_damaged_on_hot_is_marked_under_its_generation_and_id` failed once under load: no live
+compacted file. The store's own job lists segments and takes the manifest slot for each write. A step of the
+hand-driven job that meets a held slot publishes nothing and is due again after its retry wait, as it should; the test
+took one step and went on. With the slot held over that step it fails every time.
+**Decision.** The tests step the job until it has published, dropping its retry wait, a minute of the real clock
+(`publish` in the job's tests). The seven tests of `quarantine_marks` and five of `holds` that took one step do so.
+**Settle by.** Settled.
+
+## Q-12965 — The test of a shutdown during a caller's turn waited for a turn the caller need not get
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged` hung in 1 of 1,077 runs under
+load. Its threads: the test waits, with no limit, to hear of a sync on the caller's thread; the caller has ended; the
+shutdown has not begun; the log's threads are idle.
+**Finding.** No wake-up is missed. A call that finds a turn held, or the sync-rate budget spent, is committed by the
+writer's thread (Q-3207), and then no sync runs on the caller's.
+**Decision.** The caller emits until a turn is its own, for ten seconds at most and with the budget refilled between
+calls, and the shutdown is asked for during that turn. With `log.commit_on_caller` off the test fails rather than hangs.
+**Settle by.** Settled.
+
 ## Q-12966 — The order of ignorable manifest fields read out of id order
 Lead, format. Fuzzing found that a manifest record whose ignorable fields are not in ascending id order decoded to a
 value unequal to its own encoding read back: `encode` writes them by id (Q-9751) and `Record::decode` kept the order of

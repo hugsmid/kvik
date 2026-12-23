@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{LogConfig, StoreConfig};
 use crate::durable::Writer;
@@ -47,8 +47,9 @@ fn a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged() {
         "W",
     );
     let id = w.define(&spec).unwrap();
-    let reading = |k: i64| {
-        let now = clock.wall();
+    let c = clock.clone();
+    let reading = move |k: i64| {
+        let now = c.wall();
         Reading::new(
             id,
             crate::time::Timestamp(now.0 - 1_000_000_000 + k),
@@ -65,7 +66,7 @@ fn a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged() {
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let gate = Arc::new(Mutex::new(Some((entered_tx, release_rx))));
     let caller = Arc::new(Mutex::new(None));
-    let c = caller.clone();
+    let (c, untaken) = (caller.clone(), gate.clone());
     fs.set_sync_hook(Some(Arc::new(move |p: &Path| {
         let mine = *c.lock().unwrap() == Some(std::thread::current().id());
         if mine
@@ -77,18 +78,34 @@ fn a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged() {
         }
     })));
     clock.advance(Duration::from_millis(50));
-    let r = reading(2);
     let emitter = {
         let w = w.clone();
         std::thread::spawn(move || {
             *caller.lock().unwrap() = Some(std::thread::current().id());
-            match w.emit(&[r], Intent::Normal, true).unwrap() {
-                Emitted::Queued(q) => wait(q),
-                Emitted::Ready(a) => Ok(a),
+            let deadline = Instant::now() + Duration::from_secs(10);
+            // The writer's thread commits a call that finds a turn held or the sync-rate budget spent (Q-3207), so the
+            // caller emits until a turn is its own; that call's acknowledgement is the one asked for.
+            for k in 2.. {
+                let ack = match w.emit(&[reading(k)], Intent::Normal, true).unwrap() {
+                    Emitted::Queued(q) => wait(q),
+                    Emitted::Ready(a) => Ok(a),
+                };
+                if ack.is_err() || untaken.lock().unwrap().is_none() {
+                    return ack;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no call is committed on its caller"
+                );
+                // Longer than the budget's burst takes to refill at the longest interval.
+                std::thread::sleep(Duration::from_millis(50));
             }
+            unreachable!()
         })
     };
-    entered_rx.recv().unwrap();
+    entered_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("a caller's turn");
     let (done_tx, done_rx) = mpsc::channel();
     let stopper = {
         let w = w.clone();
