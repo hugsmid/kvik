@@ -27,20 +27,28 @@ impl Writer {
         let acks = lock(&self.acks).clone();
         let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
-        let (losses, seen) = held
+        let closed: Vec<_> = held
             .iter()
             .filter(|l| {
                 ids.contains(&l.identity)
                     && l.kind == LossKind::DataLost
                     && l.state != Some(LossState::Copying)
             })
-            .map(|l| acks.acknowledging(l))
-            .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
+            .collect();
+        let (losses, seen) = closed.iter().map(|l| acks.acknowledging(l)).fold(
+            (Vec::new(), Vec::new()),
+            |(mut a, mut b), (x, y)| {
                 a.extend(x);
                 b.extend(y);
                 (a, b)
-            });
-        self.acknowledge(losses, seen)
+            },
+        );
+        self.acknowledge(losses, seen)?;
+        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        for l in closed {
+            self.driver.forget(l);
+        }
+        Ok(())
     }
 
     /// The driver's step (repair-85c 2.4): under `Automatic`, closes each loss whose stage 2 ended with outcome 2;
@@ -225,6 +233,16 @@ impl Writer {
                 .into_iter()
                 .map(|r| self.copy.annotate(r, now)),
         );
+        if let Some(m) = &self.manifest {
+            let attached = self.backup.gauge.attached.load(Ordering::SeqCst);
+            let damaged = lock(&m.damaged).reasons(attached, &self.latch);
+            reasons.extend(
+                damaged
+                    .into_iter()
+                    .filter(|r| !reasons.contains(r))
+                    .collect::<Vec<_>>(),
+            );
+        }
         if let Some(s) = &self.scrub {
             reasons.extend(
                 s.reasons()

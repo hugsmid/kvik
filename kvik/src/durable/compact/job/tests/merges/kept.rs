@@ -35,7 +35,7 @@ fn kept_job_after(
     let n = crate::durable::compact::publish::final_path(&r.dir, holder.0, holder.1);
     let epoch = {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         let desc = d
             .appender()
             .catalogue()
@@ -67,7 +67,7 @@ fn finding_file(c: Corruption) -> FileRef {
 
 fn see(job: &Compactor, finding: Corruption) {
     let ctx = job.ctx.get().unwrap();
-    let mut d = ctx.slot.drive().unwrap();
+    let mut d = drive_slot(&ctx.slot);
     assert!(d.acknowledge(Vec::new(), vec![finding], 1).unwrap());
 }
 
@@ -175,7 +175,7 @@ fn an_unseen_kept_file_wakes_the_job_hourly_and_goes_within_an_hour_of_being_see
 fn clear_unseen(job: &Compactor, finding: Corruption) {
     use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY};
     let ctx = job.ctx.get().unwrap();
-    let mut d = ctx.slot.drive().unwrap();
+    let mut d = drive_slot(&ctx.slot);
     let clear = Body::Acknowledgement(Acknowledgement {
         restated: None,
         restored: None,

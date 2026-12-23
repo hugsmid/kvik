@@ -5,6 +5,8 @@
 mod common;
 #[path = "self_repair/folds.rs"]
 mod folds;
+#[path = "self_repair/notes.rs"]
+mod notes;
 #[path = "self_repair/properties.rs"]
 mod properties;
 

@@ -17,6 +17,8 @@ use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
 pub(crate) use regions::{Regions, recorded_holds};
+#[cfg(test)]
+pub(crate) use reports::LOSSES_READ;
 pub(crate) use reports::{Reports, StepError};
 pub(crate) use served::unserved;
 pub(crate) use watch::Watch;
@@ -175,6 +177,12 @@ impl Latch {
     /// Every loss found.
     pub(crate) fn found(&self) -> Vec<LossReport> {
         self.lock().found.clone()
+    }
+
+    /// Every loss found that the lost ranges `recorded` do not settle ([`Regions::unrecorded_finds`]).
+    pub(crate) fn found_unrecorded(&self, recorded: &[LostRange]) -> Vec<LossReport> {
+        let s = self.lock();
+        s.regions.unrecorded_finds(&s.found, recorded)
     }
 
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.

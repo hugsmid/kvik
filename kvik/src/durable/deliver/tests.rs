@@ -282,6 +282,35 @@ mod bounded {
         .unwrap()
     }
 
+    /// Q-11805: a region read again after a device read found the segment whole is a loss found anew.
+    #[test]
+    fn a_region_met_again_after_its_withdrawal_reaches_the_latch_from_the_deliverer() {
+        use kvik_log::reader::ReadEvent;
+        use kvik_log::scan::{InvalidRegion, LossCause};
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let region = || ReadEvent::Corruption {
+            file_id: 1,
+            region: InvalidRegion {
+                start: 64,
+                end: 128,
+                last_sequence_before: Some(1),
+                first_sequence_after: Some(4),
+                cause: LossCause::Corruption,
+            },
+        };
+        let at = LogPos {
+            generation: 0,
+            sequence: 10,
+        };
+        d.take_events(vec![region()], at);
+        assert_eq!(d.latch.found().len(), 1);
+        d.latch.withdraw(1);
+        assert!(d.latch.found().is_empty());
+        d.take_events(vec![region()], at);
+        assert_eq!(d.latch.found().len(), 1);
+    }
+
     #[test]
     fn the_deliverer_holds_its_recent_window_and_reads_older_facts_from_the_log() {
         let (env, dir) = store();

@@ -67,6 +67,13 @@ impl Gaps {
         g
     }
 
+    /// Whether one recorded range holds sequences `lo..=hi` and the recorded bytes hold `start..end` of `file_id`:
+    /// what [`Gaps::admit`] asks of a region (self-repair A2.3 item 7).
+    pub(crate) fn holds(&self, file_id: u64, start: u64, end: u64, lo: u64, hi: u64) -> bool {
+        self.bytes.covers(file_id, start, end)
+            && self.positions.iter().any(|&(a, z)| a <= lo && hi <= z)
+    }
+
     #[cfg(test)]
     pub(crate) fn expecting(hash: [u8; 32]) -> Gaps {
         Gaps {
