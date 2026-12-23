@@ -32,9 +32,9 @@ impl From<QueryError> for Ended {
 }
 
 impl DurableReader {
-    /// The facts in the `wanted` ranges at `v`'s cut, from the compacted files and the log above them: the regions the manifest records or the
-    /// process found are lost, any other damage or a segment that cannot be read is `NotAvailable`, and a mark under
-    /// another reset stamp or generation than the cut's ends it.
+    /// The facts in the `wanted` ranges at `v`'s cut, from the compacted files and the log above them: the regions
+    /// the manifest records or the process found are lost, any other damage or a segment that cannot be read is
+    /// `NotAvailable`, and a mark under another reset stamp or generation than the cut's ends it.
     pub(crate) fn lookup(&self, v: &View, wanted: &[Wanted]) -> Result<Vec<FoundFact>, QueryError> {
         let within = Within {
             above: log_above(v, None, v.cut().durable),
