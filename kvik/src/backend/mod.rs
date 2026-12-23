@@ -1818,15 +1818,34 @@ impl Slot {
         let at = self.model.disk.cursors.get(&c.id).copied();
         Some(ConsumerStats {
             cursor: at.map_or(Position::ORIGIN, pos),
-            cursor_age: at.and_then(|p| self.cursor_age(p, now)),
+            cursor_age: at.and_then(|p| match self.unconfirmed_after(name, pos(p)) {
+                Some(from) => self.cursor_age(from, now),
+                None => Some(std::time::Duration::ZERO),
+            }),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
         })
     }
 
+    /// The position the first unconfirmed batch follows; `None` for a consumer that is live with nothing queued or
+    /// unconfirmed. A catch-up and a resync count from the cursor (Q-13679).
+    fn unconfirmed_after(&self, name: &str, cursor: Position) -> Option<Position> {
+        use km::engine::DeliveryKind as K;
+        let id = self.consumers.get(name)?.id;
+        if self.model.in_catch_up(id) {
+            return Some(cursor);
+        }
+        let other = self.model.first_unconfirmed(id).map(|e| match e.kind {
+            K::Resync(_) | K::GenerationChanged { .. } => cursor,
+            K::Fact(_) | K::Trigger(_) => pos(e.position),
+        });
+        let first = other.into_iter().chain(self.first_transition(name)).min()?;
+        let before = Position::new(first.generation, first.sequence.saturating_sub(1));
+        Some(cursor.max(before))
+    }
+
     /// Now less the commit time of the first batch that ends above `p`, where it follows `p` directly; zero with none.
-    fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
-        let p = pos(p);
+    fn cursor_age(&self, p: Position, now: Timestamp) -> Option<std::time::Duration> {
         if p >= self.head() {
             return Some(std::time::Duration::ZERO);
         }

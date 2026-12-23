@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use common::block_on;
 use common::world::{World, drain, gauge, num};
-use kvik::{Backend, DeliveryKind, Funnel, Gate, Input, Level, Select, Start, Store, Timestamp};
+use kvik::{
+    Backend, Condition, DeliveryKind, Funnel, Gate, Input, Level, Select, Start, Store, Timestamp,
+};
 
 const BOTH: [Backend; 2] = [Backend::Durable, Backend::Model];
 
@@ -94,22 +96,24 @@ fn a_consumer_that_never_confirmed_has_the_age_of_the_first_batch() {
     }
 }
 
-/// The consumer's funnel, or its gate, matches one of two series; the other one is written for an hour.
+/// The consumer's funnel, condition or gate matches one of two series; the other one is written for an hour.
 #[test]
 fn a_consumer_with_nothing_unconfirmed_has_age_zero_whatever_else_is_written() {
     for b in BOTH {
-        for gated in [false, true] {
-            let at = format!("{b:?}, gated: {gated}");
-            let w = World::quiet(&format!("cursor-age-narrow-{gated}"));
+        for way in ["facts", "condition", "gate"] {
+            let at = format!("{b:?}, {way}");
+            let w = World::quiet(&format!("cursor-age-narrow-{way}"));
             let s = block_on(Store::open(w.config().backend(b))).unwrap();
             let a = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
             let other = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
             let mut c = block_on(s.consumer("log", Start::Now, Select::None)).unwrap();
-            if gated {
+            if way == "gate" {
                 let gate = Gate::levels(Input::value(a), [Level::above(40.0)]);
                 block_on(c.watch("high", gate)).unwrap();
             } else {
-                block_on(c.route(Funnel::facts(Select::Ids(vec![a])))).unwrap();
+                let mut funnel = Funnel::facts(Select::Ids(vec![a]));
+                funnel.condition = (way == "condition").then(|| Condition::above(40.0));
+                block_on(c.route(funnel)).unwrap();
             }
             let emit = |id, t, v| {
                 block_on(s.emit(&[num(id, t, v)])).unwrap();
@@ -135,6 +139,30 @@ fn a_consumer_with_nothing_unconfirmed_has_age_zero_whatever_else_is_written() {
             assert_eq!(age(), secs(0), "{at}: confirmed");
             block_on(s.shutdown()).unwrap();
         }
+    }
+}
+
+/// The timer's delivery has the position of the last batch, which the cursor is at.
+#[test]
+fn a_timer_s_delivery_at_the_cursor_does_not_make_the_batch_there_count_again() {
+    for b in BOTH {
+        let w = World::quiet("cursor-age-timer");
+        let s = block_on(Store::open(w.config().backend(b))).unwrap();
+        let a = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+        let mut c = block_on(s.consumer("log", Start::Now, Select::None)).unwrap();
+        let mut stale = Funnel::facts(Select::Ids(vec![a]));
+        stale.condition = Some(Condition::stale_for(Duration::from_secs(60)));
+        block_on(c.route(Funnel::facts(Select::Ids(vec![a])))).unwrap();
+        block_on(c.route(stale)).unwrap();
+        block_on(s.emit(&[num(a, 0, 1.0)])).unwrap();
+        drain(&mut c);
+        w.clock.advance(Duration::from_secs(3_600));
+        s.tick().unwrap();
+        let d = c.try_next().unwrap().unwrap();
+        assert!(matches!(d.kind, DeliveryKind::Trigger(_)), "{d:?}");
+        let st = s.consumer_stats("log").unwrap();
+        assert_eq!((st.cursor, st.cursor_age), (d.position, secs(0)), "{b:?}");
+        block_on(s.shutdown()).unwrap();
     }
 }
 

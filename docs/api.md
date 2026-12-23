@@ -1090,12 +1090,13 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
                                                                    // model backend's only */ (Q-13234)
 pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
 // ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels }
-// cursor_age: the time since the commit of the first batch above the cursor, the one it is inside included; zero with
-// none, so idle time before a batch does not count, and a consumer that never confirmed counts from the first batch it
-// has not confirmed; None while the consumer has no cursor, and when that batch cannot be found in the local log
-// (released or lost). A batch counts whether the consumer's funnels match it or not, so a consumer whose funnels match
-// little has an age without being behind: `catching_up` tells the two apart. No health reason names a consumer that is
-// behind (Q-13033, Q-13233, Q-13679)
+// cursor_age: the time since the commit of the first batch the consumer has not confirmed: the one that holds its first
+// delivery queued or unconfirmed, the one the cursor is inside included. Zero with none, so neither idle time before a
+// batch nor batches that hold nothing for the consumer count. While it catches up what it will be sent is not known, and
+// a resync stands for every position since the cursor: then the first batch above the cursor counts, whatever it holds.
+// A batch the deliverer has not taken yet counts too. None while the consumer has no cursor, and when that batch cannot
+// be found in the local log (released or lost). No health reason names a consumer that is behind (Q-13033, Q-13233,
+// Q-13679)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against

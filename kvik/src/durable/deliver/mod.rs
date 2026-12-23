@@ -268,7 +268,8 @@ struct Rt {
     // Durable state.
     has_cursor: bool,
     cursor: LogPos,
-    /// The commit time read from the log for the batch above a cursor below the seed, by the cursor's value ([`age`]).
+    /// The commit time read from the log for the first batch above a position below the seed, by that position
+    /// ([`age`]).
     age_read: Cell<Option<(LogPos, Option<i64>)>>,
     latches: BTreeMap<u32, Latch>,
     reset: Option<LogPos>,

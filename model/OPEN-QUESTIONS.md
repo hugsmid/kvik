@@ -15227,8 +15227,7 @@ and only the model backend raises `Reason::ClockSkew`.
 Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
 **Ruled (22 December).** `ConsumerStats.cursor_age`: the time since the commit of the first batch above the cursor, zero
 with none. It was first ruled as the age of the batch at the cursor, by which one new batch after an idle hour put a
-consumer an hour behind at once. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may
-match little (Q-13679).
+consumer an hour behind at once. Which batches count is Q-13679. No health reason in 1.0.
 **Settle by.** A health reason for a consumer, after 1.0.
 
 ## Q-13233 — The age of a cursor whose next batch is not in memory (lead)
@@ -15312,12 +15311,15 @@ each shutdown, and a store killed on purpose, or on a machine that lost power, f
 
 ## Q-13679 — Which batches count as unconfirmed (lead)
 Lead, API. A cursor moves only when a delivery is confirmed, so it stays below batches that hold nothing for the
-consumer: facts its funnels do not match, definitions, and its own route. Such a consumer has confirmed all it was sent
-and still has an age, which grows until its next delivery is confirmed.
-**Provisional default (recommended).** Every batch above the cursor counts, matching or not, as `catching_up` tells a
-consumer that is behind from one that is not. To count only what the consumer was or will be sent, each call would match
-the batches above the cursor against its funnels, which below a seed reads the log. The alternative is zero for a
-consumer that is not catching up and has no delivery queued or unconfirmed: it costs nothing, and it is the better
-answer if a health reason for a consumer is ever built on this figure. A batch acknowledged and not yet taken by the
-deliverer counts from its acknowledgement, which is later than its commit by its wait for the sync.
+consumer: facts its funnels do not match, definitions, and its own route. If every batch above the cursor counted, a
+consumer that has confirmed all it was sent would have an age, which grows until its next delivery is confirmed.
+**Provisional default (recommended).** Zero for a consumer that is not catching up and has no delivery queued or
+unconfirmed. Where it has one, the batch that holds the first of them counts, as every batch below it held nothing for
+the consumer; were it the first batch above the cursor, the first delivery after an hour of other series would put the
+consumer an hour behind at once. A consumer that catches up counts from the first batch above the cursor, matching or
+not: what it will be sent is known only once the log is read. So does one whose first unconfirmed delivery is a resync,
+which stands for every position since the cursor. A condition delivery made by a timer counts from the batch at its
+position, so it can have an age the moment it is made, and has none where the cursor is at that position already. A
+batch acknowledged and not yet taken by the deliverer counts, as its match is not known, from its acknowledgement, which
+is later than its commit by its wait for the sync.
 **Settle by.** A health reason for a consumer, after 1.0, or the next public API review.

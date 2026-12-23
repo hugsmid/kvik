@@ -285,6 +285,19 @@ impl Slot {
             .find(|t| handed.is_none_or(|h| t.id > h)))
     }
 
+    /// The position of the first transition not confirmed, handed out in this attachment or not.
+    pub(super) fn first_transition(&self, name: &str) -> Option<crate::types::Position> {
+        let handed = self.consumers[name]
+            .gates
+            .order
+            .iter()
+            .find_map(|d| match d {
+                DeliveryId::Transition(t) => Some(t.at),
+                _ => None,
+            });
+        handed.or_else(|| Some(pos(self.next_transition(name).ok()??.id.at)))
+    }
+
     /// Hands out a transition.
     pub(super) fn hand_transition(&mut self, name: &str, t: km::gate::Transition) -> Delivery {
         let c = self.consumers.get_mut(name).expect("a bound consumer");
