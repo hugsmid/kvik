@@ -13344,13 +13344,14 @@ Lead, defaults. `backup.stall_after` 1 hour, configurable; constants: retry from
 **Settle by.** The review of the attach step.
 
 ## Q-10345 — The store's manifest port reads the whole manifest for new records
-Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole under the slot, as `DirectPort` does,
-each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
-Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
-keeps private.
-**Provisional default (recommended).** Keep the whole read. The first-upload run stays within its bar with it
-(Q-12793, `docs/measurements/backup-attach.md`); its own share was not split out. The offset read goes with that follow-up.
-**Settle by.** Q-12793.
+Lead, performance. `StorePort::records_after` read and decoded `MANIFEST` whole under the slot, as `DirectPort` does,
+each time the driver saw the epoch move (once per file uploaded), so a first upload read the manifest once per file.
+**Ruled with Q-12793.** The port holds the epoch and offset of the last synced record it returned. Asked for the records
+after that epoch, it reads from that record to the end of the file and decodes with `image::read_tail_placed`. It reads
+the whole file, with the refusals of before, when it is asked after another epoch, when the record at the offset is not
+the one held (a rebuilt manifest took the file's place, and its records all have later epochs), or when the bytes are not
+valid records to the end. `DirectPort`, for tests, still reads the whole file.
+**Settle by.** Settled with Q-12793.
 
 ## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
 Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
@@ -15237,6 +15238,14 @@ their number at each of its steps. Measured in a container: 0.7 s at 1,001 small
 10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
 maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
 `kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
-**Provisional default (recommended).** Check the target only when the manifest's epoch has moved since the last check. A
-follow-up: `settle` is called by an application that chooses to wait, never by ingest.
+**Provisional default (recommended), built.** Check the target only when the manifest's epoch has moved since the last
+check. Measured after it: 1.5 s at 10,002 segments and 12.5 s at 30,002, so a smaller part worse than linear is left.
+**Settle by.** Before 1.0.
+
+## Q-13788 — Whether `ManifestPort::last_epoch` is a default or a required method (lead)
+Lead, API. The upload driver asks its port for the last synced epoch at every step (Q-12793). A port can answer from
+`snapshot()`, at the cost of a copy of the whole catalogue if it makes one for each call, which is the cost Q-12793
+removes; or it can be required to say it itself.
+**Provisional default (recommended).** A default method over `snapshot()`, which the store's port and the test ports
+override: a port written before it stays right, and is only slow.
 **Settle by.** Before 1.0.

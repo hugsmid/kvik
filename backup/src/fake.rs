@@ -431,6 +431,10 @@ impl ManifestPort for DirectPort {
         Arc::new(self.appender.catalogue().clone())
     }
 
+    fn last_epoch(&self) -> u64 {
+        self.appender.catalogue().last_epoch()
+    }
+
     fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError> {
         let bytes = self.read_manifest()?;
         let img = image::read(&bytes, &self.store_id).map_err(io::Error::other)?;

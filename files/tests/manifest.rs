@@ -9,7 +9,7 @@ use std::io;
 use kvik_files::appender::{AcknowledgeError, Appender, Held, Opened};
 use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::desc::{FileClass, FileDescription};
-use kvik_files::image::{read, read_tail};
+use kvik_files::image::{read, read_tail, read_tail_placed};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Record};
 use kvik_log::fs::{FaultOp, Fs, MemFs};
@@ -67,6 +67,10 @@ proptest! {
             let tail = &bytes[p.end as usize..];
             let want: Vec<_> = whole[i + 1..].iter().map(|p| p.record.clone()).collect();
             prop_assert_eq!(read_tail(tail, p.record.epoch), Ok(Some(want.clone())));
+            let placed = read_tail_placed(tail, p.record.epoch).unwrap().unwrap();
+            let ends: Vec<_> = placed.iter().map(|t| (t.offset + p.end, t.end + p.end)).collect();
+            let whole_ends: Vec<_> = whole[i + 1..].iter().map(|t| (t.offset, t.end)).collect();
+            prop_assert_eq!(ends, whole_ends);
             if let Some(last) = want.last() {
                 prop_assert_eq!(read_tail(tail, last.epoch), Ok(None), "epochs not above the least");
                 prop_assert_eq!(read_tail(&[tail, &[0; 8]].concat(), p.record.epoch), Ok(None));

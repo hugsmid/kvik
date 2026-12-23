@@ -293,6 +293,10 @@ impl ManifestPort for Port {
         Arc::new(lock(&self.app).catalogue().clone())
     }
 
+    fn last_epoch(&self) -> u64 {
+        lock(&self.app).catalogue().last_epoch()
+    }
+
     fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError> {
         let bytes = self
             .fs
