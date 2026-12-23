@@ -262,6 +262,8 @@ pub enum CompactionCause {
     OutOfSpace,
     /// The last run or its publish failed; it is planned again after a minute (Q-4110).
     Failed,
+    /// A step of the job panicked; it does no more work until the store is opened again (Q-4111).
+    Stopped,
 }
 
 impl fmt::Display for CompactionCause {
@@ -272,6 +274,7 @@ impl fmt::Display for CompactionCause {
             CompactionCause::Held => f.write_str("held by the manifest"),
             CompactionCause::OutOfSpace => f.write_str("out of space"),
             CompactionCause::Failed => f.write_str("the last run failed"),
+            CompactionCause::Stopped => f.write_str("stopped by a panic until the next open"),
         }
     }
 }
@@ -819,6 +822,8 @@ pub struct MaintenanceStats {
     pub lag: Duration,
     /// The longest step.
     pub longest_step: Duration,
+    /// The longest merge, during which no run starts (Q-12872).
+    pub longest_merge: Duration,
     /// Segment creations ahead of use that waited for a maintenance step.
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.

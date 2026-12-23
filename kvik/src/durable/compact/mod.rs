@@ -9,6 +9,7 @@ pub(crate) mod merge;
 pub(crate) mod merge_plan;
 mod plan;
 pub(crate) mod publish;
+#[cfg(test)]
 mod reference;
 pub(crate) mod run;
 mod segment;

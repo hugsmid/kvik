@@ -56,13 +56,15 @@ impl Catalogue {
         };
         let lost = |l: &LostFile| l.latest_epoch < retired && !self.is_back(l);
         f.kind == kind::COMPACTED
-            && (trusted || (self.naming(f).next().is_some() && self.naming(f).all(lost)))
+            && (trusted
+                || (self.losses_naming(f).next().is_some() && self.losses_naming(f).all(lost)))
     }
 
     /// Whether a publish that retires nothing lists `d` again: a record before it names it retired or lost.
-    pub(super) fn lists_again(&self, d: &FileDescription) -> bool {
+    pub(crate) fn lists_again(&self, d: &FileDescription) -> bool {
         let f = d.file_ref();
-        self.files.get(&f).is_some_and(|e| e.retired.is_some()) || self.naming(f).next().is_some()
+        self.files.get(&f).is_some_and(|e| e.retired.is_some())
+            || self.losses_naming(f).next().is_some()
     }
 
     /// Whether `p` only lists retired files again.
@@ -72,7 +74,7 @@ impl Catalogue {
             && p.published.iter().all(|d| self.may_relist(d, false))
     }
 
-    fn naming(&self, f: FileRef) -> impl Iterator<Item = &LostFile> {
+    fn losses_naming(&self, f: FileRef) -> impl Iterator<Item = &LostFile> {
         self.losses
             .values()
             .flat_map(|l| l.files.iter())
@@ -94,7 +96,7 @@ impl Catalogue {
                 }
             }
             for f in p.published.iter().map(FileDescription::file_ref) {
-                if self.naming(f).next().is_some() {
+                if self.losses_naming(f).next().is_some() {
                     if self.files.contains_key(&f) {
                         self.relisted.listed.insert(f, epoch);
                         self.relisted.unproven.remove(&f);
@@ -190,10 +192,10 @@ impl Catalogue {
         if f.kind != kind::COMPACTED || self.files.get(&f)?.retired.is_none() {
             return None;
         }
-        self.naming(f).next()?;
+        self.losses_naming(f).next()?;
         let closed = self.closed_ranges();
         let open = |l: &LostFile| !self.is_back(l) && !self.file_closed(&closed, l);
-        if !self.naming(f).all(open) {
+        if !self.losses_naming(f).all(open) {
             return None;
         }
         self.findings

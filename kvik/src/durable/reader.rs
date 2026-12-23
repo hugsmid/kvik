@@ -24,7 +24,7 @@ use super::index::{Index, Stored, pos};
 use super::loss::Latch;
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
 use super::read::chunk_source::ChunkSource;
-use super::read::chunks::Chunks;
+use super::read::chunks::HeldChunks;
 
 use super::read::cut;
 use super::read::flight::Flight;
@@ -52,8 +52,8 @@ struct Work {
     seed_stamp: Option<LogStamp>,
     facts: Option<FactsReader>,
     lost_ranges: Arc<[LostRange]>,
-    /// The catalogue at the last cut's epoch, keyed by that epoch (Q-4042).
-    chunks: Option<Arc<Chunks>>,
+    /// The catalogue at the last cut, for the next to extend (Q-4042, Q-13480).
+    chunks: Option<HeldChunks>,
     /// The latch's closed ranges already taken.
     closed_seen: usize,
     /// Items a refresh takes at a time.

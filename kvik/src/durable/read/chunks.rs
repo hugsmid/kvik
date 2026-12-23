@@ -2,18 +2,27 @@
 //! and C(g). A catalogue that cannot be judged gives C(g) = origin, so the reader reads the log alone, which is whole
 //! while nothing is released (Q-4040); one that cannot be read is the caller's to judge (RC-6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, FileEntry};
 use kvik_files::compaction::{Judgement, compacted_through, judge};
-use kvik_files::desc::{FileClass, kind};
+use kvik_files::desc::{FileClass, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
-use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::fs::{FileIdentity, Fs, FsFile, OpenMode};
 use kvik_log::reader::ManifestWitness;
 use kvik_log::store::MANIFEST;
 use kvik_log::writer::Position as LogPos;
+
+use super::pmap::PMap;
+
+mod held;
+mod live;
+
+pub(crate) use held::HeldChunks;
+pub(crate) use live::LiveFiles;
 
 /// A compacted file live at the cut.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,12 +40,12 @@ pub(crate) struct LiveFile {
 pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
-    files: Vec<LiveFile>,
+    files: LiveFiles,
     /// Log segments whose every position is at or below C(g) of their generation: `file_id` to generation (Q-10447).
-    below: BTreeMap<u64, u32>,
+    below: PMap<u64, u32>,
     /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
     /// C-1) and compacted files recorded lost.
-    withheld: Vec<(LogPos, LogPos)>,
+    withheld: Arc<[(LogPos, LogPos)]>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -72,26 +81,27 @@ impl Chunks {
     /// The view of `c`, a catalogue replayed to `epoch` and no further; a live compacted file without a layout or
     /// range while C(g) covers it is [`Unreadable`], not a dropped file (reader-cuts design 3.1, Q-7440).
     pub(crate) fn of(c: &Catalogue, epoch: u64) -> Result<Self, Unreadable> {
-        if !matches!(judge(c), Judgement::Holds) {
+        let holds = matches!(judge(c), Judgement::Holds);
+        Self::of_judged(c, epoch, holds.then(|| compacted_through(c)))
+    }
+
+    /// [`Self::of`], given C(g), or `None` where the rule for compacted files is not shown to hold.
+    fn of_judged(
+        c: &Catalogue,
+        epoch: u64,
+        through: Option<BTreeMap<u32, u64>>,
+    ) -> Result<Self, Unreadable> {
+        let Some(through) = through else {
             return Ok(Self::origin(epoch));
-        }
-        let through = compacted_through(c);
+        };
+        // A live file a file-scoped loss names reads as retired, for every user.
+        let lost: BTreeSet<FileRef> = c.lost_files().map(|l| l.file).collect();
         let described = c
             .at_epoch(epoch)
             .into_iter()
             .filter(|e| e.description.kind == kind::COMPACTED)
-            // Corruption-ack design 5: a live file a file-scoped loss names reads as retired, for every user.
-            .filter(|e| !c.is_lost_file(e.description.file_ref()))
-            .map(|e| {
-                let d = &e.description;
-                Described {
-                    generation: d.generation,
-                    file_id: d.file_id,
-                    class: d.class,
-                    range: d.range,
-                    layout: c.layout(d.file_ref()).cloned(),
-                }
-            });
+            .filter(|e| !lost.contains(&e.description.file_ref()))
+            .map(|e| described(c, e));
         let below = c
             .files()
             .filter(|e| e.description.kind == kind::LOG_SEGMENT)
@@ -100,34 +110,13 @@ impl Chunks {
                     g == g2 && through.get(&g).is_some_and(|&t| b <= t)
                 })
             })
-            .map(|e| (e.description.file_id, e.description.generation))
-            .collect();
-        let left_out = c
-            .files()
-            .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-            .filter(|e| {
-                let d = &e.description;
-                c.left_out_of(d.generation, d.file_id)
-                    .is_some_and(|n| n > 0)
-            })
-            .filter_map(|e| e.description.range);
-        let lost = c
-            .lost_files()
-            .filter(|l| l.file.kind == kind::COMPACTED)
-            .map(|l| {
-                c.file(l.file)
-                    .and_then(|e| e.description.range)
-                    .unwrap_or((l.record.first, l.record.last))
-            });
+            .map(|e| (e.description.file_id, e.description.generation));
         Ok(Chunks {
             epoch,
-            files: live_files(described, &through)?,
+            files: LiveFiles::from_sorted(live_files(described, &through)?),
+            below: PMap::from_sorted(below),
             through,
-            below,
-            withheld: left_out
-                .chain(lost)
-                .map(|(a, b)| (pos(a), pos(b)))
-                .collect(),
+            withheld: withheld_of(c),
             witness: None,
         })
     }
@@ -145,7 +134,7 @@ impl Chunks {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::origin(epoch)),
             Err(_) => return Err(Unreadable),
         };
-        Self::parse(&bytes, store_id, epoch)
+        replay(&bytes, store_id, epoch).and_then(|c| Self::of(&c, epoch))
     }
 
     /// The view at `epoch` of the manifest `witness` holds, read as `[0, valid_end)` of the same file (reader-cuts design 3.1, RC-4):
@@ -157,37 +146,33 @@ impl Chunks {
         epoch: u64,
         witness: &ManifestWitness,
     ) -> Result<Self, ChunksError> {
-        let held = match fs.open(&dir.join(MANIFEST), OpenMode::Read) {
-            Ok(f) => f
-                .identity()
-                .and_then(|id| witness.held_bytes(&*f, id))
-                .map_err(|_| ChunksError::Unreadable)?
-                .ok_or(ChunksError::Unsettled)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return if *witness == ManifestWitness::default() {
-                    Ok(Self::origin(epoch).under(witness))
-                } else {
-                    Err(ChunksError::Unsettled)
-                };
-            }
-            Err(_) => return Err(ChunksError::Unreadable),
+        let c = match open_manifest(fs, dir, witness)? {
+            Some((f, id)) => Self::catalogue_at(&*f, id, store_id, epoch, witness)?,
+            None => None,
         };
-        if held.is_empty() {
-            return Ok(Self::origin(epoch).under(witness));
-        }
-        Self::parse(&held, store_id, epoch)
-            .map(|c| c.under(witness))
+        c.map_or_else(|| Ok(Self::origin(epoch)), |c| Self::of(&c, epoch))
+            .map(|v| v.under(witness))
             .map_err(|_| ChunksError::Unreadable)
     }
 
-    fn parse(bytes: &[u8], store_id: &[u8; 16], epoch: u64) -> Result<Self, Unreadable> {
-        let image = kvik_files::image::read(bytes, store_id).map_err(|_| Unreadable)?;
-        if image.is_corrupt() {
-            return Err(Unreadable);
+    /// The catalogue at `epoch` of the manifest `witness` holds, read from `f`; `None` for one of no bytes.
+    fn catalogue_at(
+        f: &dyn FsFile,
+        identity: Option<FileIdentity>,
+        store_id: &[u8; 16],
+        epoch: u64,
+        witness: &ManifestWitness,
+    ) -> Result<Option<Catalogue>, ChunksError> {
+        let bytes = witness
+            .held_bytes(f, identity)
+            .map_err(|_| ChunksError::Unreadable)?
+            .ok_or(ChunksError::Unsettled)?;
+        if bytes.is_empty() {
+            return Ok(None);
         }
-        Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
-            .map_err(|_| Unreadable)
-            .and_then(|c| Self::of(&c, epoch))
+        replay(&bytes, store_id, epoch)
+            .map(Some)
+            .map_err(|_| ChunksError::Unreadable)
     }
 
     /// The same view, noted as read under `witness`.
@@ -207,7 +192,7 @@ impl Chunks {
     #[cfg(test)]
     pub(crate) fn with_files(&self, files: Vec<LiveFile>) -> Self {
         Chunks {
-            files,
+            files: files.into_iter().collect(),
             ..self.clone()
         }
     }
@@ -249,7 +234,7 @@ impl Chunks {
                     layout: layout(file_id),
                 })
                 .collect(),
-            withheld: withheld.to_vec(),
+            withheld: withheld.into(),
             ..Self::default()
         }
     }
@@ -265,13 +250,16 @@ impl Chunks {
     }
 
     /// The live compacted files.
-    pub(crate) fn files(&self) -> &[LiveFile] {
+    pub(crate) fn files(&self) -> &LiveFiles {
         &self.files
     }
 
+    /// The same catalogue with `change` made to each live file.
     #[cfg(test)]
-    pub(crate) fn files_mut(&mut self) -> &mut [LiveFile] {
-        &mut self.files
+    pub(crate) fn with_each_file(&self, change: impl FnMut(&mut LiveFile)) -> Self {
+        let mut files = self.files.to_vec();
+        files.iter_mut().for_each(change);
+        self.with_files(files)
     }
 
     /// C(g) of generation `g`, if it has a compacted prefix.
@@ -293,7 +281,7 @@ impl Chunks {
 
     /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
     pub(crate) fn below(&self, file_id: u64) -> bool {
-        self.below.contains_key(&file_id)
+        self.below.get(&file_id).is_some()
     }
 
     /// The generation of log segment `file_id` when it lies wholly at or below C(g).
@@ -354,6 +342,100 @@ struct Described {
     layout: Option<CompactedLayout>,
 }
 
+fn described(c: &Catalogue, e: &FileEntry) -> Described {
+    let d = &e.description;
+    Described {
+        generation: d.generation,
+        file_id: d.file_id,
+        class: d.class,
+        range: d.range,
+        layout: c.layout(d.file_ref()).cloned(),
+    }
+}
+
+/// Entry `e` of `c` as a live file; `None` where it has no layout or range.
+fn live_file(c: &Catalogue, e: &FileEntry) -> Option<LiveFile> {
+    described(c, e).laid()
+}
+
+impl Described {
+    /// The live file it describes; `None` where it has no layout or range.
+    fn laid(self) -> Option<LiveFile> {
+        let (first, last) = self.range?;
+        Some(LiveFile {
+            generation: self.generation,
+            file_id: self.file_id,
+            class: self.class,
+            range: (pos(first), pos(last)),
+            layout: self.layout?,
+        })
+    }
+}
+
+/// [`Chunks::withheld`] of `c`: the log segments in `file_id` order, then the lost files.
+fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
+    let mut left_out: Vec<_> = c
+        .left_out_segments()
+        .filter(|(_, n)| *n > 0)
+        .filter_map(|((generation, file_id), _)| {
+            let f = FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id,
+            };
+            let d = &c.file(f)?.description;
+            Some((file_id, d.range.filter(|_| d.generation == generation)?))
+        })
+        .collect();
+    left_out.sort_unstable();
+    let lost = c
+        .lost_files()
+        .filter(|l| l.file.kind == kind::COMPACTED)
+        .map(|l| {
+            c.file(l.file)
+                .and_then(|e| e.description.range)
+                .unwrap_or((l.record.first, l.record.last))
+        });
+    left_out
+        .into_iter()
+        .map(|(_, range)| range)
+        .chain(lost)
+        .map(|(a, b)| (pos(a), pos(b)))
+        .collect()
+}
+
+type Opened = (Box<dyn FsFile>, Option<FileIdentity>);
+
+/// The manifest of the store in `dir`, open, with its identity; `None` where there is none and `witness` saw none.
+fn open_manifest(
+    fs: &dyn Fs,
+    dir: &Path,
+    witness: &ManifestWitness,
+) -> Result<Option<Opened>, ChunksError> {
+    match fs.open(&dir.join(MANIFEST), OpenMode::Read) {
+        Ok(f) => {
+            let id = f.identity().map_err(|_| ChunksError::Unreadable)?;
+            Ok(Some((f, id)))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if *witness == ManifestWitness::default() {
+                Ok(None)
+            } else {
+                Err(ChunksError::Unsettled)
+            }
+        }
+        Err(_) => Err(ChunksError::Unreadable),
+    }
+}
+
+/// The records of the manifest `bytes` up to `epoch`, folded.
+fn replay(bytes: &[u8], store_id: &[u8; 16], epoch: u64) -> Result<Catalogue, Unreadable> {
+    let image = kvik_files::image::read(bytes, store_id).map_err(|_| Unreadable)?;
+    if image.is_corrupt() {
+        return Err(Unreadable);
+    }
+    Catalogue::replay(image.records().filter(|r| r.epoch <= epoch)).map_err(|_| Unreadable)
+}
+
 fn live_files(
     described: impl Iterator<Item = Described>,
     through: &BTreeMap<u32, u64>,
@@ -363,16 +445,10 @@ fn live_files(
         let covered = through
             .get(&d.generation)
             .is_some_and(|&e| d.range.is_none_or(|(first, _)| first.1 <= e));
-        match (d.layout, d.range) {
-            (Some(layout), Some((first, last))) => out.push(LiveFile {
-                generation: d.generation,
-                file_id: d.file_id,
-                class: d.class,
-                range: (pos(first), pos(last)),
-                layout,
-            }),
-            _ if covered => return Err(Unreadable),
-            _ => {}
+        match d.laid() {
+            Some(f) => out.push(f),
+            None if covered => return Err(Unreadable),
+            None => {}
         }
     }
     Ok(out)

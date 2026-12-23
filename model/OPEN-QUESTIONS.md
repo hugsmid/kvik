@@ -358,7 +358,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12330 | §11 Health; Q-11596, Q-11661, Q-11920 | A carried pin that a served removed segment makes queries fail (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
-| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (settled: one step is charged at most two seconds) |
 | Q-12696 | §7 Readers; Q-951, Q-1066 | Which lookups fail once a segment a reader took facts from has vanished (ruled by the lead) |
 | Q-12697 | §7 Readers; Q-12696 | A reader's first lookup and the budgets of its reads (ruled by the lead) |
 | Q-12836 | §7 Readers; `format.md` A.8 | The index of a sealed segment that is rewritten (ruled by the lead) |
@@ -8352,11 +8352,11 @@ only for a job that is working and behind. Reported, as every cause, only past t
 **Settle by.** A run of `chunk_cost` on a reference machine.
 
 ## Q-4111 — A panic in a job step
-Recorded with C1d; not built (lead's ruling).
-**Scenario.** A panic in a maintenance step ends the maintenance thread and turns the store read-only.
-**Decision (provisional).** Kept while the job is off by default. Before it is on by default: catch the unwind around
-the job's step, stop the job for the process, degrade health, keep the store writable.
-**Settle by.** Q-3575.
+Recorded with C1d; settled: built.
+**Scenario.** A panic in a maintenance step ended the maintenance thread and turned the store read-only.
+**Decision.** The unwind is caught around the chunk job's step: the job stops for the process, health says
+`CompactionBehind` with the cause `Stopped`, and the store stays writable
+(`a_panic_in_the_chunk_job_stops_the_job_and_leaves_the_store_writable`). What the catch leaves out is Q-12871.
 
 ## Q-4112 — Lag counts from the segment's last commit, not its seal
 Recorded with C1d, provisional (lead).
@@ -9571,13 +9571,11 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
 
 ## Q-4250 — A merge runs whole in one step
-Lead, compaction. Open.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`. The first merge reads its inputs whole and
-writes and verifies its outputs in one step of the chunk job, reusing the run's in-memory writer: a day of one
-partition at home is a few MiB, but one step then takes as long as the merge. **Provisional default
-(recommended).** Keep the whole merge until C4d1 adds the week and ladder levels, whose inputs can exceed the cap;
-that item steps the merge as the run is stepped and measures its peak.
-**Settle by.** C4d1.
+Lead, compaction. Settled: built.
+The first merge read its inputs whole and wrote and verified its outputs in one step of the chunk job.
+**Decision.** A merge is a task of the job, stepped as a run is: one device call or one block a step, within
+`maintenance.memory` (Q-7672). The repair of a compacted file runs on the same task. Pinned by
+`each_step_of_a_merge_declares_at_most_one_piece_of_device_work` and `a_merge_runs_in_steps_and_publishes_once`.
 
 ## Q-4251 — Series names in a merged file
 Lead, format. Open.
@@ -10907,15 +10905,13 @@ its own item before C4d3 turns the upper merges on.
 **Settle by.** C4d3.
 
 ## Q-7672 — A merge holds its decoded rows whole
-Lead, code. Open; ruled a release-on gate for C4d3, not a hold for C4d1 or C4d2.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`; `merge::take` reads every input whole and
-holds its decoded rows for the whole merge. Memory is linear in rows, about 660 bytes a row: a week merge of one
-series in 350,000 rows allocates 230 MB (measured), the doubled shape 460 MB, one 1 Hz series a week about
-400 MB (inferred). The hour and day merges share the code (Q-7742).
-**Provisional default (recommended).** A streaming merge within `maintenance.memory` lands before C4d3 turns the
-upper merges on; its test is the doubled shape staying flat. `merge_memory` pins the test shape as a regression
-line, not a property of the code. Until then the switch stays off.
-**Settle by.** C4d3.
+Lead, code. Settled: built.
+The first merge held its inputs' decoded rows, about 660 bytes a row: 230 MB for a week of one series in 350,000
+rows, twice that for twice the rows.
+**Decision.** A merge reads its inputs a block at a time and holds one group of series, or one range of `t` of a
+large series, as a run does; its bytes do not depend on the memory or the number of passes, so a repair makes the
+same file again. The heavy shapes stay within the 32 MiB of the minimal class and twice the rows take no more
+(`a_week_merge_stays_within_maintenance_memory_when_its_rows_double`). What still grows with the input is Q-12873.
 
 ## Q-7673 — Late data goes ahead of the hour trigger
 Lead, defaults. Open.
@@ -10952,9 +10948,7 @@ takes the lone file and the late files together once they are two or more.
 **Settle by.** C4d2.
 
 ## Q-7742 — Q-7672 is a release-on gate
-Lead, code. Open. See Q-7672: memory linear in rows, about 660 bytes a row.
-**Provisional default (recommended).** A streaming merge before C4d3; the doubled shape is its test.
-**Settle by.** C4d3.
+Lead, code. Settled with Q-7672.
 
 ## Q-7743 — Who fills `weeks_merged` in the job
 Lead, code. Open.
@@ -10969,18 +10963,13 @@ and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of 
 **Settle by.** C4d3.
 
 ## Q-7676 — The size cap measures a trial encoding
-Lead, code. Open. The split halves a period's series in name order until each part's outputs encode within the cap,
-so a split output is encoded about twice and held in memory meanwhile (adds to Q-7742's peak); each trial clones
-the part's rows, and every merge with the switch on pays one trial encoding even when nothing splits.
-**Provisional default (recommended).** Keep the trial encoding until the streaming merge (Q-7742); then cut parts
-as the writer passes the cap.
-**Settle by.** C4d3.
+Lead, code. Settled: the trial encoding is gone; the cut is Q-12867's.
 
 ## Q-7677 — Parts of a split period in the late-data overlap count
-Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
-overlapping files) counts each part: four or more parts and one late file rewrite the whole period.
-**Provisional default (recommended).** Count a period's top-level parts once; build before C4d3 turns the switch on.
-**Settle by.** C4d3.
+Lead, code. Settled: built. The parts of a split period share its time range, so counting each made four or more
+parts and one late file rewrite the whole period.
+**Decision.** The late-data rule (more than four overlapping files) counts a period's top-level parts once
+(`the_parts_of_a_split_period_count_once_in_the_late_overlap`).
 
 ## Q-7678 — Repairing a part after the size cap changed
 Lead, code. Open. A repair re-merges a damaged part's inputs with the cap in force; if the cap changed since the
@@ -14978,13 +14967,13 @@ segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_s
 **Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
 
 ## Q-11655 — A compaction job whose clock jumps mid-run can stay idle
-Lead, durability. Open. In the seed test rig, a seal moves the log's monotonic clock on by the seal interval (one
-hour). A compaction job running when that happens sometimes records a one-hour step and then makes no run: 19 of 200
-loaded rounds compacted nothing within 20 s while three sealed segments waited (runs 0, rows 0, lag 9 s). A job opened
-after the jump compacts at once. A real monotonic clock does not jump an hour, but a host suspend can look the same.
-**Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
-opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
-**Settle by.** Before compaction ships on by default.
+Lead, durability. Settled: built. In the seed test rig a seal moves the log's monotonic clock on by the seal interval
+(one hour). A compaction job stepping when that happens was charged an hour of work and rested a multiple of it: 19 of
+200 loaded rounds compacted nothing within 20 s while three sealed segments waited. A host suspend can look the same.
+**Decision.** The governor charges one step at most two seconds of work, so a step earns a rest of at most six seconds
+at a share of a quarter (`a_step_over_a_clock_jump_rests_no_longer_than_the_bound`,
+`a_job_at_a_quarter_share_compacts_again_within_a_minute_of_a_one_hour_jump_in_a_step`). A step that truly works longer
+than two seconds takes more than its share.
 
 ## Q-12045 — Self-repair's step without a call of the store (lead)
 Lead, durability. A store that is never ticked kept a loss past its wait open, with its release hold and its degraded
@@ -15214,8 +15203,7 @@ hours inside a step would put compaction, listing and release off for a day afte
 them. Inferred from the code, not measured; a step lasts milliseconds, so it needs an unlucky suspend. Nothing is lost:
 the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
-**Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
-**Settle by.** The next change to the governor.
+**Decision.** Settled with Q-11655: the time one step is charged is capped at two seconds.
 
 ## Q-12661 — A recorded region that reads whole again and is then lost again left its facts in a series directory
 Lead, durability. A start records a region lost; the region later reads whole (a bad read that was transient, as in
@@ -15834,6 +15822,86 @@ that goes on past a released segment still names the record. Pinned as
 `a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and
 `a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`.
 **Settle by.** Settled.
+
+## Q-12867 — Where the size cap cuts a merge
+Lead, code. Open.
+A streamed merge writes a file's description, which holds its name range and positions, before its rows, so it must
+know the cut before it encodes anything.
+**Provisional default (recommended).** As built: a part takes series in name order until the next would bring the
+sum of the inputs' chunk bytes above the cap; current and revision are cut at the same series and the entries go to
+the first part. A part's file is then near the cap rather than at most the cap: indexes and commit times are not
+counted, and rows of many small chunks encode smaller together. A series larger than the cap is a part of its own.
+The cut depends only on the inputs, their names and the cap, so a repair makes the same parts.
+**Settle by.** The first store with a period above 256 MiB.
+
+## Q-12868 — A merge with no room for its output
+Lead, durability. Open.
+Runs waited for free space (Q-807) and merges did not, though a merge writes as much as it reads before it retires
+anything.
+**Provisional default (recommended).** As built: a merge passes the same check as a run, with the bytes of all its
+inputs as its output, and is looked at again after a minute. While a run or a merge waits so, the removal of files
+retired earlier goes on, which frees room. Repairs are not checked: they replace one file.
+**Settle by.** Compaction on by default.
+
+## Q-12871 — What the catch around the chunk job covers
+Lead, durability. Open.
+Q-4111 catches a panic in a run, a merge, a repair, a publish, a read-back, retirement and release, which are all
+steps of the chunk job, whether the maintenance thread or a settle takes the step. Listing sealed segments goes on,
+as backups need it, unless the listing itself panicked. A panic elsewhere on the maintenance thread (segment
+creation, seals, syncs) still ends the thread and turns the store read-only. A build with `panic = "abort"` catches
+nothing.
+**Provisional default (recommended).** Keep that scope: the log's own duties are behind the store's writes, so going
+on without them would hide a loss of durability. The job does not start again in the process, since the same input would
+most likely panic again; the log is kept meanwhile and grows until the next open.
+**Settle by.** Compaction on by default.
+
+## Q-12872 — A merge is not interrupted by a run
+Lead, compaction. Open.
+Compaction design 7.1 lets runs go ahead of an open merge. Both take their file ids from the manifest's highest, so
+two open at once would name the same files.
+**Provisional default (recommended).** One task at a time: a segment listed during a merge waits for its end, and the
+lag counts it. `MaintenanceStats.longest_merge` reports the longest. Reserve ids for an open merge if it shows
+`CompactionBehind` on a reference machine.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12873 — A merge's memory grows with its batches
+Lead, code. Open.
+A compacted file lists the commit time of every batch it holds rows of. The merge collects those rows before it
+writes and each writer keeps its own, so a merge holds memory for each batch of its inputs whatever
+`maintenance.memory` says; a run does the same for its segments. Measured, the allocator counts about 250 bytes a
+batch: 25 MB for a week of 100,000 batches of one row, 50 MB for 200,000.
+**Provisional default (recommended).** Keep: by that figure a merge passes the 32 MiB of the minimal class above
+about 130,000 batches in its period, one every five seconds for a week. Write the commit-time blocks from a second reading of the inputs if a real store passes it.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12874 — What a release takes from readers and consumers
+Lead, durability. Open.
+Two reads still asked the log for positions at or below C(g) and answered `NotAvailable` once a release had taken the
+segment: the live state of a series whose last fact lay there, and an as-of time in a reader that had read the
+segment before. Both now read the compacted files or pass over the segment. A consumer is different (X-7): in the
+process that delivered to it, one ten days behind is sent every fact, released positions included; after a restart a
+cursor in a released segment gets `CursorBehindLog` with the state now and no replay, though a reader still returns
+every fact.
+**Provisional default (recommended).** Keep the documented contract: the release waits for no consumer, and
+`log.release_after` is how long a stopped consumer may stay behind across a restart. A replay from compacted files
+would need position order over files sorted by series.
+Pinned by `live_state_and_as_of_time_of_a_quiet_series_stay_readable_once_its_segment_is_released`,
+`a_consumer_seven_days_behind_resumes_through_released_positions_with_every_fact_and_no_reset` and
+`a_consumer_behind_the_release_of_a_restarted_store_is_told_first_and_replays_nothing`.
+**Settle by.** Compaction on by default.
+
+## Q-12875 — How many segments one residence record names
+Lead, durability. Open.
+The executor wrote one residence record a segment and waited for every lease to pass it. A lease moves at each
+refresh, half an hour by default, so a store released about 2 segments an hour while it sealed 12, and its log grew
+without bound with release on (measured, stepped clock).
+**Provisional default (recommended).** As the spec and `format.md` allow, one record names the lowest segments that all
+pass the check, each as if those below it were gone, at most 256; each is checked again at its own unlink. With 64 MiB
+segments and two records an hour that is 9 MiB/s, about the default `maintenance.io_rate`. A merge that publishes a
+new holder between the record and the unlinks restarts the hold of the segments left.
+Pinned by `a_default_store_releases_a_day_of_segments_within_hours_of_their_hold` and
+`a_residence_record_names_the_passing_prefix_and_no_segment_the_check_holds`.
+**Settle by.** The 30-day measurement on a reference machine.
 
 ## Q-12876 — How a recorded lost file is listed again (lead)
 Lead, durability. A compacted file was recorded lost and retired; it is still on disk, and its copy in the bucket
@@ -17218,6 +17286,65 @@ took the next field ids first, or a reader skipped them, a 1.x binary could take
 neither and refuses both as a version refusal, as any unknown critical field. Pinned as
 `the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
 **Settle by.** The build of partial restore, which lays them out.
+
+## Q-13478 — What a check of one record may answer
+Lead, code. Open.
+The writer checked the whole catalogue against the rule for compacted files at every seal and twice at every publish:
+half a second to 2.3 s at a year of seals. It now looks at what the record changes. Such a check could also name the
+rule a record breaks, but the full check looks for breaches in a fixed order over all files, and a second place that
+follows that order could come to name another file or another rule.
+**Provisional default (recommended).** The check of one record answers only that the rule still holds. In every other
+case, a late segment below the compacted prefix or a file without a layout included, the full check decides, on a copy of
+the catalogue where a publish may be refused. A refusal costs one full check, and its text is the full check's.
+Pinned by `the_verdict_c_g_and_the_input_index_equal_the_full_judge_and_a_scan_after_every_record`,
+`a_publish_is_refused_exactly_as_by_judging_a_copy_of_the_catalogue` and
+`valid_seals_and_publishes_never_need_the_full_judge`.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13479 — What a seal costs while the rule is broken or undecided
+Lead, code. Open.
+The check of one record starts from a state in which the rule holds. A store opened with a skipped segment, say, has no
+such state: until a record mends it, each seal, publish and carried record costs a full check, 0.2 to 0.45 s at a year of
+seals (measured). A restore record and a segment rebuilt in place cost one in every state.
+**Provisional default (recommended).** Accept: runs, merges and releases are held then and health says so, seals come
+minutes apart, and the other records cost nothing.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13480 — The memory of the catalogue a reader keeps
+Lead, code. Open.
+At each new cut a reader read the manifest whole, folded it and judged it, 1.5 s at a year of seals. It now keeps the
+catalogue of its last cut and applies the records added since. At 364 days of 288 seals, all compacted and merged
+(218,816 files, a manifest of 59 MB), the kept catalogue takes 164 MB; with the second half of the days not compacted
+110 MB; at 30 days 14 MB and 9 MB (measured with a counting allocator). Each cut read whole takes 505 MB at its peak at
+364 days, where before every new cut did. No memory bound of a reader counts the catalogue.
+**Provisional default (recommended).** One catalogue for each `DurableReader`, kept until it is dropped. The loss watch, the
+seed, the status, the start and the registry's and the delivery's reads of compacted files still read the manifest whole
+where they need it and keep no catalogue, so the writer's process holds one beside its appender's. To make it smaller, a
+later step may drop the entries of files retired long ago, or share the appender's catalogue in the writer's process.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13481 — Damage below the last record a reader holds
+Lead, format. Open.
+A reader's new cut checks that the manifest is the same file and holds the last record it knows at its place, then reads
+only what follows. A record damaged below that one after it was read is no longer met by the next cut, which used to fail
+with `Corrupt` or, where nothing can have been released, to read the log alone. The log reader already goes on so (Q-852).
+**Provisional default (recommended).** Keep serving, from what was read while the records were valid. The damage is met by
+the reads named in Q-13480 that read the manifest whole, by the writer's checks and by the next reader opened. A manifest
+replaced, shortened or changed at the held record is read whole. Pinned by
+`an_extended_view_equals_a_full_read_at_every_cut`, `a_replaced_manifest_is_read_whole`,
+`a_manifest_whose_held_record_changed_is_read_whole` and `a_manifest_shorter_than_the_held_one_is_read_whole_or_unsettled`.
+**Settle by.** The review of the reader's cuts.
+
+## Q-13482 — Records that make a reader's cut look at every file
+Lead, code. Open.
+A cut that adds seals, runs, merges and replacements looks at the files those records name. It looks at every file of the
+catalogue it keeps, reading none of the manifest again, when it adds a lost range, a restore record, a segment rebuilt in
+place or a record the check of Q-13478 cannot show to keep the rule; when the rule did not hold before; and while a live
+compacted file has no layout (Q-7440). A run that leaves positions out, or a file listed after its loss was recorded,
+builds the list of withheld ranges again, which looks at each segment with positions left out and each lost file.
+**Provisional default (recommended).** Accept: such records are rare, and several of them in one cut cost one look.
+Pinned by `a_new_cut_reads_only_the_records_added_and_visits_as_many_files_at_ten_times_the_history`.
+**Settle by.** The 30-day measurement on a reference machine.
 
 ## Q-13548 — A missing segment whose positions are lost for more than one cause (lead)
 Durability. `kvik verify` fails a segment the manifest lists as live and the disk lacks. The check of the bucket records

@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kvik_files::desc::{FileDescription, FileRef, kind};
-use kvik_files::release::{Backup, Evidence};
-use kvik_log::entries::Entry;
+use kvik_files::release::Evidence;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
 use kvik_log::setaside::SetAside;
@@ -22,12 +21,12 @@ use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
 use super::super::release::{DeviceReadBack, Started};
-use super::merge::{SIZE_CAP, merge_capped};
-use super::merge_plan::{MergePlan, Upper, live, next_due, next_merge, weeks_merged};
+use super::merge::SIZE_CAP;
+use super::merge_plan::{Upper, live, next_due, next_merge, weeks_merged};
 use super::plan::{Plan, next_run};
-use super::run::{OwnedInput, Registry, RunInput};
+use super::run::OwnedInput;
 use super::task::RunTask;
-use super::{Output, RunError, Stall};
+use super::{Output, Stall};
 
 /// The grace period on the monotonic clock after a start (spec §7 Release, 6.1 item 5).
 pub(crate) const GRACE: Duration = Duration::from_secs(3_600);
@@ -109,6 +108,8 @@ pub(crate) enum Halt {
     Held,
     /// Free space after the run's estimated output would fall below the critical mark plus a segment (§3.6).
     OutOfSpace,
+    /// A step panicked; the job does nothing more in this process (Q-4111).
+    Panicked(String),
 }
 
 /// What the job reports to health and statistics.
@@ -148,6 +149,8 @@ pub(crate) struct Report {
     pub(crate) work: Duration,
     /// The longest step.
     pub(crate) longest_step: Duration,
+    /// The longest merge from its plan to its verified outputs: no run starts meanwhile (Q-12872).
+    pub(crate) longest_merge: Duration,
     /// Bytes the job read and wrote through its file system (S-1); manifest records are the manifest's.
     pub(crate) bytes: Arc<counting::Bytes>,
     /// The release executor's statistics (chunk track design §6.2 C3f2).
@@ -165,7 +168,8 @@ impl Report {
         let lag = self.waiting_since.map_or(Duration::ZERO, |t| {
             Duration::from_nanos(u64::try_from(now.saturating_sub(t)).unwrap_or(0))
         });
-        if lag > LAG_LIMIT {
+        // Q-4111: a stopped job is behind whatever the lag.
+        if lag > LAG_LIMIT || matches!(self.halt, Some(Halt::Panicked(_))) {
             self.behind = true;
         } else if lag < LAG_LIMIT / 2 {
             self.behind = false;
@@ -183,6 +187,7 @@ impl Report {
             Some(Halt::Stalled(s)) => C::Stalled { file_id: s.file_id },
             Some(Halt::Stopped | Halt::Held) => C::Held,
             Some(Halt::OutOfSpace) => C::OutOfSpace,
+            Some(Halt::Panicked(_)) => C::Stopped,
         }
     }
 }
@@ -193,7 +198,7 @@ pub(crate) type Reports = Arc<Mutex<Report>>;
 enum State {
     /// Planning is due, unless `wait` holds it.
     Plan,
-    Run(Box<RunTask<'static>>),
+    Run(Box<RunTask<'static>>, Work),
     /// Verified outputs and, for a merge, the inputs the same record retires.
     Publish(Vec<Output>, Vec<FileDescription>),
     /// A holder's device read-back for retirement, and the evidence key it fills.
@@ -227,6 +232,8 @@ pub(crate) struct Compactor {
     settings: Settings,
     state: State,
     turn: Turn,
+    /// Q-4111.
+    lister_panicked: bool,
     report: Reports,
     releaser: Option<Releaser>,
     env_clock: Arc<dyn crate::env::Clock>,
@@ -307,6 +314,7 @@ impl Compactor {
             settings: p.settings,
             state: State::Plan,
             turn: Turn::List,
+            lister_panicked: false,
             report,
             releaser,
             env_clock: p.env_clock,
@@ -420,7 +428,7 @@ impl Compactor {
             self.upper_files(catalogue, &mut files);
         }
         let weeks_merged = weeks_merged(&files);
-        let merge = next_merge(&files, now, upper);
+        let mut merge = next_merge(&files, now, upper);
         let due = next_due(&files, upper)
             .map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
@@ -431,15 +439,28 @@ impl Compactor {
             self.settings.run_bytes,
         );
         let backup = self.backup(catalogue);
-        let run_starts =
-            matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s, backup));
+        let run_fits = match &plan {
+            Ok(Plan::Run(s)) if !self.settings.held => Some(self.room(run_output(s), backup)),
+            _ => None,
+        };
+        let run_starts = run_fits == Some(true);
+        // Q-12868: a run or a merge with no room for its output waits, and retirement, which frees room, goes on.
+        let run_waits = run_fits == Some(false);
+        let merge_waits = matches!(plan, Ok(Plan::Idle))
+            && merge
+                .as_ref()
+                .is_some_and(|m| !self.room(self.merge_output(&m.files), backup));
+        if run_waits || merge_waits {
+            merge = None;
+        }
         // Q-4580: offered whenever no run or merge starts, so a planner stall cannot starve it.
         let repair = if !run_starts && merge.is_none() {
             self.repair_due(catalogue)
         } else {
             None
         };
-        let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none() && repair.is_none();
+        let idle =
+            (matches!(plan, Ok(Plan::Idle)) || run_waits) && merge.is_none() && repair.is_none();
         let (mut retired, settle) = if idle {
             self.retire(catalogue, d.appender())
         } else {
@@ -461,12 +482,8 @@ impl Compactor {
         if let Some(r) = repair {
             self.repairs_tried.insert(r.file.file_ref());
             match self.recompact(&r, first_file_id) {
-                Ok(o) => self.state = State::Publish(vec![o], vec![r.file]),
-                Err(e) => {
-                    let mut rep = lock(&self.report);
-                    rep.repairs_failed += 1;
-                    rep.repair_error = Some(e);
-                }
+                Ok(task) => self.state = State::Run(Box::new(task), Work::Repair(Box::new(r))),
+                Err(e) => self.repair_failed(e),
             }
             return;
         }
@@ -477,11 +494,13 @@ impl Compactor {
                 self.halt(Halt::Held);
                 self.wait(None);
             }
-            Ok(Plan::Run(segments)) if !self.room(&segments, backup) => {
+            Ok(Plan::Run(segments)) if run_waits => {
                 lock(&self.report).waiting_since =
                     waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
                 self.halt(Halt::OutOfSpace);
-                self.wait(Some(RETRY));
+                if retired != Retired::Stepped {
+                    self.wait(Some(no_room_wait(&retired)));
+                }
             }
             Ok(Plan::Run(segments)) => {
                 let mut r = lock(&self.report);
@@ -502,16 +521,14 @@ impl Compactor {
                     store_id: self.store_id,
                     generation: self.generation,
                     first_file_id,
+                    run_id: None,
                     created_at: self.clock.wall(),
                     set_aside: self.set_aside.clone(),
                     weeks_merged: weeks_merged.clone(),
                     registry: self.registry(first),
                 };
-                self.state = State::Run(Box::new(RunTask::owned(
-                    input,
-                    segments,
-                    self.settings.memory,
-                )));
+                let task = RunTask::owned(input, segments, self.settings.memory);
+                self.state = State::Run(Box::new(task), Work::Run);
             }
             Ok(Plan::Idle) if merge.is_some() => {
                 self.merge(merge.expect("matched"), first_file_id);
@@ -519,10 +536,15 @@ impl Compactor {
             Ok(Plan::Idle) if retired == Retired::Stepped => {}
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
-                r.halt = None;
+                r.halt = merge_waits.then_some(Halt::OutOfSpace);
                 r.waiting_since = None;
                 drop(r);
-                self.wait(due);
+                // The waiting merge is itself due, so its time cannot be waited for.
+                self.wait(if merge_waits {
+                    Some(no_room_wait(&retired))
+                } else {
+                    due
+                });
             }
             Ok(Plan::Stalled(s)) => {
                 let id = s.file_id;
@@ -539,108 +561,6 @@ impl Compactor {
                 self.wait(None);
             }
             Err(e) => self.failed(e.to_string()),
-        }
-    }
-
-    /// Runs a merge to its end in this step (Q-4250) and moves to its publish.
-    fn merge(&mut self, plan: MergePlan, first_file_id: u64) {
-        let registry = self.registry((u32::MAX, u64::MAX));
-        let input = RunInput {
-            fs: &*self.fs,
-            dir: &self.dir,
-            store_id: self.store_id,
-            generation: self.generation,
-            first_file_id,
-            run_id: None,
-            created_at: self.clock.wall(),
-            set_aside: &self.set_aside,
-            weeks_merged: &Default::default(),
-            registry: &*registry,
-        };
-        let cap = self.settings.merge_cap();
-        match merge_capped(&input, &plan.files, plan.level, plan.period, cap) {
-            Ok(outputs) => self.state = State::Publish(outputs, plan.retired),
-            Err(e) => self.failed(e.to_string()),
-        }
-    }
-
-    /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
-    /// mark plus one segment (compaction design §3.6, Q-807); with release off, also whether free space is at or
-    /// above the low mark. With release on, compaction is what lets release free space, so it does not pause there
-    /// (Q-8160), unless a backup that is detached or stalled holds release and retirement (Q-11541).
-    fn room(&self, segments: &[super::plan::Candidate], backup: Option<Backup>) -> bool {
-        let input: u64 = segments
-            .iter()
-            .filter_map(|c| c.seal.as_ref().map(|s| s.0))
-            .sum();
-        let space = self.fs.space(&self.dir).ok();
-        let free = space.map_or(u64::MAX, |s| s.free);
-        let frees = self.settings.release_after.is_some()
-            && backup.is_none_or(|b| b.attached && !b.stalled);
-        if let Some(space) = space.filter(|_| !frees) {
-            let total = space.known_total();
-            let (percent, bytes) = self.settings.disk_low;
-            if free < kvik_log::fs::low_mark(total, percent, bytes) {
-                return false;
-            }
-        }
-        free.saturating_sub(input / 4)
-            > self
-                .settings
-                .disk_critical
-                .saturating_add(self.settings.segment_size)
-    }
-
-    /// Definitions below `first` from the newest registry file (Q-4080): the last one met for each series. In a
-    /// restored generation the file holds its own generation's entries only (A.16, Q-9070), so the compacted files'
-    /// entries come first.
-    fn registry(&self, first: (u32, u64)) -> Box<Registry> {
-        let file = kvik_log::registry::read_latest(&*self.fs, &self.dir, &self.store_id)
-            .ok()
-            .flatten()
-            .map(|(_, f)| f);
-        let mut rows = std::collections::BTreeMap::new();
-        if !crate::durable::seed::registry_file_whole(self.generation)
-            && let Ok((found, _)) = crate::durable::open::released::compacted_entries(
-                &*self.fs,
-                &self.dir,
-                self.store_id,
-            )
-        {
-            for (p, _, e) in found {
-                rows.insert((p.generation, p.sequence), e);
-            }
-        }
-        if let Some(f) = file {
-            for (seq, _, e) in f.entries {
-                rows.insert((f.generation, seq), e);
-            }
-        }
-        let mut defs = std::collections::BTreeMap::new();
-        for (_, e) in rows.range(..first) {
-            if let Entry::Definition(d) = e {
-                defs.insert(d.id, (**d).clone());
-            }
-        }
-        Box::new(move |s| defs.get(&s).cloned())
-    }
-
-    fn run(&mut self) {
-        let State::Run(t) = &mut self.state else {
-            return;
-        };
-        if !t.step_run() {
-            return;
-        }
-        match t.outcome() {
-            Some(Ok(outputs)) => self.state = State::Publish(outputs, Vec::new()),
-            Some(Err(RunError::Stalled(s))) => {
-                self.halt(Halt::Stalled(s));
-                lock(&self.report).failed_runs += 1;
-                self.wait(None);
-            }
-            Some(Err(e)) => self.failed(e.to_string()),
-            None => self.state = State::Plan,
         }
     }
 
@@ -713,7 +633,7 @@ impl Compactor {
         }
         match &mut self.state {
             State::Plan if self.settings.enabled && self.ctx.get().is_some() => Next::Device(0),
-            State::Run(t) => match t.next() {
+            State::Run(t, _) => match t.next() {
                 Next::Idle => Next::Cpu,
                 n => n,
             },
@@ -759,6 +679,10 @@ impl Compactor {
 
     /// One step at full duty towards `target`, on the caller's thread; never seals (M-1, Q-3582).
     pub(crate) fn settle_step(&mut self, target: &[(u32, u64)]) -> SettleStep {
+        guarded(self, SettleStep::More, |j| j.settle_once(target))
+    }
+
+    fn settle_once(&mut self, target: &[(u32, u64)]) -> SettleStep {
         if !self.settings.enabled {
             return SettleStep::Reached;
         }
@@ -795,7 +719,7 @@ impl Compactor {
         if let Some(h) = &r.halt {
             let cause = r.cause().to_string();
             return SettleStep::Failed(match h {
-                Halt::Failed(e) => format!("{cause}: {e}"),
+                Halt::Failed(e) | Halt::Panicked(e) => format!("{cause}: {e}"),
                 _ => cause,
             });
         }
@@ -835,24 +759,27 @@ pub(crate) struct Shared(pub(crate) Arc<Mutex<Compactor>>);
 
 impl Background for Shared {
     fn next(&mut self) -> Next {
-        lock(&self.0).next()
+        guarded(&mut lock(&self.0), Next::Idle, Compactor::next)
     }
 
     /// Asks again under the same lock: a settle may have stepped between this thread's `next` and its step.
     fn step(&mut self) {
-        let mut j = lock(&self.0);
-        if j.next() != Next::Idle {
-            j.step();
-        }
+        guarded(&mut lock(&self.0), (), |j| {
+            if j.next() != Next::Idle {
+                j.step();
+            }
+        });
     }
 }
 
 impl Background for Compactor {
     fn next(&mut self) -> Next {
-        let n = self.lister.next();
-        if n != Next::Idle {
+        if !self.lister_panicked {
             self.turn = Turn::List;
-            return n;
+            let n = self.lister.next();
+            if n != Next::Idle {
+                return n;
+            }
         }
         self.turn = Turn::Job;
         self.job_next()
@@ -865,7 +792,7 @@ impl Background for Compactor {
         } else {
             match self.state {
                 State::Plan => self.plan(),
-                State::Run(_) => self.run(),
+                State::Run(..) => self.run(),
                 // Q-7400: a publish held for its retry gives its turn to the release step `job_next` offered.
                 State::Publish(..) if self.publish_due() == Some(false) => self.release_step(),
                 State::Publish(..) => self.publish(),
@@ -888,6 +815,8 @@ mod releasing;
 pub(crate) use releasing::release_holds;
 mod repair;
 mod retire;
+mod running;
 use retire::{READ_BACK_PIECE, Retired};
+use running::{Work, guarded, no_room_wait, run_output};
 #[cfg(test)]
 mod tests;

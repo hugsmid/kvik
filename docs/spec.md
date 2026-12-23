@@ -998,7 +998,8 @@ rules, identities and resume.
   entries, or the index cannot be read either, and otherwise passes over it. A manifest record a reader cannot take an epoch from is an
   error of the manifest for the reader. A reader parses only records appended past those it holds (Q-852), so one
   that has parsed the manifest keeps serving after an earlier record is damaged, from what it read of the valid
-  records, until the manifest is rebuilt or the reader opens again. Accepted residuals: a reader may read a mark that is not yet synced (from
+  records, until the manifest is rebuilt or the reader opens again. The catalogue of its cuts is kept and extended in
+  the same way (Q-13481). Accepted residuals: a reader may read a mark that is not yet synced (from
   the page cache, before a start's sync of it or after that sync failed); the new reset stamp of the start that then
   truncates voids what it took. Corruption events reported by a pass that a start overtook (it truncated and wrote
   past the old mark before the reader read the mark again) may be wrong; the next refresh's check of the last batch

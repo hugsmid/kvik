@@ -1,6 +1,6 @@
 use super::*;
 use crate::desc::FileClass;
-use crate::record::{AckedLoss, Acknowledgement};
+use crate::record::{AckedLoss, Acknowledgement, Publish};
 use kvik_log::manifest::LostRange;
 
 fn segment(file_id: u64) -> FileDescription {
@@ -305,4 +305,125 @@ fn a_restore_record_that_does_not_decode_or_contradicts_is_refused_and_changes_n
         Err(CatalogueError::Conflict(segment(1).file_ref()))
     );
     assert_eq!(c, before);
+}
+
+/// Compacted file `id` made from the compacted files of `inputs`.
+fn merged(id: u64, inputs: &[u64]) -> FileDescription {
+    FileDescription {
+        kind: kind::COMPACTED,
+        file_id: id,
+        inputs: inputs
+            .iter()
+            .map(|i| FileRef {
+                kind: kind::COMPACTED,
+                file_id: *i,
+            })
+            .collect(),
+        ..segment(id)
+    }
+}
+
+/// The first live file, not retired by the record, that names a file the record publishes: a scan of every file.
+fn scanned(
+    c: &Catalogue,
+    published: &[FileDescription],
+    retired: &[FileDescription],
+) -> Option<(FileRef, FileRef)> {
+    published.iter().find_map(|d| {
+        c.files()
+            .filter(|e| e.is_live() && !retired.contains(&e.description))
+            .find(|e| e.description.inputs.contains(&d.file_ref()))
+            .map(|e| (e.description.file_ref(), d.file_ref()))
+    })
+}
+
+proptest::proptest! {
+    /// Spec §10 invariant 14, a file published after one that names it: the index finds what a scan of every file does.
+    #[test]
+    fn a_file_named_by_a_live_one_is_found_as_a_scan_finds_it(
+        inputs in proptest::collection::vec(proptest::collection::btree_set(0u64..8, 0..3), 8),
+        steps in proptest::collection::vec(
+            (proptest::collection::btree_set(0u64..8, 1..3), proptest::collection::btree_set(0u64..8, 0..3)),
+            1..12,
+        ),
+    ) {
+        let of = |ids: &std::collections::BTreeSet<u64>| -> Vec<FileDescription> {
+            ids.iter()
+                .map(|i| {
+                    let named: Vec<u64> = inputs[*i as usize].iter().copied().filter(|n| n != i).collect();
+                    merged(*i, &named)
+                })
+                .collect()
+        };
+        let mut c = Catalogue::new();
+        for (n, (published, retired)) in steps.iter().enumerate() {
+            let (published, retired) = (of(published), of(retired));
+            let got = c.check_publish(&published, &retired, retired.is_empty().then_some(false));
+            let want = scanned(&c, &published, &retired);
+            match &got {
+                Ok(()) => proptest::prop_assert_eq!(want, None),
+                Err(CatalogueError::InputStillLive { output, input })
+                    if !published.iter().any(|d| d.file_ref() == *output) =>
+                {
+                    proptest::prop_assert_eq!(want, Some((*output, *input)));
+                }
+                Err(_) => {}
+            }
+            let body = Body::Publish(crate::record::Publish {
+                left_out: Vec::new(),
+                layouts: Vec::new(),
+                published,
+                retired,
+            });
+            let _ = c.apply(&Record::new(n as u64 + 1, 0, 0, body));
+        }
+    }
+}
+
+/// Every way a record enters a file: published, retired unlisted, sealed, restored.
+#[test]
+fn the_input_index_and_the_id_floors_equal_a_scan_however_a_file_was_entered() {
+    let seg = |file_id| FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id,
+    };
+    let mut over = merged(90, &[]);
+    over.inputs = vec![seg(3), seg(400)];
+    let mut gone = merged(91, &[95]);
+    gone.inputs.insert(0, seg(3));
+    let mut rr = restore_record();
+    rr.files[0].description = {
+        let mut d = merged(92, &[300]);
+        d.inputs.insert(0, seg(7));
+        d.class = FileClass::Current;
+        d
+    };
+    let bodies = [
+        rr.to_body(),
+        Body::Sealed(vec![segment(3)]),
+        Body::Publish(Publish {
+            published: vec![over],
+            retired: vec![gone],
+            layouts: Vec::new(),
+            left_out: Vec::new(),
+        }),
+    ];
+    let mut c = Catalogue::new();
+    for (epoch, body) in (1..).zip(bodies) {
+        c.apply(&Record::new(epoch, rr.generation, 0, body))
+            .unwrap();
+    }
+    for k in [kind::LOG_SEGMENT, kind::COMPACTED] {
+        for file_id in 0..=401 {
+            let f = FileRef { kind: k, file_id };
+            let scan: Vec<_> = c
+                .files()
+                .filter(|e| e.description.inputs.contains(&f))
+                .map(|e| e.description.file_ref())
+                .collect();
+            assert_eq!(c.naming(f).collect::<Vec<_>>(), scan, "{f:?}");
+        }
+    }
+    assert_eq!(c.id_floor(kind::LOG_SEGMENT), 400);
+    assert_eq!(c.id_floor(kind::COMPACTED), 300);
 }
