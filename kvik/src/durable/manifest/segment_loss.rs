@@ -87,6 +87,10 @@ impl StoreManifest {
         written_at: i64,
     ) -> Result<LossOutcome, DriveError> {
         let c = self.appender.catalogue();
+        let file = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: l.file_id,
+        };
         let examined = (l.generation, l.range, l.hash);
         let Some(range) = listed(c, l.file_id)
             .map(|e| &e.description)
@@ -104,7 +108,7 @@ impl StoreManifest {
         if owed.is_empty() {
             return Ok(LossOutcome::Nothing);
         }
-        if copy.is_some_and(|o| o.answer(l.file_id, written_at) == CopyAnswer::MayCome) {
+        if copy.is_some_and(|o| o.answer(file, written_at) == CopyAnswer::MayCome) {
             return Ok(LossOutcome::MayCome);
         }
         if covering(c, range, &Damaged::of(marked, c)).is_some() {

@@ -66,7 +66,7 @@ fn loss_of<'a>(d: &FileDescription, spans: &'a [LostSpan]) -> SegmentLoss<'a> {
 struct NoCopy;
 
 impl CopyOracle for NoCopy {
-    fn answer(&self, _file_id: u64, _now: i64) -> CopyAnswer {
+    fn answer(&self, _file: FileRef, _now: i64) -> CopyAnswer {
         CopyAnswer::NoCopy
     }
 }

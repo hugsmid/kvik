@@ -280,10 +280,14 @@ impl Acks {
     }
 }
 
-/// A finding is repaired once it is neither the file's uncleared finding nor the finding of a lost file.
+/// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
+/// lost file.
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
-    c.quarantined().get(&file) != Some(&epoch) && !c.lost_files().any(|f| f.finding == finding)
+    let open = c.quarantined().get(&file) == Some(&epoch)
+        || c.hot_finding(file) == Some(epoch)
+        || c.bucket_finding(file).is_some_and(|(e, _)| e == epoch);
+    !open && !c.lost_files().any(|f| f.finding == finding)
 }
 
 /// The kept file of a finding cleared by outcome 5 or 6 and not yet seen: only those clear without seeing.

@@ -10,14 +10,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kvik_files::catalogue::Catalogue;
-use kvik_files::desc::FileDescription;
+use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::Fs;
 use kvik_log::scan::{InvalidRegion, ScanLimit, scan};
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 
-use super::copy::{Attachment, CopyAnswer, CopyOracle};
+use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
 use super::driver::{RepairDriver, SeriesSpans};
 use super::rebuild::{self, Asked, Did, Rebuild};
 use crate::durable::loss::Latch;
@@ -162,8 +162,11 @@ pub(crate) struct SlotSegments {
 }
 
 impl SlotSegments {
-    fn oracle(&self, c: &Catalogue) -> Attachment {
-        Attachment::of(c, self.attached.attached.load(Ordering::SeqCst))
+    fn oracle(&self, c: &Catalogue) -> Oracle<'_> {
+        Oracle {
+            attachment: Attachment::of(c, self.attached.attached.load(Ordering::SeqCst)),
+            answers: &self.attached.answers,
+        }
     }
 }
 
@@ -224,7 +227,11 @@ impl Segments for SlotSegments {
     }
 
     fn may_come(&self, c: &Catalogue, file_id: u64, now: i64) -> bool {
-        self.oracle(c).answer(file_id, now) == CopyAnswer::MayCome
+        let file = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id,
+        };
+        self.oracle(c).answer(file, now) == CopyAnswer::MayCome
     }
 }
 

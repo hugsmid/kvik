@@ -190,14 +190,8 @@ fn holders<'a>(
     if compacted_through(c).get(&g).is_none_or(|t| *t < range.1.1) {
         return Err(Held::NotCompacted);
     }
-    let live: Vec<_> = c
-        .live()
-        .filter(|h| {
-            h.description.kind == kind::COMPACTED
-                && h.description
-                    .range
-                    .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
-        })
+    let live: Vec<_> = live_meeting(c, range)
+        .filter(|h| h.description.kind == kind::COMPACTED)
         .collect();
     // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
     let lost: Vec<FileRef> = c
@@ -247,6 +241,18 @@ pub fn covering(
     h.lost
         .is_empty()
         .then(|| h.live.iter().map(|e| e.description.file_ref()).collect())
+}
+
+/// The live files whose range meets `range`: what may hold its positions.
+pub(crate) fn live_meeting(
+    c: &Catalogue,
+    range: (RecordPosition, RecordPosition),
+) -> impl Iterator<Item = &FileEntry> {
+    c.live().filter(move |h| {
+        h.description
+            .range
+            .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
+    })
 }
 
 /// 6.1's check, with backup design 3.3's rows when `f.backup` is `Some`.

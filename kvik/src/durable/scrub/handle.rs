@@ -43,7 +43,6 @@ impl Shared {
 impl Handle {
     /// Puts a file whose hash one other read found different at the head of the queue; one mismatching device read
     /// then makes the finding. The uploader's local hash check calls it (Q-10247, Q-10386).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn suspect(&self, kind: u8, file_id: u64) {
         let mut s = lock(&self.0);
         if !s.suspects.contains(&(kind, file_id)) {

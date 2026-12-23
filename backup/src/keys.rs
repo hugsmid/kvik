@@ -109,6 +109,11 @@ impl Keys {
         format!("{}log/{generation:08x}-", self.root)
     }
 
+    /// The prefix of every log segment.
+    pub fn logs_prefix(&self) -> String {
+        format!("{}log/", self.root)
+    }
+
     /// The prefix of files of every kind but log segments.
     pub fn files_prefix(&self) -> String {
         format!("{}files/", self.root)

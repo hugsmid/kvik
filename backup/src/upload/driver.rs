@@ -8,8 +8,7 @@ use std::time::Duration;
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::name;
-use kvik_files::record::{Body, Record};
-use kvik_files::restore::RestoreRecord;
+use kvik_files::record::Body;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::OpenMode;
 use kvik_log::name::SegmentName;
@@ -17,12 +16,13 @@ use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
 use sha2::{Digest, Sha256};
 
+use super::queue::{backed_up_through, fresh_copy, queue, ready, take};
 use super::{BackupDriver, Progress, Refused, Step, UploadConfig, UploadError};
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::{Keys, ObjectName};
 use crate::marker::Summary;
 use crate::port::ManifestPort;
-use crate::uploaded::{UploadedRecord, opens_manifest};
+use crate::uploaded::UploadedRecord;
 use crate::{DriverFuture, LocalStore};
 
 /// Owner's ruling (Q-82, Q-284): an object is lost after this many failed lookups while other calls answer...
@@ -61,13 +61,13 @@ pub struct Uploader<S, E, M> {
 #[derive(Debug)]
 pub(super) struct Cursor {
     /// The highest epoch uploaded; every record at or below it is in the bucket.
-    uploaded: u64,
+    pub(super) uploaded: u64,
     /// The highest epoch read from the manifest.
-    scanned: u64,
+    pub(super) scanned: u64,
     /// Synced records above `uploaded`, in epoch order, each with its predecessor in its manifest (Q-610).
-    pending: VecDeque<UploadedRecord>,
+    pub(super) pending: VecDeque<UploadedRecord>,
     /// The epoch of each file's copy-verified record written since the last rebuild record.
-    copied_at: BTreeMap<FileRef, u64>,
+    pub(super) copied_at: BTreeMap<FileRef, u64>,
     /// The records of this generation in the bucket, as this driver knows them (Q-614).
     pub(super) summary: Summary,
     /// What the latest marker this driver knows of names; a marker is due while it is behind `summary`.
@@ -128,15 +128,6 @@ pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
 }
 
-/// The files a record names that must be copied before it goes up (Q-282).
-fn names(r: &Record) -> Vec<FileRef> {
-    match &r.body {
-        Body::Publish(p) => p.published.iter().map(FileDescription::file_ref).collect(),
-        Body::Sealed(s) => s.iter().map(FileDescription::file_ref).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
 fn named(e: Stop, d: &FileDescription) -> Stop {
     match e {
@@ -147,65 +138,6 @@ fn named(e: Stop, d: &FileDescription) -> Stop {
             })
         }
         e => e,
-    }
-}
-
-fn copied(e: &FileEntry) -> bool {
-    e.verified.contains(&Tier::Deep)
-}
-
-/// The kinds with a local path, so an upload (backup-81d 3.1, 3.6; `format.md` A.12; Q-285).
-const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT, kind::COMPACTED];
-
-fn uploaded(f: FileRef) -> bool {
-    UPLOADED_KINDS.contains(&f.kind)
-}
-
-/// Whether every live file `r` names that has a local path is verified in deep.
-fn ready(r: &Record, snap: &Catalogue) -> bool {
-    names(r)
-        .into_iter()
-        .filter(|f| uploaded(*f))
-        .all(|f| snap.file(f).is_none_or(|e| !e.is_live() || copied(e)))
-}
-
-/// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
-/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6).
-fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
-    let mut q: Vec<&FileEntry> = snap
-        .live()
-        .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
-        .collect();
-    q.sort_by_key(|e| {
-        let d = &e.description;
-        (
-            d.kind != kind::LOG_SEGMENT,
-            d.range.map(|r| r.0),
-            d.file_ref(),
-        )
-    });
-    q
-}
-
-/// A fresh copy-verified record: one written since the last rebuild record, so it carries no field 100.
-fn fresh_copy(r: &Record) -> Option<FileRef> {
-    fresh_deep_copy(r).map(|c| c.file.file_ref())
-}
-
-pub(super) fn fresh_deep_copy(r: &Record) -> Option<CopyVerified> {
-    match CopyVerified::from_body(&r.body) {
-        Some(Ok(c)) if r.old_epoch.is_none() && c.tier == Tier::Deep => Some(c),
-        _ => None,
-    }
-}
-
-/// The files a fresh (uncarried) restore record lists.
-fn fresh_restore(r: &Record) -> Vec<FileRef> {
-    match RestoreRecord::from_body(&r.body) {
-        Some(Ok(rr)) if r.old_epoch.is_none() => {
-            rr.files.iter().map(|f| f.description.file_ref()).collect()
-        }
-        _ => Vec::new(),
     }
 }
 
@@ -313,7 +245,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             self.upload_record(&u, now).await?;
             return Ok(true);
         }
-        let Some(e) = queue(snap).first().map(|e| (*e).clone()) else {
+        let Some(e) = queue(snap, |d| self.on_disk(d))
+            .first()
+            .map(|e| (*e).clone())
+        else {
             return Ok(false);
         };
         self.upload_file(&e, now).await?;
@@ -391,7 +326,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             marked: marks.marked,
             next_marker: marks.next_marker,
         };
-        take(&mut c, local, snap);
+        for f in take(&mut c, local, snap) {
+            self.seen.remove(&f);
+        }
         Ok(c)
     }
 
@@ -403,7 +340,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             return Ok(());
         }
         let records = self.manifest.records_after(c.scanned).map_err(port)?;
-        take(c, records, snap);
+        for f in take(c, records, snap) {
+            self.seen.remove(&f);
+        }
         Ok(())
     }
 
@@ -628,6 +567,14 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(b)
     }
 
+    /// Only a file that is not found is absent; one that does not open stays owed, and its step fails (Q-12778).
+    fn on_disk(&self, d: &FileDescription) -> bool {
+        self.local_path(d).is_ok_and(|p| {
+            let f = self.local.fs.open(&p, OpenMode::Read);
+            !matches!(f, Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
+    }
+
     fn local_size(&mut self, d: &FileDescription) -> u64 {
         let f = d.file_ref();
         if let Some(n) = self.sizes.get(&f) {
@@ -645,7 +592,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 
     fn update_progress(&mut self, snap: &Catalogue) {
-        let q: Vec<FileDescription> = queue(snap).iter().map(|e| e.description.clone()).collect();
+        let q: Vec<FileDescription> = queue(snap, |d| self.on_disk(d))
+            .iter()
+            .map(|e| e.description.clone())
+            .collect();
         self.sizes
             .retain(|f, _| q.iter().any(|d| d.file_ref() == *f));
         let bytes = q
@@ -659,65 +609,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.progress.queued_records = c.pending.len() as u64;
         self.progress.backed_up_through = backed_up_through(c, snap);
     }
-}
-
-/// Takes the synced records of `records` into the cursor.
-fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
-    for r in records {
-        if r.epoch <= c.scanned || r.epoch > snap.last_epoch() {
-            continue;
-        }
-        // With the field-100 test in `fresh_copy`: while the bucket lists no record epoch above the local manifest's,
-        // a carried copy cannot reach `backed_up_through`, since a file's publishing record goes up only once it is
-        // verified and its fresh `0x27`, appended first, replaces the entry (Q-280). These guards matter when it
-        // does, a reused epoch or a directory put back from an older copy, where they keep the figure behind the
-        // files not yet verified again.
-        if matches!(r.body, Body::Rebuild(_)) {
-            c.copied_at.clear();
-        }
-        if let Some(f) = fresh_copy(&r) {
-            c.copied_at.insert(f, r.epoch);
-        }
-        // Q-342: a restore fetched each file it lists and checked both hashes (S11), so its fresh record counts
-        // as their copy-verified record where the snapshot shows the copy verified.
-        for f in fresh_restore(&r) {
-            if snap.file(f).is_some_and(copied) {
-                c.copied_at.insert(f, r.epoch);
-            }
-        }
-        // The predecessor in the manifest read, which is deterministic, so a repeated `put` sends the same bytes
-        // whatever the listing showed (Q-610).
-        let previous = if opens_manifest(&r) { 0 } else { c.scanned };
-        c.scanned = r.epoch;
-        if r.epoch > c.uploaded {
-            c.pending.push_back(UploadedRecord {
-                previous,
-                record: r,
-            });
-        }
-    }
-}
-
-/// The last position of the longest run of live log segments, from the first, whose sealed-segment and
-/// copy-verified records are both uploaded.
-fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
-    let mut segs: Vec<&FileEntry> = snap
-        .live()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-        .collect();
-    segs.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
-    let mut through = None;
-    for e in segs {
-        let up = |epoch: Option<u64>| epoch.is_some_and(|x| x <= c.uploaded);
-        let listed = e.published.is_none_or(|p| p <= c.uploaded);
-        if !(listed && up(c.copied_at.get(&e.description.file_ref()).copied())) {
-            break;
-        }
-        if let Some((_, last)) = e.description.range {
-            through = Some(last);
-        }
-    }
-    through
 }
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E, M> {
@@ -736,6 +627,3 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
         self.progress.clone()
     }
 }
-
-#[cfg(test)]
-mod take_tests;

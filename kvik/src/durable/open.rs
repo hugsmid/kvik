@@ -640,7 +640,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, gauge),
+            backup: super::backup::Backup::new(config.backup, config.scrub.period, gauge),
             lists_segments,
         });
         if rebuild_owed {

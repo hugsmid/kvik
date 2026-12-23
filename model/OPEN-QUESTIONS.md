@@ -12834,7 +12834,11 @@ the first attach. **Settle by.** The attach step, which sets `attached` and may 
 ## Q-11566 — The copy answer's last three rows
 Lead, durability. `NoCopy` needs the attached handle and the bucket's judge. **Provisional default (recommended).**
 Shipped as the type and the first three rows; an attached store answers `MayCome` until the fetch from a copy is
-built, so no loss is recorded for a file whose copy may come. **Settle by.** The fetch-from-copy step.
+built, so no loss is recorded for a file whose copy may come.
+**Settled.** By the check of the bucket: a copy judged lost or damaged, by record or in this run, and a file with no
+recorded copy whose key the bucket reports absent under Q-82's thresholds, answer `NoCopy`; a missing copy record alone
+never does (`kvik/src/durable/repair/copy.rs` `Answers`; Q-12781). Segments and compacted files are asked for apart, as
+each kind has ids of its own.
 
 ## Q-11567 — The examination's memory
 Lead, defaults. One device read feeds the hash and the log scan the same bytes, and the scan reads a whole segment.
@@ -15381,3 +15385,106 @@ mark's when the length it reached the end at has changed. Pinned, but for the co
 `a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`.
 **Settle by.** The change that replaces a damaged segment while the store runs; before it, or its readers fail such
 ranges until they are opened again.
+
+## Q-12776 — A listing gives keys only, no size or hash (lead)
+Cost and detection. The ruling on Q-10257 has the check read sizes and hashes from listing pages, but a sink's page
+holds keys alone. One `stat` per object per pass would give them, at one request per object where the ruling allows
+about one per thousand.
+**Proposed (lead, provisional).** A listing shows presence. A key it leaves out is looked up by `stat`, and only such
+lookups count towards a loss, since a listing may lag. The reported size and hash, and the content, are checked on the
+one object a pass downloads; passes take the files in turn. An object replaced by other content is therefore found
+when its turn comes, not in the next pass. Pinned in `backup/tests/bucket_check.rs`
+(`a_pass_lists_one_page_per_thousand_objects_and_stats_no_listed_object`).
+**Settle by.** The review of the bucket check, or the first sink whose pages carry sizes and hashes.
+
+## Q-12777 — A file whose object holds other content, or whose downloads do not verify (lead)
+Format and durability. The scheduled check finds segment 5's object with another hash than its copy record (a store
+written by another tool, a damaged object). No `put` can land under the key, since no object is overwritten, so a file
+queued again would fail every upload step and stop the backup of everything after it.
+**Proposed (lead, provisional).** `0x26` reason 3 (damaged in deep): the fold ends the file's verified mark in deep,
+so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
+is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
+removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
+4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
+the check run on until a pass records it. With no local copy the
+positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
+rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
+a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
+Alternative: upload under a restated key at once, which needs a restatement with no change of content.
+**Settle by.** The review of the bucket check.
+
+## Q-12778 — A released segment, or any file with no local copy, whose object is judged lost (lead)
+Durability. Segment 5 is released and stays live in the catalogue with no local file. Its object is judged lost, so
+the fold drops its verified mark. Queued again, it fails the read of the local file at every step and stops every
+other upload.
+**Proposed (lead, provisional).** Reason 4 is recorded and alerts; no lost range is written for a released segment,
+whose positions live compacted files hold; a file with an open finding about its copy and no local file is left out of
+the upload queue; a later restore judges the object itself. A file counts as not there only when the open finds none:
+one that does not open for any other reason stays owed and is no lost range, and a loss is written only if the
+manifest has not moved on since the disk was asked. A copy record still waiting to go up when its object was
+judged lost goes up unseen, since the finding after it ends its claim; held as Q-10414 holds it, it would stop the
+new upload for good. Pinned in `backup/tests/upload_judged.rs`.
+**Settle by.** The review of the bucket check.
+
+## Q-12779 — Where the check of the bucket keeps its schedule (lead)
+Format. The scrub and the check run on one schedule, so `SCRUB` could hold both. A version 2 of it would make an
+older binary start its pass over, and a store with no backup would carry fields it never uses.
+**Proposed (lead, provisional).** A file of its own, `BUCKET-CHECK` (`format.md` A.12), written when a pass starts,
+when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified or
+judged, so a stop in the middle repeats it rather than leave a damaged object unread. The first pass starts only once
+a copy is recorded, so an empty bucket does not put the first real check off by a period.
+**Settle by.** The format freeze.
+
+## Q-12780 — A bucket that answers and has lost many objects at once (lead)
+Durability. The store descriptor answers and 400 of 500 copies are absent: a lifecycle rule, or a person, removed them.
+**Proposed (lead, provisional).** Each is judged by its own lookups and goes up again, as `spec.md` §8 Self-repair
+says of one. Release holds each until its new copy record. A bucket with no descriptor is another matter: its lookups
+count for nothing, and the upload stalls (Q-10414, Q-12412). The tension is that a wrong bucket holding this store's
+descriptor would be filled again without a question; every judged file alerts.
+**Settle by.** The review of the bucket check.
+
+## Q-12781 — An object found for a damaged file no copy record names (lead)
+Durability. Segment 5 was put, the process stopped before its `0x27`, and the local file is then damaged. The bucket
+holds the only good copy and no record says so.
+**Proposed (lead, provisional).** The check asks by the key the file's next upload would use, at once and outside the
+passes. Absent under Q-82's thresholds is `NoCopy` for this run, held in memory (Q-10422). An object there is
+downloaded; if its plaintext has the file's hash a `0x27` is written with the size and hash the bucket reports, which
+makes it an ordinary recorded copy and ends the upload's stall; three downloads that do not verify are `NoCopy`. A file
+already recorded lost, with its loss open, is asked for too: absent, the loss may close; present, it gets no record,
+as what brings such a file back judges the object itself. With `scrub.period` off nobody asks and the answer stays
+`MayCome`. Pinned in `kvik/src/durable/backup/tests/bucket_check/copy_answers.rs`.
+**Settle by.** The review of the bucket check.
+
+## Q-12782 — Objects of a restated or retired file, and of a restatement no record gives (lead)
+Observability. The check's design counts superseded objects with their bytes (Q-10998), and names the ahead ones.
+**Proposed (lead, provisional).** Counts only, in `Listing`: a page gives no sizes (Q-12776), and a `stat` for each
+would cost a request a pass for an object nothing reads.
+**Settle by.** With Q-12776.
+
+## Q-12783 — Which positions an evicted file takes with it when its object is lost (lead)
+Durability. An evicted file over positions 1 to 10 is judged lost in the bucket; compacted file 100, live, covers 4 to
+6 and is quarantined. A compacted file's description gives a range and a count, not its positions, and files of one
+run cover the same range with different series.
+**Proposed (lead, provisional).** `kvik_files::bucket_loss::lost_with` takes a live file whose range meets as holding
+that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
+file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
+hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
+the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
+is evicted before the cold tier, so only hand-built catalogues reach this.
+**Settle by.** The first step that evicts a compacted file.
+
+## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
+Durability. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
+called by tests alone, so no attach gives the repair its source and no thread steps it; the file is compacted again
+from its inputs, or stays damaged. A damaged log segment has no swap at all: the repair takes compacted files only, so
+a segment with a recorded copy answers `MayCome` with nothing to end it.
+**Proposed (lead, provisional).** Not wired by the check of the bucket. A step of its own sets the source at attach and
+steps the repair on the upload thread, before the repair matrix's rows with a backup are run.
+**Settle by.** The brief of those rows.
+
+## Q-12785 — The key that turns the sampled download off (lead)
+Defaults, cost. The ruling on Q-10257 asks for the check to be configurable and off with the scrub. The download is the
+part of it a user pays for by the byte.
+**Proposed (lead, provisional).** `backup.sample_download`, default on. Off, the check still lists and looks up; an
+object damaged in the bucket is then found only by a restore. Alternative: a period of its own for the download.
+**Settle by.** The API freeze.

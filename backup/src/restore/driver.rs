@@ -653,7 +653,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 }
                 Err(e) => RestoreStep::Failed(e.into()),
             },
-            Tried::Lost => {
+            Tried::Lost(_) => {
                 let Some(loss) = loss_of(&p.file, run.stamp) else {
                     return RestoreStep::Failed(invalid(
                         "a listed log segment holding no position",

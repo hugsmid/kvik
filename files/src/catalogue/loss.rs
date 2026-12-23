@@ -231,7 +231,7 @@ impl Catalogue {
         self.refresh_quarantined(file);
     }
 
-    fn refresh_quarantined(&mut self, file: FileRef) {
+    pub(super) fn refresh_quarantined(&mut self, file: FileRef) {
         let latest = self.findings.get(&file).and_then(|v| {
             v.iter()
                 .rev()
@@ -239,6 +239,7 @@ impl Catalogue {
                     !self
                         .cleared
                         .contains(&Corruption::File { file, epoch: **e })
+                        && !self.settled(file, **e)
                 })
                 .copied()
         });
@@ -319,14 +320,7 @@ impl Catalogue {
     /// Whether `f` has an uncleared finding whose record says the hot file itself is damaged (reason 1): the other
     /// reasons say a copy elsewhere is, and the hot file is whole (Q-10500).
     pub fn damaged_on_hot(&self, f: FileRef) -> bool {
-        self.findings.get(&f).is_some_and(|v| {
-            v.iter().any(|e| {
-                self.finding_reasons.get(e) == Some(&Reason::DamagedOnHot)
-                    && !self
-                        .cleared
-                        .contains(&Corruption::File { file: f, epoch: *e })
-            })
-        })
+        self.hot_finding(f).is_some()
     }
 
     /// Every finding of every file a quarantine record names, cleared or not.

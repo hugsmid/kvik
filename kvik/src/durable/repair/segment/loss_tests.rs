@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use kvik_files::catalogue::Catalogue;
-use kvik_files::desc::{FileClass, FileDescription, kind};
+use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read as read_image;
 use kvik_files::quarantine::Quarantine;
 use kvik_files::record::Body;
@@ -37,7 +37,7 @@ pub(crate) struct Judged {
 struct Says(CopyAnswer);
 
 impl CopyOracle for Says {
-    fn answer(&self, _file_id: u64, _now: i64) -> CopyAnswer {
+    fn answer(&self, _file: FileRef, _now: i64) -> CopyAnswer {
         self.0
     }
 }
