@@ -25,6 +25,7 @@ use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::Intent;
 use crate::{LiveSession, Reader};
 
+mod again;
 pub(in crate::durable) mod found;
 
 const HOUR: Duration = Duration::from_secs(3_600);

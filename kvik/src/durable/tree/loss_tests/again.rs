@@ -1,0 +1,205 @@
+//! A recorded region that reads whole again, and one that is then lost again (Q-13773): the count of recorded losses
+//! a root's nodes leave out follows what the process has read, not the records alone.
+
+use super::found::Region;
+use super::*;
+use crate::durable::scan::{Gate, SCAN_GATES};
+use crate::durable::seed::tests::world::write_directory;
+
+/// [`whole`], its last batch but one lost and recorded by a start `how`, which discards the tree and writes none.
+/// Gives the region, the boot and the day's reads before the loss.
+fn recorded_once(name: &str, how: Start) -> (Store, Region, u8, Vec<String>) {
+    let mut st = whole(name);
+    let (before, want, used) = day(&st, &reader(&st));
+    assert!(used > 0);
+    assert_eq!(before, want);
+    let region = Region::batch(&st.fs, &st.dir, 1);
+    region.lost(&st.fs, &st.dir);
+    meet(&mut st, how);
+    step(&st, Duration::ZERO);
+    let now = root(&st);
+    assert!(now.covered.is_empty() && now.lost == 1, "{now:?}");
+    st.w.shutdown().unwrap();
+    let boot = match how {
+        Start::Rebooted => 2,
+        Start::SameBoot => 1,
+    };
+    (st, region, boot, before)
+}
+
+fn seeded(st: &Store) -> bool {
+    crate::durable::lock(&st.w.counters).start_seeded
+}
+
+fn settle(st: &Store) {
+    st.w.reader().unwrap();
+    st.w.settle_store().unwrap();
+}
+
+/// The day's reads equal the facts', from the store's own reader and a new reader process; `served`: from nodes.
+fn assert_day(st: &Store, served: bool, at: &str) -> Vec<String> {
+    let mut facts = Vec::new();
+    for (who, r) in [
+        ("its own", st.w.reader().unwrap()),
+        ("a new reader", reader(st)),
+    ] {
+        let (got, want, used) = day(st, &r);
+        assert_eq!(got, want, "{at}: {who}");
+        assert!(used > 0 || !served, "{at}: {who}: from the tree");
+        facts = want;
+    }
+    facts
+}
+
+/// Opens the store; its reads equal the facts' before the job's first step, after it and once settled, then from
+/// nodes. Gives them and shuts it.
+fn assert_run(st: &mut Store, boot: u8, at: &str) -> Vec<String> {
+    st.w = open(st, boot);
+    let first = assert_day(st, false, &format!("{at}, before the first step"));
+    step(st, Duration::ZERO);
+    assert_eq!(assert_day(st, false, &format!("{at}, after it")), first);
+    settle(st);
+    assert_eq!(assert_day(st, true, &format!("{at}, settled")), first);
+    st.w.shutdown().unwrap();
+    first
+}
+
+#[test]
+fn a_region_lost_read_whole_and_lost_again_is_in_no_window_or_bucket() {
+    for how in STARTS {
+        let (mut st, region, boot, before) = recorded_once(&format!("again-{how:?}"), how);
+        region.reads_whole(&st.fs, &st.dir);
+        st.w = open(&st, boot);
+        step(&st, Duration::ZERO);
+        settle(&st);
+        assert_eq!(assert_day(&st, true, "whole"), before);
+        st.w.shutdown().unwrap();
+
+        region.lost(&st.fs, &st.dir);
+        let lost = assert_run(&mut st, boot, &format!("{how:?}, lost again"));
+        assert!(lost[0].contains("count: 101"), "{}", lost[0]);
+        region.reads_whole(&st.fs, &st.dir);
+        let back = assert_run(&mut st, boot, &format!("{how:?}, whole again"));
+        assert_eq!(back, before);
+    }
+}
+
+#[test]
+fn a_tree_written_while_the_region_was_lost_is_written_again_once_it_reads_whole() {
+    for how in STARTS {
+        let (mut st, region, boot, before) = recorded_once(&format!("again-mirror-{how:?}"), how);
+        let lost = assert_run(&mut st, boot, &format!("{how:?}, lost"));
+        assert_ne!(lost, before);
+        assert_eq!(root(&st).lost, 1);
+        region.reads_whole(&st.fs, &st.dir);
+        let back = assert_run(&mut st, boot, &format!("{how:?}, whole"));
+        assert_eq!(back, before);
+        assert_eq!(root(&st).lost, 0, "no recorded loss is left out");
+    }
+}
+
+#[test]
+fn a_region_that_stays_readable_costs_one_discard_over_five_starts() {
+    for rebuilt in [true, false] {
+        let name = format!("again-stays-{rebuilt}");
+        let (mut st, region, boot, _) = recorded_once(&name, Start::SameBoot);
+        if rebuilt {
+            assert_run(&mut st, boot, "lost");
+        }
+        let mut floors = vec![root(&st).floor];
+        region.reads_whole(&st.fs, &st.dir);
+        for run in 0..5 {
+            let k = root(&st).checkpoint;
+            st.w = open(&st, boot);
+            st.emit(Intent::Normal, &[(1_800 - run, Some(run as f64))]);
+            step(&st, Duration::ZERO);
+            floors.push(root(&st).floor);
+            settle(&st);
+            assert!(root(&st).checkpoint > k, "run {run}: a checkpoint");
+            assert_day(&st, true, &format!("run {run}"));
+            floors.push(root(&st).floor);
+            st.w.shutdown().unwrap();
+        }
+        assert!(floors[1] > floors[0], "the discard: {floors:?}");
+        assert!(floors[1..].iter().all(|f| *f == floors[1]), "{floors:?}");
+    }
+}
+
+#[test]
+fn a_region_read_whole_and_lost_in_the_same_run_leaves_the_tree() {
+    let (mut st, region, boot, before) = recorded_once("again-same-run", Start::SameBoot);
+    region.reads_whole(&st.fs, &st.dir);
+    st.w = open(&st, boot);
+    settle(&st);
+    assert_eq!(assert_day(&st, true, "whole"), before);
+    let old = root(&st);
+    region.lost(&st.fs, &st.dir);
+    // As in Q-12662: a reader takes each batch once, so only a new one meets the damage.
+    *crate::durable::lock(&st.w.reader) = None;
+    let lost = assert_day(&st, false, "lost in the run");
+    assert!(lost[0].contains("count: 101"), "{}", lost[0]);
+    // With nothing to write a settle leaves the root as it is (Q-13291).
+    st.emit(Intent::Normal, &[(1_800, Some(6.0))]);
+    settle(&st);
+    assert!(root(&st).floor > old.floor);
+    assert_day(&st, true, "written again");
+    st.w.shutdown().unwrap();
+}
+
+/// A shut store whose tree and series directory were written while the region was lost, which then reads whole.
+fn seeded_above(name: &str) -> (Store, Region, u8) {
+    let (mut st, region, boot, _) = recorded_once(name, Start::SameBoot);
+    assert_run(&mut st, boot, "lost");
+    write_directory(&env(&st, boot), &st.dir, usize::MAX);
+    region.reads_whole(&st.fs, &st.dir);
+    (st, region, boot)
+}
+
+#[test]
+fn a_start_seeded_above_a_region_that_reads_whole_discards_once() {
+    let (mut st, _, boot) = seeded_above("again-seeded");
+    let old = root(&st);
+    st.w = open(&st, boot);
+    assert!(seeded(&st));
+    st.w.wait_scan();
+    st.emit(Intent::Normal, &[(1_800, Some(6.0))]);
+    step(&st, Duration::ZERO);
+    settle(&st);
+    let once = root(&st);
+    assert!(once.floor > old.floor && once.lost == 0, "{once:?}");
+    st.w.shutdown().unwrap();
+    for run in 0..2 {
+        st.w = open(&st, boot);
+        assert!(!seeded(&st), "run {run}: the directory is void");
+        step(&st, Duration::ZERO);
+        settle(&st);
+        assert_eq!(root(&st).floor, once.floor, "run {run}");
+        let whole = assert_day(&st, true, &format!("run {run}"));
+        assert!(whole[0].contains("count: 104"), "{}", whole[0]);
+        st.w.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_checkpoint_that_folds_the_region_before_the_scan_has_met_it_publishes_no_root_that_counts_it_lost()
+ {
+    let (mut st, region, boot) = seeded_above("again-gated");
+    let old = root(&st);
+    let gates = || crate::durable::lock(&SCAN_GATES);
+    gates().insert(st.dir.clone(), Arc::new(Gate::default()));
+    st.w = open(&st, boot);
+    gates().remove(&st.dir);
+    assert!(seeded(&st));
+    step(&st, Duration::ZERO);
+    assert_eq!(root(&st).floor, old.floor, "nothing has met the region");
+    // The quarter-hour of the region's first fact.
+    st.emit(Intent::Normal, &[(4 * 3_600 - 60, Some(6.0))]);
+    settle(&st);
+    let now = root(&st);
+    assert_eq!(now.lost, 0, "its nodes hold the region: {now:?}");
+    assert!(now.floor > old.floor);
+    st.w.shutdown().unwrap();
+    region.lost(&st.fs, &st.dir);
+    let lost = assert_run(&mut st, boot, "lost again");
+    assert!(lost[0].contains("count: 102"), "{}", lost[0]);
+}

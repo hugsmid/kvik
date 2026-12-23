@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::durable::Writer;
-use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+use crate::durable::tree::loss_tests::found::{Region, damage_batch, read_all};
 use crate::durable::tree::tests::found_loss_in;
 use kvik_log::fs::Fs;
 
@@ -143,6 +143,40 @@ fn a_funnel_takes_no_node_over_a_loss_a_start_recorded() {
     let got = triggers(&r.drain());
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!((got[0].0.value, got[0].1), (Some(19.75), false));
+}
+
+/// Q-13773.
+#[test]
+fn a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole() {
+    let mut r = a_peak("loss-again", 3 * DAY);
+    let region = Region::batch(&r.fs, &r.config.dir, 1);
+    r.close();
+    region.lost(&r.fs, &r.config.dir);
+    // A start seeded above the damage would not meet it (Q-1002).
+    let series = kvik_log::directory::Family::Series;
+    for (_, p) in kvik_log::directory::generations(&r.fs, &r.config.dir, series) {
+        r.fs.remove_file(&p).unwrap();
+    }
+    let run = |r: &mut Side, value: f64| {
+        r.restart(true);
+        assert_eq!(w(r).latch.recorded().len(), 1);
+        assert!(resync(&r.drain()).1, "no node to give {value} from");
+        r.tick();
+        assert_eq!(triggers(&r.drain()), []);
+        assert!(r.stats().window_deferred > 0);
+        rebuild(r);
+        r.tick();
+        let got = triggers(&r.drain());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].0.value, got[0].1), (Some(value), false));
+    };
+    run(&mut r, 19.75);
+    r.close();
+    region.reads_whole(&r.fs, &r.config.dir);
+    run(&mut r, 50.0);
+    r.close();
+    region.lost(&r.fs, &r.config.dir);
+    run(&mut r, 19.75);
 }
 
 #[test]

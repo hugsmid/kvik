@@ -11,7 +11,7 @@ mod readable;
 mod reopen;
 mod tail;
 mod torn;
-mod world;
+pub(in crate::durable) mod world;
 
 use std::cell::RefCell;
 use std::time::Duration;

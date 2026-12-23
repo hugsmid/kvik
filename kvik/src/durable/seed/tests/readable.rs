@@ -165,6 +165,34 @@ fn a_seeded_start_below_a_recorded_region_that_reads_whole_writes_no_directory()
     the_loss_leaves_no_stale_directory(&mut w);
 }
 
+/// Q-13774: a directory written while the region was lost holds none of its facts, so no later start is seeded from it.
+#[test]
+fn a_scan_that_meets_a_recorded_region_that_reads_whole_voids_the_directory() {
+    let mut w = World::new();
+    one(&mut w, 1);
+    one(&mut w, 2);
+    one(&mut w, 3);
+    let region = Region::record(&mut w, 1);
+    write_directory(&w.env, &w.dir, usize::MAX);
+    region.reads_whole(&w);
+    reopen_started(&mut w);
+    assert!(seeded(&w));
+    w.store().writer().unwrap().wait_scan();
+    w.shut();
+    let left = kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series);
+    assert!(left.is_empty(), "{left:?}");
+    w.reopen();
+    assert!(!seeded(&w));
+    let live = w.store().reader().live(SeriesId(2)).unwrap();
+    assert!(
+        !matches!(live, crate::read::Live::None),
+        "the region's only fact"
+    );
+    w.shut();
+    region.lost(&w);
+    the_loss_leaves_no_stale_directory(&mut w);
+}
+
 /// Q-12662.
 #[test]
 fn a_recorded_region_that_read_whole_and_is_lost_in_the_same_run_leaves_no_directory() {

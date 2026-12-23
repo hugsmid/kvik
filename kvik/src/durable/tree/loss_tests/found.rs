@@ -41,24 +41,60 @@ pub(in crate::durable) fn fact_batches(fs: &MemFs, dir: &Path) -> Vec<ReadBatch>
     batches.filter(facts).collect()
 }
 
+const BAD: &[u8] = b"XXXXXXXX";
+
+/// Bytes of one batch on disk, damaged and made whole again as a test goes.
+pub(in crate::durable) struct Region {
+    file_id: u64,
+    at: usize,
+    good: Vec<u8>,
+}
+
+impl Region {
+    /// Within `b`, which reads whole.
+    pub(in crate::durable) fn of(fs: &MemFs, dir: &Path, b: &ReadBatch) -> Region {
+        let at = b.offset as usize + 40;
+        let bytes = fs.read(&segment(fs, dir, b.file_id)).unwrap();
+        Region {
+            file_id: b.file_id,
+            at,
+            good: bytes[at..at + BAD.len()].to_vec(),
+        }
+    }
+
+    /// Within the batch of facts with `after` batches of facts after it.
+    pub(in crate::durable) fn batch(fs: &MemFs, dir: &Path, after: usize) -> Region {
+        let batches = fact_batches(fs, dir);
+        let b = batches.iter().nth_back(after).expect("a batch of facts");
+        Region::of(fs, dir, b)
+    }
+
+    pub(in crate::durable) fn lost(&self, fs: &MemFs, dir: &Path) {
+        fs.poke(&segment(fs, dir, self.file_id), self.at, BAD);
+    }
+
+    pub(in crate::durable) fn reads_whole(&self, fs: &MemFs, dir: &Path) {
+        fs.poke(&segment(fs, dir, self.file_id), self.at, &self.good);
+    }
+}
+
+/// The path of segment `file_id`, whose name changes once it is sealed.
+fn segment(fs: &MemFs, dir: &Path, file_id: u64) -> std::path::PathBuf {
+    let id = format!("{file_id:016x}");
+    let named = |p: &std::path::PathBuf| {
+        p.starts_with(dir.join("log")) && p.to_string_lossy().contains(&id)
+    };
+    fs.paths().into_iter().find(named).unwrap()
+}
+
 /// Damages `b` on disk.
 pub(in crate::durable) fn damage_at(fs: &MemFs, dir: &Path, b: &ReadBatch) {
-    let segment = fs
-        .paths()
-        .into_iter()
-        .find(|p| {
-            p.starts_with(dir.join("log"))
-                && p.to_string_lossy().contains(&format!("{:016x}", b.file_id))
-        })
-        .unwrap();
-    fs.poke(&segment, b.offset as usize + 40, b"XXXXXXXX");
+    Region::of(fs, dir, b).lost(fs, dir);
 }
 
 /// Damages the batch of facts with `after` batches of facts after it.
 pub(in crate::durable) fn damage_batch(fs: &MemFs, dir: &Path, after: usize) {
-    let batches = fact_batches(fs, dir);
-    let b = batches.iter().nth_back(after).expect("a batch of facts");
-    damage_at(fs, dir, b);
+    Region::batch(fs, dir, after).lost(fs, dir);
 }
 
 /// Reads the whole log and notes in `latch` the damage it finds, as any scanning reader of a process does; gives the
