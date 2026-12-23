@@ -153,6 +153,7 @@ fn a_kill_at_any_file_operation_of_a_merge_or_a_removal_leaves_a_store_that_merg
             completed = !r.fs.crashed();
             drop(w);
         }
+        let step = next_crash(&r.fs, 1);
         r.fs.restart();
         let w = open_on_clock(&r).unwrap();
         let id = w.store_id;
@@ -173,7 +174,7 @@ fn a_kill_at_any_file_operation_of_a_merge_or_a_removal_leaves_a_store_that_merg
         for (name, bytes) in &before {
             assert_eq!(after.get(name), Some(bytes), "R-2 at {n}: {name}");
         }
-        n += 1;
+        n += step;
     }
     assert!(n > 30, "the loop reached past the open: {n}");
 }
