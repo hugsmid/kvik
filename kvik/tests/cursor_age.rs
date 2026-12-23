@@ -1,5 +1,5 @@
-//! `ConsumerStats.cursor_age` on both backends: the time since the commit of the first batch above the cursor (Q-13033,
-//! Q-13679).
+//! `ConsumerStats.cursor_age` on both backends: the time since the commit of the first batch the consumer has not
+//! confirmed (Q-13033, Q-13679).
 
 mod common;
 
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::block_on;
 use common::world::{World, drain, gauge, num};
-use kvik::{Backend, Funnel, Select, Start, Store, Timestamp};
+use kvik::{Backend, DeliveryKind, Funnel, Gate, Input, Level, Select, Start, Store, Timestamp};
 
 const BOTH: [Backend; 2] = [Backend::Durable, Backend::Model];
 
@@ -70,25 +70,101 @@ fn an_idle_hour_before_a_batch_is_not_time_behind() {
     }
 }
 
-/// The first batch above a new consumer's start holds its route; above the log's beginning, the series' definition.
+/// Live, a new consumer counts from the first batch it is sent, not from its own route; reading from the log's
+/// beginning, from the first batch there, the series' definition.
 #[test]
 fn a_consumer_that_never_confirmed_has_the_age_of_the_first_batch() {
     for b in BOTH {
-        for (start, first) in [(Start::Now, 7), (Start::Time(Timestamp(0)), 7 + 5)] {
-            let w = World::quiet(&format!("cursor-age-new-{first}"));
+        for (start, sent, later) in [(Start::Now, 0, 2), (Start::Time(Timestamp(0)), 12, 14)] {
+            let w = World::quiet(&format!("cursor-age-new-{sent}"));
             let s = block_on(Store::open(w.config().backend(b))).unwrap();
             let g = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
             w.clock.advance(Duration::from_secs(5));
             let c = block_on(s.consumer("log", start, Select::None)).unwrap();
             let age = || s.consumer_stats("log").unwrap().cursor_age;
             block_on(c.route(Funnel::facts(Select::All))).unwrap();
-            s.tick().unwrap();
-            assert_eq!(age(), secs(first - 7), "{b:?}, {start:?}");
             w.clock.advance(Duration::from_secs(7));
             block_on(s.emit(&[num(g, 0, 1.0)])).unwrap();
             s.tick().unwrap();
-            assert_eq!(age(), secs(first), "{b:?}, {start:?}");
+            assert_eq!(age(), secs(sent), "{b:?}, {start:?}");
+            w.clock.advance(Duration::from_secs(2));
+            assert_eq!(age(), secs(later), "{b:?}, {start:?}");
             block_on(s.shutdown()).unwrap();
         }
+    }
+}
+
+/// The consumer's funnel, or its gate, matches one of two series; the other one is written for an hour.
+#[test]
+fn a_consumer_with_nothing_unconfirmed_has_age_zero_whatever_else_is_written() {
+    for b in BOTH {
+        for gated in [false, true] {
+            let at = format!("{b:?}, gated: {gated}");
+            let w = World::quiet(&format!("cursor-age-narrow-{gated}"));
+            let s = block_on(Store::open(w.config().backend(b))).unwrap();
+            let a = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+            let other = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+            let mut c = block_on(s.consumer("log", Start::Now, Select::None)).unwrap();
+            if gated {
+                let gate = Gate::levels(Input::value(a), [Level::above(40.0)]);
+                block_on(c.watch("high", gate)).unwrap();
+            } else {
+                block_on(c.route(Funnel::facts(Select::Ids(vec![a])))).unwrap();
+            }
+            let emit = |id, t, v| {
+                block_on(s.emit(&[num(id, t, v)])).unwrap();
+                s.tick().unwrap();
+            };
+            let st = || s.consumer_stats("log").unwrap();
+            let age = || st().cursor_age;
+            emit(a, 0, 1.0);
+            drain(&mut c);
+            emit(other, 1, 1.0);
+            w.clock.advance(Duration::from_secs(3_600));
+            emit(other, 3_600, 1.0);
+            assert!(!st().catching_up);
+            assert_eq!(age(), secs(0), "{at}: nothing to take");
+            emit(a, 3_601, 50.0);
+            assert_eq!(age(), secs(0), "{at}: queued");
+            w.clock.advance(Duration::from_secs(2));
+            emit(other, 3_602, 1.0);
+            assert_eq!(age(), secs(2), "{at}: queued for two seconds");
+            let d = c.try_next().unwrap().unwrap();
+            assert_eq!(age(), secs(2), "{at}: taken, not confirmed");
+            block_on(c.confirm(d.id)).unwrap();
+            assert_eq!(age(), secs(0), "{at}: confirmed");
+            block_on(s.shutdown()).unwrap();
+        }
+    }
+}
+
+/// A resync stands for every position since the cursor.
+#[test]
+fn an_unconfirmed_resync_has_the_age_of_the_first_batch_above_the_cursor() {
+    for b in BOTH {
+        let w = World::quiet("cursor-age-resync");
+        let s = block_on(Store::open(w.config().backend(b))).unwrap();
+        let a = block_on(s.define_series(gauge("plant/a/power"))).unwrap();
+        let other = block_on(s.define_series(gauge("plant/b/power"))).unwrap();
+        let take = || block_on(s.consumer("log", Start::Now, Select::None)).unwrap();
+        let mut c = take();
+        block_on(c.route(Funnel::facts(Select::Ids(vec![a])))).unwrap();
+        block_on(s.emit(&[num(a, 0, 1.0)])).unwrap();
+        drain(&mut c);
+        block_on(s.emit(&[num(other, 1, 1.0)])).unwrap();
+        w.clock.advance(Duration::from_secs(5));
+        block_on(s.emit(&[num(other, 5, 1.0)])).unwrap();
+        drop(c);
+        let mut c = take();
+        let st = || s.consumer_stats("log").unwrap();
+        assert!(st().catching_up);
+        assert_eq!(st().cursor_age, secs(5), "{b:?}: catching up");
+        let d = c.try_next().unwrap().unwrap();
+        assert!(matches!(d.kind, DeliveryKind::Resync(_)), "{d:?}");
+        assert!(!st().catching_up);
+        assert_eq!(st().cursor_age, secs(5), "{b:?}: taken, not confirmed");
+        block_on(c.confirm(d.id)).unwrap();
+        assert_eq!(st().cursor_age, secs(0), "{b:?}");
+        block_on(s.shutdown()).unwrap();
     }
 }
