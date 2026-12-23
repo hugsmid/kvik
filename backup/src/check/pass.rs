@@ -107,6 +107,18 @@ pub(super) fn due(s: Option<&State>, c: &Catalogue, period: Duration, wall: i64)
     Due::Not { next: Some(next) }
 }
 
+pub(super) type Tries = BTreeMap<FileRef, (u32, FetchState)>;
+
+/// The tries of the copy `file` names, begun again if those kept are of an earlier restatement's.
+pub(super) fn tries_of<'a>(tries: &'a mut Tries, file: &RestoredFile) -> &'a mut FetchState {
+    let restatement = file.copy.restatement;
+    let (of, state) = tries.entry(file.description.file_ref()).or_default();
+    if *of != restatement {
+        (*of, *state) = (restatement, FetchState::default());
+    }
+    state
+}
+
 impl Pass {
     pub(super) fn begin(c: &Catalogue) -> Self {
         Self {
@@ -230,14 +242,14 @@ impl Pass {
     }
 
     /// The job whose turn comes first, and when; `None` once the pass is through.
-    pub(super) fn next(&self, tries: &BTreeMap<FileRef, FetchState>) -> Option<(Duration, Job)> {
+    pub(super) fn next(&self, tries: &Tries) -> Option<(Duration, Job)> {
         let returned = self.returned.iter().map(|f| Job::Returned(*f));
         let missing = self.missing.iter().map(|f| Job::Missing(*f));
         returned
             .chain(missing)
             .chain(self.sample.map(Job::Sample))
             .map(|j| {
-                let at = tries.get(&j.file()).map(FetchState::not_before);
+                let at = tries.get(&j.file()).map(|(_, t)| t.not_before());
                 (at.unwrap_or_default(), j)
             })
             .min()
