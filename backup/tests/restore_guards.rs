@@ -429,6 +429,17 @@ fn a_restore_over_a_restored_store_whose_writer_has_run_is_refused_with_no_reque
     }
 }
 
+/// A drill's store takes no writes, so nothing in its directory says that a writer has run.
+#[test]
+fn a_drill_is_resumed_whatever_mark_its_directory_holds() {
+    let (fs, sink, p) = finished(PlanMode::Drill);
+    let mut m = first_mark(&p);
+    m.last_sequence += 1;
+    write_log(&fs, MARK, &encode_mark_file([Some(m), None]));
+    let again = block_on(restorer(sink, &fs, PlanMode::Drill, KEY).prepare(2)).unwrap();
+    assert!(again.resumed);
+}
+
 #[test]
 fn a_finished_restore_not_yet_opened_is_resumed_again() {
     for marked in [false, true] {
