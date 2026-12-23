@@ -477,7 +477,7 @@ fn an_interval_seed_reads_a_long_interval_in_a_few_ranges() {
         p.interval.as_mut().unwrap().length = length;
         let mut s = Store::default();
         s.facts.insert(0, g(1.0));
-        let e = Fold::new(1, p.clone(), 1).node(T0, &mut s);
+        let e = Fold::new(1, p, 1).node(T0, &mut s);
         assert_eq!(e.node, oracle(&p, &s.all(), 1, T0));
         assert!(e.reopened <= 4, "{length}: {}", e.reopened);
     }

@@ -15339,7 +15339,7 @@ definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
 
 ## Q-13449 — A gate with a hold over a window of years at a cadence of a second (lead)
 **Scenario.** A gate's window is ten years wide, its cadence the default 1 s, and it has a hold of 12 hours or more. The
-watch judges the look-back of 24 hours (spec §6.1) at every tick, 86,400 of them, and on the durable backend each
+watch judges the look-back of 24 hours (spec §6 Gates) at every tick, 86,400 of them, and on the durable backend each
 evaluation walks a node an hour of the window. Measured in a release build over an empty series: 1.2 s with no hold,
 4 s with a hold of a minute and 27 s with one of ten minutes, so about half an hour with the longest (inferred). The
 writer takes no other call meanwhile, and a `watch` cannot be told from one that hangs. Nothing is wrong in the result.
