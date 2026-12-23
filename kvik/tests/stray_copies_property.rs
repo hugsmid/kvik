@@ -6,6 +6,7 @@ mod common;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use common::durable::num;
 use common::strays::{Rig, strays_in};
 use common::{at, block_on};
 use kvik::env::Fs;
@@ -29,8 +30,8 @@ enum Place {
 
 #[derive(Clone, Debug)]
 enum Step {
-    /// Readings, each (series, seconds, value), with revise intent or not, and the seal of their segment: the
-    /// segments then depend on no timer.
+    /// Readings, each (series, seconds, value), with revise intent or not, beside one the store cannot hold yet, so
+    /// that the call always commits; and the seal of their segment: the segments then depend on no timer.
     Emit(Vec<(usize, i64, u8)>, bool),
     Seal,
     Settle,
@@ -67,23 +68,31 @@ static OUTLIVED: AtomicU64 = AtomicU64::new(0);
 struct Side {
     rig: Rig,
     held: Reader,
+    emits: i64,
 }
 
 impl Side {
     fn new(name: &str) -> Side {
         let rig = Rig::with_sealed(name, 2);
         let held = rig.try_reader().unwrap();
-        Side { rig, held }
+        Side {
+            rig,
+            held,
+            emits: 0,
+        }
     }
 
     fn apply(&mut self, step: &Step) -> Result<String, OpenError> {
         match step {
             Step::Emit(readings, revise) => {
+                self.emits += 1;
+                let new = num(self.rig.series[0], -100 - self.emits, 0.0);
                 let readings: Vec<_> = readings
                     .iter()
                     .map(|&(s, t, v)| {
                         Reading::new(self.rig.series[s], at(t), Value::F64(f64::from(v)))
                     })
+                    .chain([new])
                     .collect();
                 let intent = if *revise {
                     Intent::Revise
@@ -213,7 +222,8 @@ impl Side {
 }
 
 /// Q-4046: `live` still asks the log for a fact whose segment was released, in a store without copies too, when the
-/// series directory's state holds only its position, which is a matter of timing.
+/// series directory's state holds only its position, which is a matter of timing. `live` is therefore compared only
+/// while neither side gives that answer; `stray_copies.rs` compares it across a release where none is met.
 fn live_of_a_released_segment(said: &str) -> bool {
     said.contains(" live: Err(NotAvailable")
         && (said.contains("was released") || said.contains("a log segment that may hold"))
@@ -285,6 +295,20 @@ fn every_answer_equals_that_of_the_store_without_copies() {
         OUTLIVED.load(Ordering::Relaxed) > 0,
         "no copy outlived its original"
     );
+}
+
+/// A call whose generated readings all repeat facts the store holds, alone and around a copy and a release.
+#[test]
+fn a_call_of_facts_the_store_holds_is_sealed_like_any_other() {
+    let repeat = || Step::Emit(vec![(0, 0, 0)], false);
+    same(&[repeat()]).unwrap();
+    same(&[
+        repeat(),
+        Step::Copy(0, Place::Above, 0),
+        Step::Release,
+        repeat(),
+    ])
+    .unwrap();
 }
 
 /// One changed byte of a copy, its original present or released: the opens refuse it, but for a header that no longer

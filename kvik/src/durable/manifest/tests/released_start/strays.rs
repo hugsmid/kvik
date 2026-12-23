@@ -178,3 +178,24 @@ fn a_released_prefix_is_seen_past_a_copy_under_the_released_name() {
     put(&r.fs, &first, &original);
     assert!(!seen(), "control: the segment itself is back");
 }
+
+#[test]
+fn a_live_listed_name_counts_as_a_segment_when_the_manifest_on_disk_no_longer_says_so() {
+    let (r, _, descs, _) = compacted("stray-listed-name");
+    let g = descs[0].generation;
+    let (id, copy) = (store_id(&r), bytes(&r, &descs[0]));
+    let a = appender(&r);
+    let mut changed = copy.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    put(&r.fs, &segment_path(&r.dir, g, 901), &changed);
+    put(&r.fs, &segment_path(&r.dir, g, descs[2].file_id), &copy);
+    r.fs.remove_file(&r.dir.join(kvik_log::store::MANIFEST))
+        .unwrap();
+    let entries = r.fs.read_dir(&r.dir.join(LOG_DIR)).unwrap();
+    let mut want: BTreeSet<_> = descs.iter().map(key).collect();
+    want.insert((g, 901));
+    assert_eq!(
+        sealed_by_catalogue(&r.fs, &r.dir, id, a.catalogue(), entries),
+        want
+    );
+}

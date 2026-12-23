@@ -14,6 +14,7 @@ use super::*;
 use crate::fs::{DirEntry, Fs, Space};
 use crate::manifest::{RECORD_RESIDENCE, RECORD_SEALED};
 use crate::name::SegmentName;
+use crate::reader::continuity::Judged;
 use crate::store::{MARK, StoreDir};
 use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
 
@@ -405,4 +406,51 @@ fn a_refresh_of_a_store_with_no_copy_opens_each_sealed_segment_once_and_reads_no
         w.fs.read(&PathBuf::from("s").join(LOG_DIR).join(MARK))
             .is_some()
     );
+}
+
+/// Q-13693: with a released segment still present below the gap, its positions are not a released prefix.
+#[test]
+fn a_gap_below_a_released_segment_that_is_present_is_a_hole() {
+    let mut w = world(5);
+    let all = w.sealed();
+    let last = w.sequences(all[2]).1;
+    let kept = w.fs.read(&w.path(all[2])).unwrap();
+    release(&w, &all[..3]);
+    let judged = |w: &mut World| w.reader().judge(None, all[3], 1, last).unwrap();
+    assert!(matches!(judged(&mut w), Judged::Released), "control");
+    let f = w.fs.open(&w.path(all[2]), OpenMode::CreateNew).unwrap();
+    f.write_at(&kept, 0).unwrap();
+    let got = judged(&mut w);
+    assert!(matches!(got, Judged::Hole { .. }), "{got:?}");
+}
+
+#[test]
+fn a_copy_hides_no_segment_recorded_released_and_not_yet_unlinked() {
+    let mut w = world(5);
+    let all = w.sealed();
+    let wanted: Vec<_> = all[..2].iter().map(|n| all_of(series_in(&w, *n))).collect();
+    let kept: Vec<_> = all[..2]
+        .iter()
+        .map(|n| w.fs.read(&w.path(*n)).unwrap())
+        .collect();
+    release(&w, &all[..2]);
+    for (n, bytes) in all.iter().zip(&kept) {
+        let f = w.fs.open(&w.path(*n), OpenMode::CreateNew).unwrap();
+        f.write_at(bytes, 0).unwrap();
+    }
+    let mut r = w.reader();
+    r.refresh().unwrap();
+    let want = r.lookup(&wanted, &NONE).unwrap();
+    assert!(!want.facts.is_empty());
+    let hiding = SegmentName {
+        generation: 1,
+        ..all[1]
+    };
+    copy(&w, all[1], hiding);
+    let mut r = w.reader_on(Arc::new(Backwards(w.fs.clone())));
+    r.refresh().unwrap();
+    assert!(r.manifest.released.is_some(), "control: the record is held");
+    for _ in 0..2 {
+        assert_eq!(r.lookup(&wanted, &NONE).unwrap(), want);
+    }
 }

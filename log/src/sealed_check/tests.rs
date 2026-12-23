@@ -449,3 +449,28 @@ fn a_store_with_copies_of_a_released_segment_passes_the_check_of_a_drill_and_of_
     assert!(check_store(&fs, DIR.as_ref()).is_err());
     assert!(refused(&fs));
 }
+
+/// Q-13688.
+#[test]
+fn a_live_listed_segment_under_another_name_is_refused_until_its_release_is_recorded() {
+    let fs = log_dir();
+    let original = segment(&fs, 1, 3, (1, 3));
+    let bytes = fs.read(&original.1).unwrap();
+    record(&fs, crate::manifest::RECORD_SEALED, (1, 3), &bytes, &[]);
+    fs.remove_file(&original.1).unwrap();
+    let moved = copied(&fs, 1, 5, &bytes);
+    assert!(is_misnamed(&fs, std::slice::from_ref(&moved)));
+    // Another segment's copy under the original's name is not the original.
+    let other = fs.read(&segment(&fs, 1, 9, (1, 9)).1).unwrap();
+    let under = copied(&fs, 1, 3, &other);
+    assert!(is_misnamed(&fs, std::slice::from_ref(&moved)));
+    fs.remove_file(&under.1).unwrap();
+    record(
+        &fs,
+        crate::manifest::RECORD_RESIDENCE,
+        (1, 3),
+        &bytes,
+        &RELEASED,
+    );
+    assert_eq!(duplicates(&fs, &[moved]), [(1, 5)]);
+}

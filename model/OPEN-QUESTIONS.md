@@ -8370,7 +8370,9 @@ read those segments. **Provisional default.** Right while nothing is released, a
 Not done for `lookup_at`: once a fact's segment is released, `live` of its series can answer `NotAvailable` ("segment 3
 was released", or a segment "cannot be read" while a higher one of the prefix is still local) in every reader until a
 new fact comes, when the series directory's state holds only the fact's position. No fact is lost: `facts` gives it.
-`kvik/tests/stray_copies_property.rs` leaves that answer out of its comparison until this is built.
+`kvik/tests/stray_copies_property.rs` compares `live` only while neither side gives that answer, so there a fault that
+gave it would pass; the exception goes when this is built. `kvik/tests/stray_copies.rs` compares every `live` answer on
+histories that do not meet it.
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -16049,12 +16051,15 @@ Test: `a_copy_with_the_recorded_hash_of_an_original_since_damaged_is_a_copy`.
 
 ## Q-13690 — A released segment put back under its own name (lead)
 Durability. Its header agrees with its name, so it is no copy of another. The writer checks and releases it again
-(Q-7102). Until then a reader that starts at the log's beginning takes it for the lowest segment, with a gap above it
-where the other released segments were.
-**Provisional default (recommended).** Unchanged: the refresh answers `Released`, never a silent gap or a hole. Taking the
+(Q-7102): it is no stray, health does not name it, and the writer **unlinks the file** at its next release turn, so a
+file put back this way is deleted, though its bytes are those of a segment. Until then a reader that starts at the log's
+beginning takes it for the lowest segment, with a gap above it where the other released segments were.
+**Provisional default (recommended).** Unchanged, the unlink included: it passes the same release check of the files that
+hold the segment's facts as the first one did. The refresh answers `Released`, never a silent gap or a hole. Taking the
 gap for a released prefix would hide a release that overtakes a reader between two segments.
 Test: `log/src/reader/tests/copies.rs`
-`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`.
+`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `kvik/tests/stray_copies.rs`
+`a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`.
 **Settle by.** The next change to release holds.
 
 ## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
