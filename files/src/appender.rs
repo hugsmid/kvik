@@ -32,6 +32,7 @@ use crate::image::{Image, ReadError, read};
 use crate::record::{
     AckedLoss, Acknowledgement, Body, EncodeError, OUTCOME_REBUILT_IN_PLACE, Record, Restated,
 };
+use crate::restore::{PartRecord, UNFINISHED};
 use crate::{MANIFEST, MANIFEST_NEW};
 
 /// Proof that a record has a synced successor, so dropping a torn tail can never remove it.
@@ -369,6 +370,10 @@ impl Appender {
     fn check_record(&self, r: &Record) -> Result<(), AppendError> {
         if self.holds() && matches!(&r.body, Body::Acknowledgement(a) if a.rebuild.is_some()) {
             return Err(AppendError::NotFinal);
+        }
+        // The parts of a restore record are written together; one alone would leave a manifest no start opens.
+        if let Some(Ok(PartRecord { part: Some(_), .. })) = PartRecord::from_body(&r.body) {
+            return Err(CatalogueError::Restore(UNFINISHED).into());
         }
         self.catalogue.check(r)?;
         if let (Body::Publish(p), None) = (&r.body, r.old_epoch)

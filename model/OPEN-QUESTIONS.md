@@ -1913,8 +1913,8 @@ has installed them (set-aside ones included; they stay local) and reported at ev
 is; the record keeps carrying the earlier generations' reports.
 
 ## Q-292 — A restore record larger than one block
-Recorded by roadmap 8.3a, which laid out the restore record. To be settled by the first release after 1.0, before a
-store can list that many files.
+Recorded by roadmap 8.3a, which laid out the restore record. To be settled before 1.0: a backup that can no longer be
+restored after 15 months may not ship.
 **Scenario.** A restore record lists every file it restores from (§8 Generations), and log segments are never
 retired by compaction (§7), so the list only grows: each listed log segment takes 128 bytes (field header, tier,
 copy size and hash, file description), so the 16 MiB block body holds at most 131,071. With the log kept, a store that
@@ -1923,8 +1923,10 @@ years; compacted files and their inputs make it sooner. The record can then not 
 proceed.
 **Model.** Not modelled; the model's restore record holds no file list.
 **Needed.** A form for a longer list: several `0x25` records of one restore, each naming the same stamp, read as
-one; or a list of log segments by ranges of ids. Critical field 19 of `0x25` is kept for the first (`format.md` A.14;
-Q-13540). Until then such a record fails to encode (`EncodeError::BodyTooLong`).
+one; or a list of log segments by ranges of ids.
+**Built.** The first: critical field 19 of `0x25` numbers the parts (`format.md` A.14; Q-13743), and every reader of a
+manifest takes them as one record. The restore does not write them yet: such a record still fails to encode there
+(`EncodeError::BodyTooLong`).
 
 ## Q-294 — Where the model's restore differs from the plan
 Recorded by roadmap 8.3a, whose plan is tested against the model (`kvik/tests/restore_plan_model.rs`). To be settled
@@ -8784,7 +8786,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-284 | 8.1 | Upload failures; decided by roadmap 8.1c, (c) settled by the owner's Q-82 rule |
 | Q-285 | 6.2 | Local layout of kinds other than log segments; the upload driver fails on them until then |
 | Q-291 | 8.3d | Recovery-entry loss reports at a restore; recorded by roadmap 8.3a |
-| Q-292 | the first release after 1.0 | Restore record size; recorded by roadmap 8.3a; field 19 of `0x25` kept for it (Q-13540) |
+| Q-292 | the restore that writes parts, before 1.0 | Restore record size; recorded by roadmap 8.3a; field 19 of `0x25` (Q-13743) |
 | Q-294 | 8.3b | Model restore against the plan; recorded by roadmap 8.3a |
 | Q-301 | 8.3 | The files a resumed restore fetches; recorded by roadmap 8.3b; exact for a log-only restore |
 | Q-302 | 8.3 | A restore's lost range and files other than log segments; recorded by roadmap 8.3b |
@@ -16969,20 +16971,21 @@ neither and refuses both as a version refusal, as any unknown critical field. Pi
 `the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
 **Settle by.** The build of partial restore, which lays them out.
 
-## Q-13538 — Two record types and two fields of the manifest are kept for a later version (lead)
-Lead, format. Four additions are expected after 1.0: log segments joined into one file, a manifest snapshot, a compacted
-file made again from the log, and a restore record in parts. If another addition took their numbers, or a 1.x build
-passed over one of them, that build would fold a manifest with files or losses missing.
-**Provisional default (recommended).** `format.md` A.14 (Kept for a later version) keeps `0x2C`, `0x2D`, field 4 of
-`0x21` and field 19 of `0x25`, each with its meaning and no layout. 1.0 writes none and refuses each by its number, in
-both parsers, in a writer, a reader and a rebuild, and changes no byte. Pinned in `files/tests/manifest_reserved.rs` as
+## Q-13538 — Two record types and a field of the manifest are kept for a later version (lead)
+Lead, format. Three additions are expected after 1.0: log segments joined into one file, a manifest snapshot and a
+compacted file made again from the log. If another addition took their numbers, or a 1.x build passed over one of them,
+that build would fold a manifest with files or losses missing.
+**Provisional default (recommended).** `format.md` A.14 (Kept for a later version) keeps `0x2C`, `0x2D` and field 4
+of `0x21`, each with its meaning and no layout. 1.0 writes none and refuses each by its number, in both parsers, in a
+writer, a reader and a rebuild, and changes no byte. Pinned in `files/tests/manifest_reserved.rs` as
 `the_record_types_0x2c_and_0x2d_are_a_version_refusal_in_both_parsers`,
-`field_4_of_a_publish_record_and_field_19_of_a_restore_record_are_a_version_refusal_in_both_parsers` and
+`field_4_of_a_publish_record_is_a_version_refusal_in_both_parsers` and
 `rebuild_manifest_refuses_a_manifest_holding_a_reserved_record_and_writes_nothing`, and in
 `kvik/tests/manifest_critical.rs` as
 `a_store_whose_manifest_holds_a_reserved_type_or_field_does_not_open_and_no_byte_changes`.
 **Limit.** The refusal needs a valid record. A damaged `0x2C` is a corrupt record to 1.0, which rebuilds the manifest
 from the files it finds and does not know the joined file. The build that first writes `0x2C` has to settle that.
+Field 19 of `0x25`, kept here at first, is laid out (Q-13743).
 **Settle by.** The build of each, which lays it out.
 
 ## Q-13539 — Whether a manifest snapshot may be a run of one record (lead)
@@ -16998,13 +17001,13 @@ one does today.
 Lead, format. A restore record longer than one block (Q-292) becomes several `0x25` records of one restore.
 **Provisional default (recommended).** Critical field 19 says part i of n: i from 1, n at least 2, every part with the
 same reset stamp. The parts are read as one record, and a restore whose parts are not all there is unfinished. A record
-that fits one block is written without the field, as today, so an earlier build still reads it.
-**Settle by.** The first release after 1.0, with Q-292.
+that fits one block is written without the field, as today, so an earlier build still reads it. The layout is Q-13743.
+**Settle by.** The format freeze, with Q-292.
 
 ## Q-13541 — A restore looks at the source's restore record before it claims (lead)
 Lead, durability. A full restore reads its source records after the claim (Q-615), and a claim is never withdrawn. A 1.0
-build pointed at a bucket whose newest generation begins with a part of a restore record would claim a generation each
-time it is tried, and each claim supersedes the store that is uploading there.
+build pointed at a bucket whose newest generation begins with a restore record it does not know would claim a generation
+each time it is tried, and each claim supersedes the store that is uploading there.
 **Provisional default (recommended).** After it has found the highest claimed generation and before it claims, a full
 restore gets the record at epoch 1 of the highest generation above 0 that has one, and fails with
 `RestoreError::Record` if that record is a version refusal. A sink fault there fails the call with nothing claimed.
@@ -17017,10 +17020,10 @@ look is at epoch 1 also where a whole rebuilt manifest follows it; the read afte
 that one included, so it would fail there too. The record, up to 16 MiB, is fetched twice, once here and once after the
 claim; whether to keep the first copy is settled with Q-615.
 Pinned in `backup/tests/restore_guards.rs` as
-`a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim`,
-`a_split_restore_record_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim`,
-`a_split_restore_record_below_the_generation_read_does_not_refuse_a_restore`,
-`a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim`,
+`a_restore_record_a_later_version_wrote_in_the_newest_generation_is_refused_before_a_claim`,
+`a_restore_record_a_later_version_wrote_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim`,
+`a_restore_record_a_later_version_wrote_below_the_generation_read_does_not_refuse_a_restore`,
+`a_restore_record_a_later_version_wrote_below_a_claimed_generation_without_records_is_refused_before_a_claim`,
 `a_restore_record_that_does_not_open_or_decode_fails_the_restore_after_its_claim` and
 `a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores`.
 **Settle by.** With Q-615.
@@ -17052,3 +17055,27 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13743 — The layout of a part of a restore record (lead)
+Lead, format. Q-13540 gives the numbering of the parts; what a part holds beside its number decides whether one read alone
+can be mistaken for the whole, and whether it can be checked before the others are read.
+**Provisional default (recommended).** Field 19 is 8 bytes, the number i then the count n, `u32` each, with 1 <= i <= n
+and n >= 2; anything else is invalid. Every part repeats fields 1 to 4 and, in a drill, field 10, with equal values. The
+repeated fields are split in order, an acknowledgement (field 15) beside the loss it names and a restatement (field 16)
+beside its file, so that a part passes every rule of the record alone. The findings `0x8001` and `0x8002` are in part 1.
+The parts are consecutive records, folded once at the last one's epoch. `RestoreRecord::from_body` still means a whole
+record and refuses a part, so a caller not moved to parts fails closed. Parts that are not all there are damage wherever a
+manifest is read, since `MANIFEST` is renamed into place whole: a rebuild refuses as without a restore record, and an open
+refuses rather than take the store for one with nothing set aside.
+Pinned in `files/tests/restore_parts.rs`, `files/tests/restore_record_damaged.rs` as
+`a_damaged_part_is_neither_dropped_as_a_torn_tail_nor_rebuilt` and `kvik/src/durable/restore_parts_tests.rs`.
+**Settle by.** The format freeze before 1.0.
+
+## Q-13744 — How long a part of a restore record may be (lead)
+Lead, format. A rebuild adds field 100, 12 bytes, to every record it carries. A restore record filled to the 16 MiB a
+block holds could not be carried, and the rebuild of a damaged manifest would fail for good.
+**Provisional default (recommended).** 64 bytes of the longest body stay free, and a record is split where it would not
+leave them. The 40 bytes the findings `0x8001` and `0x8002` take at most are counted too, in part 1 and in a record that
+is whole, since they are added after the split. So a record within 104 bytes of the limit is written in two parts though
+one block would hold it. Pinned as `a_rebuild_carries_full_parts_in_order_and_folds_the_same`.
+**Settle by.** The format freeze before 1.0.

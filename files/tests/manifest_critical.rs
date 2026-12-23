@@ -170,7 +170,7 @@ proptest! {
     #[test]
     fn an_unknown_critical_field_in_an_otherwise_valid_record_of_types_0x25_to_0x2b_is_refused_alike(
         restore in restore_record(),
-        field in prop_oneof![17u16..100, 101u16..0x8000],
+        field in prop_oneof![17u16..19, 20u16..100, 101u16..0x8000],
     ) {
         let file = segment(2, 11, 20);
         let copy = DeepCopy { size: 1, sha256: [7; 32], restatement: 0 };

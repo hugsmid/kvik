@@ -27,8 +27,9 @@ use crate::catalogue::{Catalogue, CatalogueError, Tier};
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{CorruptSpan, Image};
 use crate::layout::CompactedLayout;
-use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
+use crate::record::{Body, EncodeError, Publish, Rebuild, Record};
 use crate::residence::{RESIDES_COLD, Residence};
+use crate::restore::whole_restores;
 
 mod copies;
 mod relisted;
@@ -263,11 +264,7 @@ pub fn plan(
         valid.push(r);
     }
     // A restore record is never rebuilt: every generation above 0 present must begin with a valid one.
-    let restored: BTreeSet<u32> = valid
-        .iter()
-        .filter(|r| r.body.record_type() == record_type::RESTORE)
-        .map(|r| r.generation)
-        .collect();
+    let restored = whole_restores(valid.iter().copied());
     if let Some(g) = valid
         .iter()
         .map(|r| r.generation)

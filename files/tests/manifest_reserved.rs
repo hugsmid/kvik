@@ -8,10 +8,8 @@ use kvik_files::desc::FileClass;
 use kvik_files::image::{ReadError, read};
 use kvik_files::rebuild::{Finality, RebuildManifestError, rebuild_manifest};
 use kvik_files::record::{Body, Publish, Record, RecordError, record_type};
-use kvik_files::restore::RestoreRecord;
 use kvik_log::block::{BLOCK_HEADER_LEN, encode_block};
 use kvik_log::manifest::{ManifestError, read_manifest};
-use kvik_log::mark::ResetStamp;
 use kvik_log::{Element, FormatError};
 use support::rebuild::*;
 use support::*;
@@ -22,10 +20,6 @@ const SNAPSHOT: u8 = 0x2D;
 const PUBLISH_FROM_LOG: Element = Element::Field {
     entry_type: record_type::PUBLISH,
     field: 4,
-};
-const RESTORE_PART: Element = Element::Field {
-    entry_type: record_type::RESTORE,
-    field: 19,
 };
 
 /// A record of type `t` at `epoch` with `fields`.
@@ -94,29 +88,8 @@ fn publish(epoch: u64) -> Record {
     Record::new(epoch, 0, T0, body)
 }
 
-fn restore(epoch: u64) -> Record {
-    let r = RestoreRecord {
-        generation: 1,
-        stamp: ResetStamp {
-            sequence: 1,
-            nonce: 9,
-        },
-        source_generation: 0,
-        restored_end: (0, 10),
-        carried_ends: vec![],
-        losses: vec![],
-        acknowledgements: vec![],
-        entry_losses: vec![],
-        files: vec![],
-        file_losses: vec![],
-        file_loss_acks: vec![],
-        drill: false,
-    };
-    Record::new(epoch, 1, T0, r.to_body())
-}
-
-/// The four shapes at `epoch`, each with the element both parsers name.
-fn shapes(epoch: u64) -> [(Vec<u8>, Element); 4] {
+/// The shapes at `epoch`, each with the element both parsers name.
+fn shapes(epoch: u64) -> [(Vec<u8>, Element); 3] {
     [
         (
             raw(JOINED, epoch, &[(1, &[0; 8])]),
@@ -127,7 +100,6 @@ fn shapes(epoch: u64) -> [(Vec<u8>, Element); 4] {
             Element::BlockType(SNAPSHOT),
         ),
         (with_field(&publish(epoch), 4, &[0; 8]), PUBLISH_FROM_LOG),
-        (with_field(&restore(epoch), 19, &[0; 8]), RESTORE_PART),
     ]
 }
 
@@ -151,20 +123,18 @@ fn the_record_types_0x2c_and_0x2d_are_a_version_refusal_in_both_parsers() {
 }
 
 #[test]
-fn field_4_of_a_publish_record_and_field_19_of_a_restore_record_are_a_version_refusal_in_both_parsers()
- {
-    for (r, field, refused) in [
-        (publish(2), 4, PUBLISH_FROM_LOG),
-        (restore(2), 19, RESTORE_PART),
-    ] {
-        let whole = r.encode().unwrap();
-        assert_eq!(log_verdict(&whole), None);
-        assert_eq!(files_verdict(&whole).as_ref(), Ok(&r));
-        for v in [&[][..], &[1, 0, 0, 0, 2, 0, 0, 0]] {
-            let b = with_field(&r, field, v);
-            assert_eq!(log_verdict(&b), Some(refused));
-            assert_eq!(files_verdict(&b), Err(RecordError::Unsupported(refused)));
-        }
+fn field_4_of_a_publish_record_is_a_version_refusal_in_both_parsers() {
+    let r = publish(2);
+    let whole = r.encode().unwrap();
+    assert_eq!(log_verdict(&whole), None);
+    assert_eq!(files_verdict(&whole).as_ref(), Ok(&r));
+    for v in [&[][..], &[1, 0, 0, 0, 2, 0, 0, 0]] {
+        let b = with_field(&r, 4, v);
+        assert_eq!(log_verdict(&b), Some(PUBLISH_FROM_LOG));
+        assert_eq!(
+            files_verdict(&b),
+            Err(RecordError::Unsupported(PUBLISH_FROM_LOG))
+        );
     }
 }
 

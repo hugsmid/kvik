@@ -106,6 +106,7 @@ chunk-file-properties chunk file_properties
 files-records   files records
 files-manifest  files manifest
 files-critical  files manifest_critical
+files-parts     files restore_parts
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule

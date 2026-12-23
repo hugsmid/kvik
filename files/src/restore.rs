@@ -1,7 +1,7 @@
 //! The restore record (`0x25`, `format.md` A.14) as a typed view over [`Body::Other`] (`spec.md` §8 Restore,
 //! Generations).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::Element;
 use kvik_log::manifest::{LostRange, RecordPosition};
@@ -19,8 +19,12 @@ use crate::record::{
 use crate::tier::DeepCopy;
 
 mod findings;
+mod parts;
 
 pub use findings::{MarkerFallback, RestoreFindings};
+pub use parts::{
+    Joined, Joining, PART_BODY_MAX, PartRecord, RestorePart, UNFINISHED, join, whole_restores,
+};
 
 /// One file a restore lists, with the copy it is restored from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +81,7 @@ mod field {
     pub const FILE_LOSS: u16 = 14;
     pub const FILE_LOSS_ACK: u16 = 15;
     pub const RESTATED: u16 = 16;
+    pub const PART: u16 = 19;
 }
 
 /// Bytes of a file field before its description: tier, 3 reserved, copy size, copy SHA-256.
@@ -214,17 +219,13 @@ impl RestoreRecord {
         }
     }
 
-    /// The record a body holds, checked; `None` for a body that is not a `0x25`. Ignorable fields are skipped and an
-    /// unknown critical field is a version refusal.
+    /// The whole record a body holds, checked; `None` for a body that is not a `0x25`. Ignorable fields are skipped and
+    /// an unknown critical field is a version refusal. One part of a record is invalid here ([`PartRecord`] reads it).
     pub fn from_body(b: &Body) -> Option<Result<Self, RecordError>> {
-        match b {
-            Body::Other {
-                record_type: record_type::RESTORE,
-                fields,
-                ..
-            } => Some(decode(fields)),
-            _ => None,
-        }
+        PartRecord::from_body(b).map(|p| match p? {
+            PartRecord { part: None, record } => Ok(record),
+            _ => Err(RecordError::Invalid("one part of a restore record")),
+        })
     }
 
     /// The rules of `format.md` A.14 for a restore record.
@@ -285,10 +286,11 @@ impl RestoreRecord {
         if !self.file_loss_acks.windows(2).all(|w| w[0] < w[1]) {
             return Err("carried file-loss acknowledgements not in strictly ascending order");
         }
-        if !self.file_loss_acks.iter().all(|(id, file_id)| {
+        // Ascending, as checked above.
+        if !self.file_loss_acks.iter().all(|a| {
             self.file_losses
-                .iter()
-                .any(|l| l.identity == *id && l.file_id == *file_id)
+                .binary_search_by_key(a, |l| (l.identity, l.file_id))
+                .is_ok()
         }) {
             return Err("a carried file-loss acknowledgement naming no carried file loss");
         }
@@ -324,7 +326,7 @@ impl RestoreRecord {
     }
 }
 
-fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
+fn decode(list: &[(u16, Vec<u8>)]) -> Result<PartRecord, RecordError> {
     let mut own: Vec<(u16, &[u8])> = Vec::with_capacity(list.len());
     for (id, v) in list {
         match *id {
@@ -337,7 +339,8 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
             field::GENERATION..=field::DRILL
             | field::FILE_LOSS
             | field::FILE_LOSS_ACK
-            | field::RESTATED => own.push((*id, v)),
+            | field::RESTATED
+            | field::PART => own.push((*id, v)),
             _ => {
                 return Err(RecordError::Unsupported(Element::Field {
                     entry_type: record_type::RESTORE,
@@ -405,6 +408,15 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut files = files;
+    let mut segments = BTreeMap::new();
+    if all(field::RESTATED).next().is_some() {
+        for (i, rf) in files.iter().enumerate() {
+            let d = &rf.description;
+            if d.kind == kind::LOG_SEGMENT {
+                segments.entry((d.generation, d.file_id)).or_insert(i);
+            }
+        }
+    }
     let mut last = None;
     for v in all(field::RESTATED) {
         if v.len() != 16 {
@@ -422,16 +434,12 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
             ));
         }
         last = Some((generation, file_id));
-        let rf = files
-            .iter_mut()
-            .find(|rf| {
-                let d = &rf.description;
-                d.kind == kind::LOG_SEGMENT && d.generation == generation && d.file_id == file_id
-            })
+        let i = segments
+            .get(&(generation, file_id))
             .ok_or(RecordError::Invalid(
                 "a restatement naming no restored log segment",
             ))?;
-        rf.copy.restatement = n;
+        files[*i].copy.restatement = n;
     }
     let file_losses = all(field::FILE_LOSS)
         .map(|v| decode_nested_loss(v, field::FILE_LOSS))
@@ -451,7 +459,10 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         Some([]) => true,
         Some(_) => return Err(RecordError::Invalid("field 10 holds a value")),
     };
-    let r = RestoreRecord {
+    let part = optional(&own, field::PART)?
+        .map(RestorePart::decode)
+        .transpose()?;
+    let record = RestoreRecord {
         generation: u32f(field::GENERATION)?,
         stamp,
         source_generation: u32f(field::SOURCE)?,
@@ -465,8 +476,8 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         file_loss_acks,
         drill,
     };
-    r.check().map_err(RecordError::Invalid)?;
-    Ok(r)
+    record.check().map_err(RecordError::Invalid)?;
+    Ok(PartRecord { part, record })
 }
 
 #[cfg(test)]

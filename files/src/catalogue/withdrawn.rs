@@ -8,7 +8,7 @@ use crate::desc::{FileDescription, FileRef, kind};
 use crate::quarantine::Quarantine;
 use crate::record::Body;
 use crate::residence::Residence;
-use crate::restore::RestoreRecord;
+use crate::restore::PartRecord;
 use crate::tier::CopyVerified;
 use crate::withdrawn::SegmentWithdrawn;
 
@@ -47,8 +47,12 @@ fn named(b: &Body) -> Vec<FileRef> {
                 vec![q.file.file_ref()]
             } else if let Some(Ok(v)) = Residence::from_body(b) {
                 refs(&v.segments)
-            } else if let Some(Ok(rr)) = RestoreRecord::from_body(b) {
-                rr.files.iter().map(|f| f.description.file_ref()).collect()
+            } else if let Some(Ok(p)) = PartRecord::from_body(b) {
+                p.record
+                    .files
+                    .iter()
+                    .map(|f| f.description.file_ref())
+                    .collect()
             } else {
                 Vec::new()
             }
@@ -174,7 +178,12 @@ impl Catalogue {
 
     /// After a trusted record: the withdrawn files it names keep no copy, verified mark or open finding.
     pub(super) fn strip_named(&mut self, b: &Body) {
-        for f in named(b) {
+        self.strip_files(named(b));
+    }
+
+    /// [`Catalogue::strip_named`] over `files`.
+    pub(super) fn strip_files(&mut self, files: Vec<FileRef>) {
+        for f in files {
             if self.is_withdrawn(f) {
                 self.strip_withdrawn(f);
             }
