@@ -15084,3 +15084,14 @@ took one step and went on. With the slot held over that step it fails every time
 **Decision.** The tests step the job until it has published, dropping its retry wait, a minute of the real clock
 (`publish` in the job's tests). The seven tests of `quarantine_marks` and five of `holds` that took one step do so.
 **Settle by.** Settled.
+
+## Q-12965 — The test of a shutdown during a caller's turn waited for a turn the caller need not get
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged` hung in 1 of 1,077 runs under
+load. Its threads: the test waits, with no limit, to hear of a sync on the caller's thread; the caller has ended; the
+shutdown has not begun; the log's threads are idle.
+**Finding.** No wake-up is missed. A call that finds a turn held, or the sync-rate budget spent, is committed by the
+writer's thread (Q-3207), and then no sync runs on the caller's.
+**Decision.** The caller emits until a turn is its own, for ten seconds at most and with the budget refilled between
+calls, and the shutdown is asked for during that turn. With `log.commit_on_caller` off the test fails rather than hangs.
+**Settle by.** Settled.
