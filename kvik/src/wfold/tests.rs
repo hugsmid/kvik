@@ -469,6 +469,20 @@ fn an_interval_seed_asks_for_no_range_wider_than_the_seed_span_below_now() {
     assert!(wide.is_empty(), "{wide:?}");
 }
 
+/// A range of one interval length holds one reading at most, so a long interval needs no range an hour.
+#[test]
+fn an_interval_seed_reads_a_long_interval_in_a_few_ranges() {
+    for length in [HOUR + 1, i64::MAX / 2, i64::MAX] {
+        let mut p = Params::interval(HOUR, 0);
+        p.interval.as_mut().unwrap().length = length;
+        let mut s = Store::default();
+        s.facts.insert(0, g(1.0));
+        let e = Fold::new(1, p.clone(), 1).node(T0, &mut s);
+        assert_eq!(e.node, oracle(&p, &s.all(), 1, T0));
+        assert!(e.reopened <= 4, "{length}: {}", e.reopened);
+    }
+}
+
 #[test]
 fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
     let mut s = Store::default();

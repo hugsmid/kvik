@@ -646,6 +646,20 @@ fn a_stale_for_condition_on_a_forecast_series_is_refused_with_an_operator_too() 
 }
 
 #[test]
+fn a_funnel_on_time_in_a_state_the_series_has_not_is_refused_alike() {
+    both("edge-state-route", |s| {
+        let kind = kvik::Kind::State {
+            values: kvik::StateValues::Named(vec!["on".into(), "off".into()]),
+        };
+        let id = block_on(s.define_series(kvik::SeriesSpec::new("p/s/a", kind, ""))).unwrap();
+        let c = take(s, "c");
+        let of = |v| Some(Operator::rolling(Aggregate::TimeInState(v), DAY));
+        [Value::State(2), Value::State(u16::MAX), Value::Bool(true)]
+            .map(|v| routed(&c, on(id, of(v), Condition::above(1.0))).unwrap_err())
+    });
+}
+
+#[test]
 fn a_gate_on_time_in_a_state_the_series_has_not_is_refused_alike() {
     both("edge-state", |s| {
         let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
