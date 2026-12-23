@@ -561,7 +561,7 @@ pub struct LogConfig {
     /// The ceiling of the batch-sync interval (default 10 ms; 0 disables the sync-rate budget; spec §3 Group
     /// commit, Q-981).
     pub min_sync_interval: Duration,
-    /// The least batch-sync interval: batch syncs run at most one per floor over time, plus a burst of four
+    /// The least batch-sync interval: batch syncs run at most one per floor over time, plus a burst of eight
     /// (default 2 ms; at or above `min_sync_interval` the interval is fixed; spec §3 Group commit, Q-710, Q-981).
     pub sync_interval_floor: Duration,
     /// Largest batch (default 1 MiB; 64 KiB to 8 MiB).

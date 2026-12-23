@@ -263,7 +263,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-982 | §3 Group commit, Sealing | What spends the sync budget: batch syncs only, counted at the start of their turn |
 | Q-983 | §3 Group commit, §13 Sync rate and SSD wear; `design.md` Budgets | The device-time term of the budget against the latency of loads above it (OWNER) |
 | Q-984 | §3 Group commit; `kvik_log::LogStats` | The sync-time estimate and `sync_interval` under the budget |
-| Q-985 | §3 Group commit | The burst of the sync budget: four batch syncs |
+| Q-985 | §3 Group commit | The burst of the sync budget: eight batch syncs |
+| Q-13703 | §3 Group commit | Whether a burst of eight is enough for staggered loads just under a slow device's rate (lead) |
+| Q-13704 | §3 Group commit | How many batch syncs run closely after a stall begins (lead) |
 | Q-880 | §2.1 Labels | The label rules and limits as a promise (OWNER) |
 | Q-881 | §2.1 Labels | Reserved label keys (OWNER) |
 | Q-884 | §2.1 Labels; `api.md` Labels | Labels in a definition are initial only (OWNER) |
@@ -2021,7 +2023,7 @@ below the bound. macOS before and after:
 **Superseded** (2026-11-18) by Q-980: the two-clock grid, its half-interval spacing after any log sync and the
 stored lateness accepted "at the bound" are gone with the schedule they paced. The sync budget refills by time, so a
 late wake or a stall leaves the refill in the budget and stores no delay; the rate bound is kept (any window holds at
-most its length over the least interval, plus four, batch syncs). `cadence.rs` is replaced by the scenarios of
+most its length over the least interval, plus eight, batch syncs). `cadence.rs` is replaced by the scenarios of
 `log/tests/pacing.rs` (`late_wakes_and_stalled_turns_delay_no_later_call`,
 `a_timed_seal_delays_only_a_call_arriving_during_its_sync_and_by_no_more_than_it`,
 `a_spent_budget_holds_arrivals_for_the_next_refill_and_they_form_one_batch`,
@@ -2647,7 +2649,7 @@ showed no regression against the fixed 10 ms rows beyond their run-to-run spread
 all met on that machine: one writer of 2,000-reading batches ran at about twice the fixed rate but far below bound 0,
 since its sync of about 0.5 ms keeps the interval near 4 ms; the owner's ruling did not depend on them.
 **Since.** Q-980 keeps the floor and its default and keeps the bound the ruling was given on: batch syncs run at
-most 1/`sync_interval_floor` per second over time. It adds a burst of four batch syncs to any window (Q-985), which
+most 1/`sync_interval_floor` per second over time. It adds a burst of eight batch syncs to any window (Q-985), which
 the ruling did not cover (Q-983), and makes the floor a store key, as the ruling's remedy needs (Q-981).
 
 ## Q-711 — New fields in the log crate's `WriterConfig` and `LogStats`
@@ -3441,7 +3443,7 @@ dropped the rate bound for callers that arrive further apart than one sync time,
 and 800 at 1.1 ms made 800 (the adaptive rule: 500 and 113), with the slow-device caps and the eighth of device time
 gone too.
 **Decided (lead).** A promise beats the latency target. Group commit on a sync budget, a token bucket: it holds
-four batch syncs (Q-985), is full at the start and refills at one per interval, the adaptive interval of Q-712 and
+eight batch syncs (Q-985), is full at the start and refills at one per interval, the adaptive interval of Q-712 and
 Q-713 unchanged. With no log sync in flight, a batch is synced at once while the budget holds a sync, and otherwise
 as soon as its refill reaches one; calls that arrive meanwhile queue, and the next batch sync takes all of them (up
 to `max_batch_bytes`). A call is acknowledged only once the sync covering it has returned and the mark has moved,
@@ -3449,7 +3451,7 @@ with the Q-630 mark sync for the first batch of each segment, the forced mark sy
 and the timed mark sync unchanged (it was not the bottleneck: one a second). The budget is counted in billionths of
 a sync, refilled by elapsed time at the interval in force, rounded down, and the wait for the next sync rounded up,
 so the refill has reached a whole sync when the wait ends (`log/src/writer/pacing.rs` `Budget`). So any window holds
-at most its length over the least interval, plus four, batch syncs; a writer under the budget's rate waits for no
+at most its length over the least interval, plus eight, batch syncs; a writer under the budget's rate waits for no
 timer; a late wake or a stall leaves its refill in the budget and stores no delay. Durability, the format, the mark
 protocol and recovery do not change; the reference model has no timing. The Q-310 schedule goes (that entry's note).
 **Tests.** `log/tests/pacing.rs`: the writer against a reference schedule of the rule on generated arrival patterns
@@ -3496,9 +3498,9 @@ Recorded by the flush-pacing change. For the owner.
 1/`sync_interval_floor` per second over time (500 at the default), 1/`min_sync_interval` (100) on a device whose
 sync takes 1.25 ms or more, and at most about an eighth of the device's time in between. On the writer core, 4,000
 staggered calls a second at a 0.13 ms sync make 504 batch syncs in a second (500 plus the burst), 800 at 1.1 ms make
-118 (113 plus the burst), 1,000 at 5 ms make 104. Slow devices keep the fixed schedule's 100 a second at 1.25, 5 and
-10 ms.
-**What remains.** (1) The stated bound gains a burst: any window holds up to four batch syncs more than its length
+118 (113 plus the burst), 1,000 at 5 ms make 104, all with the burst of four of the time. Slow devices keep the fixed
+schedule's 100 a second at 1.25, 5 and 10 ms.
+**What remains.** (1) The stated bound gains a burst: any window holds up to eight batch syncs more than its length
 over the interval (Q-985), which the Q-710 ruling did not cover. (2) The cost of the `8 × d` term to loads above the
 budget's rate. Under the budget a lone writer that waits for each acknowledgement, or several such writers, run at one
 sync per interval, so on a fast device they get the adaptive rule's latency back, not the sync time. Commit latency
@@ -3524,7 +3526,11 @@ a second; the costs are the device time (on the NVMe target a 1.1 ms sync every 
 sustained load, against an eighth) and the slow-device caps (a 1.25 ms device up to 800 syncs a second against 100,
 2 ms up to 500, 5 ms up to 200; 10 ms and above unchanged), at 4 KiB or more a sync. (c) A smaller multiplier, between
 the two (Q-712's sweep: 4 halved the wait and ran about 1.7 times the syncs of 8). (d) A larger burst, which helps
-only a burst of closed-loop calls, not a steady one.
+only a burst of closed-loop calls, not a steady one, and staggered loads just under the rate: for those it was raised
+from four to eight (Q-985).
+**Since (23 December 2026).** With a burst of eight 75 staggered 1 Hz series are seldom held at a sync of 2 ms: write
+p99 9.6 to 4.3 ms, with batch syncs a day up 1.4 % (Q-985). Loads above the rate gain nothing: at 150 series the p99
+stayed near 12 ms, and 1,000 calls a second still make 100 batch syncs a second (simulated). The choice above stands for them.
 **For now.** (a), the lead's decision, kept at gate 4.9 (Q-11539). Settle by roadmap 10.1, on the run on the Linux
 NVMe target, which should include a staggered open-loop load between 400 and 2,000 calls a second and report batch
 syncs a second.
@@ -3539,20 +3545,31 @@ interval stays at `min_sync_interval`). `sync_interval` (the interval in force) 
 `fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval` (Q-3230), `a_failed_sync_leaves_the_estimate_alone`,
 `only_the_batch_sync_is_timed_not_the_batch_write_or_the_mark_update`, `log_start_times_batch_syncs_on_its_clock`.
 
-## Q-985 — The burst of the sync budget: four batch syncs
+## Q-985 — The burst of the sync budget: eight batch syncs
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
 **Scenario.** A token bucket needs a depth. One sync would delay any load just under the rate at its first jitter
 and give a quiet period's first few calls a wait; a deep bucket would let the device be held in back-to-back syncs
 after every quiet spell and loosen the window bound.
-**Decided.** Four (`kvik_log::writer::SYNC_BURST`, a constant, not a key). It is the excess over the rate in any
-window, a constant (four syncs, 16 KiB at 4 KiB a sync), not a rate; after a quiet period it covers the first call
-synced alone, the batch of calls that arrived during that sync and two more short clusters (several adapters
-reporting on the same second) without a wait; it holds the device at most four syncs back to back (about 4.4 ms on
-the NVMe target) before the rate applies; and a closed-loop writer above the rate reaches it after four syncs.
+**Decided.** Eight (`kvik_log::writer::SYNC_BURST`, a constant, not a key). It is the excess over the rate in any
+window, a constant (eight syncs, 32 KiB at 4 KiB a sync), not a rate; after a quiet period it covers the first call
+synced alone, the batch of calls that arrived during that sync and six more short clusters (several adapters
+reporting on the same second) without a wait; it holds the device about eight syncs back to back (about 8.8 ms on
+the NVMe target) before the rate applies; and a closed-loop writer above the rate reaches it after about eight syncs.
+**Amended (23 December 2026): eight in place of four.** A sync of 1.25 ms or more puts the interval at 10 ms, so the
+budget refills at 100 a second. 75 staggered 1 Hz series need about 72: the mean fits, but readings that fell close
+together emptied a budget of four, and the next waited up to 10 ms and then for its own sync. Measured with every sync
+made to last 2 ms, over 30 s, burst of four against eight: write p99 9.6 and 4.3 ms; holds 4.7 a second of 3.8 ms each
+and 0.08 of 2.5 ms; batch syncs a day 6.19 and 6.27 million (+1.4 %). At 1,000 calls a second both sustain 100 batch
+syncs a second (simulated). Above 100 calls a second a larger burst gains nothing (Q-983). How often the load is still
+held depends on its phases (Q-13703).
 **Tests.** `pacing.rs` `a_full_budget_lets_the_burst_through_at_once_then_one_sync_per_interval`;
 `log/tests/pacing.rs` `a_lone_writer_above_budget_runs_at_one_sync_per_interval_after_the_burst`,
-`the_writer_thread_syncs_a_lone_writer_at_once_within_the_budget_and_holds_the_next_for_its_refill`, and the window
-properties.
+`the_writer_thread_syncs_a_lone_writer_at_once_within_the_budget_and_holds_the_next_for_its_refill`,
+`after_a_quiet_period_exactly_the_burst_starts_back_to_back` and the window properties; `log/tests/pacing/home.rs`
+`a_home_load_just_under_a_slow_devices_refill_is_hardly_ever_held`,
+`the_writer_holds_a_home_load_as_the_reference_schedule_does`,
+`any_window_holds_its_length_over_the_least_interval_plus_eight`,
+`a_slow_device_sustains_a_hundred_batch_syncs_a_second`.
 
 ## Q-1000 — The fact index of a reader that serves latest values
 Decided by the lead with roadmap 9.0c, for review.
@@ -7502,14 +7519,14 @@ hold lasted 5 to 18 ms, and a call arriving in one waited that long (write p99 u
 **Decision (provisional).** The estimate is the least of the latest eight batch-sync samples that succeeded; none
 before the first. One slow sample changes nothing; eight in a row at or above `x` raise it to at least `x`, and one
 shorter sample lowers it at once. The multiplier, floor, ceiling, budget and burst are unchanged, so the bound of
-Q-985 (at most the window over the least interval plus four batch syncs) is unchanged and the wear bound is still
+Q-985 (at most the window over the least interval plus eight batch syncs) is unchanged and the wear bound is still
 the floor. The cost: a device that slows for fewer than eight syncs in a row is treated as fast, so after a stall
-begins up to twelve syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
+begins up to sixteen syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
 that is slow at every sync still reaches the ceiling after eight. The writer reports `sync_holds` and
 `sync_hold_time` (`api.md` `IngestStats`): a hold runs from the writer's first turn that finds calls queued, no
 log sync in flight, the disk not critical and the budget empty, to the turn that takes them, or the fault that
 ends them. Window of eight: in a trial build holds fell to 1.1 to 1.3 ms on
-average; a longer window lengthens the twelve, a shorter one lets stalls close together move the estimate.
+average; a longer window lengthens the sixteen, a shorter one lets stalls close together move the estimate.
 Tests: `log/src/writer/pacing.rs` (unit and property); `log/tests/pacing.rs`
 `fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval`,
 `eight_25_ms_syncs_in_a_row_raise_the_interval_to_the_ceiling_and_seven_do_not`,
@@ -8816,7 +8833,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-982 | 4.9 | Decided by the flush-pacing change; for the lead's acceptance |
 | Q-983 | 4.9 | OWNER. Gate; the `8 × d` term against closed-loop latency above the budget, and the burst in the stated bound; (a) for now |
 | Q-984 | 4.9 | Decided by the flush-pacing change; for the lead's acceptance |
-| Q-985 | 4.9 | Decided by the flush-pacing change (a burst of four); for the lead's acceptance |
+| Q-985 | 4.9 | Decided by the flush-pacing change (a burst of four), raised to eight on 23 December 2026; for the lead's acceptance |
+| Q-13703 | 10.1 | Lead. Eight kept; the target run reports `sync_holds` under a staggered load just below the rate |
+| Q-13704 | next change to spec §3 Group commit | Lead. The wording of the spec kept, with the exact rule in the entry |
 | Q-880 | labels engine (L2) | OWNER. The label rules and limits; the design's proposal (a) applied by L1 |
 | Q-881 | label selection (L3) | OWNER. Reserved keys refused since L1; the fixed segment labels are L3's |
 | Q-884 | labels engine (L2) | OWNER. Definition labels initial only; the design's proposal (a) in the spec since L1 |
@@ -16059,3 +16078,35 @@ or return, had no name in `kvik`: `fail_nth` could not be called from outside.
 **Settled.** `env` exports the three, and they are part of the promise with `MemFs`; `MemOp` is `#[non_exhaustive]`. Behind
 `unstable`, a program could not test its own use of a store against a full disk or a failed sync on a default build.
 Test: `kvik/tests/public_shapes.rs`.
+
+## Q-13703 — Whether a burst of eight is enough for staggered loads just under a slow device's rate (lead)
+Lead, default. How often 75 staggered 1 Hz series are held on a device at the 10 ms ceiling depends on how their phases
+fall. Simulated on the reference schedule, 100 sets of phases of 60 s each, jitter up to 100 ms, a sync of 2.3 ms:
+
+| Burst | Median holds a second | Worst set | Sets above 0.1 a second |
+|---:|---:|---:|---:|
+| 4 | 2.47 | 6.17 | 100 |
+| 6 | 0.28 | 3.52 | 84 |
+| 7 | 0.07 | 2.32 | 39 |
+| 8 | 0.02 | 1.37 | 15 |
+| 10 | 0 | 0.23 | 1 |
+| 12 | 0 | 0 | 0 |
+
+So about one set of phases in seven is still held more often than every ten seconds.
+**Provisional default (recommended).** Keep eight: every further sync of burst loosens the window bound for every load
+(Q-985). The test pins the run of sets (median, the sets above 0.1 and the worst), not one set. The alternative is ten,
+8 KiB more in any window.
+**Settle by.** Roadmap 10.1, on the holds the target run reports.
+
+## Q-13704 — How many batch syncs run closely after a stall begins (lead)
+Lead, wording. Spec §3 Group commit says that up to sixteen batch syncs (the burst and eight) start at the fast interval
+after a stall begins. The budget also refills while the slow syncs run, so the starts closer together than
+`min_sync_interval` can be more: with a full budget and syncs that become 2 ms, sixteen start back to back; with 5 ms
+syncs more do, since each refills half a sync. What holds for every sync time is that from the start of the stall any
+span holds at most sixteen batch syncs plus its length over `min_sync_interval`. A burst of four had the same excess
+over its twelve.
+**Provisional default (recommended).** Keep the wording: sixteen is what the stall adds to the rate of
+`min_sync_interval`.
+Test: `log/tests/pacing/home.rs`
+`sixteen_batch_syncs_run_at_the_fast_interval_after_a_stall_begins_then_the_ceilings_rate_holds`.
+**Settle by.** The next change to spec §3 Group commit.

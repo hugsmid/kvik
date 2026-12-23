@@ -18,8 +18,8 @@ use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::store::{NewStore, StoreDir};
 use kvik_log::writer::{
-    Ack, Call, CallSource, CommitError, IngestQueue, LogWriter, Wait, WriterConfig, create_segment,
-    seal_segment_described,
+    Ack, Call, CallSource, CommitError, IngestQueue, LogWriter, SYNC_BURST, Wait, WriterConfig,
+    create_segment, seal_segment_described,
 };
 
 const STORE_ID: [u8; 16] = [7; 16];
@@ -337,15 +337,18 @@ fn calls_put_back_follow_at_once_while_the_budget_holds_and_a_turn_that_commits_
         "the budget still holds syncs"
     );
     assert_eq!(h.step(&mut g), 1);
-    for s in 2..4 {
+    for s in 2..SYNC_BURST as u32 {
         h.submit(facts(s, T0, 1, 0));
         assert_eq!(h.step_queue(), 1);
     }
-    // No clock: one sync per 10 ms. Four syncs a millisecond apart leave three tenths of one; each round below
-    // refills one and spends one, so the budget holds 1.3 syncs as each large call comes and a turn that spent one
+    // No clock: one sync per 10 ms. The burst's syncs a millisecond apart leave seven tenths of one; each round below
+    // refills one and spends one, so the budget holds 1.7 syncs as each large call comes and a turn that spent one
     // would leave it short.
-    for series in 4.. {
-        assert!(series < 12, "a roll found no segment ahead");
+    for series in SYNC_BURST as u32.. {
+        assert!(
+            series < SYNC_BURST as u32 + 8,
+            "a roll found no segment ahead"
+        );
         h.now += Duration::from_millis(9);
         let mut big = h.greedy(vec![facts(series, T0, BIG, 255)]);
         if h.step(&mut big) == 0 {
