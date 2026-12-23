@@ -295,6 +295,15 @@ impl Acks {
             .collect()
     }
 
+    /// Every corruption and whether a record names it as seen.
+    #[cfg(test)]
+    pub(crate) fn every_corruption(&self) -> Vec<(CorruptionReport, bool)> {
+        self.corruptions
+            .iter()
+            .map(|(_, seen, r)| (r.clone(), *seen))
+            .collect()
+    }
+
     /// The number of corruptions found within `repair.suspect_within` of `now`, seen or not, once it reaches
     /// `repair.suspect_after` (Q-247); counted from the records at each call (repair-85c I-13).
     pub(crate) fn suspect(&self, repair: &RepairConfig, now: i64) -> Option<(u32, Span)> {

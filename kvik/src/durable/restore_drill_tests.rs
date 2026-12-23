@@ -213,6 +213,7 @@ fn every_write_refused(d: &Store, id: SeriesId) {
     assert!(is_drill_write(
         &block_on(d.acknowledge_losses(&[p])).unwrap_err()
     ));
+    assert!(is_drill_write(&block_on(d.repair_done(p)).unwrap_err()));
     assert!(is_drill_write(
         &block_on(d.acknowledge_corruptions(&[])).unwrap_err()
     ));
@@ -517,8 +518,8 @@ impl Pause for ClockPause {
     }
 }
 
-#[test]
-fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
+/// A drill over a backup that lost a segment.
+fn drilled_over_a_lost_segment() -> Rig {
     let r = Rig::new();
     source(&r, 12, 4);
     let sink = Arc::new(MemSink::new());
@@ -540,12 +541,33 @@ fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
         &ClockPause(r.clock.clone()),
     ))
     .unwrap();
+    r
+}
+
+/// The `data_lost` losses `d` lists.
+fn data_lost(d: &Store) -> Vec<crate::health::LossReport> {
+    let mut lost = d.losses();
+    lost.retain(|l| l.kind == crate::health::LossKind::DataLost);
+    lost
+}
+
+#[test]
+fn row_15_repair_done_is_refused_in_a_drill_and_changes_no_file() {
+    let r = drilled_over_a_lost_segment();
     let d = r.open_only(DST).unwrap();
-    let lost: Vec<_> = d
-        .losses()
-        .into_iter()
-        .filter(|l| l.kind == crate::health::LossKind::DataLost)
-        .collect();
+    let lost = data_lost(&d)[0].identity;
+    let before = dst_files(&r);
+    assert!(is_drill_write(&block_on(d.repair_done(lost)).unwrap_err()));
+    block_on(d.shutdown()).unwrap();
+    drop(d);
+    assert_eq!(dst_files(&r), before);
+}
+
+#[test]
+fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
+    let r = drilled_over_a_lost_segment();
+    let d = r.open_only(DST).unwrap();
+    let lost = data_lost(&d);
     assert!(
         !lost.is_empty() && lost.iter().all(|l| !l.acknowledged),
         "{lost:?}"

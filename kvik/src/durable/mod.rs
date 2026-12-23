@@ -75,6 +75,8 @@ mod release;
 pub(crate) mod release_executor;
 pub(crate) mod repair;
 mod repair_copy;
+#[cfg(test)]
+mod repair_matrix;
 pub(crate) mod restore;
 mod routing;
 mod saved;
