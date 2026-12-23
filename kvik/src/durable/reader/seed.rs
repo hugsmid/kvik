@@ -185,10 +185,11 @@ impl DurableReader {
         if self.limits.scan {
             return Ok(());
         }
-        let (bytes, longest) = log.sealed_bytes_ahead()?;
+        let bytes = log.sealed_bytes_ahead()?;
         // At least one sealed segment, so that a healthy writer whose `log.segment_size` passes the allowance does
-        // not trip it with each seal (Q-11321); the longest sealed segment stands for that size.
-        if bytes > READER_ALLOWANCE.max(longest) {
+        // not trip it with each seal (Q-11321); the longest sealed segment stands for that size. It takes a listing of
+        // the log, so only once the allowance is passed.
+        if bytes > READER_ALLOWANCE && bytes > log.longest_sealed()? {
             return Err(ReaderError::Uncovered { through, bytes });
         }
         Ok(())

@@ -47,7 +47,10 @@ impl LogReader {
             segments_read: 0,
             segments_listed: 0,
             overflowed: false,
+            #[cfg(test)]
             listed: Vec::new(),
+            released: None,
+            vanished: 0,
         };
         let unbounded = super::lookup::Budget::new(u64::MAX);
         let mut bases = HashMap::new();
@@ -131,7 +134,7 @@ impl LogReader {
     }
 
     /// The base sequence of segment `file_id` ([`LogReader::segment_base_or_unreadable`]), remembered for the call;
-    /// `None` when it is absent or not yet in use.
+    /// `None` when it is absent, not yet in use or a copy of another; `last` is the mark's.
     pub(super) fn base_of(
         &self,
         generation: u32,
@@ -148,7 +151,7 @@ impl LogReader {
             sealed: file_id < last,
         };
         let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base_or_unreadable(found, &*f)?,
+            Some((found, f)) => self.segment_base_or_unreadable(found, &*f, last)?,
             None => None,
         };
         bases.insert(file_id, base);

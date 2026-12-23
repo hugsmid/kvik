@@ -71,7 +71,7 @@ fn description(n: SegmentName) -> Vec<u8> {
 }
 
 /// `record_released` with each segment's description carrying its last sequence, so the record bounds the prefix.
-fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
+pub(super) fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
     let mut fields: Vec<_> = segs
         .iter()
         .map(|&(n, last)| {
@@ -95,7 +95,7 @@ pub(super) fn record_released(fs: &MemFs, segs: &[SegmentName]) {
     append(fs, RECORD_RESIDENCE, &fields);
 }
 
-fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
+pub(super) fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
     let bytes = manifest(fs);
     let epoch = read_manifest(&bytes, &STORE).unwrap().last_epoch() + 1;
     let l = LostRange {

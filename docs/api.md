@@ -187,7 +187,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
@@ -209,6 +209,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
                                    // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
+    Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
+                                   // nothing was taken from it; the call fails again until the file is put right
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
@@ -567,9 +569,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   an hour), ends with `CutExpired` and the caller starts again. A call whose pass is discarded because the reset
   stamp changed while it read reads once more under the new cut; a second change is `CutExpired` too (Q-850).
 - `CutExpired` returns nothing and is always safe to retry. A call returns it when its cut ended (age, a lost lease, a
-  reset during the call, or a release that unlinked log it reads, also after a lookup planned its reads: RC-18,
-  Q-7881); retry after a pause. A store with no start and no reset in progress does not return it for a call
-  shorter than `cut_max_age` (Q-4601).
+  reset during the call, or a release that unlinked log it reads, before its first lookup or after one planned its
+  reads: RC-18, Q-7881, Q-12937); retry after a pause. A store with no start and no reset in progress does not return
+  it for a call shorter than `cut_max_age` (Q-4601).
 - Calls on one reader from several threads run at once. Calls that arrive together share one read of the mark; a call
   that arrives while one runs waits for the next, so it still sees the mark as of its start; no call holds a lock
   while it computes its result, so none waits for another's work (Q-902). A call's cut is that of the view the shared
@@ -601,12 +603,18 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   another read that needs the room, and the stream reads that part again: at 32 MiB a held part above about 7 MiB
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
+- A reader's first read of the log reads the index of every sealed segment once, in time that grows with their number,
+  and keeps a summary of them, at most 4 MiB of the lookups' cache; each later read extends it by the segments sealed
+  since and opens, of the sealed ones, only those that may hold what it asks for (Q-12697). A store whose summary does
+  not fit, from about 130,000 series, has every index looked at by each read (Q-12829). A read as of a time looks at
+  each segment newer than its answer (Q-12938).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
-  removal fails those calls with `NotAvailable` until it is opened again, unless the live compacted files cover
-  every position through that segment: its next call then passes over it, as over a released prefix, and reads
+  removal fails each of those calls that could need it, by the series, times and positions asked for, with
+  `NotAvailable` until it is opened again (Q-12696), unless the live compacted files cover every position through that
+  segment: its next call then passes over it, as over a released prefix, and reads
   every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
-  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment its first pass listed is gone
-  (Q-951, Q-1066).
+  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment goes that way between two of
+  its passes and a later pass could need it (Q-951, Q-1066, Q-12936).
 - Between calls a reader keeps the bytes of the log segment it follows up to the mark, so that a call reads only
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
@@ -734,10 +742,11 @@ pub enum Admission { Shared, Local }
   holding the removed files, until they end (Q-8338).
 - **Scan limits.** `ReaderConfig::max_scan` bounds the facts one `facts` or `facts_of` read scans. A read whose
   estimate passes it fails with `TooLarge { facts }` before it takes its cut or reads a block; the estimate covers
-  the log segments an earlier read of the same reader listed, so a reader's first read, or one the estimate
+  every log segment an earlier read of the same reader met, however many, so a reader's first read, or one the estimate
   misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
-  again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
-  by it yet (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
+  again included, pass `max_scan`, and holds nothing after that item (Q-11170). In a store of many thousand segments
+  too, a read can so be refused by its estimate before it reads anything. Other heavy calls are not bounded by it yet
+  (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
   true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
 - A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
   longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
@@ -1380,6 +1389,7 @@ pub trait Fs: Send + Sync {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;               // DirEntry { name: String, len: u64, is_dir: bool }
+    fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
@@ -1399,7 +1409,8 @@ pub trait FsFile: Send + Sync {
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
   reports, per page, whether a sync wrote it, so that a test can assert that a rewrite reached the disk (spec §3
   Recovery rule 3, §7 Manifest).
-- `Fs` also has provided methods. `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
+- `Fs` also has provided methods. `file_len(path)` is a file's length, equal to the one `read_dir` gives; by default it
+  opens the file for it, and a wrapper that changes lengths changes both (Q-12817). `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.

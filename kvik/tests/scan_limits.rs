@@ -61,6 +61,14 @@ impl Fs for Padded {
         }
         Ok(v)
     }
+    fn file_len(&self, path: &Path) -> io::Result<u64> {
+        let name = path.file_name().unwrap().to_string_lossy();
+        self.read_dir(path.parent().unwrap())?
+            .into_iter()
+            .find(|e| e.name == name)
+            .map(|e| e.len)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner.rename(from, to)
     }

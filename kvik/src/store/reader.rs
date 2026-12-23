@@ -71,7 +71,7 @@ impl Reader {
                 ReaderInner::Model(backend::find(&config.dir).map_err(|e| e.open(&config.dir))?)
             }
             Backend::Durable => {
-                kvik_log::sealed_check::check_store(&*config.env.fs, &config.dir)
+                kvik_log::sealed_check::check_near(&*config.env.fs, &config.dir)
                     .map_err(|e| durable::store_error(&config.dir, e))?;
                 ReaderInner::Process(Arc::new(
                     DurableReader::open(
@@ -206,7 +206,11 @@ impl Reader {
                         })
                         .map_err(|e| e.query())
                     },
-                    |r| r.with_latest(|v| r.position_at(v, before).map(crate::durable::index_pos)),
+                    |r| {
+                        r.with_latest_again(|v| {
+                            r.position_at(v, before).map(crate::durable::index_pos)
+                        })
+                    },
                 )?
             }
         };

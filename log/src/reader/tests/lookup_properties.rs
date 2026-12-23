@@ -10,7 +10,7 @@ use crate::name::SegmentName;
 use crate::scan::{Found, ScanLimit, Scanner};
 use crate::series_batches::{BatchRef, SeriesBatches};
 use crate::store::{NewStore, StoreDir};
-use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
+use crate::writer::{Clock, Log, LogWriter, SystemClock, WriterConfig};
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -56,8 +56,6 @@ enum Damage {
     Other,
     /// A byte of a recovery entry's batch, with every fact a refresh took before it.
     Entry(BTreeSet<Seen>),
-    /// A header field that refuses the segment, with every fact a refresh took before it outside the segment.
-    Refused(BTreeSet<Seen>),
 }
 
 pub(super) struct World {
@@ -73,6 +71,21 @@ pub(super) struct World {
 
 impl World {
     pub(super) fn new() -> World {
+        World::on(Arc::new(SystemClock::default()), World::config())
+    }
+
+    pub(super) fn config() -> WriterConfig {
+        WriterConfig {
+            segment_size: 16 << 10,
+            max_batch_bytes: 4 << 10,
+            disk_critical: 0,
+            disk_low_bytes: 0,
+            relaxed_limits: true,
+            ..WriterConfig::default()
+        }
+    }
+
+    pub(super) fn on(clock: Arc<dyn Clock>, cfg: WriterConfig) -> World {
         let fs = Arc::new(MemFs::new());
         let new = NewStore {
             store_id: [1; 16],
@@ -82,16 +95,8 @@ impl World {
             software: "test".into(),
         };
         let store = StoreDir::open(fs.clone(), Path::new("s"), Some(&new)).unwrap();
-        let cfg = WriterConfig {
-            segment_size: 16 << 10,
-            max_batch_bytes: 4 << 10,
-            disk_critical: 0,
-            disk_low_bytes: 0,
-            relaxed_limits: true,
-            ..WriterConfig::default()
-        };
         let w = LogWriter::open(store, cfg, Some([2; 16]), Duration::ZERO, 0).unwrap();
-        let log = Log::start(w, Arc::new(SystemClock::default())).unwrap();
+        let log = Log::start(w, clock).unwrap();
         World {
             fs,
             log,
@@ -154,9 +159,11 @@ impl World {
     }
 
     pub(super) fn path(&self, name: SegmentName) -> std::path::PathBuf {
-        Path::new("s")
-            .join(crate::store::LOG_DIR)
-            .join(name.to_string())
+        self.path_of(&name.to_string())
+    }
+
+    pub(super) fn path_of(&self, name: &str) -> std::path::PathBuf {
+        Path::new("s").join(crate::store::LOG_DIR).join(name)
     }
 
     /// The sealed segments, by file id.
@@ -294,24 +301,61 @@ fn check(
         .filter(|f| in_range(f, &both))
         .collect();
     prop_assert_eq!(&mine, &theirs);
-    let mine: BTreeSet<Seen> = got
-        .facts
-        .iter()
-        .map(seen)
-        .filter(|f| in_range(f, &got.complete))
-        .collect();
     let refreshed = match damage {
-        Damage::Entry(before) | Damage::Refused(before) => before.clone(),
+        Damage::Entry(before) => before.clone(),
         _ => w.refreshed(),
     };
+    holds_only(&got, wanted, refreshed)
+}
+
+/// Checks a lookup against the facts `refreshed`, all of them for each complete range.
+fn holds_only(
+    got: &Lookup,
+    wanted: &[Wanted],
+    refreshed: BTreeSet<Seen>,
+) -> Result<(), TestCaseError> {
+    let in_range = |f: &Seen| {
+        wanted
+            .iter()
+            .zip(&got.complete)
+            .any(|(r, k)| *k && r.series_id == f.1 && r.from <= f.2 && f.2 <= r.to)
+    };
+    let mine: BTreeSet<Seen> = got.facts.iter().map(seen).filter(in_range).collect();
     // A range left incomplete may lack facts, but holds none a refresh does not take.
     prop_assert!(got.facts.iter().all(|f| refreshed.contains(&seen(f))));
-    let want: BTreeSet<Seen> = refreshed
-        .into_iter()
-        .filter(|f| in_range(f, &got.complete))
-        .collect();
+    let want: BTreeSet<Seen> = refreshed.into_iter().filter(in_range).collect();
     prop_assert_eq!(mine, want);
     Ok(())
+}
+
+/// Sealed segment `name`'s header now refuses it (its kind if `kind`, else its identity): a fresh reader's lookup
+/// fails naming it (Q-12699, Q-12816); the reader under test fails the same way or, from what it read before, finds
+/// what a refresh took outside the segment (`before`).
+fn check_refused(
+    w: &mut World,
+    a: &mut LogReader,
+    wanted: &[Wanted],
+    (name, kind): (SegmentName, bool),
+    before: BTreeSet<Seen>,
+) -> Result<(), TestCaseError> {
+    let refused = |r: &Result<Lookup, ReaderError>| match r {
+        Err(ReaderError::Store(crate::store::StoreError::SegmentMisnamed { file, .. })) => {
+            !kind && *file == name.to_string()
+        }
+        Err(ReaderError::Store(crate::store::StoreError::Unsupported { file, .. })) => {
+            kind && *file == Path::new(crate::store::LOG_DIR).join(name.to_string())
+        }
+        _ => false,
+    };
+    let fresh = w.reader().lookup(wanted, &|_, _, _| false);
+    prop_assert!(refused(&fresh), "{:?}", fresh);
+    match a.lookup(wanted, &|_, _, _| false) {
+        Ok(got) => holds_only(&got, wanted, before),
+        e => {
+            prop_assert!(refused(&e), "{:?}", e);
+            Ok(())
+        }
+    }
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -389,7 +433,7 @@ proptest! {
                         .into_iter()
                         .filter(|f| !(first..=last).contains(&f.0.sequence))
                         .collect();
-                    check(&mut w, &mut a, &wanted, &Damage::Refused(outside))?;
+                    check_refused(&mut w, &mut a, &wanted, (name, field == 4), outside)?;
                 } else if len > 2 * HEADER_LEN {
                     let off = HEADER_LEN + at.index(len / 2 - HEADER_LEN);
                     let in_entry = w
