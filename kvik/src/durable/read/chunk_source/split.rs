@@ -21,15 +21,20 @@ use crate::types::{Fact, Position};
 const H: i64 = 3_600_000_000_000;
 
 /// One batch: whether a seal comes before it, whether a run compacts after it, and its rows.
-type Batch = (bool, bool, Vec<(usize, i64, i8)>);
+pub(super) type Batch = (bool, bool, Vec<(usize, i64, i8)>);
 
-fn readers(rig: &ChunkRig) -> (Arc<DurableReader>, Arc<DurableReader>) {
+pub(super) fn readers(rig: &ChunkRig) -> (Arc<DurableReader>, Arc<DurableReader>) {
     let oracle = rig.reader();
     oracle.log_only.store(true, Ordering::Relaxed);
     (Arc::new(rig.reader()), Arc::new(oracle))
 }
 
-fn read(r: &Arc<DurableReader>, rig: &ChunkRig, range: TimeRange, view: ReadView) -> String {
+pub(super) fn read(
+    r: &Arc<DurableReader>,
+    rig: &ChunkRig,
+    range: TimeRange,
+    view: ReadView,
+) -> String {
     format!(
         "{:?}",
         facts_of(r.clone(), &rig.ids, range, view)
@@ -86,16 +91,26 @@ fn views(oracle: &Arc<DurableReader>, rig: &ChunkRig, times: &[i64]) -> Vec<Read
 
 fn differential(rig: &ChunkRig, times: &[i64]) -> Result<(), TestCaseError> {
     let (r, oracle) = readers(rig);
+    agree(rig, times, &r, &oracle)
+}
+
+/// `r` answers every view, bound, chart and lookup as `oracle` does.
+pub(super) fn agree(
+    rig: &ChunkRig,
+    times: &[i64],
+    r: &Arc<DurableReader>,
+    oracle: &Arc<DurableReader>,
+) -> Result<(), TestCaseError> {
     let ranges = [
         TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX)),
         TimeRange::new(Timestamp(T0), Timestamp(T0 + H)),
         TimeRange::new(Timestamp(T0 + H + 1), Timestamp(T0 + 3 * H)),
     ];
-    for view in views(&oracle, rig, times) {
+    for view in views(oracle, rig, times) {
         for range in ranges {
             prop_assert_eq!(
-                read(&r, rig, range, view),
-                read(&oracle, rig, range, view),
+                read(r, rig, range, view),
+                read(oracle, rig, range, view),
                 "{:?}",
                 view
             );
@@ -103,8 +118,8 @@ fn differential(rig: &ChunkRig, times: &[i64]) -> Result<(), TestCaseError> {
         for &id in &rig.ids {
             for t in [T0 - 1, T0, T0 + H / 8, T0 + H, T0 + 2 * H + 1, T0 + 6 * H] {
                 prop_assert_eq!(
-                    format!("{:?}", at(&r, id, Timestamp(t), view)),
-                    format!("{:?}", at(&oracle, id, Timestamp(t), view)),
+                    format!("{:?}", at(r, id, Timestamp(t), view)),
+                    format!("{:?}", at(oracle, id, Timestamp(t), view)),
                     "{:?} {}",
                     view,
                     t
@@ -112,8 +127,8 @@ fn differential(rig: &ChunkRig, times: &[i64]) -> Result<(), TestCaseError> {
             }
         }
     }
-    charts_agree(rig, &r, &oracle)?;
-    lookups_agree(&r, &oracle, rig)
+    charts_agree(rig, r, oracle)?;
+    lookups_agree(r, oracle, rig)
 }
 
 /// V-5: charts as the tree gives them equal those of the fact path on chunks and of the log alone.
@@ -139,7 +154,7 @@ fn charts_agree(
 }
 
 /// The lookups `latest` and `search_back` make (C2e) give the oracle's facts.
-fn lookups_agree(
+pub(super) fn lookups_agree(
     r: &DurableReader,
     oracle: &DurableReader,
     rig: &ChunkRig,
@@ -538,7 +553,7 @@ fn a_bounded_lookup_past_its_budget_in_the_tail_cannot_tell() {
 }
 
 /// The log segments of the rig, oldest first.
-fn segments(rig: &ChunkRig) -> Vec<std::path::PathBuf> {
+pub(super) fn segments(rig: &ChunkRig) -> Vec<std::path::PathBuf> {
     let log = rig.path().join(kvik_log::store::LOG_DIR);
     let mut s: Vec<_> = rig
         .fs

@@ -157,6 +157,7 @@ kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
+kvik-chunk-tail kvik lib       durable::read::chunk_source::tail::reads_while_the_compacted_prefix_moves_
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
 kvik-live-charts kvik lib        durable::read::live::charts_model::
