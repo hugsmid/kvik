@@ -4,9 +4,11 @@
 use super::*;
 use crate::config::ReaderConfig;
 use crate::durable::completion::Emitted;
+use crate::read::{LiveOptions, ReadAnswer, View};
 use crate::series::ChangedAtKind;
 use crate::store::Reader;
 use crate::types::Quality;
+use crate::{Query, QueryError, Selection};
 use kvik_log::directory::Family;
 use kvik_log::directory::series::{SeriesDirectory, SeriesEntry, StartCounts};
 
@@ -101,7 +103,8 @@ fn unseeded_start(r: &Rig) {
 }
 
 /// Starts and stops the store, once its start wrote the derived files it would write: the status file is the last.
-fn start_and_stop(r: &Rig) {
+/// Returns whether the start was seeded.
+fn start_and_stop(r: &Rig) -> bool {
     for (_, p) in kvik_log::directory::generations(&r.fs, &r.dir, Family::Status) {
         r.fs.remove_file(&p).unwrap();
     }
@@ -110,7 +113,9 @@ fn start_and_stop(r: &Rig) {
         r.clock.advance(Duration::from_millis(100));
         !kvik_log::directory::generations(&r.fs, &r.dir, Family::Status).is_empty()
     });
+    let seeded = lock(&w.counters).start_seeded;
     w.shutdown().unwrap();
+    seeded
 }
 
 fn drop_directory(r: &Rig) {
@@ -231,10 +236,10 @@ fn a_seeded_start_after_it_gives_what_the_start_from_the_whole_log_gives() {
         .map(|row| send(&r, &w, row))
         .collect();
         w.shutdown().unwrap();
-        let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+        let reader = reader(&r);
         let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
         let held: Vec<_> = reader
-            .facts(q, all, crate::read::View::History)
+            .facts(q, all, View::History)
             .unwrap()
             .map(|f| f.map(|f| (f.t, f.position, f.value, f.flags)).unwrap())
             .collect();
@@ -266,8 +271,7 @@ fn a_series_whose_kept_facts_are_all_bad_or_future_is_marked_unsure_and_found_in
     assert_eq!((got[0].candidate, got[0].candidate_unsure), (None, true));
     assert_eq!(got[0].latest_t, whole[0].latest_t);
     assert_eq!(got[0].lateness_reference, whole[0].lateness_reference);
-    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
-    let live = format!("{:?}", reader.live(ids[0]).unwrap());
+    let live = format!("{:?}", reader(&r).live(ids[0]).unwrap());
     assert!(live.contains("HIGH"), "{live}");
     // No kept fact gives a lateness reference: the released facts are read, and nothing is unsure.
     assert_eq!(got[1].candidate, whole[1].candidate);
@@ -411,4 +415,44 @@ fn an_unreadable_compacted_file_leaves_no_series_directory() {
     r.fs.poke(&file, at, b"U");
     start_and_stop(&r);
     assert_eq!(entry(&r, ids[0]), Some(uncounted(whole)));
+}
+
+fn reader(r: &Rig) -> Reader {
+    Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap()
+}
+
+/// The answers for `id` of `live`, a static `Latest` and a session's first batch, each by a reader of its own.
+fn latest_answers(r: &Rig, id: SeriesId) -> [Result<String, QueryError>; 3] {
+    let all = || Query::Latest(Selection::all());
+    let mut s = reader(r).session();
+    s.open(all(), LiveOptions::default()).unwrap();
+    [
+        reader(r).live(id).map(|v| format!("{v:?}")),
+        reader(r).read(&all()).map(|a| match a {
+            ReadAnswer::Latest(v) => format!("{v:?}"),
+            _ => panic!("another answer"),
+        }),
+        s.next(Duration::ZERO).map(|b| format!("{b:?}")),
+    ]
+}
+
+/// The answers say the released row cannot be read: loud, not the value.
+#[test]
+fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release_never_none() {
+    let t = NOW - 1_000 * HOUR_NS;
+    let good: Rows<'_> = &|q| vec![text(q, t, "HIGH")];
+    let (clean, ids) = released("below-live-clean", &[(false, good, NONE)]);
+    let want = latest_answers(&clean, ids[0]);
+    let (r, ids) = released("below-live", &[(false, good, NONE)]);
+    unseeded_start(&r);
+    assert!(start_and_stop(&r), "the further start is seeded");
+    assert_eq!(entry(&r, ids[0]).unwrap().candidate.unwrap().t, t);
+    let got = latest_answers(&r, ids[0]);
+    for (got, want) in got.iter().zip(&want) {
+        assert!(
+            matches!(got, Err(QueryError::NotAvailable { .. })),
+            "{got:?}"
+        );
+        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    }
 }
