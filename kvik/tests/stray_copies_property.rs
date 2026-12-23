@@ -18,7 +18,8 @@ use proptest::test_runner::{TestCaseError, TestRunner};
 /// Where a copy goes.
 #[derive(Clone, Copy, Debug)]
 enum Place {
-    /// Under a free id below the highest, a released segment's among them; just above when none is free.
+    /// Under a free id below the log's own highest, a released segment's among them; just above every id when none is
+    /// free. An id the running writer has yet to issue is Q-13691's.
     Below,
     /// Just above the highest id, the store closed for it.
     Above,
@@ -129,7 +130,8 @@ impl Side {
             ..original
         };
         let names = self.rig.names();
-        let below: Vec<_> = (0..top)
+        let own = names.iter().filter(|n| !self.rig.copies.contains_key(n));
+        let below: Vec<_> = (0..own.map(|n| n.file_id).max().unwrap_or(0))
             .map(at)
             .filter(|n| *n != original && !names.iter().any(|x| x.file_id == n.file_id))
             .collect();
@@ -307,6 +309,19 @@ fn a_call_of_facts_the_store_holds_is_sealed_like_any_other() {
         Step::Copy(0, Place::Above, 0),
         Step::Release,
         repeat(),
+    ])
+    .unwrap();
+}
+
+/// A running store's writer has yet to issue the ids between its own segments and a copy far above them.
+#[test]
+fn a_copy_below_one_far_above_leaves_the_writer_its_next_ids() {
+    same(&[
+        Step::Copy(0, Place::Far(1), 0),
+        Step::Copy(0, Place::Below, 2),
+        Step::Seal,
+        Step::Seal,
+        Step::Seal,
     ])
     .unwrap();
 }

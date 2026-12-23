@@ -16106,8 +16106,11 @@ Test: `log/src/reader/tests/copies.rs`
 ## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
 Durability. A start issues ids above every name in the directory, copies included. A copy that arrives while the writer
 runs may take the next id's sealed name; the seal of the segment of that id renames over it.
+The listing remembers what it judged by name and length, so a segment as long as the copy it replaced counts as the
+stray until another segment is sealed or the store starts again: it is listed and compacted later, and readers serve it.
 **Provisional default (recommended).** Accepted: the writer cannot foresee the file, and what is replaced is a copy. A
 start that finishes such a seal does the same.
+`kvik/tests/stray_copies_property.rs` puts no copy there.
 **Settle by.** The format freeze.
 
 ## Q-13692 — A sealed segment's bytes under an unsealed name (lead)
