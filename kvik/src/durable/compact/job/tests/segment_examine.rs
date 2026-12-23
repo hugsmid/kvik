@@ -13,6 +13,7 @@ mod loss;
 mod matrix;
 mod rebuild;
 mod rebuild_crash;
+mod rebuild_directory;
 mod withdrawn;
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
