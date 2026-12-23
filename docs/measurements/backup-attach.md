@@ -34,14 +34,40 @@ Measured:
 `Store::settle` over the same backlog, checking its target only when the manifest's epoch has moved (Q-12794), less
 the 5 s of quiet the test waits for:
 
-| Sealed segments | 1,001 | 10,002 | 30,002 |
-|---|---:|---:|---:|
-| Settle s | 0.1 | 1.5 | 12.5 |
+| Sealed segments | 1,001 | 5,002 | 10,002 | 30,002 |
+|---|---:|---:|---:|---:|
+| Settle s | 0.1 | 0.7 | 1.5 | 12.5 |
 
-The bar was 30 s at 10,001. From 10,002 to 30,002 it grows 8 times for 3 times the segments, so it still has a part
-that is worse than linear; where was not looked into.
+The bar was 30 s at 10,001. From 10,002 to 30,002 it grows 8 times for 3 times the segments: the steps it takes are
+those of the next section, whose part worse than linear it shares.
 
 Not run: 105,000 segments, a year of seals at the default 300 s. Inferred from the growth above: about 100 s of CPU.
+
+## The store's own maintenance thread over the same backlog
+
+`the_stores_own_thread_compacts_10_000_sealed_segments`, in the same file: the same store opened with compaction on, with
+no settle and no backup, from the open until the compacted files cover every segment sealed before it. The page cache is
+dropped before the open. The thread is held to its share, the default for the machine, so its CPU and the wall time say
+different things. One run a size.
+
+| Sealed segments | Wall s | Maintenance thread CPU s | of it the job's steps s | runs | longest step s | read MiB | peak MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,002 | 1.2 | 0.28 | 0.1 | 1 | 0.01 | 1 | 27 |
+| 5,001 | 6.3 | 1.61 | 0.6 | 5 | 0.04 | 10 | 29 |
+| 10,002 | 16.3 | 3.89 | 1.8 | 10 | 0.09 | 31 | 45 |
+| 30,001 | 72.2 | 18.08 | 12.6 | 30 | 0.31 | 208 | 94 |
+
+Measured:
+
+- Health was `Ok` at every look, 50 ms apart, and no run failed. `MaintenanceStats::lag` counted from the open while a
+  segment waited, 72 s at the longest, and was zero again within 3 s of the last segment's compaction.
+- From 10,002 to 30,001 segments the CPU grows 4.6 times and the job's steps 7 times for 3 times the segments: **a part of
+  it is quadratic**. The longest step grows with the segments, and the bytes read 6.7 times.
+
+Inferred: the quadratic part is the plan, which reads the manifest and every sealed segment's trailer, once for each run
+of at most 1,024 segments (`kvik/src/durable/compact/plan.rs`, by reading; no stack was sampled). A linear and a quadratic
+part fitted to the last two rows give about 150 s of CPU at 105,000 segments, ten minutes at a quarter of a core
+(Q-13790).
 
 ## The queue worked out at every step
 
@@ -100,6 +126,7 @@ KVIK_ATTACH_SEGMENTS=10000 KVIK_ATTACH_BEFORE='sync; echo 3 > /proc/sys/vm/drop_
     cargo test --release --locked -p kvik --test backup_attach_measure -- --ignored --nocapture > attach.txt
 ```
 
-About 100 s at 10,000 and 5 minutes at 30,000, most of it building the store. Dropping the page cache needs root;
+That runs both measurements; name one after `--` to run it alone. Each takes about 100 s at 10,000 and 5 minutes at
+30,000, most of it building the store. Dropping the page cache needs root;
 without `KVIK_ATTACH_BEFORE` the cache is warm. Progress lines are printed as it goes, so a run cut short still shows how
 far it came. The store is built in the temporary directory and removed.

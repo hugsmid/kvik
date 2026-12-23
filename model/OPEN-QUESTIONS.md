@@ -15237,12 +15237,14 @@ opens a rebuilt manifest, or one the fold refuses, takes a fresh snapshot. Measu
 Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
 the log is compacted from the whole catalogue and looks up every target segment, so a settle after many seals costs
 their number at each of its steps. Measured in a container: 0.7 s at 1,001 small segments, 249 s at 5,001, 1,711 s at
-10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
-maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
-`kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
-**Provisional default (recommended), built.** Check the target only when the manifest's epoch has moved since the last
-check. Measured after it: 1.5 s at 10,002 segments and 12.5 s at 30,002, so a smaller part worse than linear is left.
-**Settle by.** Before 1.0.
+10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. Found by
+`kvik/tests/backup_attach_measure.rs`.
+**Ruled: built before 1.0.** The target is checked only when the manifest's epoch has moved since the last check, pinned
+by `a_settle_checks_its_target_only_when_the_manifest_epoch_moves`. Measured after it: 0.7 s at 5,002 segments, 1.5 s at
+10,002 and 12.5 s at 30,002. The store's own maintenance thread never ran this check; over the same backlog it takes 3.9 s
+of CPU at 10,002 segments and 18.1 s at 30,001 (`docs/measurements/backup-attach.md`). The part worse than linear that is
+left is the same in both: Q-13790.
+**Settle by.** Settled.
 
 ## Q-13788 — Whether `ManifestPort::last_epoch` is a default or a required method (lead)
 Lead, API. The upload driver asks its port for the last synced epoch at every step (Q-12793). A port can answer from

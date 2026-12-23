@@ -3,13 +3,16 @@
 //!
 //! `KVIK_ATTACH_SEGMENTS` sets the size (10,000 by default); `KVIK_ATTACH_BEFORE` is run through `sh -c` just before
 //! the attach, to drop the page cache.
+//!
+//! `the_stores_own_thread_compacts_10_000_sealed_segments` measures the store's maintenance thread over the same backlog,
+//! with no settle and no backup (Q-12794); it drops the cache before the open.
 
 mod common;
 #[allow(dead_code)]
 #[path = "restore_drill/support.rs"]
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +20,9 @@ use std::time::{Duration, Instant};
 use common::durable::{gauge, num};
 use kvik::env::Env;
 use kvik::{BackupStats, CompactionConfig, LogConfig, ScrubConfig, Store, StoreConfig};
-use kvik_files::desc::kind;
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::{FileRef, kind};
+use kvik_log::store::MANIFEST;
 use kvik_sink::fake::{FakeBucket, FakeOp};
 
 use support::{Rig, attach, block_on, copies, state};
@@ -113,11 +118,21 @@ fn build(r: &Rig, target: usize) {
     block_on(s.shutdown()).unwrap();
 }
 
+fn target() -> usize {
+    std::env::var("KVIK_ATTACH_SEGMENTS").map_or(10_000, |v| v.parse().unwrap())
+}
+
+fn run_before() {
+    if let Ok(c) = std::env::var("KVIK_ATTACH_BEFORE") {
+        let ok = std::process::Command::new("sh").args(["-c", &c]).status();
+        assert!(ok.unwrap().success(), "{c}");
+    }
+}
+
 #[test]
 #[ignore = "a measurement"]
 fn attaching_to_a_store_of_10_000_sealed_segments_reaches_idle() {
-    let target: usize =
-        std::env::var("KVIK_ATTACH_SEGMENTS").map_or(10_000, |v| v.parse().unwrap());
+    let target = target();
     let r = Rig::new("attach-measure");
     build(&r, target);
 
@@ -143,10 +158,7 @@ fn attaching_to_a_store_of_10_000_sealed_segments_reaches_idle() {
     assert!(sealed.len() >= target, "{} sealed", sealed.len());
     let last = r.sealed_through("a").unwrap();
 
-    if let Ok(c) = std::env::var("KVIK_ATTACH_BEFORE") {
-        let ok = std::process::Command::new("sh").args(["-c", &c]).status();
-        assert!(ok.unwrap().success(), "{c}");
-    }
+    run_before();
     // Starts the peak afresh, so that it is the upload's.
     let _ = std::fs::write("/proc/self/clear_refs", "5");
     let resident = memory("VmRSS");
@@ -223,5 +235,102 @@ fn attaching_to_a_store_of_10_000_sealed_segments_reaches_idle() {
     }
     assert!(sealed.is_subset(&copied), "{}", state(&s));
     assert!(b.backed_up_through >= Some(last), "{}", state(&s));
+    block_on(s.shutdown()).unwrap();
+}
+
+/// How many of `sealed` the manifest on disk lists, and whether the compacted files cover every one.
+fn compacted(r: &Rig, sealed: &BTreeSet<(u32, u64)>) -> (usize, bool) {
+    let bytes = std::fs::read(r.dir("a").join(MANIFEST)).unwrap();
+    // A read beside an append may end in a torn record, which the next read has whole.
+    let Ok(image) = kvik_files::image::read(&bytes, &r.store_id("a")) else {
+        return (0, false);
+    };
+    let records: Vec<_> = image.records().cloned().collect();
+    let c = Catalogue::replay(&records).unwrap();
+    let through = kvik_files::compaction::compacted_through(&c);
+    let mut listed = 0;
+    let mut covered = true;
+    for &(generation, file_id) in sealed {
+        let range = c
+            .file(FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id,
+            })
+            .map(|e| e.description.range);
+        listed += usize::from(range.is_some());
+        covered &= range.is_some_and(|range| {
+            range.is_none_or(|(_, last)| through.get(&generation) >= Some(&last.1))
+        });
+    }
+    (listed, covered)
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn the_stores_own_thread_compacts_10_000_sealed_segments() {
+    const THREAD: &str = "kvik-maint";
+    let r = Rig::new("maintenance-measure");
+    build(&r, target());
+    let sealed = r.sealed("a");
+    run_before();
+
+    let wall0 = Instant::now();
+    let s: Store = block_on(Store::open(config(&r, Duration::from_secs(86_400), true))).unwrap();
+    println!("open: {:.1} s", wall0.elapsed().as_secs_f64());
+    let spent = || cpu_by_thread().get(THREAD).copied().unwrap_or_default();
+    let mut runs = 0;
+    let mut told = Instant::now();
+    let mut lag = Duration::ZERO;
+    let mut healths = BTreeSet::new();
+    let mut looked = Instant::now();
+    let mut done = None;
+    // The thread's lag is asked for until it plans that nothing waits, which comes after the last run.
+    loop {
+        let m = s.stats().maintenance;
+        lag = lag.max(m.lag);
+        healths.insert(format!("{:?}", s.health()));
+        let new_run = m.runs != runs;
+        if new_run || told.elapsed() >= Duration::from_secs(10) {
+            (runs, told) = (m.runs, Instant::now());
+            println!(
+                "maintenance: {:.1} s, CPU {:.2} s, {runs} runs, lag {:.1} s, longest step {:.2} s",
+                wall0.elapsed().as_secs_f64(),
+                spent().as_secs_f64(),
+                m.lag.as_secs_f64(),
+                m.longest_step.as_secs_f64(),
+            );
+        }
+        if done.is_none() && (new_run || looked.elapsed() >= Duration::from_secs(1)) {
+            looked = Instant::now();
+            if compacted(&r, &sealed).1 {
+                done = Some((wall0.elapsed(), spent()));
+            }
+        }
+        if done.is_some() && m.lag.is_zero() {
+            break;
+        }
+        assert!(m.failed_runs == 0, "{}", state(&s));
+        thread::sleep(Duration::from_millis(50));
+    }
+    let (wall, cpu) = done.unwrap();
+    let m = s.stats().maintenance;
+    println!(
+        "result: segments {}, wall {:.1} s, maintenance thread CPU {:.2} s, runs {}, work {:.1} s, longest step {:.2} \
+         s, read {} MiB, wrote {} MiB, longest lag {:.1} s, no lag after {:.1} s, peak {:.0} MiB",
+        sealed.len(),
+        wall.as_secs_f64(),
+        cpu.as_secs_f64(),
+        m.runs,
+        m.work_time.as_secs_f64(),
+        m.longest_step.as_secs_f64(),
+        m.bytes_read >> 20,
+        m.bytes_written >> 20,
+        lag.as_secs_f64(),
+        wall0.elapsed().as_secs_f64(),
+        memory("VmHWM"),
+    );
+    for h in healths {
+        println!("health: {}", h.chars().take(400).collect::<String>());
+    }
     block_on(s.shutdown()).unwrap();
 }
