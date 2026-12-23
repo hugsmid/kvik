@@ -1,6 +1,6 @@
 //! The clock of `repair.copy_wait` (Q-13022): how long nobody has had an answer about a damaged file's copy. An answer
 //! restarts it and nothing stops it, so the wait ends though the backup thread is stalled or has ended. In memory: a
-//! restart starts it again (Q-8174).
+//! restart starts it again.
 
 use super::super::repair::copy::CopyAnswer;
 use super::*;

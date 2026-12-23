@@ -69,7 +69,7 @@ pub(crate) enum CopyStep {
     Refused { file: FileRef, reason: String },
 }
 
-/// One file's tries in this run (Q-82, Q-8174).
+/// One file's tries in this run (Q-82).
 #[derive(Debug, Default)]
 struct Tries {
     fetch: FetchState,

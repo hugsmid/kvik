@@ -12271,7 +12271,7 @@ The owner's drill for the restore gate needs a command an operator can run; the 
 **Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
 credential rule.
 **Settled** by Q-10262's ruling: the binary restores from a bucket, and `cli/README.md` Restore drill has the
-commands.
+commands. `kvik/examples/drill.rs` is the same drill for a program that embeds the store (`docs/drill.md`).
 
 ## Q-9980 — The order of the label engine's steps
 Lead. Provisional.
@@ -13485,9 +13485,9 @@ Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole
 each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
 Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
 keeps private.
-**Provisional default (recommended).** Keep the whole read; measure it with Q-10249's first-upload run and add the
-offset read with that follow-up if it shows.
-**Settle by.** The end-to-end backup step's measurement.
+**Provisional default (recommended).** Keep the whole read. The first-upload run stays within its bar with it
+(Q-12793, `docs/measurements/backup-attach.md`); its own share was not split out. The offset read goes with that follow-up.
+**Settle by.** Q-12793.
 
 ## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
 Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
@@ -15757,6 +15757,96 @@ part of it a user pays for by the byte.
 **Proposed (lead, provisional).** `backup.sample_download`, default on. Off, the check still lists and looks up; an
 object damaged in the bucket is then found only by a restore. Alternative: a period of its own for the download.
 **Settle by.** The API freeze.
+
+## Q-12786 — The restore drill test seals on real time, not on the environment's clock (lead)
+Lead, test method. The drill's design has the test advance the environment's clock past `log.seal_interval` to seal.
+The log's timers run on the process's monotonic clock (`LogClock`, `kvik/src/durable/mod.rs`), so that a manual clock
+that stands still holds back no sync; outside the crate's unit tests nothing moves them. An advance of any length seals
+nothing (`the_environment_clock_seals_nothing`).
+**Provisional default.** Tests of the public API set a short real `log.seal_interval` (100 ms in
+`kvik/tests/restore_drill.rs`) and wait for the seal; the manual clock is advanced only for `log.release_after` and the
+grace hour. No public hook is added. What the drill rests on is pinned in that form: after acknowledgements stop, a
+timed seal covers every position acknowledged before it
+(`e24_a_timed_seal_covers_every_position_acknowledged_before_it`).
+**Settle by.** The next public API review.
+
+## Q-12787 — A deep shard for tests that generate nothing (lead)
+Lead, test method. `kvik/tests/restore_drill.rs` holds no property test, so the deep job's case count changes nothing
+in it.
+**Provisional default.** One shard for the whole file, `kvik-restore-drill`: it gives the end-to-end drill a run in
+release mode, whose timing differs from the test profile's, and nothing more. The file takes 133 to 261 s of wall time
+(measured, at 4 and at 2 test threads), nearly all of it waiting: three of its tests each wait out the release's 60 s
+retry. Further tests of a release belong in another file.
+**Settle by.** The next rebalance of the deep shards.
+
+## Q-12788 — A read as of a time in a drill's store (lead)
+Lead, reads. A restore's first mark names segment 0: its generation has no segment yet, and a drill has no writer to
+move it, so `LogReader::position_at` must take the segments of earlier generations whatever their file id.
+**Settled.** It does (Q-12938). Pinned as
+`a_read_as_of_a_time_finds_the_fact_in_a_restored_store_before_its_first_commit`; the drill test reads as of a time.
+
+## Q-12789 — A read as of a time in a reader that looked in a segment since released (lead)
+Lead, reads. A reader remembers the segments its lookups took facts from, and `LogReader::position_at` must forget one
+the manifest names as released, as its other lookups do; the store's own reader is such a reader.
+**Settled.** It does (Q-12938). Pinned as
+`a_read_as_of_a_time_goes_on_in_a_reader_that_looked_in_a_segment_since_released`.
+
+## Q-12790 — One restore call tries a lagging listing once (lead)
+Lead, restore. A record the last-uploaded marker names and the listing does not show is "tried at most ten times by one
+restore" (`docs/spec.md` §8 Generations). `Store::restore` runs its driver's `prepare` once
+(`kvik/src/durable/restore.rs`), so the first such listing ends the call with `BackupError::Sink(Transient)`, and
+`MarkerNotListed` cannot be reached from the public API. A call again makes a new driver: a drill called until the
+listing catches up ends at the backed-up position and never lower, while a full restore claims a generation at every
+call, which Q-266 closed for retries on one driver only (measured). Nothing is lost; claims are never withdrawn, so
+generations are used up. Pinned as `a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call` and, for the
+drill, in `a_store_made_backup_restores_end_to_end_through_faults`.
+**Provisional default (recommended).** `Store::restore` retries `prepare` on the same driver while it reports an
+incomplete listing, paced by `retry_first` and `retry_max`, as Q-961 proposed; until then the caller calls again.
+**Settle by.** Gate 8.4.
+
+## Q-12791 — A bucket that reports no checksum is a sink fault through the S3 sink, not a refusal (lead)
+Lead, API. A bucket whose `stat` reports no SHA-256 is refused as `NoChecksums` (`format.md` A.17 Probe), and health
+holds `Reason::BackupRefused` until an attach passes. `BackupSink::stat` has no way to say "no checksum": the S3 sink
+answers `SinkError::Failed`, so `attach_backup` returns `BackupError::Sink(Failed)`, whose text names the missing
+SHA-256, and health says nothing of the bucket. Nothing is attached and only probe objects are written (measured). A
+bucket that trusts the hash it is sent is accepted over this sink, as decided under Q-283, so no S3 bucket is refused
+as `NoChecksums`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`.
+**Provisional default (recommended).** The sink interface gains an error for an object with no reported checksum, which
+the probe maps to `NoChecksums`; until then the error's text is what an operator has.
+**Settle by.** The next change to the sink interface.
+
+## Q-12792 — The loss watch does not pass a release of the segment it stands in (lead)
+Lead, durability. The loss watch moves only when `losses()` or `health()` is asked (Q-927). When neither is asked
+between a point inside a segment and that segment's release, the watch's next refresh answers `Released`
+(`log/src/reader/released.rs`), which `catch_up` (`kvik/src/durable/status.rs`) does not handle as it does a missing
+segment. Health then says `LossesUnknown` ("segment N was released") at every poll until a restart, while `losses()` is
+empty and every read is right (measured). An open counts as asking, so a store reopened, then left unpolled across a
+release, meets it too. Q-950 rules that a removal a manifest record names is not `LossesUnknown`. Pinned by
+`health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_restart`.
+**Provisional default (recommended).** On `Released` the watch starts again past the released prefix, as the store's
+reader reseeds, keeping the reports it holds; until then health is polled more often than segments are released.
+**Settle by.** Gate 8.4.
+
+## Q-12793 — The first upload of a large store is quadratic in files (lead)
+Lead, performance. The upload driver works out and sorts its queue from the whole catalogue at every step, and its port
+reads the whole manifest when the epoch moves (Q-10345), so a store attached late pays for every file at every file.
+Measured in a container (`docs/measurements/backup-attach.md`): 10,001 sealed segments of about 800 bytes reach rest in
+374 s on 357 s of CPU, 5,001 in 80 s on 74 s. The bar was an hour of CPU at 10,000. Inferred: the hour is reached near
+27,000 segments, three months of seals at the default interval on a store that kept its log.
+**Provisional default (recommended).** Accept for 1.0: it is paid once, off the ingest path, and a store attached from its
+first day never has the backlog. A queue kept from step to step, with Q-10345's offset read, is a follow-up after 1.0.
+**Settle by.** Before 1.0.
+
+## Q-12794 — `Store::settle` over a long backlog is quadratic in sealed segments (lead)
+Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
+the log is compacted from the whole catalogue and looks up every target segment, so a settle after many seals costs
+their number at each of its steps. Measured in a container: 0.7 s at 1,001 small segments, 249 s at 5,001, 1,711 s at
+10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
+maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
+`kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
+**Provisional default (recommended).** Check the target only when the manifest's epoch has moved since the last check. A
+follow-up: `settle` is called by an application that chooses to wait, never by ingest.
+**Settle by.** Before 1.0.
 
 ## Q-12796 — What the move planner is told about each file (lead)
 Lead, API. Open, given a default.
