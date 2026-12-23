@@ -331,6 +331,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13657 | §6 Gates, Resume | The transition a window gate gave when it replayed over a loss below its checkpoint (provisional, lead) |
 | Q-13658 | §6 Gates, Resume; Q-2172; Q-13287 | A loss below a checkpoint that no start has recorded (provisional, lead) |
 | Q-13659 | §6 Latch; §4 Resync | A condition funnel's latch that rests on a lost fact (open, lead) |
+| Q-13660 | §6 Gates, Resume | What holds the rule for a loss below a gate checkpoint (provisional, lead) |
+| Q-13661 | §4 Resync; §6 Gates, Resume | A loss at the end of the log, or between a gate checkpoint and the cursor (open, lead) |
+| Q-13662 | §6 Gates, Clock and Resume | Gate timers after a start whose log ends in a loss (open, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15482,3 +15485,41 @@ facts that are left and gives a transition when it differs from the latch, so th
 is not sent a reset point unless it has gates.
 **Pinned by.** Nothing yet.
 **Settle by.** A report of a consumer that needed the reset point.
+
+## Q-13660 — What holds the rule for a loss below a gate checkpoint (lead)
+Lead, verification. **Scenario.** The model engine has no gate checkpoint, as Q-13407 says of a released one, so the
+differential tests cannot compare Q-13653's rule with it.
+**Provisional default (recommended).** A property's oracle holds it. It reads the lost ranges and the checkpoint's
+count from the files, works out whether the count differs and which reset point is owed, and compares every transition
+and every state sent with `judge` over the facts that are left, a reseed at a take being a reset at its position and
+instant. It damages only the segment not yet sealed, since a start records no other damage (Q-13658), and releases
+nothing (Q-13410).
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/lost.rs`
+`gates_resumed_over_losses_recorded_at_random_points_have_the_states_the_model_judges_from_what_is_left`.
+**Settle by.** A gate checkpoint in the model engine.
+
+## Q-13661 — A loss at the end of the log, or between a gate checkpoint and the cursor (lead)
+Lead, delivery. Open; from before Q-13653. **Scenario.** (a) The last batches of the log are lost with no reboot, above
+the consumer's cursor. The start that records them reads up to the last batch left, below the reset point's id, so
+the resync that ends the resume has no `forget_above`, and live delivery passes the reset point by. The consumer is told
+by a later start, or by a catch-up in that run, if its cursor is still below the id then. (b) A loss begins above the
+checkpoint and ends at or below the cursor. The replay reseeds there and the consumer gets the states in the resync
+that ends the resume, but no reset point, by the rule for a cursor past its id.
+**Provisional default (recommended).** Left as it is: no state sent stands on a lost fact in either case, and a consumer
+acts on state. What it may keep is what it noted of facts and transitions the log no longer holds.
+**Pinned by.** (a) `gate_replay/lost/tail.rs` `a_lost_tail_is_told_of_by_the_start_after_the_one_that_records_it`; both by
+the property of Q-13660.
+**Settle by.** The first consumer that must take back what it noted of a lost fact.
+
+## Q-13662 — Gate timers after a start whose log ends in a loss (lead)
+Lead, delivery. Open; from before Q-13653. **Scenario.** The log ends in a loss recorded with no reboot. The last batch
+left is below the mark, and a gate timer waits for the position the commit clock's floor names, so no hold or staleness
+falls due until the next batch commits. The resync that ends the resume is judged at the last commit time or the
+checkpoint's instant, whichever is later: a timer that fired after it, confirmed or not, fires again at that batch under
+its id, not flagged `replayed`.
+**Provisional default (recommended).** Left as it is here; a store that is written to leaves this state at its next batch.
+The fix would be to take the last position of a loss at the end of the log as read.
+**Pinned by.** `gate_replay/lost/tail.rs`
+`a_staleness_falling_due_after_a_start_over_a_lost_tail_waits_for_the_next_batch`; the repeat by the property of
+Q-13660.
+**Settle by.** The next change to the gate clock's floor.

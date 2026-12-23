@@ -10,6 +10,7 @@ use crate::series::ValueType;
 use crate::store::{Consumer, Store};
 use kvik_log::entries::{Entry, Label, LabelOp};
 
+mod lost;
 mod model;
 
 const WEEK: Duration = Duration::from_secs(7 * 86_400);

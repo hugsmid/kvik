@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
 use kvik_log::content::Item;
-use kvik_log::cursor::GateCursor;
+use kvik_log::cursor::{CursorFile, GateCursor};
 use kvik_log::entries::{RouteOp, Routing};
 use kvik_log::reader::ReadEvent;
 use kvik_log::writer::Position as LogPos;
@@ -93,15 +93,15 @@ impl std::ops::AddAssign for Reach {
     }
 }
 
-fn model_pos(p: LogPos) -> mt::Position {
+pub(super) fn model_pos(p: LogPos) -> mt::Position {
     mt::Position::new(p.generation, p.sequence)
 }
 
 /// Every entry of the log with its commit time, released ones too, and the batches it still holds.
 #[derive(Default)]
-struct Log {
-    items: BTreeMap<LogPos, (i64, Item)>,
-    batches: Vec<LogPos>,
+pub(super) struct Log {
+    pub(super) items: BTreeMap<LogPos, (i64, Item)>,
+    pub(super) batches: Vec<LogPos>,
 }
 
 impl Log {
@@ -132,7 +132,7 @@ impl Log {
         ends.first().is_some_and(|b| model_pos(*b) < p) && ends.iter().all(|b| model_pos(*b) != p)
     }
 
-    fn watches(&self) -> impl Iterator<Item = (LogPos, i64, &Routing)> {
+    pub(super) fn watches(&self) -> impl Iterator<Item = (LogPos, i64, &Routing)> {
         self.items.iter().filter_map(|(p, (commit, i))| match i {
             Item::Entry(e) => match &**e {
                 Entry::Routing(r) if r.consumer == "c" && r.op == RouteOp::Watch => {
@@ -148,26 +148,7 @@ impl Log {
     fn history(&self) -> Vec<mg::Entry> {
         self.items
             .iter()
-            .map(|(p, (commit, i))| match i {
-                Item::Fact(f) => {
-                    let quality = mquality(quality_out(f.quality));
-                    mg::Entry::Fact {
-                        commit_time: *commit,
-                        fact: mt::Fact {
-                            series: mt::SeriesId(f.series_id),
-                            t: f.t,
-                            position: model_pos(*p),
-                            received_at: *commit,
-                            value: core_value(&f.value, None),
-                            quality,
-                            supplied_quality: quality,
-                            changed_at: f.changed_at,
-                            flags: mt::Flags::default(),
-                        },
-                    }
-                }
-                Item::Entry(e) => entry(model_pos(*p), *commit, e),
-            })
+            .map(|(p, (commit, i))| judged(*p, *commit, i))
             .collect()
     }
 
@@ -186,6 +167,29 @@ impl Log {
                 kept.into_iter()
                     .any(|(_, commit, t)| commit <= by && t <= by && Some(t) > gone)
             })
+    }
+}
+
+/// A log item as the judgement reads it.
+pub(super) fn judged(p: LogPos, commit_time: i64, i: &Item) -> mg::Entry {
+    let f = match i {
+        Item::Fact(f) => f,
+        Item::Entry(e) => return entry(model_pos(p), commit_time, e),
+    };
+    let quality = mquality(quality_out(f.quality));
+    mg::Entry::Fact {
+        commit_time,
+        fact: mt::Fact {
+            series: mt::SeriesId(f.series_id),
+            t: f.t,
+            position: model_pos(p),
+            received_at: commit_time,
+            value: core_value(&f.value, None),
+            quality,
+            supplied_quality: quality,
+            changed_at: f.changed_at,
+            flags: mt::Flags::default(),
+        },
     }
 }
 
@@ -225,20 +229,28 @@ fn entry(position: mt::Position, commit_time: i64, e: &Entry) -> mg::Entry {
 
 /// Where a replay starts, and the gate cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct From {
-    start: mg::Frontier,
-    cursor: Option<mg::GatePoint>,
+pub(super) struct From {
+    pub(super) start: mg::Frontier,
+    pub(super) cursor: Option<mg::GatePoint>,
     /// Whether the cursor file has the checkpoint.
-    checkpoint: bool,
+    pub(super) checkpoint: bool,
+}
+
+/// The cursor file of `c`.
+pub(super) fn cursor_file(r: &Rig) -> CursorFile {
+    let store_id = descriptor_id_of(r);
+    let files = kvik_log::cursor::read_all_cursors(&*r.config.env.fs, &r.dir, &store_id).unwrap();
+    let (_, file) = files.into_iter().find(|(n, _)| n == "c").unwrap();
+    file.unwrap()
+}
+
+fn from_file(r: &Rig, log: &Log) -> From {
+    from(&cursor_file(r), log)
 }
 
 /// What the replay of the next start begins from: the cursor file's checkpoint, or the first watch after its cursor
 /// (Q-13409).
-fn from_file(r: &Rig, log: &Log) -> From {
-    let store_id = descriptor_id_of(r);
-    let files = kvik_log::cursor::read_all_cursors(&*r.config.env.fs, &r.dir, &store_id).unwrap();
-    let (_, file) = files.into_iter().find(|(n, _)| n == "c").unwrap();
-    let file = file.unwrap();
+pub(super) fn from(file: &CursorFile, log: &Log) -> From {
     let cursor = match file.state.gate {
         None | Some(GateCursor::Nothing) => None,
         Some(GateCursor::Transition(id)) => {
@@ -250,7 +262,7 @@ fn from_file(r: &Rig, log: &Log) -> From {
         })),
     };
     let checkpoint = file.checkpoint.is_some();
-    let start = match file.checkpoint {
+    let start = match &file.checkpoint {
         Some(c) => mg::Frontier {
             at: model_pos(c.through),
             now: c.now,
