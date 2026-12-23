@@ -955,7 +955,7 @@ pub enum CorruptionId { File { kind: u8, file_id: u64, epoch: Option<u64> /* its
     written */ }, Range(Position), ManifestRecord { epoch: u64 } }   // one per finding (`format.md` A.14)
 pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub loss: Option<Position>,
     pub repaired: bool, pub kept: Option<PathBuf> /* the damaged file kept beside its copy, relative to the store
-    directory: data/<N>.damaged-<e> (Q-11113) */ }
+    directory: data/<N>.damaged-<e>, or log/ for a rebuilt segment (Q-11113) */ }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`

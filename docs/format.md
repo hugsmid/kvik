@@ -654,7 +654,11 @@ while it exists; a new file is created only when none exists.
   `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
   uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
-  outcome 4; otherwise both stay. `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
+  outcome 4; otherwise both stay. Under `log/`, where a rebuild in place (`spec.md` §8 Corrupt) leaves the same two
+  names, neither outcome is written: a name with a finding stays; `<e>` is otherwise the least epoch of the lost
+  ranges naming the segment, or 0 where none does, and the name is removed once `N` is the file the manifest lists,
+  or, for 0, renamed back over an `N` that is not (Q-13066, Q-13067).
+  `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
   has passed since the start, whatever became of `N` (Q-11301); `kvik verify` warns of it and does not judge
   `N.copy.tmp` (Q-11304). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed

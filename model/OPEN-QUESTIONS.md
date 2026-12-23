@@ -13422,9 +13422,10 @@ Lead, durability. Open, given a default.
 **Scenario.** Restore-83 2.4 names sealed log segments and compacted files. Only compacted files carry damage marks in
 this run (the latch keys them), the log writer holds sealed segments open, and a segment's `NoCopy` hands it to a
 valid-batch copy that is not built.
-**Provisional default (recommended).** Compacted files only; a damaged sealed segment with a verified copy stays as
-today. The side names and their removal at start already cover `log/`.
-**Settle by.** The segment rebuild's brief (repair G2c), which reuses the side-name helpers.
+**Settled.** The repair from a copy takes compacted files only. A segment has its own lane: the examination records
+what is lost and the rebuild in place follows, with the same side names and their removal under `log/`. A damaged
+segment whose verified copy may come waits for it, as before. Pinned by
+`a_segment_a_copy_may_come_for_is_not_rebuilt` and `each_row_ends_as_the_planned_file_under_one_restatement_and_the_job_takes_it`.
 
 ## Q-11112 — A kept name already present with another identity
 Lead, durability. Settled by the builder.
@@ -15131,3 +15132,60 @@ Lead, API. **Settled.** Each finder of the process takes the withdrawals of the 
 index, the loss watch and the delivery reader. Pinned for the first three by
 `a_withdrawn_segment_loss_leaves_losses_and_health_clean` and for the last by
 `a_region_met_again_after_its_withdrawal_reaches_the_latch_from_the_deliverer`.
+
+## Q-13066 — The start's sweep of a rebuilt segment's second name with no finding
+Lead, durability. Open, given a default.
+**Scenario.** A segment sealed over a damaged batch has no finding, so once its rebuild is recorded nobody is shown the
+old bytes and the running store removes their second name. A crash after the record leaves the name; a crash between the
+rename and the record leaves the same name as the only sign of what is due.
+**Provisional default (recommended).** A start removes a `log/` name only when its epoch is that of no finding at all,
+cleared or not, and `N` is the file the manifest lists, or `N` is no longer live. Any other stays for the rebuild or
+the removal of seen findings.
+**Pinned by** `a_row_4b_link_left_by_a_crash_is_removed_at_the_next_start` and
+`a_crash_before_the_record_in_row_4b_ends_with_one_restatement_and_no_finding`.
+**Settle by.** The review of the rebuild in place.
+
+## Q-13067 — A segment listed with a bad trailer that no loss names
+Lead, durability. Open, given a default.
+**Scenario.** The chunk job stalls at a segment under its recorded hash whose trailer does not verify, while every
+position is there. There is no finding and no loss, so no epoch for the second name, and after a crash between the
+rename and the record nothing keeps the job from the new file.
+**Provisional default (recommended).** The name takes epoch 0, which no record has. A start that finds it beside an `N`
+that is not the listed file renames it back over `N` before anything plans; where `N` is the listed file it only
+removes the name. A running store whose record fails renames it back before it gives the manifest up, unless the
+failure leaves open whether the record was written.
+**Pinned by** `a_segment_the_planner_stalls_at_under_its_recorded_hash_is_rebuilt` and
+`a_segment_nothing_names_goes_back_before_the_slot_does_when_its_name_cannot_be_synced`.
+**Settle by.** The review of the rebuild in place.
+
+## Q-13068 — A rebuild where the cache cannot be dropped
+Lead, durability. Open, given a default.
+**Scenario.** A rebuild reads the damaged file as its source and the new file before the rename. Where the file system
+cannot drop its cache, either read may show the page cache and not the device.
+**Provisional default (recommended).** No rebuild; the segment stays as it is and `segment_damaged` stands, as nothing
+is recorded lost there either (Q-10378).
+**Pinned by** `a_file_system_that_cannot_drop_its_cache_rebuilds_nothing`.
+**Settle by.** The first port whose file system cannot drop its cache.
+
+## Q-13069 — Where the rebuild takes an interval series' length from
+Lead, durability. Open, given a default.
+**Scenario.** A rebuilt index gives each interval series the end of its last interval. A series defined just before the
+seal may be missing from the registry file, and its reach would be too low.
+**Provisional default (recommended).** The registry file is first brought to the segment's last position; while it
+cannot be, or in a restored generation while an uncompacted segment of an earlier one lies below, the rebuild waits. A
+segment of an earlier generation adds the definitions it holds itself. Only a series still absent reaches to its last
+fact (Q-10918).
+**Pinned by** `an_interval_series_defined_just_before_the_seal_keeps_its_reach`,
+`a_rebuild_waits_until_the_interval_lengths_are_known` and
+`a_series_the_registry_lacks_reaches_to_its_last_fact`.
+**Settle by.** The review of the rebuild in place.
+
+## Q-13070 — The epoch in the second name of a segment with no finding
+Lead, durability. Open, given a default.
+**Scenario.** The second name carries the epoch of the finding. A segment sealed over a damaged batch has losses and no
+finding, and those losses may be extended or folded together between a crash and the next start.
+**Provisional default (recommended).** The least epoch of the lost-range records naming the segment. A rebuild that
+finds its own plan under `N` accepts as its second name any whose epoch is the segment's uncleared finding or any
+record of such a loss, where that name is another file than `N`.
+**Pinned by** `a_crash_at_every_operation_on_a_segment_sealed_over_damage_ends_as_the_run_without_one`.
+**Settle by.** The review of the rebuild in place.

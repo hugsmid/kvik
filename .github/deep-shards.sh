@@ -134,6 +134,7 @@ kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
 kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_ durable::repair::segment::loss_tests::after_the_region_records_
+kvik-rebuild    kvik  lib         durable::repair::rebuild::properties::
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests::
 kvik-ingest     kvik  lib         durable::ingest::
