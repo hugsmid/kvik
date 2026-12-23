@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -363,10 +363,22 @@ fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
         ("", "/srv/a", None),
         ("", "./a", Some(".")),
         ("", "a/../b", Some(".")),
+        ("", "a/../b/c", Some(".")),
+        ("", "../y/z", None),
+        ("", "x/../../y/z", None),
+        ("", "../restores/today", None),
         ("live", "live/.", None),
         ("live", "live/a/..", None),
         ("live", "live/../other", None),
         ("live", "live/a/../b", Some("live")),
+        ("live", "live/a/../b/c", Some("live")),
+        ("live", "live/../other/drill", None),
+        ("live", "live/../y/z/w", None),
+        (
+            "live/../b/../live",
+            "live/../b/../live/a",
+            Some("live/../b/../live"),
+        ),
         ("/srv/live", "/srv/live/a/../../other", None),
         ("/srv/live", "/srv/live/./a", Some("/srv/live")),
         ("/", "/srv", Some("/")),
@@ -379,6 +391,66 @@ fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
             "{store:?} {dir}"
         );
     }
+}
+
+/// Where `path` leads from the working directory `/v/w/x/y/z/q`, which no path of five parts leaves.
+fn led_to(path: &Path) -> Vec<String> {
+    let path = path.to_str().unwrap();
+    let mut at: Vec<String> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        ["v", "w", "x", "y", "z", "q"].map(String::from).to_vec()
+    };
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                at.pop();
+            }
+            name => at.push(name.into()),
+        }
+    }
+    at
+}
+
+#[test]
+fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
+    let mut paths = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..5 {
+        let to = paths.len();
+        for i in from..to {
+            for part in [".", "..", "a", "b"] {
+                let mut longer: Vec<&str> = paths[i].clone();
+                longer.push(part);
+                paths.push(longer);
+            }
+        }
+        from = to;
+    }
+    assert_eq!(paths.len(), 1 + 4 + 16 + 64 + 256 + 1_024);
+    let mut found = 0;
+    for (root, parts) in paths.iter().flat_map(|p| [("", p), ("/", p)]) {
+        let written = |n: usize| PathBuf::from(format!("{root}{}", parts[..n].join("/")));
+        let dir = written(parts.len());
+        let target = led_to(&dir);
+        // `MemFs` does not resolve `..`, so a store has its file under each way the path spells its directory.
+        let mut stores: BTreeMap<Vec<String>, BTreeSet<PathBuf>> = BTreeMap::new();
+        for spelt in (0..=parts.len()).map(written) {
+            stores.entry(led_to(&spelt)).or_default().insert(spelt);
+        }
+        for (store, spellings) in stores {
+            let fs = MemFs::new();
+            for s in &spellings {
+                put_file(&fs, s.join(STORE).to_str().unwrap());
+            }
+            let above = target.len() > store.len() && target.starts_with(&store);
+            let got = store_above(&fs, &dir).map(|p| led_to(&p));
+            assert_eq!(got, above.then_some(store), "{dir:?} {spellings:?}");
+            found += usize::from(above);
+        }
+    }
+    assert!(found > 1_000, "{found}");
 }
 
 /// Tries a `Store::open` of the directory at its first step.

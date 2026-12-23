@@ -506,6 +506,44 @@ fn a_restore_into_a_directory_of_a_live_store_exits_1_and_creates_nothing() {
 }
 
 #[test]
+fn a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it() {
+    let (dir, bucket) = (Dir::new("beside"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let live = dir.join("live");
+    let config = StoreConfig::new(&live, "Etc/UTC").create_if_missing(true);
+    let s = block_on(Store::open(config)).unwrap();
+    block_on(s.shutdown()).unwrap();
+    let before = listing(&live);
+    let restore = |store: &str, drill| {
+        Restore {
+            drill,
+            store: store.into(),
+            ..Restore::drill(&dir, port)
+        }
+        .run_in(&live)
+    };
+    for (name, drill) in [("today", true), ("full", false)] {
+        let ran = restore(&format!("../restores/{name}"), drill);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let restored = dir.join("restores").join(name);
+        assert!(restored.join("STORE").is_file());
+        assert_eq!(listing(&live), before);
+        let v = kvik(&["verify", "--store", restored.to_str().unwrap()], &[]);
+        assert_eq!(v.code, 0, "{}{}", v.out, v.err);
+    }
+    let asked = bucket.count(FakeOp::Any);
+    for inside in ["restored", "a/../restored", "../live/restored"] {
+        for drill in [true, false] {
+            let ran = restore(inside, drill);
+            assert_eq!(ran.code, 1, "{inside}: {}", ran.err);
+            assert!(ran.err.contains("inside the store in"), "{}", ran.err);
+            assert_eq!(listing(&live), before, "{inside}");
+        }
+    }
+    assert_eq!(bucket.count(FakeOp::Any), asked);
+}
+
+#[test]
 fn a_restore_into_the_working_directory_can_be_run_again() {
     for drill in [true, false] {
         let (dir, bucket) = (Dir::new(&format!("dot-{drill}")), FakeBucket::new());

@@ -105,6 +105,39 @@ fn a_pass_under_way_when_the_clock_is_set_back_ends_and_starts_no_other() {
     }
 }
 
+/// The hour behind counts from the pass's end.
+#[test]
+fn a_pass_that_took_over_an_hour_with_the_clock_set_back_is_not_followed_at_once_by_another() {
+    let mut r = Run::new(2, every(5 * MIN));
+    r.now = 400 * DAY;
+    assert!(matches!(r.step(), CheckStep::Listed));
+    let behind = wall(35 * DAY);
+    let to_the_end = |r: &mut Run| {
+        for _ in 0..100 {
+            if let CheckStep::Idle { next } = r.step_at(behind) {
+                return next;
+            }
+        }
+        panic!("no end to the pass")
+    };
+    let s = r.step_at(behind);
+    assert!(!matches!(s, CheckStep::Idle { .. }), "{s:?}");
+    r.now += 2 * HOUR;
+    assert_eq!(to_the_end(&mut r), None);
+    let (lists, downloads) = calls(&r);
+    assert_eq!(downloads, 1);
+    let ended = r.now;
+    for since in [Duration::ZERO, HOUR - Duration::from_secs(1)] {
+        r.now = ended + since;
+        let s = r.step_at(behind);
+        assert!(matches!(s, CheckStep::Idle { next: None }), "{s:?}");
+        assert_eq!(calls(&r), (lists, downloads));
+    }
+    r.now = ended + HOUR;
+    assert_eq!(to_the_end(&mut r), Some(wall(65 * DAY)));
+    assert_eq!(calls(&r), (2 * lists, downloads + 1));
+}
+
 /// As a system clock past 2262 reads.
 #[test]
 fn a_wall_clock_at_its_top_starts_one_pass_and_not_one_after_another() {
