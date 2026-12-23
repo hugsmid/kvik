@@ -9,7 +9,7 @@ use kvik_log::store::LOG_DIR;
 use super::*;
 
 /// The detail of the segment file named `(generation, file_id, sealed)` when it is an identical copy of the sealed
-/// segment its header names, by that segment's bytes or by the hash the manifest records for it.
+/// segment its header names, present or released.
 pub(super) fn segment(
     fs: &dyn Fs,
     store: &Path,
@@ -42,11 +42,7 @@ pub(super) fn segment(
             file_id: h.file_id,
         })
     });
-    let state = match (released, there.is_ok()) {
-        (true, _) => "released",
-        (false, true) => "present",
-        (false, false) => "gone",
-    };
+    let state = if released { "released" } else { "present" };
     Some(format!(
         "stray file: an identical copy of {original} ({state}); the store passes over it and never deletes it"
     ))

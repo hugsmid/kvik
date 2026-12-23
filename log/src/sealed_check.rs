@@ -116,7 +116,8 @@ pub(crate) fn judge(
 }
 
 /// Whether the file at `path` is an identical copy of the segment its header `h` names (A.12): the bytes are those of
-/// that segment, present under its own name, or hash to what a manifest record gives for it.
+/// that segment, present under its own name, or hash to what a manifest record gives for it while it is present or
+/// recorded released. Of one that is neither, the file may hold the only copy (Q-13688).
 fn is_copy(fs: &dyn Fs, path: &Path, h: &FileHeader, manifest: &OnDisk<'_>) -> bool {
     let original = named_by(h);
     let original_path = path.with_file_name(original.to_string());
@@ -125,13 +126,21 @@ fn is_copy(fs: &dyn Fs, path: &Path, h: &FileHeader, manifest: &OnDisk<'_>) -> b
     {
         return true;
     }
+    let present = fs.open(&original_path, OpenMode::Read).is_ok()
+        && !names_another(fs, &original_path, &original);
     let mut hash = None;
     // A release is recorded before the unlink: a manifest read before the original was found absent may lack it.
     for again in [false, true] {
         if again {
             manifest.read_again();
         }
-        let recorded = manifest.ask(|m| m.hashes_of(&original));
+        let recorded = manifest.ask(|m| {
+            if present || m.released(&original) {
+                m.hashes_of(&original)
+            } else {
+                BTreeSet::new()
+            }
+        });
         if recorded.is_empty() {
             continue;
         }
@@ -148,7 +157,7 @@ fn is_copy(fs: &dyn Fs, path: &Path, h: &FileHeader, manifest: &OnDisk<'_>) -> b
 /// Checks the header of each sealed segment for which `unlisted` holds against its name; a caller includes the names
 /// recorded released, under which a copy may lie. A header that cannot be read or does not decode is left to the
 /// segment's own checks (`segment_unreadable`, `segment_damaged`). An identical copy of the segment its header names,
-/// present or known by a recorded hash, is a duplicate; any other disagreement refuses with
+/// present or recorded released, is a duplicate; any other disagreement refuses with
 /// [`StoreError::SegmentMisnamed`], but under a released name.
 pub fn check_sealed(
     fs: &dyn Fs,

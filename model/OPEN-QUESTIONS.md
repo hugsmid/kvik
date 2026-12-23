@@ -16036,9 +16036,12 @@ Durability. A copy of a sealed segment is told by its bytes while the original i
 record gives for the original once it is released. A manifest rebuilt without those records, or one that does not read,
 gives none: that the header names a segment once released proves nothing of the rest of the file.
 **Provisional default (recommended).** The file is refused as misnamed, as before. The hashes of listed, published,
-restored, released and restated (`0x24` outcome 6) segments count.
+restored, released and restated (`0x24` outcome 6) segments count, and only while the original is present under its name
+or recorded released: a live segment that was renamed is refused by both names, so that the error says where its bytes
+are, and putting the file back loses nothing.
 Tests: `log/src/sealed_check/tests.rs` `a_copy_of_an_absent_segment_with_no_recorded_hash_is_refused`,
-`a_changed_copy_of_a_released_segment_is_refused`; `log/src/manifest/hashes.rs`.
+`a_changed_copy_of_a_released_segment_is_refused`,
+`a_live_listed_segment_under_another_name_is_refused_until_its_release_is_recorded`; `log/src/manifest/hashes.rs`.
 **Settle by.** The format freeze, with Q-4162.
 
 ## Q-13689 — A copy that matches the record while its original does not (lead)
