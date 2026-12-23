@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -236,10 +236,22 @@ fn store_above(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
             .and_then(|f| f.read_at(&mut [0], 0))
             .is_ok()
     };
-    dir.ancestors()
-        .skip(1)
-        .find(|d| holds(d))
-        .map(Path::to_path_buf)
+    let mut parts = dir.components();
+    // How far `dir` lies below what is left of `parts`: `.` and `a/..` lead back to it.
+    let mut below = 0_i64;
+    loop {
+        below += match parts.next_back()? {
+            Component::Normal(_) => 1,
+            Component::ParentDir => -1,
+            Component::CurDir => 0,
+            Component::RootDir | Component::Prefix(_) => return None,
+        };
+        let store = parts.as_path();
+        if below > 0 && holds(store) {
+            let here = store.as_os_str().is_empty();
+            return Some(if here { Path::new(".") } else { store }.to_path_buf());
+        }
+    }
 }
 
 /// `Store::restore` for `Full` and `Drill`: the directory is created and its `LOCK` held for the whole call.

@@ -15828,7 +15828,11 @@ API. `--store /srv/store/restored` while `/srv/store` is a store in service: the
 other's files.
 **Provisional default (recommended).** Refused as `BackupError::InsideStore`, whether or not a writer runs there, with
 nothing created and no request sent. A directory above counts when it holds a `STORE` file. Only the path as given is
-followed upwards: symbolic links and `..` are not resolved, and for a relative path nothing above the working directory
-is looked at. Alternative: resolve the path first, which needs a call the file system interface does not have.
-Test: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`.
+followed upwards: symbolic links are not resolved, and for a relative path nothing above the working directory is looked
+at. A `.` stays where it is and a `..` undoes the name before it, so the directory itself, however written, is never
+taken for one above it: a restore into `.` can be resumed and run again. Alternative: resolve the path first, which
+needs a call the file system interface does not have.
+Tests: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`,
+`a_store_directory_does_not_lie_inside_itself_however_its_path_is_written`; `cli/tests/restore_binary.rs`
+`a_restore_into_the_working_directory_can_be_run_again`.
 **Settle by.** The interface freeze before 1.0.
