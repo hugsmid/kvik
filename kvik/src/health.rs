@@ -341,9 +341,9 @@ impl fmt::Display for Reason {
                 lasting,
             } => write!(
                 f,
-                "{windows} windows wider than 24 h without a value until the summary tree answers: for longest {} h wide, \
-                 {} s",
-                width.as_secs() / 3_600,
+                "{windows} windows wider than 24 h without a value until the summary tree answers: the one \
+                 deferred longest is {} h wide, for {} s",
+                (width.as_secs() / 360) as f64 / 10.0,
                 lasting.as_secs()
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),

@@ -111,10 +111,15 @@ fn a_deferral_that_outlasts_two_intervals_is_a_health_reason_that_names_the_widt
     let Health::Degraded { reasons } = r.store().health() else {
         panic!("a deferral has lasted");
     };
-    let named = reasons.iter().any(|x| {
-        x.to_string().starts_with("2 windows wider than 24 h") && x.to_string().contains("72 h")
-    });
-    assert!(named, "{reasons:?}");
+    let named = format!(
+        "2 windows wider than 24 h without a value until the summary tree answers: the one deferred longest is 72 h \
+         wide, for {} s",
+        lasting.as_secs()
+    );
+    assert!(
+        reasons.iter().any(|x| x.to_string() == named),
+        "{reasons:?}"
+    );
     assert_eq!(r.unreadable(), None, "a tree will end it");
 }
 
