@@ -105,31 +105,43 @@ impl LogReader {
             .is_some_and(|f| !f.linked().unwrap_or(false))
     }
 
-    /// The bytes of the sealed segments the reader reads from where it starts (from the segment
-    /// [`LogReader::start_after`] placed it in, else every one), and the longest sealed segment in the log.
-    pub fn sealed_bytes_ahead(&self) -> Result<(u64, u64), ReaderError> {
-        let from = if self.view.generation.is_some() {
-            self.view.file_id
-        } else {
-            0
-        };
+    /// The bytes of the sealed segments the reader reads from where it starts. Placed by [`LogReader::start_after`]:
+    /// from that segment to the mark's, by name in the mark's generation, the only one it starts in. Otherwise every
+    /// sealed segment, by a listing.
+    pub fn sealed_bytes_ahead(&self) -> Result<u64, ReaderError> {
+        if self.view.generation.is_none() {
+            return Ok(self.sealed_lens()?.fold(0, u64::saturating_add));
+        }
+        let mark = self.read_mark_held()?;
+        let mut bytes = 0u64;
+        for file_id in self.view.file_id..=mark.file_id {
+            let name = SegmentName {
+                generation: mark.generation,
+                file_id,
+                sealed: true,
+            };
+            let path = self.log_dir.join(name.to_string());
+            match self.cfg.fs.file_len(&path) {
+                Ok(len) => bytes = bytes.saturating_add(len),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&path)(e)),
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// The length of the longest sealed segment in the log, by a listing; 0 with none.
+    pub fn longest_sealed(&self) -> Result<u64, ReaderError> {
+        Ok(self.sealed_lens()?.max().unwrap_or(0))
+    }
+
+    fn sealed_lens(&self) -> Result<impl Iterator<Item = u64>, ReaderError> {
         Ok(crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
             .map_err(io_err(&self.log_dir))?
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|e| {
-                SegmentName::parse(&e.name)
-                    .filter(|n| n.sealed)
-                    .map(|n| (n, e.len))
-            })
-            .fold((0u64, 0u64), |(ahead, longest), (n, len)| {
-                let ahead = if n.file_id >= from {
-                    ahead.saturating_add(len)
-                } else {
-                    ahead
-                };
-                (ahead, longest.max(len))
-            }))
+            .filter(|e| SegmentName::parse(&e.name).is_some_and(|n| n.sealed))
+            .map(|e| e.len))
     }
 
     /// The segments of the log by file id, under either extension; none for a missing directory.

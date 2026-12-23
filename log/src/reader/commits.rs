@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::lookup::{Budget, BySeries, Query};
+use super::named::Met;
 use super::{LogReader, ReaderError};
 use crate::scan::ScanLimit;
 use crate::writer::Position;
@@ -56,17 +57,23 @@ impl LogReader {
             }
             Err(e) => return Err(e),
         }
+        self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         if self.caches.keep_listed(&listed) {
             out.complete = false;
             return Ok(out);
         }
         let none = Budget::new(0);
-        for name in names.into_iter().rev() {
-            if name.sealed
-                && name.file_id != mark.file_id
-                && let Some((_, t, _)) = self.read_trailer(name)
-            {
+        for mut name in names.into_iter().rev() {
+            let trailer = if name.sealed && name.file_id != mark.file_id {
+                self.meet(&mut name, mark.file_id, |n| self.read_trailer(n))?
+            } else {
+                Met::Unreadable
+            };
+            if matches!(trailer, Met::Copy) {
+                continue;
+            }
+            if let Met::Read((_, t, _)) = trailer {
                 if t.first_commit_time > at {
                     continue;
                 }

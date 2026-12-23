@@ -59,11 +59,13 @@ log-writer      log   writer
 log-recovery    log   recovery    --rest
 log-kill-long   log   recovery    --ignored kill_loop_long
 log-reader      log   reader
+log-reader-swap log   reader_swap
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
 log-pacing      log   pacing
 log-directories log   directories
+log-reread      log   directories_reread
 log-scan-differential log scan_differential
 log-body-check  log   body_check
 log-label-entry log   label_entry
@@ -128,7 +130,7 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
-log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
+log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::

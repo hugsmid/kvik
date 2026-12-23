@@ -689,12 +689,17 @@ while it exists; a new file is created only when none exists.
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
-  `file_id` or generation differs from the file name is refused, never scanned or deleted: at a start, and when a
-  reader opens, for every sealed segment no record lists, unless its bytes equal those of the sealed segment its header
-  names, whose own header agrees with its name; a writer sets that copy aside (the log leaves it out; the file stays
-  where it is), and a reader sets nothing aside and
-  reads through the original (Q-4162). A header that cannot be read or fails
-  its checksum is left to the segment's own checks (A.9; Q-4161).
+  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless its bytes equal those
+  of the sealed segment its header names, whose own header agrees with its name; a writer sets that copy aside (the log
+  leaves it out; the file stays where it is), and a reader sets nothing aside and reads through the original (Q-4162).
+  A writer checks every sealed segment no record lists, at its start. A reader checks a sealed segment before it takes
+  anything from it, or rules it out by its index (A.8): the call that meets a misnamed one fails (Q-12687, Q-12699). At
+  its open it checks those nearest the mark: the 64 file ids up to the mark's, and the ids above it until 4 in a row are
+  absent (Q-12700, Q-12819). A file further above the mark refuses a writer's start and no reader, which takes nothing
+  from it. One a manifest record lists is not refused by name: what may lie in it is
+  incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete (Q-12820). A
+  header that cannot be read or fails
+  its checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
   `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
@@ -1413,7 +1418,8 @@ its interval (or with no interval) says nothing about the writer: it may have st
 after which it writes no file; a reader ignores its pressure flag and its level.
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
-each seal, once the mark is synced past it. The series directory: once the sealed bytes it does not cover, plus the
+each seal, once the mark is synced past it, and when the writer is told that a sealed segment changed under its name
+or left (Crash and rebuild, below). The series directory: once the sealed bytes it does not cover, plus the
 largest of the last 16 seals, would pass 32 MiB, and otherwise at least every 15 minutes, and at a clean shutdown,
 after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the last one's
 `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is near the
@@ -1431,6 +1437,14 @@ keeps the previous generation and rebuilds forward from it: a group's records ar
 the catalogue and only segments no valid group lists are read again; the series directory is continued from the
 newest one that is still a function of the kept log (`spec.md` §7 Derived files), with the facts above its `through`.
 A full rebuild from the log is the last resort.
+
+The writer takes the start's own steps again in a run when it is told that a sealed segment changed under its name (it
+was sealed again over a recorded loss) or left: the segment's group record and the root's lost list and `epoch` are
+then as a new start would write them, and a record that still matches its file is not described again. A root written
+before the steps end never goes below the one there is. Seals handed over meanwhile are listed after them (Q-13150), and the series directory, the
+status file and the hook's own files go on (Q-13149). If `MANIFEST` or a listing cannot be read, the steps are tried
+again after the wait of a failed write. At a start and in a run alike, once the new root is written, every group file
+that holds a record of a sealed segment there is which no longer matches it is removed (Q-13148).
 
 ## A.19 Label part (`kind = 18`)
 Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a

@@ -220,7 +220,7 @@ pub enum ReaderError {
         /// The sealed bytes the reader would read.
         bytes: u64,
     },
-    /// A segment the reader must read was not found, under either extension.
+    /// A segment the reader must read was not found, under either extension, and no recorded losses hold all of it.
     #[error("segment {file_id} is missing")]
     SegmentMissing {
         /// Its file id.
@@ -470,8 +470,10 @@ impl LogReader {
     /// manifest, and writes the lease naming the manifest's epoch. Reads no segment: the first
     /// [`LogReader::refresh`] returns the log from its start.
     ///
-    /// Does not check sealed segment names; a caller opening a store runs
-    /// [`crate::sealed_check::check_store`] first, as kvik's `Reader::open` does.
+    /// Checks no sealed segment's name: each is checked at its first use, and a misnamed one fails that call with
+    /// [`StoreError::SegmentMisnamed`] (`format.md` A.12). A caller that wants every name checked before it starts runs
+    /// [`crate::sealed_check::check_store`] first; kvik's `Reader::open` runs [`crate::sealed_check::check_near`], for
+    /// those nearest the mark.
     pub fn open(mut cfg: ReaderConfig) -> Result<Self, ReaderError> {
         cfg.lease_refresh = cfg.lease_refresh.min(LEASE_REFRESH);
         if cfg.cut_max_age.is_zero() {
@@ -922,9 +924,15 @@ mod lease;
 mod lookup;
 mod lookup_at;
 mod manifest;
+mod named;
 mod pass;
 mod released;
 mod segments;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "lookups do not choose their segments by it yet")
+)]
+mod spans;
 #[cfg(test)]
 mod tests;
 

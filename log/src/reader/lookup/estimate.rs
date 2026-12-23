@@ -2,6 +2,7 @@
 //! segments' indexes (Q-1132).
 
 use super::*;
+use crate::reader::spans::share;
 
 /// Counts a fact of `series` at `t` in `tally`.
 pub(super) fn note(tally: &mut Vec<IndexRecord>, series_id: u32, t: i64) {
@@ -24,18 +25,6 @@ pub(super) fn note(tally: &mut Vec<IndexRecord>, series_id: u32, t: i64) {
     r.fact_count = r.fact_count.saturating_add(1);
     r.min_t = r.min_t.min(t);
     r.max_t = r.max_t.max(t);
-}
-
-/// A segment's facts of one series between `from` and `to`, both inclusive, taking them as spread evenly over its
-/// span.
-fn share(r: &IndexRecord, from: i64, to: i64) -> f64 {
-    let (a, z) = (from.max(r.min_t), to.min(r.max_t));
-    if a > z {
-        return 0.0;
-    }
-    let width = i128::from(r.max_t) - i128::from(r.min_t) + 1;
-    let part = i128::from(z) - i128::from(a) + 1;
-    f64::from(r.fact_count) * (part as f64 / width as f64)
 }
 
 impl LogReader {

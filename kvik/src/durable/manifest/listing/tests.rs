@@ -676,6 +676,52 @@ fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
 }
 
 #[test]
+fn a_segment_sealed_shorter_in_place_is_listed_the_same_from_the_memo() {
+    LISTS.set(false);
+    let r = rig("memo-shorter");
+    let w = r.open(true);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    for t in 2..6 {
+        emit(&w, id, t, &format!("R-{t:04}"));
+    }
+    r.seal(&w, id, 6);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    // An identical copy of the first segment, which the memo sets aside.
+    let (copy, _) = put_sealed_1000(&r, &[]);
+    let (generation, file_id) = r.sealed_files()[1];
+    // The memo is of the unlisted segments: the one replaced is among them, then is not.
+    for listed in [vec![], vec![(generation, file_id)]] {
+        let listed = listed.into_iter().collect();
+        let list = || sealed_in_log_listed(&r.fs, &r.dir, store_id, &listed).unwrap();
+        let before = list();
+        assert!(before.contains(&(generation, file_id)));
+        assert!(!before.contains(&(copy.generation, copy.file_id)));
+        let p = r.segment_path(generation, file_id);
+        let mut bytes = r.fs.read(&p).unwrap();
+        let ident = SegmentIdentity {
+            store_id,
+            file_id,
+            generation,
+        };
+        let plan = |b: &[u8]| kvik_log::reseal::plan(b, &ident, &Default::default()).unwrap();
+        let last = *plan(&bytes).batches.last().unwrap();
+        bytes[last.offset as usize + 20] ^= 0xff;
+        let new = plan(&bytes).bytes(&bytes);
+        assert!(new.len() < bytes.len());
+        let side = p.with_extension("copy.tmp");
+        let f = r.fs.open(&side, kvik_log::fs::OpenMode::CreateNew).unwrap();
+        f.write_at(&new, 0).unwrap();
+        f.sync_all().unwrap();
+        r.fs.rename(&side, &p).unwrap();
+        assert_eq!(list(), before, "{listed:?}");
+        assert_eq!(list(), before, "{listed:?}");
+    }
+}
+
+#[test]
 fn a_sealed_name_listed_with_length_zero_is_not_a_sealed_segment() {
     let fs = MemFs::new();
     let dir = PathBuf::from("/q-7096");
