@@ -15118,9 +15118,10 @@ first start has no series directory and folds the kept log alone, so the directo
 series, and the next start trusts that directory (spec §3 Seeded start, Q-1116). The same start took a replay of a
 released reading as new.
 **Provisional default (applied).** The fold is completed at the start, before the kept log is folded, not when the
-directory is written: a series whose released facts may be its newest gets their state from its newest compacted
-rows, and any other is marked unsure up to its released facts' latest `t` until a later good fact. A series whose
-newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read. A
+directory is written: a series whose released facts may be its newest gets their state from its newest compacted rows,
+and any other is marked unsure up to its released facts' latest `t` until a later good fact, or for good when that `t`
+is ahead of the clock at the start: a kept fact ahead that falls due says nothing of a released one ahead. A series
+whose newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read. A
 seeded start does nothing more than before.
 A start from the log reads one block for each series whose newest fact is released: about 15 µs a series in memory, so
 within noise for 100 such series and about 0.15 s more for 10,000 (`docs/measurements/chunks-step3-release.md`).
