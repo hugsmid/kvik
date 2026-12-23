@@ -10,6 +10,7 @@ use kvik_tree::set::{DAY, Key, Seen, covered, served};
 use kvik_tree::{Node, Value as TreeValue, fold};
 
 use super::job::HAND_STEPPED_AT_OPEN;
+use super::rebuild_tests::{remove_tree, walk_to_rest};
 use super::tests::{Store, tree_state, wait};
 use crate::durable::buckets_of;
 use crate::durable::windows::nodes::NODES_USED;
@@ -301,6 +302,31 @@ fn a_reading_in_the_first_whole_day_is_checkpointed() {
 #[test]
 fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
     checkpoint_near_an_end("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
+}
+
+/// Q-4163: the walk down finds a reading below the first whole day, which no part holds, and ends there.
+#[test]
+fn a_backfill_over_a_reading_in_the_first_partial_day_ends() {
+    let mut st = Store::new("walk-first-day");
+    let wall = st.clock.wall().0;
+    let kept = [FIRST_DAY_NS + 40 * DAY, wall - DAY];
+    for t in [FIRST_QUARTER, kept[0], kept[1]] {
+        emit_at(&st, t);
+    }
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    st.w.tree
+        .clone()
+        .unwrap()
+        .unit_cost(Some(Duration::from_millis(30)));
+    walk_to_rest(&st);
+    let p = st.params();
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(covered(&root, 2, FIRST_DAY_NS, wall));
+    let kept = kept.map(|t| (t, Some(1.0))).into();
+    assert_t1_t2_covered(&root, &p, st.id.0, &kept, &vis);
 }
 
 /// The start at a stop rebuilds a series with a reading in the last partial day, closing its floor (Q-4200).

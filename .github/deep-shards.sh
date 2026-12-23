@@ -82,6 +82,8 @@ kvik-differential-maintained kvik durable_differential compaction_release_damage
 kvik-loss-open  kvik  durable_losses_open
 kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
+kvik-edge-values kvik edge_values
+kvik-edge-config kvik edge_config
 kvik-restore-plan kvik restore_plan_model
 kvik-restore-drill kvik restore_drill
 kvik-saved-points kvik saved_points --rest

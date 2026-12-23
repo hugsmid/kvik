@@ -23,6 +23,7 @@ use kvik_log::facts::{
 };
 
 use kvik_log::writer::Position as LogPos;
+use kvik_model::types::in_order_until;
 
 use crate::durable::history::{Facts, History, Key, Known, Reference, span_of};
 use crate::durable::index::{Index, quality_in};
@@ -250,7 +251,7 @@ impl Decider {
             unread,
         };
         // The highest reference for which the clause fails; none when `t + 2S` overflows, and then it never holds.
-        let Some(fails) = t.checked_add(staleness.saturating_mul(2)) else {
+        let Some(fails) = in_order_until(t, staleness) else {
             return unchanged(false);
         };
         let floor = fails.saturating_add(1);
@@ -480,7 +481,8 @@ impl Decider {
             let id = r.series.0;
             let out_of_order = match d.staleness {
                 Some(st) if observed && !future && clock.synced => {
-                    let needs = |rf: i64| r.t.0 < rf.saturating_sub(st.saturating_mul(2));
+                    let until = in_order_until(r.t.0, st);
+                    let needs = |rf: i64| until.is_some_and(|u| u < rf);
                     let in_call = batch_reference.get(&id).filter(|_| series_in_batch);
                     let state = references
                         .get(&id)

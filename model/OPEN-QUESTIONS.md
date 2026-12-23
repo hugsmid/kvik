@@ -8474,11 +8474,12 @@ when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161
 ## Q-4163 — Readings before the first whole UTC day
 Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
 95 of them), are in no node, part or covered range: checkpoint, rebuild, the day pass and backfill all leave them
-out, and T1 and charts serve them from facts. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part
-period that is not a UTC day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never
-checkpointed), while a rebuild already left them out. Provisional because no real store holds readings within a day
-of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
-what T.8 promises. No format text changes.
+out, and T1 and charts serve them from facts. A backfill's walk down ends at the first whole day and does not
+look for them. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part period that is not a UTC
+day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never checkpointed), while
+a rebuild already left them out. Provisional because no real store holds readings within a day of `i64::MIN`
+and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes what T.8
+promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
 ## Q-4200 — Readings in the last partial UTC day
@@ -11249,7 +11250,7 @@ and takes the higher of the two; that join belongs to the reader's window calls 
 ## Q-8240 — How much a window fold asks its source for at once
 Lead, durability and memory. Open.
 A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
-**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too (one interval length where that is longer: it holds one reading at most, and an hour at a time over an interval of 146 years is 1.3 million reads), and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
 **Settle by.** The step that builds the source over `Recent` and the log is built.
 
 ## Q-8410 — How a window fold bounds its read ahead of `now`
@@ -17696,6 +17697,87 @@ took the next field ids first, or a reader skipped them, a 1.x binary could take
 neither and refuses both as a version refusal, as any unknown critical field. Pinned as
 `the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
 **Settle by.** The build of partial restore, which lays them out.
+
+## Q-13442 — A reading at any time of the range is recorded (lead)
+**Scenario.** A source sends `t = i64::MIN` or `i64::MAX`, by mistake or as a marker. The minute, quarter-hour and
+day that hold either instant do not lie whole in `i64`, so no summary node can name their span.
+**Provisional default.** The reading is recorded, not refused: the durable backend always did, and `Refusal` has no
+variant for a time. A reading near `i64::MIN` is flagged `late` and one near `i64::MAX` `future`, by the usual rules.
+In the reference model a span that does not lie whole in `i64` has no node, no calendar day or month either, and its
+readings are folded raw; the durable tree leaves out whole UTC days there (Q-4163, Q-4200). Answers are the same. A
+half-open range never holds `i64::MAX` itself: `Reader::at` and `SeriesInfo::latest_t` show such a reading, `facts`,
+windows and buckets do not. Pinned by `a_reading_at_the_first_instant_is_recorded` and
+`a_reading_at_the_last_instant_is_recorded` in `kvik/tests/edge_values.rs`, on both backends.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour. The model's nodes with Q-4163.
+
+## Q-13443 — An interval series whose length gives a staleness limit past the time range (lead)
+**Scenario.** An interval series of a fixed length over about 97 years is defined with neither an expected interval
+nor a staleness limit. Its expected interval is its length and its staleness limit 3 times that, which is over 292
+years and no time.
+**Provisional default.** Refused with `DefineError::Invalid { field: "kind", .. }`, the field that holds the length,
+as a long expected interval is refused by its own name. A staleness limit in the definition makes either valid. The
+other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
+Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
+A log is not mended: one written by an earlier build without overflow checks can hold such a definition with a wrapped,
+negative limit, and replay takes the entry as it is written.
+**Settle by.** The 1.0 release.
+
+## Q-13444 — Whole seconds past the time range (lead)
+**Scenario.** `Timestamp::from_secs` or `Span::from_secs` is given milliseconds by mistake, or a count over about
+9.2 thousand million seconds. The product is no `i64`; a build without overflow checks used to wrap it into another
+time. `Window::rolling` is given a width over 292 years, such as `Duration::MAX`, which is no `Span`.
+**Provisional default.** All three panic, in every build, as the operators beside them do. The first two are `const fn`
+without a `Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an
+unchecked count multiplies with `checked_mul` and builds `Timestamp(n)`, and one with an unchecked width converts it
+with `Span::try_from` and builds the window with `Window::between`. Pinned for the window by
+`a_rolling_window_past_292_years_panics` in `kvik/tests/edge_values.rs`.
+**Settle by.** The 1.0 release; a checked form can be added after it.
+
+## Q-13445 — The most consumers a store can be opened for (lead)
+**Scenario.** `limits.max_consumers` is set to `usize::MAX` to mean "no limit". The model backend reserves that many
+consumer slots when the store is created, and runs out of memory; the durable backend reserves none.
+**Provisional default.** Above 65,536 the open is refused on both backends with `OpenError::Config { key:
+"limits.max_consumers" }`, the number of gates a store may hold. Zero stays valid: every consumer is then refused with
+`TooManyConsumers(0)`. Pinned by `each_configuration_key_out_of_range_is_refused_by_its_key` in
+`kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; the limit can be raised after it.
+
+## Q-13446 — A reader's `lease_refresh` or `cut_max_age` above what the log reader keeps (lead)
+**Scenario.** A reader is opened with `lease_refresh` of an hour or `cut_max_age` of two. The log reader held the first
+at 30 minutes and the second at an hour, the grace period of retired files, and said nothing.
+**Provisional default.** `Reader::open` refuses both on both backends with `OpenError::Config`, naming the key: a value
+given is kept or refused, never changed. The log reader keeps its own bounds for callers of its crate. Pinned by
+`each_reader_key_out_of_range_is_refused_by_its_key` in `kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13447 — A query rate of zero (lead)
+**Scenario.** `ReaderConfig::query_budgets(0, 0)` or `light_units(0)`, meant as "off" by one caller and "nothing at all"
+by another. It was read as one byte, row or call a second.
+**Provisional default.** Refused with `OpenError::Config`, naming `query_bytes_per_sec`, `query_rows_per_sec` or
+`light_units_per_sec`, on both backends; `None` is off. Pinned as Q-13446.
+**Settle by.** The 1.0 release.
+
+## Q-13448 — A default lateness bound of zero (lead)
+**Scenario.** `limits.default_lateness_bound` is zero. A definition refuses a lateness bound of zero, so on the durable
+backend every definition that gives none was refused by the name of a field its caller never set.
+**Provisional default.** The open is refused with `OpenError::Config { key: "limits.default_lateness_bound" }`, as a
+definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
+**Settle by.** The 1.0 release.
+
+## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
+**Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
+look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
+meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
+minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
+follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
+hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
+over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
+ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
+the result.
+**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
+its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
+generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
 
 ## Q-13478 — What a check of one record may answer
 Lead, code. Open.

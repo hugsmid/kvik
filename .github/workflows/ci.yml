@@ -291,6 +291,13 @@ jobs:
     #     release mode, about two thirds of it on one core and the rest the
     #     crash bridge's waits, so about 18 minutes on a runner three times
     #     slower, plus the build.
+    #   - The edge properties keep the model backend's store of every case in
+    #     memory, so both are capped. The one of values (kvik-edge-values)
+    #     runs a quarter of the cases, at most 1,024: 120 s and 6.3 GB
+    #     locally in release mode at 10,000 and at 40,000. The one of
+    #     configurations (kvik-edge-config) runs at most 2,048: 49 s and
+    #     2.8 GB. So about 6 and 3 minutes on a runner three times slower,
+    #     plus the build.
     name: deep (${{ matrix.shard }})
     needs: deep-shards
     runs-on: ubuntu-latest

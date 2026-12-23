@@ -82,29 +82,29 @@ The keys roadmap section 4 needs; all may change between opens.
 | Key | Type | Default | Limits |
 |---|---|---|---|
 | `log.segment_size` | `u64` bytes | 64 MiB | 16 MiB – 1 GiB, a multiple of 4,096; applies to new segments, the longest one is created at (shorter at a low load, Q-3523). A new store creates two at this size, so it takes about 129 MiB at the default. A crafted or damaged file's cost to a start is promised as measured at the default (Q-970), so above it `attach_backup` first logs a warning through `tracing`, for a bucket others may be able to write |
-| `log.seal_interval` | `Duration` | 5 min | > 0 |
+| `log.seal_interval` | `Duration` | 5 min | > 0, below 292 years |
 | `log.min_sync_interval` | `Duration` | 10 ms | spec §3 Group commit: the ceiling of the batch-sync interval, and the interval before the first sample; 0 disables the sync budget, so batch syncs run back to back. Mark syncs, timed or forced, spend nothing of the budget |
 | `log.sync_interval_floor` | `Duration` | 2 ms | spec §3 Group commit: the least batch-sync interval. Any window holds at most its length over the least interval, plus four, batch syncs, so at most 1/floor a second over time: 500 at the default, about 165 GiB of host writes a day at 4 KiB a sync if sustained; a deployment on flash that is sensitive to wear sets a longer floor, with `min_sync_interval` at least as long. At or above `min_sync_interval` the interval is fixed at it (Q-710, Q-981, Q-985) |
 | `log.max_batch_bytes` | `u64` | 1 MiB | 64 KiB – 8 MiB |
-| `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
+| `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | d > 0, below 292 years. `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
 | `log.max_unsynced` | `Duration` | 1 s | Comes later; no such key yet. > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
-| `limits.series_ceiling` | `u32` | 100,000 | |
+| `limits.series_ceiling` | `u32` | 100,000 | any |
 | `limits.label_versions_per_series` | `u64` | 1,024 | Comes later; no such key yet. spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | Comes later; no such key yet. spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
 | `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | Comes later; no such key yet. spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
-| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
-| `limits.disk_critical` | `u64` bytes | 512 MiB | |
-| `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
+| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the fraction from 0 to below 1, judged in whole per cent, so 0.995 and above is all of the disk and below 0.005 none; any bytes. The larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
+| `limits.disk_critical` | `u64` bytes | 512 MiB | any; a mark no disk reaches makes every write wait (`Wait::DiskFull`) |
+| `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | both below 292 years, the lateness bound > 0 |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
 | `limits.delivery_memory` | `u64` bytes | 64 MiB (`DELIVERY_MEMORY_DEFAULT`) | ≥ 64 KiB. The deliverer's records of the kept log for consumers behind live, counted at 224 bytes a record (Q-12516): taken records past it leave oldest first, and a consumer that needs them reads them from the log again, a part of the bound at a time; delivery order and once-only delivery are unchanged. |
 | `limits.consumer_queue` | `usize` deliveries | 4,096 | ≥ 1. A consumer whose queue is full switches to catch-up from the log |
-| `limits.max_consumers` | `usize` | 64 | Consumers a store can have |
-| `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
-| `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
+| `limits.max_consumers` | `usize` | 64 | At most 65,536. Consumers a store can have |
+| `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0, below 292 years; any count. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
+| `conditions.checkpoint_interval` | `Duration` | 60 s | > 0, below 292 years. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 | `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; sealed segments it has compacted are removed after `log.release_after` (7 days by default; spec §7 Release, Q-3575). Durable backend only |
 | `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset, or while a backup holds release (`BackupDetached`, `UploadStalled`), it also waits while free space is below the low mark (`limits.disk_low`, Q-8160, Q-11541). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
@@ -112,10 +112,14 @@ The keys roadmap section 4 needs; all may change between opens.
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
-| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
-| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version, a record in the bucket that does not open, which the error names: Q-13168) reports it at once (Q-10245). Durable backend only |
+| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day, below 292 years; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
+| `backup.stall_after` | `Duration` | 1 hour | any. Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version, a record in the bucket that does not open, which the error names: Q-13168) reports it at once (Q-10245). Durable backend only |
 | `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 | `tiers.cold`, `tiers.eviction_age`, `tiers.fill_threshold` | `Option<PathBuf>`, `Duration`, `f64` | `None`, 90 days, 0.7 | Not used yet, leave unset |
+
+A value outside its limits is `OpenError::Config { key, reason }`, alike on both backends. "Below 292 years" is at most
+`i64::MAX` ns; `limits.max_consumers` is at most 65,536 (Q-13445). A key whose row gives no limit
+takes any value.
 
 `stats().maintenance.awaiting_release` is `Option<String>`, `None` when nothing waits: why the lowest compacted segment
 still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the
@@ -167,7 +171,7 @@ roadmap 8.5) are fixed too:
 | Key | Type | Default | Limits |
 |---|---|---|---|
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
-| `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
+| `repair.resend_wait` | `Duration` | 24 h | below 292 years; 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
 | `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
 | `repair.copy_wait` | `Duration` | 1 h | ≥ 10 min and above `repair.lost_over`, else the open is refused; so with `lost_over` set to 1 h or more, set this too. How long the backup must have said nothing of a damaged file's copy before the file may be recorded lost (`LostRefusal::Backup`, Q-13022) |
 | `repair.suspect_after` | `u32` | 2 | ≥ 1: this many corruptions within `repair.suspect_within`, seen or not, make the storage suspect (Q-247) |
@@ -177,7 +181,8 @@ roadmap 8.5) are fixed too:
 ```rust
 pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC; Timestamp::MIN is the least time
 pub struct Span(pub i64);          // signed ns; window offsets relative to now, either sign
-                                   // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years)
+                                   // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years),
+                                   // and so do Timestamp::from_secs, Span::from_secs and Window::rolling, in every build (Q-13444)
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
 pub enum Quality { Good, Estimated, Suspect, Bad }
@@ -213,7 +218,7 @@ pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // an
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
 pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's; or a release landing in the tree's pass (Q-12200)
 pub enum DefineError { Ceiling { limit }, NameInUse, Conflict { field }, Invalid { field, reason }, UnknownZone,
-    UnknownSeries, Retired,
+    UnknownSeries, Retired, NotSupportedYet { what },
     LabelLimit(LabelError),        // a definition's labels would pass a label limit (Labels, Q-1041)
     Write(WriteError) }
 pub enum LabelError { UnknownSeries, BadKey { key }, Reserved { key }, BadValue { key }, Duplicate { key }, TooManyItems,
@@ -242,7 +247,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     TooLarge { facts: u64 },       // the read passes max_scan: estimated before the pass, counted during it (Scan limits)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
-Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
+Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence, or a number or time out of range,
+Consuming),
 `ConsumerError::Pattern(PatternError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
 or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming the cycle (roadmap 5.2). A
 `Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`; a `Start::Time` whose position lies
@@ -310,6 +316,16 @@ to 3 × it unless the series was defined with one; past windows are then answere
 limit at once; one that has fired clears with the next reading, as always. A zero time, or one beyond 292 years, is
 `DefineError::Invalid`. A change of the staleness limit itself or of the counter rules is
 `DefineError::NotSupportedYet` (Q-13268).
+A value out of range is `DefineError::Invalid`, whose `field` is the `SeriesSpec` or `ParameterChange` field, checked
+alike on both backends; what is taken is kept to the nanosecond:
+
+| Field | Taken |
+|---|---|
+| `expected_interval` | 1 ns to `i64::MAX` ns (about 292 years); without a staleness limit at most a third of that, about 97 years, since the limit is 3 × it |
+| `staleness`, `lateness_bound`, `retention` (a diagnostic period) | 1 ns to `i64::MAX` ns |
+| `kind`, a fixed interval's length | as `expected_interval`, which it is the default of (Q-13443); the phase is from zero to below the length |
+| `counter` | `wrap_at` above 0 and finite; `reset_ceiling` 0 to 1, in whole parts per million |
+
 A different kind, value type or unit under the same name is an error; the caller retires and defines anew.
 
 **The durability level comes later** (roadmap 5.5b): `Durability`, `SeriesSpec::durability`, `set_durability` and the
@@ -387,6 +403,8 @@ store.emit_with(&readings, Intent::Revise).await?;
   limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
   A caller sending a backlog puts many readings in a call or keeps several calls in flight: a few callers sending one
   reading a call, each waiting for its acknowledgement, are paced by the sync budget (spec §3 Group commit, Q-12886).
+- Any `t` is recorded, `i64::MIN` and `i64::MAX` ns included: there is no refusal for a time (Q-13442). `changed_at` of
+  kind `version` takes any `u64`.
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255). Levels other than `Synced` come later (Series): a call all of
   whose readings are of series at
@@ -519,6 +537,14 @@ enum Live { Value(Fact), None, Unknown }
 pub enum PatternError { TooLong { len: usize }, Segments { found: usize }, EmptySegment, PartialWildcard }
 ```
 
+A funnel's numbers and times, checked alike on both backends before its series are looked up:
+
+| Field | Taken |
+|---|---|
+| levels, dead-band | finite; the clear level at or below the activation level, the dead-band at least 0 |
+| `n` of held-for and stale-for | 0 to `i64::MAX` ns (about 292 years) |
+| an operator's width | above 0, to `i64::MAX` ns; the durable backend takes at most 24 hours, else `NotSupportedYet` (Q-8112) |
+
 ### Gates
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
 (`kvik_model::gate`); the durable backend judges them in the writer's process, one engine per consumer taken in
@@ -560,8 +586,8 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 ```
 | Item | Rule |
 |---|---|
-| Kinds | `Gate::levels(input, levels)` (1 to 16 boundaries, rising; each `above(at)`, `.clear(c)` with `c ≤ at`, `.hold_up(d)`, `.hold_down(d)`), `Gate::set(input, values)` (1 to 64, none `Absent`, numbers finite, text 1 to 255 bytes; `.hold_on(d)`, `.hold_off(d)`), `Gate::change(input).deadband(x)`; on any, `.stale_after(d)` and `.each(pattern)` (a name pattern, at most 256 instances, and 12,288 across a consumer's `Each` gates, Q-1143, Q-2163); every duration at most ten years (`Duration`). |
-| Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (default 500) and `.cadence(d)` (default 1 s). A series by id or by name; a name resolves when the routing entry commits. |
+| Kinds | `Gate::levels(input, levels)` (1 to 16 boundaries, rising; each `above(at)`, `.clear(c)` with `c ≤ at`, `.hold_up(d)`, `.hold_down(d)`), `Gate::set(input, values)` (1 to 64, none `Absent`, numbers finite, text 1 to 255 bytes; `.hold_on(d)`, `.hold_off(d)`), `Gate::change(input).deadband(x)`; on any, `.stale_after(d)` and `.each(pattern)` (a name pattern, at most 256 instances, and 12,288 across a consumer's `Each` gates, Q-1143, Q-2163); every duration at most ten years, and a width, a cadence or `stale_after` above zero (`Duration`). |
+| Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (0 to 1,000, default 500) and `.cadence(d)` (default 1 s). A series by id or by name; a name resolves when the routing entry commits. |
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
 | Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint) nothing is replayed, counted as `transitions_not_replayed`. |
@@ -590,7 +616,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
   iteration renews it as it advances. A reader takes the current epoch at every lease renewal and holds an older
-  one only while a cut of its own needs it. There is no
+  one only while a cut of its own needs it. `lease_refresh` is at most 30 minutes (Q-13446). There is no
   background task. `store_id` is the exception: an additive item (Q-196), it returns the store id (`format.md` A.1)
   read with the descriptor at open and reads nothing. On the model backend it is drawn from the environment's entropy
   at creation and kept while the process lives.
@@ -714,7 +740,11 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   position cannot be read, its header included; one whose header does not decode is never taken as absent. A
   segment that cannot hold the position does not fail the read (Q-10840, Q-10842).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
-  half-open in event time.
+  half-open in event time, so none holds a reading at `Timestamp(i64::MAX)`; `at` does (Q-13442).
+- A span no `Timestamp` can bound is `QueryError::Invalid`, never cut short: a window relative to `now` or an
+  `interval` that leaves the range of `i64` nanoseconds (from September 1677 to April 2262), and a calendar day or
+  month that does not lie whole in it. `Resolution::Step` takes 1 ns to `i64::MAX` ns and at most 1,000,000 buckets;
+  `Resolution::Auto` takes any `max_points`, 0 as 1.
 - `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
   at most `max_points` buckets, and raw facts when the range is short enough. Each bucket merges the widest stored
   nodes it holds whole (15 minutes, 2 hours, a day) and folds its edges and changed spans from facts; the result is
@@ -797,7 +827,8 @@ pub enum Admission { Shared, Local }
   thread, never the writer's. Bytes are charged at the decoded rows' size (Q-12035). A statement's one-shot calls
   and streams charge the statement's budget. `ReaderConfig::light_units(n)` takes one unit per light call (`live`,
   `at`, `series`, `interval`, `check`) and per `snapshot` opened (Q-12131); a call whose wait for its unit would
-  pass `admission_wait` fails with `Busy { running: 0, retry_after }`, taking no unit (Q-12130). With nothing
+  pass `admission_wait` fails with `Busy { running: 0, retry_after }`, taking no unit (Q-12130). A rate of zero is
+  refused with `OpenError::Config` (Q-13447); any `admission_wait` is taken. With nothing
   configured no budget code runs.
 - **Pressure.** While the writer's status file carries the pressure flag (ingest back-pressure, held for a status
   interval after it ends) and the file is at most two intervals old, budgets refill at half rate; a running read

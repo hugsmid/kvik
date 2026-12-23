@@ -142,7 +142,7 @@ impl Deliverer {
             .get(s)
             .is_some_and(|x| x.spec.timing == Timing::Scheduled);
         (scheduled && matches!(c, RouteCondition::StaleFor { .. }))
-            .then(|| self.live_fact(s, now).map(|x| now - x.row.t))
+            .then(|| self.live_fact(s, now).map(|x| now.saturating_sub(x.row.t)))
     }
 
     /// Whether a funnel's live-state value may have changed since `since` without a new fact: a fact of its series
@@ -187,7 +187,7 @@ impl Deliverer {
                         false
                     }
                 });
-                h.above_for = start.map_or(0, |t| ctx.now - t);
+                h.above_for = start.map_or(0, |t| ctx.now.saturating_sub(t));
             }
             RouteCondition::StaleFor { .. } => {
                 h.since_arrival = self.last_arrival_of(s, ctx).map(|r| (ctx.wall - r).max(0));
