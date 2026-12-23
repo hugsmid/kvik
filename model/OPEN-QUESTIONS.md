@@ -15074,3 +15074,13 @@ generated histories are asked for both floors whenever the seed is the built-in 
 from 1,024 histories (4,096 cases) up; the deep runs draw more. No history is dropped and what is compared is unchanged.
 Tests: `fixed_histories_meet_every_keyed_floor`, `the_durable_backend_decides_as_the_model_does`.
 **Settle by.** Settled.
+
+## Q-12964 — Hand-stepped job tests took one step to publish while the store's lister could hold the slot
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_compacted_file_damaged_on_hot_is_marked_under_its_generation_and_id` failed once under load: no live
+compacted file. The store's own job lists segments and takes the manifest slot for each write. A step of the
+hand-driven job that meets a held slot publishes nothing and is due again after its retry wait, as it should; the test
+took one step and went on. With the slot held over that step it fails every time.
+**Decision.** The tests step the job until it has published, dropping its retry wait, a minute of the real clock
+(`publish` in the job's tests). The seven tests of `quarantine_marks` and five of `holds` that took one step do so.
+**Settle by.** Settled.
