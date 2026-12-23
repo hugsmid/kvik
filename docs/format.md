@@ -1414,7 +1414,8 @@ its interval (or with no interval) says nothing about the writer: it may have st
 after which it writes no file; a reader ignores its pressure flag and its level.
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
-each seal, once the mark is synced past it. The series directory: once the sealed bytes it does not cover, plus the
+each seal, once the mark is synced past it, and when the writer is told that a sealed segment changed under its name
+or left (Crash and rebuild, below). The series directory: once the sealed bytes it does not cover, plus the
 largest of the last 16 seals, would pass 32 MiB, and otherwise at least every 15 minutes, and at a clean shutdown,
 after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the last one's
 `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is near the
@@ -1432,6 +1433,14 @@ keeps the previous generation and rebuilds forward from it: a group's records ar
 the catalogue and only segments no valid group lists are read again; the series directory is continued from the
 newest one that is still a function of the kept log (`spec.md` §7 Derived files), with the facts above its `through`.
 A full rebuild from the log is the last resort.
+
+The writer takes the start's own steps again in a run when it is told that a sealed segment changed under its name (it
+was sealed again over a recorded loss) or left: the segment's group record and the root's lost list and `epoch` are
+then as a new start would write them, and a record that still matches its file is not described again. A root written
+before the steps end never goes below the one there is. Seals handed over meanwhile are listed after them (Q-13150), and the series directory, the
+status file and the hook's own files go on (Q-13149). If `MANIFEST` or a listing cannot be read, the steps are tried
+again after the wait of a failed write. At a start and in a run alike, once the new root is written, every group file
+that holds a record of a sealed segment there is which no longer matches it is removed (Q-13148).
 
 ## A.19 Label part (`kind = 18`)
 Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a
