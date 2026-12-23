@@ -8,6 +8,7 @@ use kvik_files::catalogue::Catalogue;
 
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED};
 
+use super::super::acks::identities;
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
 use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
@@ -54,9 +55,10 @@ impl RepairDriver {
         (guarded, lock(&self.done).contains(&l.identity))
     }
 
-    /// Drops `repair_done`'s note for every identity `l` stands for once its closing record is written (Q-12005).
+    /// Drops `repair_done`'s note for every identity `l` stands for once its closing record is written, the engine's or
+    /// an operator's (Q-12005, Q-13714).
     pub(crate) fn forget(&self, l: &LossReport) {
-        self.forget_all(&identities(l));
+        self.forget_all(&identities(l).collect::<Vec<_>>());
     }
 
     /// `forget`, for the identities themselves.
@@ -118,13 +120,6 @@ pub(crate) fn requests(
         .collect()
 }
 
-/// Every identity `l` stands for, its own first.
-fn identities(l: &LossReport) -> Vec<Position> {
-    std::iter::once(l.identity)
-        .chain(l.absorbed.iter().copied())
-        .collect()
-}
-
 /// Closes `l` with `outcome` through [`close_with`], leaving out the identities `skip` names.
 pub(crate) fn close(
     m: &mut StoreManifest,
@@ -136,8 +131,7 @@ pub(crate) fn close(
     let (Some(first), Some(last)) = (l.first, l.last) else {
         return Ok(0);
     };
-    let mut ids = identities(l);
-    ids.retain(|i| !skip(*i));
+    let ids: Vec<_> = identities(l).filter(|i| !skip(*i)).collect();
     close_with(m, &ids, (first, last), outcome, None, wall)
 }
 

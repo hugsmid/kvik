@@ -85,13 +85,8 @@ impl World {
         role == LOWER && self.p.damaged.contains(&UPPER) && !reports.iter().any(unseen)
     }
 
-    /// Whether `LOWER`, lost now, would take from the loss of `UPPER` the stage `repair_done` ended (Q-13109).
-    fn undoes_repair_done(&self, role: usize) -> bool {
-        role == LOWER && self.p.w.driver.noted(self.p.range(UPPER).0)
-    }
-
     fn file_lost(&mut self, role: usize, cover: &mut Cover) {
-        if self.lost.contains(&role) || self.out_of_order(role) || self.undoes_repair_done(role) {
+        if self.lost.contains(&role) || self.out_of_order(role) {
             return;
         }
         if self.intact(role) {
@@ -116,34 +111,15 @@ impl World {
         }
     }
 
-    /// Acknowledges every loss that waits: one the engine closed (Q-13111) or that is only found (Q-13108) is left
-    /// out.
+    /// Acknowledges every `data_lost`, one only found and one closed included.
     fn acknowledge_losses(&mut self) {
-        let open = |l: &LossReport| {
-            use LossState::{AwaitingOperator, AwaitingResend};
-            matches!(l.state, Some(AwaitingResend { .. } | AwaitingOperator))
-        };
         let losses = self.p.w.losses();
-        let ids: Vec<Position> = losses
-            .iter()
-            .filter(|l| open(l))
-            .map(|l| l.identity)
-            .collect();
+        let data_lost = losses.iter().filter(|l| l.state.is_some());
+        let ids: Vec<Position> = data_lost.map(|l| l.identity).collect();
         self.p.acknowledge_losses(&ids);
     }
 
-    /// Whether the turn would pass over a loss that is due, its finding seen (Q-13115).
-    fn passed_over(&self) -> bool {
-        let m = &self.p.twin.model;
-        let reports = m.corruptions();
-        let named = |c: &CorruptionReport| c.seen && matches!(c.id, Corruption::File(..));
-        let seen = |id: P| reports.iter().any(|c| c.loss == Some(id) && named(c));
-        let due = |s| matches!(s, Some(ModelState::AwaitingResend { until }) if until <= m.wall);
-        m.losses().iter().any(|l| due(l.state) && seen(l.identity))
-    }
-
     fn apply(&mut self, op: Op, cover: &mut Cover) {
-        let over = self.passed_over();
         let p = &mut self.p;
         match op {
             Op::Damage(role, stopped) => {
@@ -178,7 +154,6 @@ impl World {
                 p.restart_after(p.config.repair.acknowledge(by), |_| ());
             }
             Op::Tick => p.tick(),
-            Op::Turn if over => p.tick(),
             Op::Turn => p.repair_turn(),
             Op::RepairDone => {
                 if let Some(r) = p.w.resend_requests().first() {

@@ -350,11 +350,14 @@ impl World {
             .m
             .losses()
             .into_iter()
-            .find(|l| l.identity == identity || l.absorbed.contains(&identity));
-        prop_assert!(
-            l.is_some_and(|l| !l.acknowledged),
-            "file loss born acknowledged"
-        );
+            .find(|l| l.identities().any(|i| i == identity))
+            .unwrap();
+        prop_assert!(!l.acknowledged, "file loss born acknowledged");
+        prop_assert!(!matches!(l.state, Some(LossState::Closed(_))));
+        // Its part opens a loss closed before it (Q-7030, Q-10425).
+        for id in l.identities() {
+            self.closed.remove(&id);
+        }
         prop_assert!(
             self.m
                 .attention()

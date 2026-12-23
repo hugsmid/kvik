@@ -1010,7 +1010,8 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
     // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
-// (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
+// (Q-7342); acknowledge_losses writes one manifest record, and ends a repair_done of the losses it closes (Q-13714).
+// A reader process takes the repair keys of its own
 // ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
 // (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing
 // records of outcome 1, also after the swap that brings the last file back (Q-249), then of outcome 2: at a start that
@@ -1148,7 +1149,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   finds, and a range found with no record names none there. Acknowledgements and closing records
   of every identity folded into a loss close it while together they cover its whole range, and each such identity
   keeps its own corruption in the repeated-corruption count (Q-1108). `acknowledge_losses` names a loss by its
-  `identity`; an identity in `absorbed` acknowledges nothing. When the loss reports cannot be read (the
+  `identity`; an identity in `absorbed` acknowledges nothing, and ends no stage in `repair_done` (Q-13713). A file
+  recorded lost over a loss's range grows that loss under its identity, which may then lie above `first` (Q-13109);
+  `CorruptionReport::loss` always names a reported identity. When the loss reports cannot be read (the
   mark or the manifest unreadable), `losses()` returns those the process already holds and health is at least
   `Degraded` with `LossesUnknown`, never `Ok` (spec §11 Health, Q-201). A sealed segment that disappears with no
   manifest record naming its removal is a loss only where a reader of the process had read from it: that reader's

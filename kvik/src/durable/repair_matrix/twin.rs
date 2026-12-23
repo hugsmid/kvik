@@ -25,9 +25,6 @@ pub(super) struct Twin {
     /// The model's position of each of the store's, from the acknowledgements.
     positions: BTreeMap<Position, P>,
     pub(super) files: Vec<Twinned>,
-    /// The identities under which the store recorded a file whose range meets a recorded loss's, each with the
-    /// identity of the model's loss, which takes the file in (Q-13109).
-    pub(super) taken_in: BTreeMap<P, P>,
     /// Losses whose range the last start read in a live file and found damaged (Q-11334).
     pub(super) unread: u64,
 }
@@ -57,7 +54,6 @@ impl Twin {
             note,
             positions: BTreeMap::new(),
             files: Vec::new(),
-            taken_in: BTreeMap::new(),
             unread: 0,
         }
     }
@@ -89,12 +85,6 @@ impl Twin {
             .positions
             .get(&p)
             .unwrap_or_else(|| panic!("no fact was acknowledged at {p:?}"))
-    }
-
-    /// The model's identity of the store's loss `identity`.
-    pub(super) fn loss(&self, identity: Position) -> P {
-        let p = self.of(identity);
-        self.taken_in.get(&p).copied().unwrap_or(p)
     }
 
     /// Pairs one run's files in the order of their ranges and restates each of the model's to hold every position of

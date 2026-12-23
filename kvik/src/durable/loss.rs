@@ -306,19 +306,14 @@ pub(crate) fn widen(into: &mut LossReport, by: &LossReport) -> bool {
     true
 }
 
-/// Whether ranges acknowledged under the identities folded into `l`, its own included, cover every position of
-/// it (Q-1108); positions follow one another within a generation.
+/// Whether ranges acknowledged under `ids`, the identities of one loss, cover every position of `first..=last`
+/// (Q-1108); positions follow one another within a generation.
 pub(crate) fn acknowledged(
-    l: &LossReport,
+    ids: impl Iterator<Item = Position>,
+    (first, last): (Position, Position),
     range: impl Fn(Position) -> Option<(Position, Position)>,
 ) -> bool {
-    let (Some(first), Some(last)) = (l.first, l.last) else {
-        return false;
-    };
-    let mut ranges: Vec<_> = std::iter::once(l.identity)
-        .chain(l.absorbed.iter().copied())
-        .filter_map(range)
-        .collect();
+    let mut ranges: Vec<_> = ids.filter_map(range).collect();
     ranges.sort();
     let mut need = first;
     for (a, b) in ranges {

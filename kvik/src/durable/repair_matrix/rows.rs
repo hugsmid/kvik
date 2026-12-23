@@ -292,22 +292,23 @@ fn row_10_a_damaged_batch_of_the_open_tail_is_recorded_by_the_start_and_closes_a
     assert_eq!(p.alerting(), 1);
 }
 
-/// The operator's close of a loss only found names no corruption, so the start that records the loss raises one
-/// (Q-13108).
+/// The operator's close of a loss only found names the corruption the start records it with (Q-13108).
 #[test]
-fn a_found_loss_closed_by_the_operator_alerts_once_a_start_records_it() {
+fn a_found_loss_closed_by_the_operator_stays_quiet_when_a_start_records_it() {
     let mut p = Pair::new(Base::Released, quiet());
     p.tail(&["TAIL-BELOW", "TAIL-DAMAGED", "TAIL-ABOVE"]);
     p.damage_tail_read(1);
     assert_eq!((p.state(), p.alerting()), (LossState::Found, 0));
-    p.w.acknowledge_losses(&[p.notes[1].1]).unwrap();
+    p.repair_done(p.notes[1].1);
+    assert!(!p.w.driver.noted(p.notes[1].1), "it awaits no re-send");
+    p.acknowledge_losses(&[p.notes[1].1]);
     let closed = LossState::Closed(Closed::Operator);
     assert_eq!((p.state(), p.alerting()), (closed, 0));
-    p.w.shutdown().unwrap();
-    p.w = base::open(&p.config);
+    p.restart_after(quiet(), |_| ());
     let recorded = |l: &LossReport| l.recorded && l.state == Some(closed);
     assert!(p.w.losses().iter().any(recorded));
-    assert_eq!((p.state(), p.alerting()), (closed, 1));
+    assert_eq!((p.state(), p.alerting()), (closed, 0));
+    assert_eq!(lock(&p.w.acks).every_corruption().len(), 1);
 }
 
 #[test]
@@ -333,19 +334,21 @@ fn row_12_two_corruptions_in_the_window_make_the_storage_suspect_until_one_ages_
     }
 }
 
-/// The turn passes over a loss whose file's finding is seen (Q-13115): only a `tick`, `repair_done` or an open ends it.
+/// The turn asks what the reports ask, whether a closing record covers the loss (Q-13115).
 #[test]
-fn a_loss_whose_finding_is_seen_before_the_wait_ends_stays_open_until_a_tick() {
+fn a_loss_whose_finding_is_seen_before_the_wait_ends_is_closed_by_the_turn_alone() {
     let mut p = Pair::new(Base::Released, quiet());
     p.lose(ONE);
     p.acknowledge_corruptions(ONE);
-    p.advance(DAY);
-    p.tasks.repair_turn();
-    let until = p.clock.wall();
-    assert_eq!(p.state(), LossState::AwaitingResend { until });
+    let any_open = |p: &Pair| lock(&p.w.acks).any_open();
+    assert!(any_open(&p));
+    p.advance(DAY - TICK);
+    assert_eq!(p.tasks.turn.next(), Next::Idle);
+    p.advance(TICK);
     assert!(matches!(p.w.health(), Health::Degraded { .. }));
-    p.tick();
+    p.repair_turn();
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
+    assert!(!any_open(&p) && matches!(p.w.health(), Health::Ok));
 }
 
 impl Pair {

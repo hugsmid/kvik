@@ -21,14 +21,7 @@ impl Pair {
             .w
             .resend_requests()
             .iter()
-            .map(|r| {
-                (
-                    self.twin.loss(r.identity),
-                    of(r.first),
-                    of(r.last),
-                    r.until.0,
-                )
-            })
+            .map(|r| (self.twin.of(r.identity), of(r.first), of(r.last), r.until.0))
             .collect();
         requests.sort();
         let every = lock(&self.w.acks).every_corruption();
@@ -83,7 +76,7 @@ impl Pair {
         Finding {
             name,
             found_at: c.found_at.0,
-            loss: c.loss.map(|p| self.twin.loss(p)),
+            loss: c.loss.map(|p| self.twin.of(p)),
             repaired: c.repaired,
         }
     }
@@ -235,25 +228,10 @@ pub(super) fn projected(h: &Health, twin: &Twin) -> (Level, BTreeSet<Raised>) {
 }
 
 /// The model's losses, level and reasons as the store gives them. A quarantined compacted file is
-/// `CompactedFileDamaged`, which only degrades, until it is recorded lost (Q-13107). A loss the engine closed is
-/// acknowledged although its file's finding is not seen (Q-13111).
+/// `CompactedFileDamaged`, which only degrades, until it is recorded lost (Q-13107).
 pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Raised>) {
     let m = &twin.model;
-    let engine_closed = |l: &Loss| {
-        use ModelOutcome::{ResendEnded, Restored};
-        matches!(l.state, Some(ModelState::Closed(ResendEnded | Restored(_))))
-    };
-    let all = m.losses();
-    let mut losses: Vec<SeenLoss> = all.iter().map(seen_model_loss).collect();
-    let mut closed = BTreeSet::new();
-    for (seen, l) in losses
-        .iter_mut()
-        .zip(&all)
-        .filter(|(_, l)| engine_closed(l))
-    {
-        seen.acknowledged = true;
-        closed.insert(Raised::DataLost(l.first.unwrap(), l.last.unwrap()));
-    }
+    let mut losses: Vec<SeenLoss> = m.losses().iter().map(seen_model_loss).collect();
     losses.sort_by(SeenLoss::order);
     let lost: BTreeSet<FileId> = m.disk.lost_files().iter().map(|l| l.0).collect();
     let raised: BTreeSet<Raised> = m
@@ -270,7 +248,6 @@ pub(super) fn projected_twin(twin: &Twin) -> (Vec<SeenLoss>, Level, BTreeSet<Rai
             }
             r => panic!("no rule for {r:?}"),
         })
-        .filter(|r| !closed.contains(r))
         .chain((twin.unread > 0).then_some(Raised::Unread(twin.unread)))
         .collect();
     let level = if raised.is_empty() {
@@ -321,8 +298,8 @@ pub(super) fn seen_loss(l: &LossReport, twin: &Twin) -> SeenLoss {
             Closed::Operator => ModelOutcome::Operator,
         }),
     };
-    let identity = twin.loss(l.identity);
-    let absorbed = l.absorbed.iter().map(|p| twin.loss(*p));
+    let identity = twin.of(l.identity);
+    let absorbed = l.absorbed.iter().map(|p| twin.of(*p));
     SeenLoss {
         identity,
         range: (l.first.map(of), l.last.map(of)),

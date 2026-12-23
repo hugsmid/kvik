@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, Loss};
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
@@ -13,6 +13,7 @@ use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_log::store::LOG_DIR;
 
+use super::acks::identities;
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
 use super::manifest::{DriveError, StoreManifest};
@@ -96,8 +97,9 @@ impl Writer {
             return Err(LostRefusal::NotCompacted.into());
         }
         if c.is_lost_file(f) && entry.is_some_and(|e| !e.is_live()) {
+            let ids = naming(c, f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         // Amendment 3 row 15; restore-83 A.4 S4 (I-11): the file the call names is taken as damaged.
         let now = std::time::Duration::from_nanos(self.env.clock.monotonic().0);
@@ -114,8 +116,9 @@ impl Writer {
             }
             retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
             self.latch.mark_lost((file.generation, f.file_id));
+            let ids = naming(d.appender().catalogue(), f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         let Some(desc) = entry
             .filter(|e| e.is_live() && e.description.kind == kind::COMPACTED)
@@ -158,8 +161,9 @@ impl Writer {
                 .map(|(_, n)| *n)
                 .sum()
         });
+        let (identity, extends) = identity_of(d.appender().catalogue(), f, (first, last));
         let lost = LostRange {
-            identity: first,
+            identity,
             first,
             last,
             file_id: f.file_id,
@@ -170,7 +174,7 @@ impl Writer {
             id_floor: 0,
             time_before: None,
             time_after: None,
-            extends: false,
+            extends,
             stamp: None,
             positions: Some(positions),
         };
@@ -178,9 +182,10 @@ impl Writer {
             .map_err(|_| self.append_failed())?;
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
         self.latch.mark_lost((judged.desc.generation, f.file_id));
+        let ids = naming(d.appender().catalogue(), f);
         drop(d);
         drop(job);
-        self.report_of(f).map(|r| (Some(r), abandoned))
+        self.report_of(&ids).map(|r| (Some(r), abandoned))
     }
 
     /// W0's read-back and what follows from it: the mark and W1 after a mismatch, W7 after a match (design 2).
@@ -334,15 +339,39 @@ impl Writer {
         Error::SyncFailed.write(&self.dir).into()
     }
 
-    /// The loss report the records give for `f` (W4: the watch catches up from the manifest first).
-    fn report_of(&self, f: FileRef) -> Result<LossReport, RecordLostError> {
-        let losses = self.losses();
-        losses
-            .iter()
-            .find(|l| l.file_id == Some(f.file_id) && l.recorded)
-            .cloned()
+    /// The loss report the records give for a file named under `ids` (W4: the watch catches up from the manifest
+    /// first): a loss of several files gives one `file_id` only, and may be reported under a lower identity.
+    fn report_of(&self, ids: &BTreeSet<Position>) -> Result<LossReport, RecordLostError> {
+        self.losses()
+            .into_iter()
+            .find(|l| l.recorded && identities(l).any(|i| ids.contains(&i)))
             .ok_or_else(|| self.append_failed())
     }
+}
+
+/// The identities of the losses that name `f`.
+fn naming(c: &Catalogue, f: FileRef) -> BTreeSet<Position> {
+    c.losses()
+        .filter(|l| l.files.iter().any(|x| x.file == f))
+        .map(|l| Position::new(l.identity().0, l.identity().1))
+        .collect()
+}
+
+/// The identity a lost range of `f` over `first..=last` takes, and whether a loss has it already (`docs/spec.md` §3
+/// Order of a start, step 4; Q-13109). A file lost again keeps its own: a copy is swapped in only while every loss
+/// naming it holds it lost.
+fn identity_of(
+    c: &Catalogue,
+    f: FileRef,
+    (first, last): (RecordPosition, RecordPosition),
+) -> (RecordPosition, bool) {
+    let own = naming(c, f).first().map(|p| (p.generation, p.sequence));
+    let meets = |l: &&Loss| {
+        let (a, z) = l.extent();
+        a <= last && first <= z
+    };
+    own.or_else(|| c.losses().filter(meets).map(Loss::identity).min())
+        .map_or((first, false), |i| (i, true))
 }
 
 fn desc_generation(d: &FileDescription) -> u32 {

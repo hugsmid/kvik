@@ -231,6 +231,49 @@ fn a_second_file_lost_under_a_closed_identity_opens_it_again() {
     );
 }
 
+/// Q-7030, Q-10425: the closed range covers the nested file, whose own part is open until its finding is seen.
+#[test]
+fn a_file_lost_inside_a_closed_range_opens_the_loss_until_its_finding_is_seen() {
+    let a = file(100);
+    let b = FileDescription {
+        range: Some(((0, 3), (0, 6))),
+        ..file(101)
+    };
+    let Body::LostRange(nested) = file_lost(&b) else {
+        unreachable!()
+    };
+    let nested = LostRange {
+        first: (0, 3),
+        last: (0, 6),
+        extends: true,
+        ..nested
+    };
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        file_lost(&a),
+        closing(1, 1, 10, OUTCOME_RESEND_ENDED, None),
+        quarantined(&b),
+        Body::LostRange(nested),
+    ];
+    let whole = || report(Position::new(0, 1));
+    let l = state(&records, whole(), hour(), 0);
+    assert!(matches!(l.state, Some(LossState::AwaitingResend { .. })));
+    let acks = acks_of(&records);
+    assert!(acks.any_open());
+    let due = |at| acks.due(&hour(), at, |_| false);
+    assert!(due(1_005 + HOUR - 1).is_empty());
+    assert_eq!(due(1_005 + HOUR), [Position::new(0, 1)].into());
+    records.push(Body::Acknowledgement(Acknowledgement {
+        seen: acks.acknowledging(&whole()).1,
+        ..Default::default()
+    }));
+    let l = state(&records, whole(), hour(), 0);
+    assert_eq!(l.state, Some(LossState::Closed(Closed::ResendEnded)));
+    let acks = acks_of(&records);
+    assert!(!acks.any_open() && acks.due(&hour(), i64::MAX, |_| true).is_empty());
+}
+
 /// A-8: a record under an absorbed identity is never later than the record that absorbed it, since a new record
 /// takes the lowest identity it meets; `until` counts from the latest of either.
 #[test]

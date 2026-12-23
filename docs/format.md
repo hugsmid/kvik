@@ -1080,7 +1080,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
   lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
   for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
-  (Q-7024, Q-7037). The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
+  (Q-7024, Q-7037). Field 1 of a file-scoped record is the identity of the loss that already names the file, else the
+  lowest whose range meets the file's, either with field 12 and maybe above field 2, else the file's first position
+  (Q-13109); builds before Q-13109 always give the last, without field 12. The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
   happens to it later, and also while it is still live between this record and its retirement; one lost again after
   such a listing takes the finding of its new record. In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
   commit times of the file's first and last entry inside the range (Q-7023). Any other scope, and a cause (field 7) outside 1 to 5, is a version refusal in both

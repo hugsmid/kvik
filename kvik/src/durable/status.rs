@@ -27,20 +27,24 @@ impl Writer {
         let acks = lock(&self.acks).clone();
         let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
-        let (losses, seen) = held
-            .iter()
-            .filter(|l| {
+        let named = || {
+            held.iter().filter(|l| {
                 ids.contains(&l.identity)
                     && l.kind == LossKind::DataLost
                     && l.state != Some(LossState::Copying)
             })
-            .map(|l| acks.acknowledging(l))
-            .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
+        };
+        let (losses, seen) = named().map(|l| acks.acknowledging(l)).fold(
+            (Vec::new(), Vec::new()),
+            |(mut a, mut b), (x, y)| {
                 a.extend(x);
                 b.extend(y);
                 (a, b)
-            });
-        self.acknowledge(losses, seen)
+            },
+        );
+        self.acknowledge(losses, seen)?;
+        named().for_each(|l| self.driver.forget(l));
+        Ok(())
     }
 
     /// The driver's step: closes each loss restored from its copies (Q-249), then, under `Automatic`, each loss whose
