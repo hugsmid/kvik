@@ -17,6 +17,7 @@ use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
 use sha2::{Digest, Sha256};
 
+use super::queue::{View, copied};
 use super::{BackupDriver, Progress, Refused, Step, UploadConfig, UploadError};
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::{Keys, ObjectName};
@@ -36,12 +37,15 @@ pub struct Uploader<S, E, M> {
     pub(super) sink: S,
     pub(super) envelope: E,
     pub(super) keys: Keys,
-    local: LocalStore,
-    manifest: M,
+    pub(super) local: LocalStore,
+    pub(super) manifest: M,
     cfg: UploadConfig,
-    store_done: bool,
+    pub(super) store_done: bool,
     pub(super) cursor: Option<Cursor>,
-    sizes: BTreeMap<FileRef, u64>,
+    view: View,
+    /// Set in a driver that keeps no queue, with the sizes it has read (`reference.rs`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) reference: Option<BTreeMap<FileRef, u64>>,
     attempt: u32,
     awaiting: Option<Awaiting>,
     pub(super) progress: Progress,
@@ -61,13 +65,13 @@ pub struct Uploader<S, E, M> {
 #[derive(Debug)]
 pub(super) struct Cursor {
     /// The highest epoch uploaded; every record at or below it is in the bucket.
-    uploaded: u64,
+    pub(super) uploaded: u64,
     /// The highest epoch read from the manifest.
-    scanned: u64,
+    pub(super) scanned: u64,
     /// Synced records above `uploaded`, in epoch order, each with its predecessor in its manifest (Q-610).
-    pending: VecDeque<UploadedRecord>,
+    pub(super) pending: VecDeque<UploadedRecord>,
     /// The epoch of each file's copy-verified record written since the last rebuild record.
-    copied_at: BTreeMap<FileRef, u64>,
+    pub(super) copied_at: BTreeMap<FileRef, u64>,
     /// The records of this generation in the bucket, as this driver knows them (Q-614).
     pub(super) summary: Summary,
     /// What the latest marker this driver knows of names; a marker is due while it is behind `summary`.
@@ -120,21 +124,12 @@ pub(super) fn verify_stop(e: VerifyError) -> Stop {
     }
 }
 
-fn port(e: crate::port::PortError) -> Stop {
+pub(super) fn port(e: crate::port::PortError) -> Stop {
     Stop::Fail(UploadError::Port(e))
 }
 
 pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
-}
-
-/// The files a record names that must be copied before it goes up (Q-282).
-fn names(r: &Record) -> Vec<FileRef> {
-    match &r.body {
-        Body::Publish(p) => p.published.iter().map(FileDescription::file_ref).collect(),
-        Body::Sealed(s) => s.iter().map(FileDescription::file_ref).collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
@@ -148,43 +143,6 @@ fn named(e: Stop, d: &FileDescription) -> Stop {
         }
         e => e,
     }
-}
-
-fn copied(e: &FileEntry) -> bool {
-    e.verified.contains(&Tier::Deep)
-}
-
-/// The kinds with a local path, so an upload (backup-81d 3.1, 3.6; `format.md` A.12; Q-285).
-const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT, kind::COMPACTED];
-
-fn uploaded(f: FileRef) -> bool {
-    UPLOADED_KINDS.contains(&f.kind)
-}
-
-/// Whether every live file `r` names that has a local path is verified in deep.
-fn ready(r: &Record, snap: &Catalogue) -> bool {
-    names(r)
-        .into_iter()
-        .filter(|f| uploaded(*f))
-        .all(|f| snap.file(f).is_none_or(|e| !e.is_live() || copied(e)))
-}
-
-/// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
-/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6).
-fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
-    let mut q: Vec<&FileEntry> = snap
-        .live()
-        .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
-        .collect();
-    q.sort_by_key(|e| {
-        let d = &e.description;
-        (
-            d.kind != kind::LOG_SEGMENT,
-            d.range.map(|r| r.0),
-            d.file_ref(),
-        )
-    });
-    q
 }
 
 /// A fresh copy-verified record: one written since the last rebuild record, so it carries no field 100.
@@ -228,7 +186,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             cfg,
             store_done: false,
             cursor: None,
-            sizes: BTreeMap::new(),
+            view: View::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            reference: None,
             attempt: 0,
             awaiting: None,
             progress: Progress::default(),
@@ -250,7 +210,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         if self.manifest.holds() {
             return Step::Held;
         }
-        match self.advance(now).await {
+        match self.advance_once(now).await {
             Ok(moved) => {
                 self.attempt = 0;
                 self.progress.failing_since = None;
@@ -276,44 +236,62 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    async fn advance_once(&mut self, now: Duration) -> Out<bool> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.reference.is_some() {
+            return self.advance_recomputing(now).await;
+        }
+        self.advance(now).await
+    }
+
+    /// Catalogue entries the steps have looked at, a whole copy counting every file: a step looks at those its records
+    /// name (Q-12793).
+    pub fn visited(&self) -> u64 {
+        self.view.visited()
+    }
+
     /// One object at most; `Ok(false)` when nothing is left to do now.
     async fn advance(&mut self, now: Duration) -> Out<bool> {
         if !self.store_done && self.upload_store(now).await? {
-            let snap = self.manifest.snapshot();
-            self.update_progress(&snap);
+            self.view.load(self.manifest.snapshot());
+            self.view.update(None);
+            self.update_progress();
             return Ok(true);
         }
-        let snap = self.manifest.snapshot();
         if self.cursor.is_none() {
+            let snap = self.manifest.snapshot();
             let c = self.open_cursor(&snap).await?;
+            self.view.load(snap);
+            self.view.update(Some(&c));
             self.cursor = Some(c);
         }
-        self.refresh(&snap)?;
-        let moved = self.next_object(&snap, now).await?;
-        let snap = self.manifest.snapshot();
-        self.refresh(&snap)?;
-        self.update_progress(&snap);
+        self.refresh()?;
+        let moved = self.next_object(now).await?;
+        self.refresh()?;
+        self.update_progress();
         Ok(moved)
     }
 
-    async fn next_object(&mut self, snap: &Catalogue, now: Duration) -> Out<bool> {
+    async fn next_object(&mut self, now: Duration) -> Out<bool> {
+        let g = self.view.catalogue().generation();
         // Q-614: a record's marker goes up before anything after it.
         if self.marker_due() {
-            self.put_marker(snap.generation()).await?;
+            self.put_marker(g).await?;
             return Ok(true);
         }
-        self.vouch_marker(snap.generation()).await?;
+        self.vouch_marker(g).await?;
+        let last = self.view.catalogue().last_epoch();
         let front = self.cursor.as_ref().and_then(|c| c.pending.front());
         if let Some(u) = front
-            && ready(&u.record, snap)
+            && self.view.ready(&u.record)
             // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
-            && !(u.record.epoch == snap.last_epoch() && u.record.body == Body::Empty)
+            && !(u.record.epoch == last && u.record.body == Body::Empty)
         {
             let u = u.clone();
             self.upload_record(&u, now).await?;
             return Ok(true);
         }
-        let Some(e) = queue(snap).first().map(|e| (*e).clone()) else {
+        let Some(e) = self.view.first() else {
             return Ok(false);
         };
         self.upload_file(&e, now).await?;
@@ -321,7 +299,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 
     /// `STORE` before any other object (spec §8 Deep). `Ok(true)` if it was uploaded now.
-    async fn upload_store(&mut self, now: Duration) -> Out<bool> {
+    pub(super) async fn upload_store(&mut self, now: Duration) -> Out<bool> {
         let key = self.keys.store();
         if self.looked_up(&key, now).await?.is_some() {
             self.store_done = true;
@@ -352,7 +330,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     /// The record cursor from a listing of this generation's records (Q-282): a listing that lags only repeats
     /// `put`s of identical bytes.
-    async fn open_cursor(&mut self, snap: &Catalogue) -> Out<Cursor> {
+    pub(super) async fn open_cursor(&mut self, snap: &Catalogue) -> Out<Cursor> {
         let g = snap.generation();
         let prefix = self.keys.records_prefix(g);
         let mut uploaded = 0u64;
@@ -395,19 +373,28 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(c)
     }
 
-    fn refresh(&mut self, snap: &Catalogue) -> Out<()> {
+    /// Brings the cursor and the view up to the last synced record. A record the port shows above it is one whose sync
+    /// failed, and is not taken.
+    fn refresh(&mut self) -> Out<()> {
         let Some(c) = self.cursor.as_mut() else {
             return Ok(());
         };
-        if c.scanned >= snap.last_epoch() {
+        let last = self.manifest.last_epoch();
+        if c.scanned >= last {
             return Ok(());
         }
-        let records = self.manifest.records_after(c.scanned).map_err(port)?;
-        take(c, records, snap);
+        let mut records = self.manifest.records_after(c.scanned).map_err(port)?;
+        if !self.view.apply(&records, last) {
+            let snap = self.manifest.snapshot();
+            records = self.manifest.records_after(c.scanned).map_err(port)?;
+            self.view.load(snap);
+        }
+        take(c, records, self.view.catalogue());
+        self.view.update(Some(c));
         Ok(())
     }
 
-    async fn upload_record(&mut self, u: &UploadedRecord, now: Duration) -> Out<()> {
+    pub(super) async fn upload_record(&mut self, u: &UploadedRecord, now: Duration) -> Out<()> {
         let r = &u.record;
         self.manifest.settle(r.epoch).map_err(port)?;
         let key = self.keys.record(r.generation, r.epoch);
@@ -424,6 +411,8 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             c.pending.pop_front();
             c.uploaded = c.uploaded.max(r.epoch);
             c.summary.apply(r);
+            self.view.touch(r);
+            self.view.update(Some(c));
         }
         if let Some(c) = fresh_copy(r) {
             self.seen.remove(&c);
@@ -458,7 +447,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(())
     }
 
-    async fn upload_file(&mut self, e: &FileEntry, now: Duration) -> Out<()> {
+    pub(super) async fn upload_file(&mut self, e: &FileEntry, now: Duration) -> Out<()> {
         let d = &e.description;
         let key = self.keys.file(d, e.restatement);
         if let Some(v) = self.looked_up(&key, now).await? {
@@ -475,7 +464,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
                 return self.append_copy(e, &want);
             }
         }
-        let path = self.local_path(d)?;
+        let path = local_path(&self.local, d)?;
         let plain = self.read_local(path).map_err(|e| named(e, d))?;
         if sha256(&plain) != d.hash {
             return Err(Stop::Fail(UploadError::LocalHash { file: d.file_ref() }));
@@ -586,29 +575,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }))
     }
 
-    /// The local path of a file of an uploaded kind (`format.md` A.12; Q-285).
-    fn local_path(&self, d: &FileDescription) -> Out<PathBuf> {
-        match d.kind {
-            kind::LOG_SEGMENT => {
-                let name = SegmentName {
-                    generation: d.generation,
-                    file_id: d.file_id,
-                    sealed: true,
-                };
-                Ok(self.local.dir.join(LOG_DIR).join(name.to_string()))
-            }
-            kind::COMPACTED => Ok(self
-                .local
-                .dir
-                .join(name::DATA_DIR)
-                .join(name::compacted(d.generation, d.file_id))),
-            k => Err(io_stop(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("no local layout for files of kind {k}"),
-            ))),
-        }
-    }
-
     fn read_local(&self, path: PathBuf) -> Out<Vec<u8>> {
         let f = self.local.fs.open(&path, OpenMode::Read).map_err(io_stop)?;
         let len = f.len().map_err(io_stop)?;
@@ -628,41 +594,49 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(b)
     }
 
-    fn local_size(&mut self, d: &FileDescription) -> u64 {
-        let f = d.file_ref();
-        if let Some(n) = self.sizes.get(&f) {
-            return *n;
-        }
-        let n = self
-            .local_path(d)
-            .ok()
-            .and_then(|p| self.local.fs.open(&p, OpenMode::Read).ok())
-            .and_then(|h| h.len().ok());
-        if let Some(n) = n {
-            self.sizes.insert(f, n);
-        }
-        n.unwrap_or(0)
-    }
-
-    fn update_progress(&mut self, snap: &Catalogue) {
-        let q: Vec<FileDescription> = queue(snap).iter().map(|e| e.description.clone()).collect();
-        self.sizes
-            .retain(|f, _| q.iter().any(|d| d.file_ref() == *f));
-        let bytes = q
-            .iter()
-            .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
-        self.progress.queued_files = q.len() as u64;
+    fn update_progress(&mut self) {
+        let local = &self.local;
+        let (files, bytes) = self.view.queued(|d| size_of(local, d));
+        self.progress.queued_files = files;
         self.progress.queued_bytes = bytes;
         let Some(c) = self.cursor.as_ref() else {
             return;
         };
         self.progress.queued_records = c.pending.len() as u64;
-        self.progress.backed_up_through = backed_up_through(c, snap);
+        self.progress.backed_up_through = self.view.backed_up_through();
     }
 }
 
+/// The local path of a file of an uploaded kind (`format.md` A.12; Q-285).
+fn local_path(local: &LocalStore, d: &FileDescription) -> Out<PathBuf> {
+    match d.kind {
+        kind::LOG_SEGMENT => {
+            let name = SegmentName {
+                generation: d.generation,
+                file_id: d.file_id,
+                sealed: true,
+            };
+            Ok(local.dir.join(LOG_DIR).join(name.to_string()))
+        }
+        kind::COMPACTED => Ok(local
+            .dir
+            .join(name::DATA_DIR)
+            .join(name::compacted(d.generation, d.file_id))),
+        k => Err(io_stop(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("no local layout for files of kind {k}"),
+        ))),
+    }
+}
+
+/// The size of a file of an uploaded kind, where it can be read.
+pub(super) fn size_of(local: &LocalStore, d: &FileDescription) -> Option<u64> {
+    let p = local_path(local, d).ok()?;
+    local.fs.open(&p, OpenMode::Read).ok()?.len().ok()
+}
+
 /// Takes the synced records of `records` into the cursor.
-fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
+pub(super) fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
     for r in records {
         if r.epoch <= c.scanned || r.epoch > snap.last_epoch() {
             continue;
@@ -696,28 +670,6 @@ fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
             });
         }
     }
-}
-
-/// The last position of the longest run of live log segments, from the first, whose sealed-segment and
-/// copy-verified records are both uploaded.
-fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
-    let mut segs: Vec<&FileEntry> = snap
-        .live()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-        .collect();
-    segs.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
-    let mut through = None;
-    for e in segs {
-        let up = |epoch: Option<u64>| epoch.is_some_and(|x| x <= c.uploaded);
-        let listed = e.published.is_none_or(|p| p <= c.uploaded);
-        if !(listed && up(c.copied_at.get(&e.description.file_ref()).copied())) {
-            break;
-        }
-        if let Some((_, last)) = e.description.range {
-            through = Some(last);
-        }
-    }
-    through
 }
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E, M> {

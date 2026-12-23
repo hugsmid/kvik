@@ -123,6 +123,8 @@ backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
+backup-queue    backup upload_queue_equivalence
+backup-queue-view backup lib    upload::queue::tests::the_kept_view_equals_one_worked_out_from_the_whole_catalogue_after_any_records
 backup-compacted backup upload_compacted
 backup-plan     backup restore_plan
 backup-restore  backup restore_properties
