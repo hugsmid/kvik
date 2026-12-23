@@ -1489,6 +1489,7 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
     });
 }
 
+mod behind;
 mod held_publish;
 mod holds;
 mod merges;
