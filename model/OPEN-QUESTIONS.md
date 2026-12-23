@@ -15439,11 +15439,15 @@ Lead, reads. The batches a replacement leaves out are a gap that every new reade
 each of its range lookups is incomplete. A reader that is already open has judged that gap with the old file's last
 sequence.
 **Provisional default.** Such a reader notices when it reads the segment and holds its map or its index, and is then
-incomplete as a new one is. With neither held, both dropped for room, it does not: its summary keeps no last sequence
-for each segment, and it goes on without the loss until it is opened again. Nor does it before a call reads the segment.
-So whatever replaces a segment records its losses first. The alternative, a last sequence for every segment in the
-summary, costs 8 bytes a segment, 0.8 MiB of its 4 MiB at a year of seals. Pinned as
+incomplete as a new one is. So is a lookup planned through the series batches before the segment was replaced, whatever
+the reader holds of it when the lookup ends, and one in a restored store before its first commit; there the next segment
+is looked for up to 4,096 ids on. With neither held, both dropped for room, it does not: its summary keeps no last
+sequence for each segment, and it goes on without the loss until it is opened again. Nor does it before a call reads the
+segment. So whatever replaces a segment records its losses first. The alternative, a last sequence for every segment in
+the summary, costs 8 bytes a segment, 0.8 MiB of its 4 MiB at a year of seals. Pinned as
 `a_range_over_a_tail_dropped_with_no_loss_recorded_stays_incomplete`,
-`a_range_over_a_dropped_tail_recorded_but_for_one_position_stays_incomplete` and
-`the_end_of_a_replaced_segment_is_judged_again_without_a_summary`.
+`a_range_over_a_dropped_tail_recorded_but_for_one_position_stays_incomplete`,
+`the_end_of_a_replaced_segment_is_judged_again_without_a_summary`,
+`every_lookup_planned_before_a_segment_lost_its_tail_judges_its_new_end` and
+`a_restored_store_before_its_first_commit_notices_a_dropped_tail`.
 **Settle by.** The change that replaces a damaged segment while the store runs.

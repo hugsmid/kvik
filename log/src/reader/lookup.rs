@@ -237,8 +237,10 @@ pub(super) struct Query<'a> {
     pub(super) ranges: Vec<(i64, i64)>,
     pub(super) generation: u32,
     pub(super) last_sequence: u64,
-    /// The file id of the mark's segment.
+    /// The file id of the mark's segment; 0 in a restored store before its first commit.
     pub(super) mark_file: u64,
+    /// Where the segment's batches ended when its read was planned, if it was apart from the reader.
+    pub(super) planned_end: Option<u64>,
     pub(super) lost: &'a dyn Fn(u64, u64, u64) -> bool,
     pub(super) budget: &'a Budget,
     /// Facts are kept above this position and at or below `upto` only.
@@ -381,7 +383,8 @@ impl LogReader {
         };
         let first = facts.len();
         let mut map = self.caches.take_map(file_id);
-        let settled = matches!(limit, ScanLimit::End) && file_id < query.mark_file;
+        let before_mark = query.mark_file == 0 || file_id < query.mark_file;
+        let settled = matches!(limit, ScanLimit::End) && before_mark;
         let key = Ended {
             len,
             sealed: n.sealed,
@@ -447,7 +450,10 @@ impl LogReader {
             map.ended = Some(key);
             let held = self.caches.index.get(&file_id);
             let end = held.and_then(|c| Some(c.value.as_ref()?.batch_bytes + HEADER_LEN as u64));
-            moved |= fresh && end.is_some_and(|end| map.resume.is_none_or(|r| r.offset != end));
+            let elsewhere = |end: u64| map.resume.is_none_or(|r| r.offset != end);
+            moved |= fresh && end.is_some_and(elsewhere);
+            // Another lookup may have mapped it afresh since, or its index be gone (Q-13455).
+            moved |= query.planned_end.is_some_and(elsewhere);
         }
         let moved = Some(n).filter(|n| moved && settled && n.sealed);
         let whole = read.is_some()

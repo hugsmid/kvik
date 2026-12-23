@@ -324,7 +324,13 @@ impl LogReader {
     ) -> Result<bool, ReaderError> {
         let (generation, mark_file) = mark;
         let mut next = None;
-        for file_id in n.file_id + 1..=mark_file {
+        // A restored store has no segment of its own before its first commit.
+        let end = if mark_file == 0 {
+            n.file_id.saturating_add(TRIED as u64)
+        } else {
+            mark_file
+        };
+        for file_id in n.file_id + 1..=end {
             if let Some((found, f)) = self.probe(file_id, n.generation)? {
                 let base = self.segment_base(found, &*f)?;
                 if base.is_some() || self.verified.copy_of(found).is_none() {

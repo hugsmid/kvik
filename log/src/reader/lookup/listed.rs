@@ -91,6 +91,7 @@ impl Planned {
             generation: self.generation,
             last_sequence: self.last_sequence,
             mark_file: self.mark_file,
+            planned_end: Some(job.batch_bytes + HEADER_LEN as u64),
             lost,
             budget: &self.budget,
             above: self.above,

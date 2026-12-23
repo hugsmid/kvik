@@ -167,6 +167,7 @@ impl LogReader {
             generation: mark.generation,
             last_sequence: mark.last_sequence,
             mark_file: mark.file_id,
+            planned_end: None,
             lost: asked.lost,
             budget: &Budget::new(0),
             above: None,
