@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use kvik::{
     Aggregate, Backend, ChangedAtKind, CompactedFile, Condition, Consumer, ConsumerError,
     DeliveryId, Funnel, FunnelId, Gate, GateError, Input, IntervalLength, Kind, Level, Live,
-    LiveOptions, LiveSession, LostRefusal, Operator, PointCheck, Position, ProvisionalOptions,
-    Query, QueryError, Reading, ResetStamp, SavedPoint, Select, SeriesId, SeriesSpec,
-    SessionOptions, Start, StateValues, Store, Timestamp, Timing, Value, ValueType,
+    LiveEvent, LiveOptions, LiveSession, LostRefusal, Operator, PointCheck, Position,
+    ProvisionalOptions, Query, QueryError, Reading, ResetStamp, SavedPoint, Select, SeriesId,
+    SeriesSpec, SessionOptions, Start, StateValues, Store, Timestamp, Timing, Value, ValueType,
 };
 
 use crate::common::durable::{gauge, num};
@@ -395,14 +395,22 @@ fn a_session_paced_at_the_longest_interval_gives_its_first_batch_and_no_other() 
         assert!(soon("first", || l.next(Duration::MAX)).unwrap().is_some());
     }
     block_on(s.emit(&[num(id, 0, 1.0)])).unwrap();
-    clock.advance(Duration::from_secs(3_000));
     let tenth = Duration::from_millis(100);
+    // Each step is shorter than `cut_max_age`, past which a session left uncalled is closed.
+    for step in 0..100 {
+        clock.advance(Duration::from_secs(30));
+        assert!(soon("paced", || slow.next(ns(0))).unwrap().is_none());
+        if step == 0 {
+            let b = soon("woken", || polled.next(Duration::MAX))
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(b.events[..], [(_, LiveEvent::Updated(_))]),
+                "{b:?}"
+            );
+        }
+    }
     assert!(soon("paced", || slow.next(tenth)).unwrap().is_none());
-    assert!(
-        soon("woken", || polled.next(Duration::MAX))
-            .unwrap()
-            .is_some()
-    );
     for (batch, poll) in [(0, 100), (19, 100), (20, 9), (20, 0)] {
         let o = SessionOptions::new(Duration::from_millis(batch), Duration::from_millis(poll));
         let got = s.reader().session_with(o);
