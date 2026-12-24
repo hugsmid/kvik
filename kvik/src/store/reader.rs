@@ -41,7 +41,8 @@ impl Reader {
     /// store must have been opened in this process (else
     /// [`OpenError::NotAStore`]); with the durable backend it reads the
     /// directory on `config.env`'s file system, in this process or another.
-    pub fn open(config: ReaderConfig) -> Result<Reader, OpenError> {
+    pub fn open(mut config: ReaderConfig) -> Result<Reader, OpenError> {
+        config.env = config.env.of_store(&config.dir);
         if config.cut_max_age.is_zero() {
             return Err(OpenError::Config {
                 key: "cut_max_age",

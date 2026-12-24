@@ -827,9 +827,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
   makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
   platform, so the store directory, or one inside it, may be a link (Q-13156).
-- **Creating.** On Unix a new file is 0600 and a new directory 0700, or both as the umask leaves them where the
-  application asks for it (`api.md` Environment seams, Q-13041). Nothing changes the mode of a file or directory that
-  exists, and no reader or writer judges one.
+- **Creating.** On Unix a new store's files are 0600 and its directories 0700, or both as the umask leaves them where
+  the application asks for it (`api.md` Environment seams, Q-13041). In a store that exists, a new file takes the mode of
+  `STORE` where that lets in more than its owner, and a new directory the same with the search bit beside each read bit
+  (Q-13157). Nothing changes the mode of a file or directory that exists, and nothing else judges one.
 - **Lengths.** A file longer than its format allows is refused before memory is taken for it: a header and one 16 MiB
   block for `STORE`, the derived files (A.18) and the tree root; a header and two for a cursor file; 1 GiB and 32 MiB
   for a log segment. A registry file, whose format sets no length, is read up to 1 GiB, and a manifest up to 256 GiB, the

@@ -16140,8 +16140,8 @@ compaction off nothing said that the store runs with no manifest writer.
 **Settle by.** Settled: pinned in the manifest's unit tests.
 
 ## Q-13036 — What makes an object under a claim's key a claim
-Owner, format and durability. Amends Q-340. A claim marker was 12 plain bytes, read by whether its key exists, so an
-object there that is no claim counted as one.
+Owner, format and durability. Amends Q-340. What a store takes for the claim of a
+later generation, and what it does about any other object under such a key.
 **Ruled (owner).** A claim marker is an envelope like every other file of the backup (`format.md` A.17 Claim marker); its
 plaintext is unchanged. A free generation is still found by existence alone. A store or a restore is superseded only by a
 claim that opens under its key, is 12 bytes and names its key's generation, at any generation above its own. Another
@@ -16358,12 +16358,16 @@ refused. Windows follows links to files too.
 **Settle by.** The API freeze.
 
 ## Q-13157 — The modes of new files in an existing store with wider modes (lead)
-Lead, defaults. A store made before Q-13041 has files the umask left readable to others; the files it makes from then
-on are private, so a reader under another account stops seeing the newest segments after an upgrade until the option
-is set.
-**Provisional default.** Private unless `Env::shared_files` is set, whatever the modes beside it; existing files are
-not touched; `docs/api.md` says to set the option on writer and reader. Alternative: follow the mode of `STORE`.
-**Settle by.** The API freeze.
+Lead, defaults. A store made before Q-13041 has files the umask left readable to others. With private new files a reader
+under another account loses the whole store after an upgrade, as it needs the newest segments and the replaced files.
+**Ruled (lead).** The files of an existing store follow the mode of its `STORE` file, whoever makes them: the store, a
+rebuild, `record-lost` or a restore into it. Where `STORE` lets in more than its owner a new file takes its mode,
+whatever the umask, and a directory the search bits beside it. `Env::shared_files` and the private default decide for a
+new store. `shared_files` set on a private store works for the files made from then on. No existing file is touched;
+`docs/api.md` says what needs a `chmod`. A file that may not be read is reported as that (`ReaderError::Io`), never as
+a reason to run again. Pinned in `kvik/tests/store_files.rs`, `cli/tests/writes.rs`, `log/src/fs/std_fs.rs` and
+`a_file_the_account_may_not_read_is_reported_as_itself`.
+**Settle by.** Settled.
 
 ## Q-13158 — The limit of a file whose format sets no length (lead)
 Lead, limits. The manifest grows by a record at a time, about 500 bytes a sealed segment, and nothing shortens it; a

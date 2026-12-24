@@ -17,7 +17,8 @@ use super::{DirEntry, Fs, FsFile, OpenMode, Space, same_file};
 /// (`format.md` A.13).
 ///
 /// [`Fs::open`] opens regular files only: anything else, and on Unix a link, is [`io::ErrorKind::InvalidInput`].
-/// On Unix new files are 0600 and new directories 0700, whatever the umask allows; [`SharedFs`] leaves them to it.
+/// On Unix new files are 0600 and new directories 0700, whatever the umask allows; [`SharedFs`] leaves them to it, and
+/// [`Fs::of_store`] follows a store that has wider modes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdFs;
 
@@ -26,11 +27,22 @@ pub struct StdFs;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SharedFs;
 
+/// [`StdFs`] for a store whose descriptor others may read or write: a new file takes the descriptor's mode, and a new
+/// directory that mode with search wherever it reads (A.13).
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+struct StoreFs {
+    file: u32,
+}
+
 /// The modes of new files and directories on Unix (A.13); nothing changes the mode of one that exists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Created {
     /// 0600 and 0700.
     Private,
+    /// This mode, whatever the umask.
+    #[cfg(unix)]
+    Mode(u32),
     /// As the process's umask leaves them.
     Umask,
 }
@@ -51,8 +63,10 @@ fn open_regular(path: &Path, mode: OpenMode, created: Created) -> io::Result<Fil
     #[cfg(unix)]
     {
         flags(&mut o, OFlags::NOFOLLOW | OFlags::NONBLOCK);
-        if created == Created::Private {
-            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        match created {
+            Created::Private => _ = std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600),
+            Created::Mode(m) => _ = std::os::unix::fs::OpenOptionsExt::mode(&mut o, m),
+            Created::Umask => {}
         }
     }
     #[cfg(not(unix))]
@@ -66,7 +80,14 @@ fn open_regular(path: &Path, mode: OpenMode, created: Created) -> io::Result<Fil
         )
     };
     match o.open(path) {
-        Ok(f) if f.metadata()?.is_file() => Ok(f),
+        Ok(f) if f.metadata()?.is_file() => {
+            #[cfg(unix)]
+            if let (OpenMode::CreateNew, Created::Mode(m)) = (mode, created) {
+                // A file system without modes refuses this, and has no mode to give.
+                let _ = f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(m));
+            }
+            Ok(f)
+        }
         Ok(_) => Err(not_regular()),
         // Callers create on `NotFound` and pass over `AlreadyExists`: neither may change.
         Err(e)
@@ -181,6 +202,13 @@ impl Fs for StdFs {
             ))
         }
     }
+    #[cfg(unix)]
+    fn of_store(&self, store_dir: &Path) -> Option<std::sync::Arc<dyn Fs>> {
+        let meta = std::fs::symlink_metadata(store_dir.join(crate::store::STORE)).ok()?;
+        let mode = std::os::unix::fs::MetadataExt::mode(&meta) & 0o666;
+        let wider = meta.is_file() && mode & 0o066 != 0;
+        wider.then(|| std::sync::Arc::new(StoreFs { file: mode | 0o600 }) as _)
+    }
     fn device(&self, path: &Path) -> io::Result<Option<u64>> {
         #[cfg(unix)]
         return Ok(Some(std::os::unix::fs::MetadataExt::dev(
@@ -194,6 +222,36 @@ impl Fs for StdFs {
     }
 }
 
+/// The methods that create nothing.
+macro_rules! as_std_fs {
+    () => {
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+            StdFs.read_dir(path)
+        }
+        fn file_len(&self, path: &Path) -> io::Result<u64> {
+            StdFs.file_len(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            StdFs.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            StdFs.remove_file(path)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            StdFs.hard_link(from, to)
+        }
+        fn sync_dir(&self, path: &Path) -> io::Result<()> {
+            StdFs.sync_dir(path)
+        }
+        fn space(&self, path: &Path) -> io::Result<Space> {
+            StdFs.space(path)
+        }
+        fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+            StdFs.device(path)
+        }
+    };
+}
+
 impl Fs for SharedFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         open_file(path, mode, Created::Umask)
@@ -201,30 +259,33 @@ impl Fs for SharedFs {
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         std::fs::create_dir_all(path)
     }
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        StdFs.read_dir(path)
+    as_std_fs!();
+}
+
+#[cfg(unix)]
+impl Fs for StoreFs {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        open_file(path, mode, Created::Mode(self.file))
     }
-    fn file_len(&self, path: &Path) -> io::Result<u64> {
-        StdFs.file_len(path)
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if path.as_os_str().is_empty() || path.is_dir() {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            self.create_dir_all(parent)?;
+        }
+        let mode = self.file | (self.file & 0o444) >> 2;
+        match std::fs::DirBuilder::new().mode(mode).create(path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+            Err(e) => Err(e),
+            Ok(()) => {
+                let _ = std::fs::set_permissions(path, PermissionsExt::from_mode(mode));
+                Ok(())
+            }
+        }
     }
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        StdFs.rename(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        StdFs.remove_file(path)
-    }
-    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-        StdFs.hard_link(from, to)
-    }
-    fn sync_dir(&self, path: &Path) -> io::Result<()> {
-        StdFs.sync_dir(path)
-    }
-    fn space(&self, path: &Path) -> io::Result<Space> {
-        StdFs.space(path)
-    }
-    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
-        StdFs.device(path)
-    }
+    as_std_fs!();
 }
 
 impl FsFile for StdFile {
@@ -528,6 +589,32 @@ mod tests {
             std::fs::write(&file, b"").unwrap();
             let control = [mode(&dir), mode(&dir), mode(&file)];
             assert_eq!(made(&SharedFs, &d), control);
+        }
+
+        #[test]
+        fn a_stores_files_follow_the_mode_of_its_descriptor() {
+            use std::os::unix::fs::PermissionsExt;
+            for (store, want) in [
+                (0o600, None),
+                (0o400, None),
+                (0o711, None),
+                (0o644, Some([0o755, 0o755, 0o644])),
+                (0o640, Some([0o750, 0o750, 0o640])),
+                (0o666, Some([0o777, 0o777, 0o666])),
+                (0o664, Some([0o775, 0o775, 0o664])),
+                (0o444, Some([0o755, 0o755, 0o644])),
+            ] {
+                let d = Dir::new("of-store");
+                assert!(StdFs.of_store(&d.0).is_none(), "no store yet");
+                let file = d.0.join(crate::store::STORE);
+                std::fs::write(&file, b"").unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(store)).unwrap();
+                let fs = StdFs.of_store(&d.0);
+                let got = fs.as_ref().map(|fs| made(&**fs, &d));
+                assert_eq!(got, want, "{store:o}");
+                assert_eq!(mode(&file), store);
+                assert!(SharedFs.of_store(&d.0).is_none());
+            }
         }
 
         #[test]
