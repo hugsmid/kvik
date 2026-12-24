@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::floor::Descent;
 use super::gaps::{Gaps, Left};
 use super::seal::Sealed;
 use super::slots::{Seen, Step};
@@ -265,7 +266,7 @@ impl LogReader {
         let names: Vec<_> = above.map_or(Vec::new(), |_| {
             spans.present().filter_map(|k| spans.name(k)).collect()
         });
-        let floor = self.floor_of(&names, above, mark)?;
+        let floor = self.floor_of(&names, above, mark, Descent::Names)?;
         let from = floor.map_or(0, |(_, f)| f.file_id);
         let Some(slots) = &mut self.caches.slots else {
             return Ok(false);
@@ -416,7 +417,8 @@ impl LogReader {
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         let ids = |of: &[SegmentName]| of.iter().map(|n| n.file_id).collect::<Vec<_>>();
         self.caches.by_slots = false;
-        if let Some((at, floor)) = self.floor_of(&names, p.within.above, &mark)? {
+        let floor = self.floor_of(&names, p.within.above, &mark, Descent::Walk)?;
+        if let Some((at, floor)) = floor {
             names.drain(..at);
             p.from = floor.file_id;
         }

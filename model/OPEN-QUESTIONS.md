@@ -15440,16 +15440,22 @@ builds the summary again from its own bound; one with a higher bound uses it as 
 segment vanished (Q-12936) only when one the summary held is gone with no record. A segment below a lookup's floor is
 not looked at, so it is neither counted nor forgotten: the first lookup that goes as low counts it. There is no floor
 where an older generation's file ids lie above the mark's (Q-268), as they are not in the order of positions, nor
-while every sealed segment ends above the bound. The first lookup with no lower bound still pays for the whole
+while every sealed segment ends above the bound. The way down takes a segment's ends where the reader holds them, and
+what it reads of the others goes to the summary or the walk, so each segment from the floor up is opened once: with no
+floor near the top the first lookup opens what one without a bound does. One whose index made way in the lookup caches
+meanwhile, or that does not read, is opened again. The first lookup with no lower bound still pays for the whole
 summary. The one listing of the log a first lookup makes asked for the length of every file, a metadata read each: it
 now asks for names alone, by the provided method `Fs::read_names`, which existing implementations need not have. The
 listing itself still grows with the segments kept. Pinned as
 `the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it_as_at_10_000`,
+`a_lookup_above_a_bound_opens_each_segment_from_its_floor_up_once_and_a_later_one_none_again`,
+`a_summary_built_above_a_bound_with_little_room_for_indexes_is_the_same`,
 `the_summary_begins_at_the_first_sealed_segment_at_or_below_the_bound`,
 `a_sealed_segment_without_batches_or_with_an_unreadable_header_does_not_end_the_walk_down`,
 `a_hole_just_above_the_floor_is_seen_when_the_floors_segment_leaves_too`,
 `a_lookup_with_a_lower_bound_or_none_builds_the_summary_lower_and_counts_nothing_vanished`,
 `a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once`,
+`a_summary_dropped_to_be_built_lower_counts_as_vanished_when_the_build_fails`,
 `a_walk_whose_bound_rises_counts_no_segment_vanished`,
 `a_listing_for_a_gap_above_the_floor_does_not_take_the_segments_below_it_as_missed`,
 `a_restored_stores_older_ids_above_the_mark_have_no_floor` and, against what was written,
@@ -15465,14 +15471,19 @@ that facts were taken from, once the summary was built anew or without one. Belo
 files cover, neither can hide a fact from a read that asks the log only above them.
 **Provisional default.** A lookup with a lower bound passes over a hole whose last position is at or below it, and a
 segment gone, that facts were taken from, whose file id is below the newest sealed segment that ends at or below the
-bound. The summary and the walk do the same, which amends Q-12942 for the walk. A hole with any position above the
-bound is judged as before: the range is incomplete unless recorded losses, a release or the caller answer for it.
-Damage is not absence: a damaged segment above the floor is read whole and judged by its regions, and a summary that
-begins lower still reads one below the bound. What was released is said by the bound as before (Q-12937). Pinned as
+bound. The summary and the walk do the same, which amends Q-12942 for the walk. A hole with any position above the bound
+is judged as before: the range is incomplete unless recorded losses, a release or the caller answer for it. Damage is
+not absence: a damaged segment above the floor is read whole and judged by its regions, and a summary that begins lower
+still reads one below the bound. A lookup of positions that all lie at or below C(g), such as the probe of an `at` as of
+an old position, asks the log above the view's last durable position: the log holds nothing for it, the summary keeps
+its floor, and a hole above C(g) does not end it, as it does not end a read of facts as of such a position. The mark's
+stamp and the count of vanished segments are still read. What was released is said by the bound as before (Q-12937).
+Pinned as
 `a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
 `a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
 `what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`, and through the reads of a store that compacts as
-`a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across_or_above_it_is_not_available`.
+`a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across_or_above_it_is_not_available` and
+`at_as_of_older_and_older_positions_below_the_compacted_prefix_opens_as_many_segments_at_40_as_at_200`.
 A read of a range no longer meets damage below what the compacted files cover, and it was that meeting that let a later
 lookup of `latest`, which asked the log with no bound, take the damage as lost. Those lookups ask above C(g) too
 (Q-4046), so they are whole whether a read came first or not. Pinned as

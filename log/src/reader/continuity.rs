@@ -49,14 +49,14 @@ impl Verified {
             .copied()
     }
 
-    fn set_base(&self, key: (u32, u64), base: u64) {
+    pub(super) fn set_base(&self, key: (u32, u64), base: u64) {
         self.bases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key, base);
     }
 
-    fn last(&self, key: (u32, u64)) -> Option<u64> {
+    pub(super) fn last(&self, key: (u32, u64)) -> Option<u64> {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())

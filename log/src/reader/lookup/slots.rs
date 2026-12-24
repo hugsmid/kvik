@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
-use super::floor::Floor;
+use super::floor::{Descent, Floor, Seals};
 use super::seal::Seal;
 use super::*;
 use crate::fs::FsFile;
@@ -113,7 +113,9 @@ impl LogReader {
                 self.caches.give_up();
                 return Ok(Step::GivenUp);
             }
-            let floor = self.floor_of(&names, above, mark)?.map(|(at, floor)| {
+            let mut seals = Seals::new();
+            let floor = self.floor_of(&names, above, mark, Descent::Build(&mut seals))?;
+            let floor = floor.map(|(at, floor)| {
                 names.drain(..at);
                 floor
             });
@@ -125,7 +127,7 @@ impl LogReader {
                 low: None,
                 floor,
             });
-            let built = self.fill_slots(names, mark, seen);
+            let built = self.fill_slots(names, seals, mark, seen);
             let Ok(Some(Bounds { lows, ends })) = built else {
                 self.caches.slots = None;
                 return built.map(|_| Step::GivenUp);
@@ -162,11 +164,12 @@ impl LogReader {
         }
     }
 
-    /// Gives the sealed segments of `names` up to the first one that is not a slot each; `None` if the summary is given
-    /// up.
+    /// Gives the sealed segments of `names` up to the first one that is not a slot each, from `seals` where it holds
+    /// them and the caches still their index; `None` if the summary is given up.
     fn fill_slots(
         &mut self,
         names: Vec<SegmentName>,
+        mut seals: Seals,
         mark: &MarkSlot,
         seen: &mut Seen,
     ) -> Result<Option<Bounds>, ReaderError> {
@@ -174,7 +177,18 @@ impl LogReader {
         let mut names = names.into_iter().peekable();
         while let Some(n) = names.next_if(|n| n.sealed) {
             let mut n = n;
-            match self.append(&mut n, None, mark)? {
+            let held = seals.remove(&n.file_id).and_then(|(own, seal)| {
+                let index = self.caches.take_index(own.file_id)?;
+                Some((own, Seal { index, ..seal }))
+            });
+            let put = match held {
+                Some((own, seal)) => {
+                    n = own;
+                    self.put_seal(n, seal)
+                }
+                None => self.append(&mut n, None, mark)?,
+            };
+            match put {
                 Put::Slot(base, last) => {
                     ends.insert(n.generation, last.unwrap_or(0));
                     if lows.iter().all(|l| l.0.generation != n.generation) {
@@ -289,13 +303,18 @@ impl LogReader {
             }
             Met::Unreadable => Seal::default(),
         };
-        if !self.caches.push_slot(&seal.of(*n)) {
-            return Ok(Put::GivenUp);
+        Ok(self.put_seal(*n, seal))
+    }
+
+    /// Gives `n` the next slot, `seal` being what was read of it.
+    fn put_seal(&mut self, n: SegmentName, seal: Seal) -> Put {
+        if !self.caches.push_slot(&seal.of(n)) {
+            return Put::GivenUp;
         }
         self.caches.put_index(n.file_id, seal.index);
         // The summary holds what a check of the positions needs of it now.
         self.verified.forget((n.generation, n.file_id));
-        Ok(Put::Slot(seal.base, seal.last))
+        Put::Slot(seal.base, seal.last)
     }
 
     /// Brings the summary up to the mark: each id above the last slot by name, with no listing.

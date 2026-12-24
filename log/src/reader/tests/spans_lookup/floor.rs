@@ -85,6 +85,59 @@ fn the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it
     assert!(few.iter().all(|c| c.0 <= 24), "{few:?}");
 }
 
+/// Q-13723: on the way down or for its index, not for both.
+#[test]
+fn a_lookup_above_a_bound_opens_each_segment_from_its_floor_up_once_and_a_later_one_none_again() {
+    const ALL: u64 = 60;
+    let mut w = Timed::new();
+    w.seal(ALL as usize);
+    w.advance(1);
+    let all = w.sealed();
+    let bounds = [57, 30].map(|k| (after(&w, all[k]), ALL - k as u64));
+    let mut opens = |bound: Within, by_walk: bool| {
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        if by_walk {
+            r = walks(r);
+        }
+        [(); 3].map(|()| {
+            assert!(whole(&within(&mut r, 9, bound)));
+            seen.take().0
+        })
+    };
+    for by_walk in [false, true] {
+        let unbounded = opens(Within::default(), by_walk);
+        // The mark's segment, by either name; the walk asks once more for each.
+        let beside = if by_walk { 4 } else { 2 };
+        for (bound, held) in bounds.into_iter().chain([(above(1), ALL)]) {
+            let got = opens(bound, by_walk);
+            assert_eq!(got[0], held + beside, "{held} by walk: {by_walk}");
+            assert_eq!(got[1..], unbounded[1..], "{held} by walk: {by_walk}");
+        }
+    }
+}
+
+/// The indexes pass the caches' bytes on the way down: those that made way are read again, and no answer differs.
+#[test]
+fn a_summary_built_above_a_bound_with_little_room_for_indexes_is_the_same() {
+    let mut w = Timed::new();
+    w.seal(12);
+    w.advance(1);
+    let bound = above(1);
+    let want = within(&mut w.reader(), 1, bound);
+    for cap in [0, 600, 1_200] {
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        r.caches.limit(cap, PIECE);
+        let got = within(&mut r, 1, bound);
+        assert!(whole(&got) && r.caches.bytes() <= cap);
+        assert_eq!(
+            (got.facts, got.listed),
+            (want.facts.clone(), want.listed.clone())
+        );
+        assert_eq!(r.caches.spans().unwrap().slots(), 12);
+        assert!(seen.take().0 > 12);
+    }
+}
+
 #[test]
 fn the_summary_begins_at_the_first_sealed_segment_at_or_below_the_bound() {
     let mut w = Timed::new();
@@ -253,6 +306,30 @@ fn a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once() {
     }
 }
 
+/// The build fails, so nothing says what the summary it was to replace held.
+#[test]
+fn a_summary_dropped_to_be_built_lower_counts_as_vanished_when_the_build_fails() {
+    let mut w = Timed::new();
+    w.seal(8);
+    w.advance(1);
+    let all = w.sealed();
+    let mut r = w.reader();
+    let bound = after(&w, all[5]);
+    assert_eq!(within(&mut r, 9, bound).vanished, 0);
+    let open = SegmentName {
+        file_id: w.mark().file_id,
+        sealed: false,
+        ..all[7]
+    };
+    let away = w.path_of("away");
+    w.fs.rename(&w.path(open), &away).unwrap();
+    let failed = look(&mut r, &[all_of(9)]);
+    assert_eq!((whole(&failed), failed.vanished), (false, 1));
+    w.fs.rename(&away, &w.path(open)).unwrap();
+    let got = look(&mut r, &[all_of(9)]);
+    assert_eq!((whole(&got), got.vanished), (true, 1));
+}
+
 #[test]
 fn a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup() {
     for by_walk in [false, true] {
@@ -274,6 +351,12 @@ fn a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_
         }
         assert!(!whole(&within(&mut r, 1, after(&w, all[1]))));
         assert!(r.caches.stood.contains(&all[2].file_id));
+        let opens = [(); 2].map(|()| {
+            seen.take();
+            assert!(whole(&within(&mut r, 9, bound)));
+            seen.take().0
+        });
+        assert!(opens[1] <= 3, "the way down is known: {opens:?}");
     }
 }
 
@@ -337,19 +420,15 @@ fn a_restored_stores_older_ids_above_the_mark_have_no_floor() {
     let (mut w, _) = restore(w, 1);
     let all = w.sealed();
     let bound = after(&w, all[2]).above;
-    let r = w.reader();
+    let mut r = w.reader();
     let before = w.mark();
     assert_eq!(before.file_id, 0, "no segment of its own yet");
-    let floor_at = |mark: &MarkSlot| {
-        let found = r.floor_of(&all, bound, mark).unwrap();
-        found.map(|(at, _)| at)
-    };
-    assert_eq!(floor_at(&before), Some(2));
+    assert_eq!(r.floor_at(&all, bound, &before), Some(2));
     let own = MarkSlot {
         file_id: all[3].file_id,
         ..before
     };
-    assert_eq!(floor_at(&own), None);
+    assert_eq!(r.floor_at(&all, bound, &own), None);
 }
 
 /// The lowest segment of the restored store's own generation is gone, so each later seal lists the log once.

@@ -212,6 +212,13 @@ impl Caches {
         self.note_held(0);
     }
 
+    /// Takes out the index held of a sealed segment.
+    pub(super) fn take_index(&mut self, file_id: u64) -> Option<SealIndex> {
+        let c = self.index.remove(&file_id)?;
+        self.bytes -= c.bytes;
+        Some(c.value)
+    }
+
     /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
     pub(super) fn rules_out(&mut self, file_id: u64, wanted: &[Wanted]) -> bool {
         let Some(c) = self.index.get_mut(&file_id) else {
