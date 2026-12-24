@@ -378,7 +378,7 @@ pub struct RepairConfig {
     /// `repair.suspect_after`: this many corruptions within `suspect_within` make the storage suspect (default 2; at
     /// least 1, and 0 counts as 1 in a reader).
     pub suspect_after: u32,
-    /// The window of `suspect_after`, back from now (default 30 days).
+    /// The window of `suspect_after`, either side of now (default 30 days).
     pub suspect_within: Duration,
 }
 
