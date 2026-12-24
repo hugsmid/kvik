@@ -131,7 +131,7 @@ elsewhere, so a reader passes over it and the writer replaces it.
 | A.10 | bytes 100..124 | not read | |
 | A.12 | a field of `STORE` | refused below `0x8000`, else skipped | the rule above |
 | A.12 | `SCRUB` version | rebuilt: a new pass starts | local state |
-| A.14 | record type, field id | refused, or skipped if `skippable` or at or above `0x8000`; in a nested lost range, always refused (Q-7841) | a record left out changes the catalogue |
+| A.14 | record type, field id | refused, or skipped if `skippable` or at or above `0x8000`; in a nested lost range, always refused (Q-7841). A.14 lists those kept for a later version | a record left out changes the catalogue |
 | A.14 | outcome (`0x24` field 3), cause and scope (`0x23` fields 7 and 14, nested ones included), residence (`0x29` field 2), reason and copy tried (`0x26` fields 2 and 3), tier (`0x25` field 9, `0x27` field 2, `0x2A` field 1) | refused | read as damage, the record would be a corrupt span, which a rebuild leaves out (Q-7300) |
 | A.14 | kind, class and input kinds of a file description; kind and level of a layout; kind and file kind of a corruption seen | refused | as above |
 | A.14 | layout `flags` bits 4 to 7 | refused | as above |
@@ -957,6 +957,25 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   out, a reader takes a record of a reserved type as a field list (A.6 framing) and a rebuild carries it unchanged
   with field 100 added; the catalogue of files does not apply one. A reserved type stays written and carried as a
   field list once laid out; only its decoding becomes strict.
+- **Kept for a later version** (Q-13538). Two record types and two critical fields have a meaning here and no layout;
+  the version that first writes one lays it out:
+  - `0x2C`, joined log file: sealed log segments joined into one file. It names the new file and, for each segment in
+    it, the segment's id, hash, offset and length.
+  - `0x2D`, manifest snapshot: what the records before it amount to, as a run of records at the head of a manifest,
+    since one record holds at most 16 MiB (A.2). Each record gives its number in the run and the count, and the run is
+    valid only whole. A run has at least two records (provisional, Q-13539).
+  - `0x21` field 4, made again from the log: the log segments the published files were made from, with their hashes. A
+    record that has it is checked against the counts of those segments and not against those of its inputs.
+  - `0x25` field 19, part i of n: the record is one part of a restore record too long for one block. i counts from 1, n
+    is at least 2 and every part has the same reset stamp (field 2). The parts are read as one record, and a restore
+    whose parts are not all there is unfinished. A record without the field is whole (Q-13540).
+
+  This version writes none of them. Both parsers refuse a manifest that holds a valid one as a version refusal that
+  names the type or the field: neither a writer nor a reader opens the store, and no byte of it changes. A rebuild
+  refuses as well and never leaves the record out, and a full restore whose source generation begins with a part of a
+  restore record refuses before it claims (Q-13541). `0x2C` and `0x2D` are not reserved types in the sense above: no
+  field list of theirs is taken or carried. They have the framing of every record, prefix and field list, and are never
+  written with `skippable`: a build that does not know them would pass over them.
 - Quarantine (`0x26`, `spec.md` §8 Corrupt block, Self-repair): 1 the file, a file description (below); 2 reason
   `u8` (1 damaged on hot, 2 damaged on cold, 3 damaged in deep, 4 lost in the bucket); 3 the copy tried first `u8` (0
   none, 1 hot, 2 cold, 3 deep, 4 the mirror path). A sealed log segment (kind 1) is quarantined with reason 1 and copy
@@ -1047,6 +1066,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   loss (`spec.md` §7 Partitions); a release counts it out of the positions its holders must hold. A second record
   naming the same segment must give the same count. A binary without it holds the release of every segment of that
   generation not yet released (`CountsNotConserved`) and loses nothing.
+  Field 4 is kept for a later version (above).
 - Sealed log segment (`0x22`): repeated field 1, a sealed log segment's description (kind 1), in strictly ascending
   order of id, at least one. It is appended after the seal, never before: from the description the sealer hands over
   once the `.kvl` name and the directory are synced (A.9 Plaintext hash), and a seal does not wait for it; one lost
@@ -1085,17 +1105,18 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
-  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported. Two
-  ignorable fields say what the restore found, each written only when there is something to say, and nothing rules on
-  them (Q-13170): `0x8001` the files of the source generation in the bucket that no record read names, their count
-  `u64`; `0x8002` an earlier last-uploaded marker checked in place of the latest (A.17): 0 its generation `u32`, 4
-  reserved, 8 the sequence of the marker checked `u64`, 16 the count of later markers passed over `u64`. One that is
-  repeated or of another length is read as absent. In every range
-  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
-  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
-  field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
-  type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
-  listed files (Q-292).
+  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
+  Field 19, part i of n, is kept for a later version (above). Two ignorable fields say what the restore found, each
+  written only when there is something to say, and nothing rules on them (Q-13170): `0x8001` the files of the source
+  generation in the bucket that no record read names, their count `u64`; `0x8002` an earlier last-uploaded marker
+  checked in place of the latest (A.17): 0 its generation `u32`, 4 reserved, 8 the sequence of the marker checked
+  `u64`, 16 the count of later markers passed over `u64`. One that is repeated or of another length is read as absent.
+  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or
+  in a nested lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is
+  refused so, field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read,
+  as for a reserved type, so it is carried unchanged; canonical writing puts them in ascending id order.
+  A record must fit one block (A.2 sizes), which bounds a restore at 131,071 log segments at most, fewer with
+  compacted files; field 19 is kept for a longer list (Q-292).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
   `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id

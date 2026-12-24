@@ -12,10 +12,12 @@ use kvik::{Live, OpenError, QueryError};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::record::{Body, Publish, Record};
+use kvik_files::restore::RestoreRecord;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::encode_block;
 use kvik_log::crc::crc32c;
 use kvik_log::manifest::{LossCause, LostRange, read_manifest};
+use kvik_log::mark::ResetStamp;
 use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, scan};
 
@@ -242,6 +244,105 @@ fn a_store_whose_manifest_holds_an_unknown_critical_field_does_not_open() {
                 files(&w) == before,
                 "{what}: compaction {compaction}: a file changed"
             );
+        }
+    }
+}
+
+/// A record of a type kept for a later version, at `epoch`, with one field.
+fn later(t: u8, epoch: u64) -> Vec<u8> {
+    let mut body = epoch.to_le_bytes().to_vec();
+    body.resize(24, 0);
+    body.extend_from_slice(&[1, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let mut out = Vec::new();
+    encode_block(t, 0, &body, &mut out).unwrap();
+    out
+}
+
+/// Part `i` of 2 of a restore record, at epoch `i`.
+fn restore_part(i: u8) -> Vec<u8> {
+    let body = RestoreRecord {
+        generation: 1,
+        stamp: ResetStamp {
+            sequence: 1,
+            nonce: 9,
+        },
+        source_generation: 0,
+        restored_end: (0, 0),
+        carried_ends: vec![],
+        losses: vec![],
+        acknowledgements: vec![],
+        entry_losses: vec![],
+        files: vec![],
+        file_losses: vec![],
+        file_loss_acks: vec![],
+        drill: false,
+    }
+    .to_body();
+    let whole = record(u64::from(i), body);
+    with_value(&whole, 19, &[i, 0, 0, 0, 2, 0, 0, 0])
+}
+
+/// The records of `blocks` in place of every record of the manifest, the rest of the file zeroed.
+fn with_head(m: &[u8], blocks: &[&[u8]]) -> Vec<u8> {
+    let mut out = [&m[..64], &blocks.concat()].concat();
+    out.resize(out.len().max(m.len()), 0);
+    out
+}
+
+/// `m` with one bit of the body of the record at `at` changed.
+fn damaged(mut m: Vec<u8>, at: usize) -> Vec<u8> {
+    m[at + 16 + 9] ^= 1;
+    m
+}
+
+/// Q-13538: the types and fields `format.md` A.14 keeps for a later version, as that version could write them.
+#[test]
+fn a_store_whose_manifest_holds_a_reserved_type_or_field_does_not_open_and_no_byte_changes() {
+    let make = |m: &[u8], epoch: u64, end: usize| -> Vec<(&'static str, &'static str, Vec<u8>)> {
+        let append = |b: Vec<u8>| [&m[..end], &b].concat();
+        let joined = append(later(0x2C, epoch));
+        let p = record(epoch, publish(vec![compacted(9)], vec![], vec![]));
+        let from_log = append(with_field(&p, 4));
+        let run = [later(0x2D, 1), later(0x2D, 2), record(3, Body::Empty)];
+        let run = with_head(m, &run.each_ref().map(Vec::as_slice));
+        let second = 64 + later(0x2D, 1).len();
+        let parts = with_head(m, &[&restore_part(1), &restore_part(2)]);
+        let (c, d) = ("block type 0x2c", "block type 0x2d");
+        let (f, g) = ("field 4 of entry type 33", "field 19 of entry type 37");
+        vec![
+            ("joined", c, joined.clone()),
+            ("joined after damage", c, damaged(joined, 64)),
+            ("snapshot", d, run.clone()),
+            ("snapshot, part 1 damaged", d, damaged(run.clone(), 64)),
+            ("snapshot, part 2 damaged", d, damaged(run, second)),
+            ("made from the log", f, from_log.clone()),
+            ("made from the log after damage", f, damaged(from_log, 64)),
+            ("restore in parts", g, parts),
+        ]
+    };
+    for i in 0..8 {
+        let w = World::new(&format!("reserved{i}"));
+        block_on(w.open().shutdown()).unwrap();
+        let (path, epoch, end) = manifest(&w);
+        let (what, element, bytes) = make(&w.fs.read(&path).unwrap(), epoch, end).remove(i);
+        w.fs.poke(&path, 0, &bytes);
+        let before = files(&w);
+        assert_eq!(before[&path], bytes, "{what}");
+        let refused = |r: Option<OpenError>, how: &str| {
+            match r {
+                Some(OpenError::UnsupportedFormat { file, detail, .. }) => {
+                    assert_eq!(file, path, "{what}: {how}");
+                    assert!(detail.contains(element), "{what}: {how}: {detail}");
+                }
+                other => panic!("{what}: {how}: {other:?}"),
+            }
+            assert!(files(&w) == before, "{what}: {how}: a file changed");
+        };
+        let r = kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env()));
+        refused(r.err(), "reader");
+        for compaction in [false, true] {
+            let how = format!("writer, compaction {compaction}");
+            refused(writer(&w, compaction).err(), &how);
         }
     }
 }

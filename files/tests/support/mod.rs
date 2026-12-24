@@ -574,7 +574,13 @@ pub fn body() -> impl Strategy<Value = Body> {
                     .into_iter()
                     .filter(|(id, _)| *id != 100)
                     .map(|(id, v)| match t {
-                        0x26 if id < 0x8000 => (1 + id % 3, v),
+                        // An undefined one-byte code of field 2 or 3 is a version refusal, pinned in
+                        // `manifest_critical.rs`.
+                        0x26 if id < 0x8000 => match (1 + id % 3, &v[..]) {
+                            (2, &[c]) => (2, vec![1 + c % 4]),
+                            (3, &[c]) => (3, vec![c % 5]),
+                            (id, _) => (id, v),
+                        },
                         _ => (id, v),
                     })
                     .collect();

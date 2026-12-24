@@ -207,11 +207,11 @@ fn a_parser_that_predates_the_withdrawal_refuses_type_0x2b_by_version() {
     let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
     let body = block[16..16 + len].to_vec();
     block.clear();
-    encode_block(0x2C, 0, &body, &mut block).unwrap();
-    assert_eq!(log_refusal(&block), Some(Element::BlockType(0x2C)));
+    encode_block(0x2E, 0, &body, &mut block).unwrap();
+    assert_eq!(log_refusal(&block), Some(Element::BlockType(0x2E)));
     assert_eq!(
-        Record::decode(0x2C, false, &body),
-        Err(RecordError::Unsupported(Element::BlockType(0x2C)))
+        Record::decode(0x2E, false, &body),
+        Err(RecordError::Unsupported(Element::BlockType(0x2E)))
     );
 }
 

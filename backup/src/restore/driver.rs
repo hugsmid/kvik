@@ -15,7 +15,7 @@ use kvik_sink_api::BackupSink;
 use sha2::{Digest, Sha256};
 
 use super::local::{self, Found, invalid};
-use super::source::{Accept, SourceError, Sourced, source_records};
+use super::source::{Accept, SourceError, Sourced, refuse_newer_restore_record, source_records};
 use super::store::{check_key, fetch_store, find_store, list_all, object};
 use super::{
     LocalRestore, MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError,
@@ -339,6 +339,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                         .checked_add(1)
                         .ok_or(PlanError::GenerationsExhausted)?
                 } else {
+                    refuse_newer_restore_record(&self.sink, &env, &keys, highest).await?;
                     let generation = claim::claim(&self.sink, &env, &keys, highest, nonce).await?;
                     self.claimed = Some(Claimed {
                         store_id,
