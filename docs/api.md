@@ -1349,9 +1349,11 @@ only, boxed `Send` futures):
   `STORE` file; nothing is created (Q-13560). `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store.
 - **A restore's progress** cannot be seen through this interface. `Store::restore` returns only when it has ended, and
-  an open of the directory meanwhile is `OpenError::Locked`. After a call that was cut short an open gives
-  `OpenError::RestoreUnfinished { files_left }`, the files neither installed nor recorded lost; calling `Store::restore`
-  again resumes (Q-12990).
+  an open of the directory meanwhile is `OpenError::Locked`. Once the restore record is written, an open after a call
+  that was cut short gives `OpenError::RestoreUnfinished { files_left }`, the files neither installed nor recorded lost;
+  calling `Store::restore` again resumes (Q-12990). Before that, as after a `WrongKey`, the directory is
+  `OpenError::NotAStore`, and an open with `create_if_missing` makes a new, empty store there, into which the restore is
+  then refused as `NotEmpty`: call `Store::restore` again first.
 - **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
   same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
   drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the

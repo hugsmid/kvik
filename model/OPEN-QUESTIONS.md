@@ -17024,10 +17024,14 @@ at. The path is read from its end: a `.` changes nothing, a `..` cancels the nex
 cancelled, and every other name stands. What is left of the path counts as a directory above only when no `..` is
 waiting for its name and at least one name stands. So the directory itself, however written, is never taken for one
 above it, and a restore into `.` can be resumed and run again; `../restores/today` is not inside the working directory.
+The `STORE` file is looked for under the path as written and under the same path with each `name/..` taken out, because
+the restore creates a name that is missing: `new/../../live/restored` lies in `live` whether or not `new` exists. Where
+such a name is a symbolic link the second path may name another directory, and a store there refuses the restore too.
 Alternative: resolve the path first, which needs a call the file system interface does not have.
 Tests: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`,
 `a_store_directory_does_not_lie_inside_itself_however_its_path_is_written`,
-`every_path_of_dots_and_names_finds_the_store_above_it_and_no_other`; `cli/tests/restore_binary.rs`
+`every_path_of_dots_and_names_finds_the_store_above_it_and_no_other`,
+`every_path_through_missing_names_finds_the_store_above_it_and_no_other`; `cli/tests/restore_binary.rs`
 `a_restore_into_the_working_directory_can_be_run_again`,
 `a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it`.
 **Settle by.** The interface freeze before 1.0.

@@ -229,6 +229,21 @@ fn position((generation, sequence): (u32, u64)) -> Position {
     }
 }
 
+/// `path` with each `name/..` and `.` taken out.
+fn without_undone(path: &Path) -> PathBuf {
+    let mut short = PathBuf::new();
+    for part in path.components() {
+        match (short.components().next_back(), part) {
+            (_, Component::CurDir) | (Some(Component::RootDir), Component::ParentDir) => {}
+            (Some(Component::Normal(_)), Component::ParentDir) => {
+                short.pop();
+            }
+            _ => short.push(part),
+        }
+    }
+    short
+}
+
 /// The nearest directory above `dir`, by its path as given, that holds a `STORE` file (Q-13560).
 fn store_above(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
     // Opening a directory can succeed, reading one does not.
@@ -249,9 +264,16 @@ fn store_above(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
             Component::RootDir | Component::Prefix(_) => return None,
         }
         let store = parts.as_path();
-        if pending == 0 && standing > 0 && holds(store) {
+        if pending > 0 || standing == 0 {
+            continue;
+        }
+        // `new/..` opens nothing while `new` is missing, and the restore would create it.
+        let found = [store.to_path_buf(), without_undone(store)]
+            .into_iter()
+            .find(|d| holds(d));
+        if let Some(store) = found {
             let here = store.as_os_str().is_empty();
-            return Some(if here { Path::new(".") } else { store }.to_path_buf());
+            return Some(if here { PathBuf::from(".") } else { store });
         }
     }
 }
