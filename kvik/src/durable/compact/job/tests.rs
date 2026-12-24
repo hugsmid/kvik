@@ -251,6 +251,43 @@ fn next_crash(fs: &MemFs, step: usize) -> usize {
     if in_fill { 16 } else { step }
 }
 
+/// Waits until the log's maintenance thread has created the segment ahead of use and no operation has run for a
+/// while, so that a countdown set next counts the caller's operations only (Q-10552).
+fn await_segment_ahead(r: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = usize::MAX;
+    loop {
+        let ops = r.fs.ops();
+        let newest = ops
+            .iter()
+            .filter(|o| o.path.extension().is_some_and(|e| e == "open"))
+            .max_by(|a, b| a.path.file_name().cmp(&b.path.file_name()))
+            .map(|o| o.path.clone());
+        let created = newest.is_some_and(|p| {
+            let last = ops.iter().rposition(|o| o.path == p).unwrap();
+            ops[last].op == FaultOp::Sync
+                && ops[last..]
+                    .iter()
+                    .any(|o| o.op == FaultOp::SyncDir && p.parent() == Some(o.path.as_path()))
+        });
+        if created && ops.len() == seen {
+            return;
+        }
+        seen = ops.len();
+        assert!(
+            Instant::now() < deadline,
+            "the segment ahead is never created"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The last operation done before a crash, and the name of its file; `None` if there was no crash.
+fn crashed_after(fs: &MemFs) -> Option<(FaultOp, String)> {
+    let o = fs.ops().pop().filter(|_| fs.crashed())?;
+    Some((o.op, o.path.file_name()?.to_string_lossy().into_owned()))
+}
+
 fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
