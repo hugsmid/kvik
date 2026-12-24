@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
-use kvik_files::record::{Body, Publish, Record};
+use kvik_files::record::{
+    Acknowledgement, Body, OUTCOME_FROM_COPY, OUTCOME_RESEND_ENDED, OUTCOME_RESTORED, Publish,
+    Record,
+};
 use kvik_files::release::{
     Clocks, Evidence, Facts, Held, ReadBack, Release, Rules, expected_positions, open_log_loss,
     release_check,
@@ -17,7 +21,8 @@ use kvik_files::release::{
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_model::engine::Held as ModelHeld;
-use kvik_model::engine::{FileClass as ModelClass, FileId, ManifestOp, Model};
+use kvik_model::engine::{FileClass as ModelClass, FileId, ManifestOp, ManifestRecord, Model};
+use kvik_model::recovery::Outcome;
 use kvik_model::types::Position;
 
 /// The engine's reference to a model file: segments and compacted files share the model's id space.
@@ -144,7 +149,11 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
     let of_call = d.call_records();
     let mut records = Vec::new();
     let mut written_at = BTreeMap::new();
+    // The store clears the finding of a file that is back in a record of its own, which the model has not: every
+    // other epoch is left for it.
+    let epoch = |r: &ManifestRecord| 2 * r.epoch;
     for (i, r) in d.manifest.iter().enumerate() {
+        let mut also = None;
         let body = match &r.op {
             ManifestOp::Seal { file, .. } => Body::Sealed(vec![description(m, *file, Vec::new())]),
             ManifestOp::Publish { added, retired, .. } => {
@@ -228,6 +237,28 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 let n = layout_positions(m, *file, a.generation);
                 Body::LostRange(lost(*identity, a, b, file.0, Some(n)))
             }
+            ManifestOp::FileBack { file } => {
+                // The model's scrub may record a second finding of a file already lost; the store keeps one open.
+                let found = d.manifest[..i].iter().filter_map(|q| match q.op {
+                    ManifestOp::Quarantine { file: f, .. } if f == *file => {
+                        Some(Corruption::File {
+                            file: pair(m, f),
+                            epoch: epoch(q),
+                        })
+                    }
+                    _ => None,
+                });
+                let cleared = Acknowledgement {
+                    outcome: Some(OUTCOME_FROM_COPY),
+                    seen: found.collect(),
+                    ..Default::default()
+                };
+                also = Some(Body::Acknowledgement(cleared));
+                Body::Publish(Publish {
+                    published: vec![retiring_description(m, *file)],
+                    ..Publish::default()
+                })
+            }
             ManifestOp::Quarantine { file, .. } => Quarantine {
                 file: retiring_description(m, *file),
                 reason: Reason::DamagedOnHot,
@@ -243,7 +274,14 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
             }
             .to_body(),
             ManifestOp::Acknowledge { losses, seen } if seen.is_empty() => {
-                Body::Acknowledgement(kvik_files::record::Acknowledgement {
+                let (outcome, restored) = match losses[0].outcome {
+                    Outcome::Restored(n) => (Some(OUTCOME_RESTORED), Some(n)),
+                    Outcome::ResendEnded => (Some(OUTCOME_RESEND_ENDED), None),
+                    Outcome::Operator => (None, None),
+                };
+                Body::Acknowledgement(Acknowledgement {
+                    outcome,
+                    restored,
                     losses: losses
                         .iter()
                         .map(|a| kvik_files::record::AckedLoss {
@@ -259,8 +297,10 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 panic!("not generated: {:?}", r.op)
             }
         };
-        written_at.insert(r.epoch, r.at);
-        records.push(Record::new(r.epoch, 0, r.at, body));
+        for (e, body) in (epoch(r)..).zip([body].into_iter().chain(also)) {
+            written_at.insert(e, r.at);
+            records.push(Record::new(e, 0, r.at, body));
+        }
     }
     let c = Catalogue::replay(&records).expect("the mirror's records replay");
     let sealed_hot = |f: &FileId| {

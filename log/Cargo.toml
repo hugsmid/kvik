@@ -1,7 +1,8 @@
 [package]
 name = "kvik-log"
 version = "0.1.0"
-description = "On-disk log format of the kvik time-series store: segment files, blocks, checksums and the durable mark"
+# Internal to `kvik`, which re-exports what an application needs.
+description = "On-disk log format of the kvik time-series store: segment files, blocks, checksums and the durable mark; outside kvik's 1.0 compatibility promise"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

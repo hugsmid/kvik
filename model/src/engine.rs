@@ -20,6 +20,7 @@ mod faults;
 mod gates;
 mod labels;
 mod lost;
+mod parameters;
 mod provisional;
 mod recovery;
 mod release;
@@ -513,6 +514,13 @@ pub enum ManifestOp {
         identity: Position,
         /// The epoch of the quarantine record naming its finding.
         finding: u64,
+    },
+    /// A file recorded lost is listed again, its copy swapped in (`format.md`
+    /// A.14 `0x21`; Q-12876). The files a store with a backup records lost
+    /// stay listed here, so there it only ends the file's loss.
+    FileBack {
+        /// The file.
+        file: FileId,
     },
     /// An acknowledgement or closing record (§8 Acknowledging a loss,
     /// Self-repair): each loss with its range as reported then and its
@@ -1646,6 +1654,7 @@ impl Disk {
                     Corruption::File(..) => None,
                 }))
                 .collect(),
+            ManifestOp::FileBack { file: f } => file(f).into_iter().collect(),
             ManifestOp::Quarantine { .. }
             | ManifestOp::Residence { .. }
             | ManifestOp::FileLost { .. } => Vec::new(),
@@ -1722,35 +1731,46 @@ impl Disk {
                 | ManifestOp::Acknowledge { .. }
                 | ManifestOp::Quarantine { .. }
                 | ManifestOp::Residence { .. }
-                | ManifestOp::FileLost { .. } => Vec::new(),
+                | ManifestOp::FileLost { .. }
+                | ManifestOp::FileBack { .. } => Vec::new(),
             })
             .collect()
     }
 
-    /// Files recorded lost, each with its loss's identity and finding epoch.
+    /// Files recorded lost and not listed again since (Q-12876), each with
+    /// its loss's identity and finding epoch.
     pub fn lost_files(&self) -> Vec<(FileId, Position, u64)> {
-        self.manifest
-            .iter()
-            .filter_map(|r| match r.op {
+        let mut out = Vec::new();
+        for r in &self.manifest {
+            match r.op {
                 ManifestOp::FileLost {
                     file,
                     identity,
                     finding,
-                } => Some((file, identity, finding)),
-                _ => None,
-            })
-            .collect()
+                } => out.push((file, identity, finding)),
+                ManifestOp::FileBack { file } => out.retain(|(f, ..)| *f != file),
+                _ => {}
+            }
+        }
+        out
     }
 
-    /// Retired files, each with the record that retired it: its epoch and
-    /// the files that replaced it (added by the same record).
+    /// Retired files not listed again since (Q-12876), each with the record
+    /// that retired it: its epoch and the files that replaced it (added by
+    /// the same record).
     pub fn retired(&self) -> BTreeMap<FileId, (u64, Vec<FileId>)> {
         let mut out = BTreeMap::new();
         for r in &self.manifest {
-            if let ManifestOp::Publish { added, retired, .. } = &r.op {
-                for f in retired {
-                    out.insert(*f, (r.epoch, added.iter().map(|a| a.file).collect()));
+            match &r.op {
+                ManifestOp::Publish { added, retired, .. } => {
+                    for f in retired {
+                        out.insert(*f, (r.epoch, added.iter().map(|a| a.file).collect()));
+                    }
                 }
+                ManifestOp::FileBack { file } => {
+                    out.remove(file);
+                }
+                _ => {}
             }
         }
         out
@@ -1760,11 +1780,17 @@ impl Disk {
     pub fn listed_at(&self, epoch: u64) -> Vec<FileId> {
         let mut set = BTreeSet::new();
         for r in self.manifest.iter().take_while(|r| r.epoch <= epoch) {
-            if let ManifestOp::Publish { added, retired, .. } = &r.op {
-                set.extend(added.iter().map(|a| a.file));
-                for f in retired {
-                    set.remove(f);
+            match &r.op {
+                ManifestOp::Publish { added, retired, .. } => {
+                    set.extend(added.iter().map(|a| a.file));
+                    for f in retired {
+                        set.remove(f);
+                    }
                 }
+                ManifestOp::FileBack { file } => {
+                    set.insert(*file);
+                }
+                _ => {}
             }
         }
         set.into_iter().collect()
@@ -2806,6 +2832,7 @@ impl Model {
         match plan {
             Err(existing) => Ok(existing),
             Ok(ev) => {
+                let ev = ev.resolve_lateness(self.config.lateness_bound);
                 let RegistryEvent::Define { id, .. } = ev else {
                     unreachable!()
                 };
@@ -3170,7 +3197,7 @@ impl Model {
                 (Some(n), Some(s)) => observed && !future && r.t < n.saturating_sub(2 * s),
                 _ => false,
             };
-            let bound = def.options.lateness_bound.unwrap_or(cfg.lateness_bound);
+            let bound = def.lateness_bound_at(r.t).unwrap_or(cfg.lateness_bound);
             let late = synced && (out_of_order || wall.saturating_sub(reach) > bound);
             let fact = Fact {
                 series: r.series,
@@ -3720,7 +3747,7 @@ impl Model {
         c.runners.retain(|f, _| funnels.contains_key(f));
         c.emitted.retain(|f, _| funnels.contains_key(f));
         for (id, f) in funnels {
-            if let Some(cond) = f.condition
+            if let Some(cond) = parameters::condition_in_force(&v.registry, &f)
                 && !c.runners.contains_key(&id)
             {
                 let r = Runner::new(cond, mono);
@@ -4019,14 +4046,14 @@ impl Model {
                 .map(|s| (s, self.latest(s).ok().flatten()))
                 .collect();
             let inc = incarnation(&decl, &v.routes, *id).unwrap_or(Position::ORIGIN);
-            let condition = f.condition.as_ref().map(|cond| {
+            let condition = parameters::condition_in_force(&v.registry, f).map(|cond| {
                 let latch = self
                     .disk
                     .latches
                     .get(&(decl.id, *id))
                     .filter(|l| l.incarnation == inc)
                     .map(|l| &l.state);
-                let history = self.resume_history(f, cond);
+                let history = self.resume_history(f, &cond);
                 let mut runner = Runner::resume(
                     cond.clone(),
                     self.mono,
@@ -5671,9 +5698,10 @@ impl Model {
     /// Replaces a quarantined hot copy with a verified copy from another tier,
     /// by a manifest record, so not while the engine cannot write (§8 Corrupt
     /// block). Returns whether a copy was swapped in.
-    /// A recorded loss the copy holds again is closed as restored in full
-    /// (§8 Self-repair stage 1); a copy of a file holding a closed loss is
-    /// not swapped in (Q-246).
+    /// A file recorded lost is listed again first (Q-12876). A recorded loss
+    /// the copy holds again is closed as restored in full (§8 Self-repair
+    /// stage 1); a copy of a file holding a closed loss is not swapped in
+    /// (Q-246).
     pub fn restore_file(&mut self, f: FileId) -> bool {
         let writable = self.vol.as_ref().is_some_and(|v| !v.read_only);
         if writable
@@ -5686,6 +5714,7 @@ impl Model {
             // The copy answered: the object is looked up again (§8
             // Self-repair, Lost in the bucket).
             self.disk.judged_lost.remove(&f);
+            self.list_again(f);
             self.close_restored(f);
             true
         } else {
@@ -6511,14 +6540,16 @@ fn build_trees(
 ) -> BTreeMap<SeriesId, SeriesTree> {
     registry
         .all()
-        .map(|d| {
-            let rs: Vec<(Nanos, Value)> = view::summarised_series(current, d.id)
-                .into_iter()
-                .map(|f| (f.t, f.value))
-                .collect();
-            (d.id, SeriesTree::build(params_of(d), &rs))
-        })
+        .map(|d| (d.id, build_tree(d, current)))
         .collect()
+}
+
+fn build_tree(d: &SeriesDef, current: &BTreeMap<(SeriesId, Nanos), Fact>) -> SeriesTree {
+    let rs: Vec<(Nanos, Value)> = view::summarised_series(current, d.id)
+        .into_iter()
+        .map(|f| (f.t, f.value))
+        .collect();
+    SeriesTree::build(params_of(d), &rs)
 }
 
 /// The last position before the first gap in sorted, distinct positions: the

@@ -65,7 +65,7 @@ pub enum Held {
     LossOpen(RecordPosition),
     /// Item 8: no checked registry seed at or above the segment's last position.
     NoSeed,
-    /// Item 9: the segment holds a label change and no label part in force covers it (A.19 Release; Q-9986).
+    /// Item 9: the segment holds a label change and no label part covers it (`spec.md` §7 Release; Q-9986).
     NoLabelPart,
     /// Backup row 1 (precondition 1): no backup is attached in this run (Q-10246).
     BackupDetached,
@@ -144,8 +144,8 @@ pub struct Facts<'a> {
     pub labels_through: Option<u64>,
 }
 
-/// Item 9 (A.19 Release): a segment holding a label change waits for a covering part; with a backup always, as no
-/// part is uploaded yet (Q-9995).
+/// Item 9 (`spec.md` §7 Release): a segment holding a label change waits for a covering part; with a backup always, until
+/// label parts are built (Q-13177).
 pub fn label_part_missing(f: &Facts, last_sequence: u64) -> bool {
     f.has_labels && (f.backup.is_some() || f.labels_through.is_none_or(|t| t < last_sequence))
 }

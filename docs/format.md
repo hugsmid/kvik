@@ -224,10 +224,23 @@ region, or the torn tail, that holds it.
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
   new major version.
-- Within a major version, additions are new block types, columns, entry types and fields under the critical and
-  ignorable rule, and fields in reserved space. Fixed-size record arrays carry their record size, and a reader
+- Within a major version, an addition takes a **new id** (a block type, column, entry type or field) under the
+  critical and ignorable rule, or uses reserved space. Fixed-size record arrays carry their record size, and a reader
   ignores a record's unknown tail (A.8).
-- Every released format version has golden files in the repository, read by the current code in CI.
+- No existing field, column, enumeration or encoding is widened within a major version (Q-13060). 1.0 reads a value
+  outside a known range as invalid content, that is as damage, not as a version refusal. The exceptions are the values
+  this format refuses by name (Values this version does not define): undefined fact flag bits and the one-byte codes of
+  a facts block (A.5); the one-byte codes of an entry and the tag that starts a value, a label item's `op` included
+  (A.6); commit flag bits (A.7); the one-byte codes, layout flag bits and tested zero bytes of a manifest record
+  (A.14); a latch state and the tag of a gate point (A.15); and the flags, class, level and other codes that
+  `format-compacted.md` lists as version refusals.
+- A new critical block type in a log segment also needs that segment's header at `format_major` 2 (A.4). A known valid
+  position leads to a refusal at the new block, but damage ahead of the segment's first one would be read as a loss.
+- An addition that carries data is never skippable: a skippable block after the last batch is zeroed as a torn tail.
+- Every released format version has golden files in the repository, read by the current code in CI. The **kept files**
+  are never changed or removed, and CI pins their hashes (Q-13276): single files in `kvik/tests/kept`, and in
+  `cli/tests/kept` one whole store for each release (Q-13277), which the current code opens, verifies, adds to and
+  opens again.
 
 ## A.4 Log segment (`kind = 1`)
 
@@ -239,10 +252,14 @@ commit block. A batch never spans files. Unsealed segments are created ahead of 
 |---:|---|---|---|
 | `0x01` | facts | no | readings, in arrival order |
 | `0x02` | entries | no | definitions, parameters, aliases, retirements, scale raises, site-zone and tzdata entries, routing changes, recovery entries |
+| `0x03` | reserved | no | no 1.0 writer writes it; a 1.0 reader refuses it as unsupported (Q-13058) |
 | `0x0F` | commit | no | ends a batch |
 | `0x10` | segment index | yes | written at seal: which series the segment holds |
 | `0x11` | series batches | yes | written at seal, after the segment index, when series are in few batches: each series' batches (A.8a) |
 | `0x7F` | trailer | no | written at seal: marks the file as sealed |
+
+A log segment with `format_major` 2 is reserved for segments that may hold block `0x03`; a 1.0 build refuses it at its
+header, before anything else in the file (Q-13058, Q-13059).
 
 **Sequence assignment.** Entries take consecutive sequences in the order they appear: block by block, and row
 by row inside a block. Sequences start at 1; `last_sequence = 0` in any structure means empty. The first entry of a
@@ -374,6 +391,7 @@ and ignorable rule.
 | 7 | text heap | bytes | exactly when a row has `value_type = 5` | plain |
 | 8 | `changed_at` | u64 | exactly when a row has flag bit 6 | plain |
 | 9 | `scale` | u8, 0–18 | exactly when a row has `value_type = 2` | plain, run-length |
+| 12 | reserved | | never in 1.0: critical, refused as unsupported (Q-13058) | |
 
 - `value` holds the IEEE-754 bit pattern (f64), the two's-complement integer (i64; never `i64::MIN`, which is out of
   range, `spec.md` §2.1), the index or 0/1 in the low
@@ -466,7 +484,8 @@ Series definition fields, all critical:
 | 25 | excess precision | u8: 0 round, 1 refuse, 2 auto-raise | value type 2 |
 | 26 | maximum scale | u8, 0–18, at least field 5 | field 25 = 2 |
 | 27 | staleness limit set | u8: 1 S was set by the caller, 0 S follows the expected interval | always; also in a parameter change carrying 8 |
-| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
+| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | after 1.0: written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
+| 29 | reserved | | never in 1.0: critical, refused as unsupported (Q-13058) |
 
 **Checks** (a failure makes the block invalid, A.2; the presence and recovery checks are invalid content): `length`
 or a field overrunning its container; a critical field out of order or repeated when not marked repeated; a value
@@ -493,7 +512,7 @@ first, so a log entries block never reaches the 16 MiB body limit of A.2 (Q-111)
 | 24 | 8 | `commit_time` | non-decreasing within a generation by construction: `received_at` and the commit time are the wall clock when the batch is formed, raised to the previous batch's commit time; a reader does not test it |
 | 32 | 8 | `batch_bytes` | from the first byte of the batch's first block header up to, not including, this block's header, padding included; so this header is at `o + batch_bytes`, where `o` is the batch's offset |
 | 40 | 4 | `batch_crc32c` | CRC32C over `store_id` (16 bytes), `file_id` (u64), `o` (u64), then bytes 0..12 of the header of every block before the commit block, in order: each header without its `header_crc32c`, so that the bodies are reached through their `body_crc32c` (a header followed by its own CRC32C would cancel out of the sum, Q-119) |
-| 44 | 4 | `flags` | zero in this version. Bit 0 is kept for `written`: a flagged batch, acknowledged once written (`spec.md` §3 Commit), holding only facts of series at the `written` level. Every set bit, bit 0 included, is critical (common rules) |
+| 44 | 4 | `flags` | zero in this version. Bit 0 is kept for `written` (after 1.0, roadmap 5.5b): a flagged batch, acknowledged once written (`spec.md` §3 Commit), holding only facts of series at the `written` level. Every set bit, bit 0 included, is critical (common rules) |
 
 A checksum-valid commit block with a flag set, reached from a valid position, is a version refusal at its offset; at a
 resynchronisation candidate it is one only where the batch is otherwise complete (A.2, Q-4140). Bit 0 is refused until
@@ -524,7 +543,8 @@ the rule for every fixed-size record array. A reader that is catching up, and co
 of its series is listed **and** `has_entries` is clear; otherwise they read at least its entries blocks.
 
 `min_t` is the least `t`. `max_t` is the greatest *reach* of a reading and does not depend on tzdata: `t` for kinds
-other than interval, `t + d` for a fixed interval, `t + 50 h` for `day`, `t + 33 days` for `month`.
+other than interval, `t + d` for a fixed interval, `t + 50 h` for `day`, `t + 33 days` for `month`. `kvik verify` holds
+a record's `min_t` only to at or below the least `t`, and its `max_t` only to at or above the greatest `t` (Q-13397).
 A reader does not check the segment index against the batches; it is a hint for skipping and estimates, so a sealer must compute it from the rows it wrote.
 
 ### A.8a Series batches body (written at seal; Q-1150)
@@ -655,7 +675,9 @@ while it exists; a new file is created only when none exists.
   inside a segment with a kept batch after it; each seal state of A.4; a sealed segment with series batches (A.8a); a mark with one torn slot; a stale mark below
   acknowledged batches after a power loss; a batch with an undefined commit flag and one with bit 0 (A.7), and, from roadmap 5.5b, flagged batches beyond a same-boot mark, then an unflagged one; a block with an unknown ignorable and an unknown critical element; the
   store descriptor; a manifest with a torn tail and one with a corrupt middle record; a registry file; a log
-  directory root and group, a series directory and a status file (A.18).
+  directory root and group, a series directory and a status file (A.18). The store descriptor, a cursor file, a lease,
+  a last-uploaded marker and an uploaded record are kept files (A.3), as is a whole store with sealed segments, a
+  segment in use, compacted files and a tree.
 - A fuzz target for the block reader and for each body decoder, the mark, manifest record, cursor, lease and registry
   file decoders included: no input may cause a panic or an out-of-bounds read; nothing is allocated from a declared count or
   length before it is checked against the body, and decoded output is bounded by the row and entry limits. The
@@ -723,9 +745,12 @@ while it exists; a new file is created only when none exists.
   `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
   uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
-  outcome 4; otherwise both stay. `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
-  has passed since the start, whatever became of `N` (Q-11301); `kvik verify` warns of it and does not judge
-  `N.copy.tmp` (Q-11304). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  outcome 4; otherwise both stay. Where `N` is retired and named by a file-scoped lost-range record, the first case
+  lists it again by a publish record before the outcome 5, only while its loss is open, and the second changes nothing:
+  outcome 4 would name the finding seen and so close the loss (Q-12876). `N.damaged-<e>` is removed once an
+  acknowledgement names finding `e` seen and an hour has passed since the start, whatever became of `N` (Q-11301);
+  `kvik verify` warns of it and does not judge `N.copy.tmp` (Q-11304).
+  A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
@@ -750,16 +775,22 @@ while it exists; a new file is created only when none exists.
   `STORE` is a single local copy until it is uploaded, repaired by an operator from the bucket's copy (`spec.md` §8
   Deep, roadmap 8.2). Every other file's
   `store_id` must equal `STORE`'s.
-- **`file_id`** is unique per store and kind across all generations and never reused. The next id of a kind is 1 +
+- **`file_id`** is unique per store and kind across all generations and never reused. The next id of a kind (kind 18
+  excepted: A.19) is 1 +
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
-  `file_id` or generation differs from the file name is refused, never scanned or deleted: at a start, and when a
-  reader opens, for every sealed segment no record lists, unless its bytes equal those of the sealed segment its header
-  names, whose own header agrees with its name; a writer sets that copy aside (the log leaves it out; the file stays
-  where it is), and a reader sets nothing aside and
-  reads through the original (Q-4162). A header that cannot be read or fails
-  its checksum is left to the segment's own checks (A.9; Q-4161).
+  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless its bytes equal those
+  of the sealed segment its header names, whose own header agrees with its name; a writer sets that copy aside (the log
+  leaves it out; the file stays where it is), and a reader sets nothing aside and reads through the original (Q-4162).
+  A writer checks every sealed segment no record lists, at its start. A reader checks a sealed segment before it takes
+  anything from it, or rules it out by its index (A.8): the call that meets a misnamed one fails (Q-12687, Q-12699). At
+  its open it checks those nearest the mark: the 64 file ids up to the mark's, and the ids above it until 4 in a row are
+  absent (Q-12700, Q-12819). A file further above the mark refuses a writer's start and no reader, which takes nothing
+  from it. One a manifest record lists is not refused by name: what may lie in it is
+  incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete (Q-12820). A
+  header that cannot be read or fails
+  its checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
   `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
@@ -925,7 +956,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
 - **Canonical writing.** A record's own fields in ascending id order, a repeated field's values in the order stated
-  for it; then field 100; then any ignorable fields it was read with, in their order. A record of a reserved or
+  for it; then field 100; then any ignorable fields it was read with, in ascending id order. A record of a reserved or
   unknown skippable type keeps its fields in their order, field 100 placed before the first field with a higher id.
 - **File description** (the value of a field that names a file, at most 65,535 bytes): 0 kind `u8` (1 log segment,
   2 compacted segment); 1 class `u8` (0 none, for a log segment; 1 current; 2 revision); 2 flags `u8` (bit 0: the
@@ -937,13 +968,21 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   segment other than the file itself; first is at or below last. In a description of that length, a kind or input
   kind other than 1 or 2 and a class above 2 are version refusals in both parsers (Q-7300); the reserved bytes and
   the reserved flag bits are not read (Q-12977). This is everything a self-describing file's header
-  and trailer say about it (below), so a record that names a file repeats its kind, position range and hash.
+  and trailer say about it (below), so a record that names a file repeats its kind, position range and hash. No record
+  of any type names a file of kind 18 (A.19), in a description or by a bare kind: a description of an unknown kind is
+  a version refusal, so an older binary would refuse the whole store (Q-13177, Q-13396).
 - Publish and retire (`0x21`): repeated field 1, a file published; repeated field 2, a file retired; each a file
   description, each list in strictly ascending order of kind and id, at least one file in all, no file in both.
   One record publishes and retires atomically: a compaction of log segments publishes its outputs and retires
   nothing (log segments are never retired by compaction, `spec.md` §7), a compaction of compacted files publishes its
   outputs and retires its compacted inputs. No epoch lists a compacted file live together with a compacted file it
-  names as an input (invariant 14 as the records show it). Repeated field 3, a layout, one per published compacted
+  names as an input (invariant 14 as the records show it). A record that retires nothing may list a retired compacted
+  file **again**, with the same description, once its verified copy was swapped in: allowed only for a file a
+  file-scoped lost-range record names, whose latest such record is above its latest listing and below its retirement,
+  and for no other retired file; it needs no field 3 when an earlier record gave the file's layout (Q-12876). The file
+  keeps its first publish epoch and is not listed at an epoch from its retirement to below the listing. The
+  record has no new field, so a binary without this rule does not refuse it as a newer version: it holds its manifest
+  writer, its reader reports no fault, and `kvik verify` reports damage under A.14 (Q-13685). Repeated field 3, a layout, one per published compacted
   file in the order of field 1, or none in a record written without it (provisional, Q-792, Q-1850): 0 kind `u8`
   (2); 1 level `u8`; 2 flags `u8` (bit 0 entries, bit 1 set-aside chunks, bit 2 `complete`, bit 3 name range; any other
   bit is a version refusal); 3 reserved `u8`; 4 run count `u32`; 8 `file_id` `u64`; 16 period start `i64`; 24 period length
@@ -1001,8 +1040,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   restatement `u32`, at least 1; 8 `file_id` `u64`; in strictly ascending order of generation then `file_id`, each
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
-  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). In every range
-  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
+  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
+  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
+  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
@@ -1020,11 +1060,17 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
   lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
   for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
-  (Q-7024, Q-7037). In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
+  (Q-7024, Q-7037). The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
+  happens to it later, and also while it is still live between this record and its retirement; one lost again after
+  such a listing takes the finding of its new record. In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
   commit times of the file's first and last entry inside the range (Q-7023). Any other scope, and a cause (field 7) outside 1 to 5, is a version refusal in both
   parsers, here and in a nested lost range, so no rebuild leaves such a record out (Q-7300). Both
   parsers refuse a field below `0x8000` that `0x23` does not define, except field 0, which the log parser reads as padding and skips. A rebuild restates a
-  file-scoped record it can read and never lists its file live; one that lost the record lists a file that verifies
+  file-scoped record it can read and never lists its file live, unless a record it carries lists the file again or
+  a closing record of outcome 1 over the loss shows that a corrupt one did, which it then restates; a carried listing
+  is taken as it was, though the loss or the retirement it followed is corrupt. With the listing corrupt and no valid
+  closing record, though the outcome 5 written between them is valid, the file stays lost and its loss is reported;
+  no swap brings it back, since its finding is cleared. A rebuild that lost the record lists a file that verifies
   live again and holds one in quarantine, with no loss restated (Q-7027, Q-7310). Binaries up to train 15 differ by
   parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
   refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their
@@ -1194,11 +1240,11 @@ its own prefix, which the engine never sees.
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
 <sid>/probe                                          the conditional-write probe
 <sid>/files/<kind:2 hex>/<generation:8 hex>-<file_id:16 hex>   a file of any other kind (A.1)
-<sid>/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>   a label part (A.19)
+<sid>/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>   reserved, unused in 1.0: no label part is uploaded (A.19)
 <sid>/probe/<nonce:32 hex>                           a checksum probe; stored only by a bucket that is refused (Q-213)
 ```
-  A log segment (kind 1) is only under `log/` and a label part (kind 18) only under `labels/`; `files/01/` and
-  `files/12/` name nothing. A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
+  A log segment (kind 1) is only under `log/`; `files/01/` and `files/12/` name nothing, and neither does `labels/` in
+  1.0, whose prefix stays reserved (kind 18, A.19). A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
   restatement; a restatement of `00000000` in the second form names nothing. Both forms share the prefix
   `<sid>/log/<generation>-<file_id>`. A store puts to a key only content it has not put there before or the same
   bytes again, so an object under an earlier restatement of a file is never replaced, never removed by the engine,
@@ -1510,58 +1556,36 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 ## A.19 Label part (`kind = 18`)
-Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a
-version refusal, so this section may change until then (Q-11536). Until they arrive, nothing writes or reads a part
-but `kvik verify`, and the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7 Release).
+Not in the 1.0 freeze: this section may change until label parts are built, after 1.0 (`roadmap.md`). A label part is
+a local file derived from the sealed log. No manifest record names one, and none is ever uploaded or on cold (Q-13177).
+A 1.0 binary writes none and leaves those it finds alone; only `kvik verify` reads one. A part carries its own
+`format_major`. Until parts are built, the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7
+Release).
 
 The label changes (A.6 type 10) of the kept log of one generation with a sequence in `(after, through]`, each with its
 position, in an immutable file on the hot tier: `registry/labels/<generation>-<after>-<through>-<file_id>.lab`
-(`spec.md` §2.1 Labels, Q-892). Never on cold.
+(`spec.md` §2.1 Labels, Q-892).
 
 - **Layout.** An A.1 header (kind 18; `generation` that of its positions; `base_sequence` 0), then zero or more
   entries blocks (type `0x02`, the A.6 body, type 10 entries only), then one **summary** block (type `0x40`, 24
   bytes): 0 `after: u64`; 8 `through: u64`; 16 `entry_count: u32`; 20 `block_count: u32`, the entries blocks before
   it. Entries come in position order, positions rising strictly, each above `after` and at most `through`. Canonical
   writing as A.16.
-- **Name and id.** `file_id` is the next of kind 18 by A.12's rule: 1 + the highest of kind 18 among local names,
-  ids named by any manifest record (each upload is recorded there) and any rebuild record's floor. It is in the
-  header and the name and breaks a tie between two parts of one range. **A part is removed locally**, for whatever
-  reason (invalid, merged, set aside), only once a part with a higher `file_id` is durable (synced, its directory
-  synced), so the highest local id never falls: no name, and with a backup no bucket key, is ever used twice
-  (Q-1042). When nothing replaces a removed part, a part with no entries is written first to carry the higher id. A header whose
+- **Range.** `through` is the last sequence of a sealed segment, never above the last synced mark; `after` is 0 or the
+  `through` of the part before.
+- **Name and id.** `file_id` is 1 + the highest of kind 18 among local names; no manifest record counts, since none
+  names a part. It is in the header and the name. A part, valid or not, is removed only once one whose range holds its
+  own, with a higher `file_id`, is durable (synced, its directory synced); that one may hold no entries. A header whose
   generation or `file_id` differs from the name, or a summary whose `after` or `through` does, is invalid.
-- **Writing.** Written to a temporary name, synced, renamed, and the directory synced (on the first write
-  `registry/labels/` is created and `registry/` synced); never changed. A part never names a position above the last
-  synced mark. The writer writes one after a seal whose segment carries `has_labels` (A.8), covering the label
-  changes above the last part, and at a clean stop for label changes not yet sealed. A crash between a seal and its
-  part leaves a flagged segment with no part.
-- **Chains.** The first part of a generation has `after` 0; each later one starts where one in force ends. The label
-  state is the fold over the generations in order, each up to the position its successor was restored from.
-- **The parts in force** are the valid covering set of a generation with the fewest parts, the higher `file_id`
-  winning a tie; a part wholly covered by a valid merged part is ignored. Parts are merged when more than a threshold
-  exist (provisionally 64, 16 on the minimal class; the writer's choice, which no reader depends on): one new part
-  replaces them, and the inputs are removed after the grace hour (`spec.md` §7 Retired files). A merge exists only once renamed after its sync; leftover temporary files are removed at a start.
-- **Reading.** Every sealed segment above the last part in force whose index carries `has_labels` is read for its
-  entries blocks, then the tail above the sealed segments. A segment without the flag holds no label change. The
-  writer's start lists `registry/labels/` once and opens no part; parts are loaded and checked when labels are first
-  needed. A reader lists the directory when it first needs labels, and again only when its cut passes a flagged
-  sealed segment above the parts it holds or a part it holds can no longer be opened.
-- **At a start.** Whether a part's `through` is a source of F, as the registry file's is (A.16), is open (Q-1043);
-  a `through` read from a name alone is not checked and is never evidence by itself.
-- **Checks.** As A.16, with kind 18, only type 10 entries, positions inside `(after, through]` and the name matching.
-  A part that fails a check, is missing, overlaps a recorded lost range, holds positions set aside by a restore, or
-  differs from the local log of its range is invalid and rebuilt from the kept log (compacted files' entries and
-  flagged segments); a newer `format_major` or an unknown critical element is a version refusal.
-- **Restore to P.** Parts wholly at or below P stay; the entries at or below P of a part spanning P are written as a
-  new part ending at P; parts above P go with the positions set aside.
-- **Backup.** Each part is uploaded once under `labels/` (A.17) and recorded like any uploaded file; a restore lists
-  the part objects and takes the covering set up to its position, and one that finds none rebuilds labels from the
-  uploaded files, or fails. The engine never deletes from the bucket (`spec.md` §8 Bucket): an input part's object is
-  retired only in the backup record, which stops a restore from taking it, and only after the merged part covering
-  it is uploaded and verified and the grace hour has passed; the object stays.
-- **Release.** A log segment that carries `has_labels` is removed locally only once a part covering its label
-  changes has been written and read back, and, on a store with a backup, uploaded and verified (`spec.md` §8
-  Eviction, Q-745).
+- **Final name.** A file gets its `.lab` name only once it has been read back from the device and compared, change by
+  change, with what it was made from. It is never changed afterwards.
+- **Validity.** A part is valid when it passes its own checks (as A.16, with kind 18, only type 10 entries, positions
+  inside `(after, through]` and the name matching), its `through` is at or below the mark, and its `through` is the end
+  of a segment of its generation that the catalogue lists, live or released. A newer `format_major` or an unknown
+  critical element is a version refusal. An overlap with a recorded lost range is not a fault: the part may be the last
+  holder of a change whose segment was lost afterwards. `kvik verify` reports one as a note (Q-13178).
+
+When parts are written, merged and read, and how a release uses one, is settled when they are built.
 
 ## B. Outline of the remaining files (not yet normative)
 

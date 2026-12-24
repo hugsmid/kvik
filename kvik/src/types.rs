@@ -69,6 +69,7 @@ pub struct SavedPoint {
 
 /// The answer for a saved point (spec §7 Readers, Reset stamp and saved points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PointCheck {
     /// Nothing was reset since: every position up to the point still names what it named.
     Kept,
@@ -90,10 +91,10 @@ impl fmt::Display for Position {
 #[non_exhaustive]
 pub enum Value {
     /// A 64-bit float. NaN and ±∞ are recorded as quality bad with no value
-    /// (spec §2.5). A decimal series takes it too, converted to its shortest
-    /// decimal representation.
+    /// (spec §2.5).
     F64(f64),
     /// `units × 10^−scale`, for a decimal series.
+    #[doc(hidden)]
     Decimal {
         /// Units.
         units: i64,
@@ -215,9 +216,11 @@ pub enum Outcome {
         /// Recorded although the duplicate check could not run (spec §2.4).
         unchecked: bool,
         /// A decimal value rounded to the series' scale.
+        #[doc(hidden)]
         rounded: bool,
         /// A decimal value that does not fit `i64` units at the series'
         /// scale, recorded with quality bad and no value (spec §2.5).
+        #[doc(hidden)]
         out_of_range: bool,
     },
     /// An identical repeat, dropped (spec §2.4).
@@ -358,6 +361,7 @@ pub struct FactFlags {
     /// value.
     pub no_value: bool,
     /// A decimal value rounded to the series' scale.
+    #[doc(hidden)]
     pub rounded: bool,
 }
 

@@ -18,6 +18,7 @@ use kvik_files::restore::RestoredFile;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 
+mod lost_back;
 mod model_twin;
 mod recheck;
 mod start;
@@ -498,7 +499,10 @@ fn record_file_lost_is_accepted_after_the_copy_wait_and_never_before() {
             .contains("the copy wait has passed")
     );
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
-    assert_eq!(step(&w), CopyStep::Idle);
+    assert!(
+        matches!(step(&w), CopyStep::Waiting { .. }),
+        "Q-12876: the copy is still asked for while the loss is open"
+    );
     w.shutdown().unwrap();
 }
 

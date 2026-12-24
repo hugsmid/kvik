@@ -987,6 +987,7 @@ fn generator_coverage() {
     let (mut tails, mut kept_after_reboot, mut recovery_failed) = (0usize, 0usize, 0usize);
     let mut outranked = 0u64;
     let (mut retired, mut leases) = (0usize, 0usize);
+    let mut refolded = 0usize;
     for _ in 0..200 {
         let ops = strat.new_tree(&mut runner).unwrap().current();
         let (mut m, ids) = machine();
@@ -994,7 +995,12 @@ fn generator_coverage() {
             let tail_before = m.disk.tail_len();
             let discarded_before = m.counters.batches_discarded;
             let was_up = m.is_up();
+            let trees = match op {
+                Op::Parameters { .. } => m.trees().ok().cloned(),
+                _ => None,
+            };
             apply(&mut m, &ids, op).unwrap();
+            refolded += usize::from(trees.is_some_and(|t| &t != m.trees().unwrap()));
             tails += usize::from(m.disk.tail_len() > 0);
             recovery_failed += usize::from(
                 matches!(op, Op::Restart(true) | Op::PowerLoss(Some(true))) && m.is_read_only(),
@@ -1029,6 +1035,10 @@ fn generator_coverage() {
     );
     assert!(retired > 10 && leases > 50);
     assert!(facts > 1000 && revisions > 50 && discarded > 10 && overflows > 10);
+    assert!(
+        refolded > 20,
+        "{refolded} parameter changes moved the trees"
+    );
     assert!(outranked > 20);
     assert!(compacted > 20 && uploaded > 20);
     assert!(tails > 50 && kept_after_reboot > 15 && recovery_failed > 5);

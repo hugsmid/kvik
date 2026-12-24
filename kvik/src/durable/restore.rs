@@ -84,6 +84,7 @@ pub(crate) fn restorer<S: BackupSink + 'static>(
     let mode = match mode {
         RestoreMode::Full => PlanMode::Full,
         RestoreMode::Drill => PlanMode::Drill,
+        #[cfg(feature = "unstable")]
         RestoreMode::Partial(_) => {
             return Err(BackupError::NotSupportedYet {
                 what: "partial restore",

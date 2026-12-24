@@ -5,8 +5,7 @@ use std::time::Duration;
 use crate::time::{LocalTime, Timestamp, ZoneName};
 use crate::types::SeriesId;
 
-/// Value type of a numeric series, fixed for its life (the scale of a
-/// decimal series can only be raised).
+/// Value type of a numeric series, fixed for its life.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ValueType {
@@ -14,13 +13,15 @@ pub enum ValueType {
     #[default]
     F64,
     /// An `i64` in units of 10<sup>−scale</sup>: exact sums (spec §5.6).
-    /// Not supported by the model backend yet.
+    /// Not supported yet by either backend.
+    #[doc(hidden)]
     Decimal {
         /// Decimal scale.
         scale: u8,
     },
 }
 
+#[cfg(feature = "unstable")]
 impl ValueType {
     /// A decimal type with the default scale of 4.
     pub const fn decimal() -> Self {
@@ -30,6 +31,7 @@ impl ValueType {
 
 /// What a decimal series does with a value that has more decimal places than
 /// its scale (spec §2.1 `excess precision`).
+#[cfg(feature = "unstable")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExcessPrecision {
@@ -57,6 +59,7 @@ pub enum StateValues {
 }
 
 /// The calendar unit of a calendar-length interval series (spec §2.1).
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CalendarUnit {
@@ -81,8 +84,9 @@ pub enum IntervalLength {
         /// Phase.
         phase: Duration,
     },
-    /// A local day or month in a zone fixed for the series. Not supported by
-    /// the model backend yet.
+    /// A local day or month in a zone fixed for the series. Not supported
+    /// yet by either backend.
+    #[doc(hidden)]
     Calendar {
         /// Day or month.
         unit: CalendarUnit,
@@ -112,7 +116,7 @@ pub enum Kind {
     },
     /// UTF-8 text, at most 255 bytes.
     Text,
-    /// An amount over an interval of fixed or calendar length.
+    /// An amount over an interval.
     Interval {
         /// Value type.
         value: ValueType,
@@ -199,7 +203,9 @@ impl CounterRules {
 }
 
 /// A series definition (spec §2.1). Defining a series that already exists
-/// with the same definition returns its id. Build it with
+/// with the same definition returns its id; an expected interval, staleness
+/// limit, counter rules or lateness bound left `None` is not compared, so a
+/// changed default never conflicts. Build it with
 /// [`SeriesSpec::new`] and the setters, or set fields on `default()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -219,7 +225,8 @@ pub struct SeriesSpec {
     pub record_on_change: bool,
     /// Counter rules; counters only. `None` takes the defaults.
     pub counter: Option<CounterRules>,
-    /// Lateness bound; `None` takes the default of 5 minutes.
+    /// Lateness bound; `None` takes `limits.default_lateness_bound` (5
+    /// minutes) at the first definition, which stores it.
     pub lateness_bound: Option<Duration>,
     /// `Some` for a versioned series (spec §2.1).
     pub versioned: Option<ChangedAtKind>,
@@ -228,6 +235,7 @@ pub struct SeriesSpec {
     /// Retention class.
     pub retention: RetentionClass,
     /// Excess-precision policy of a decimal series.
+    #[cfg(feature = "unstable")]
     pub excess_precision: ExcessPrecision,
 }
 
@@ -297,24 +305,26 @@ impl SeriesSpec {
     }
 
     /// Sets the excess-precision policy.
+    #[cfg(feature = "unstable")]
     pub fn excess_precision(mut self, policy: ExcessPrecision) -> Self {
         self.excess_precision = policy;
         self
     }
 }
 
-/// A change of a series' parameters from an effective time (spec §2.1).
+/// A change of a series' parameters (spec §2.1), for `Store::set_parameters`.
 /// Fields left `None` are unchanged.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ParameterChange {
-    /// New expected interval.
+    /// New expected interval. The staleness limit becomes 3 × it unless one
+    /// was set; the summary levels a series stores never change.
     pub expected_interval: Option<Duration>,
-    /// New staleness limit.
+    /// New staleness limit: not supported yet.
     pub staleness: Option<Duration>,
-    /// New lateness bound.
+    /// New lateness bound, for readings with `t` at or after the effective time.
     pub lateness_bound: Option<Duration>,
-    /// New counter rules.
+    /// New counter rules: not supported yet.
     pub counter: Option<CounterRules>,
     /// New retention class: takes effect at its position, not at the
     /// effective time (spec §2.1).
@@ -391,7 +401,8 @@ pub struct SeriesInfo {
     pub name: String,
     /// Every name, in the order given (the first is the defining name).
     pub names: Vec<String>,
-    /// The definition as given.
+    /// The definition with the parameters in force: every default resolved, the
+    /// staleness limit `None` unless it was set.
     pub spec: SeriesSpec,
     /// Staleness limit in force, if any.
     pub staleness: Option<Duration>,

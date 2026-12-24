@@ -118,7 +118,7 @@ pub(super) fn wait_started(st: &Store) {
     wait_started_of(&st.w);
 }
 
-fn wait_started_of(w: &Writer) {
+pub(super) fn wait_started_of(w: &Writer) {
     let job = w.tree.clone().expect("a tree job");
     let deadline = Instant::now() + HANG;
     while !job.started() {
@@ -425,7 +425,8 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
         }),
         ..ParameterChange::default()
     };
-    st.w.set_parameters(id, &change).unwrap();
+    st.w.set_parameters(id, crate::time::Timestamp::MIN, &change)
+        .unwrap();
     let p = st.params();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);

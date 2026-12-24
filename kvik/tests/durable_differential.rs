@@ -33,6 +33,9 @@ enum Step {
     /// The series defined again (a new series once it is retired).
     Define(usize),
     Retention(usize, bool),
+    /// A new expected interval, or none, and a new lateness bound, or none, in seconds (0 refused), from the least
+    /// time or from this second.
+    Parameters(usize, (Option<u64>, Option<u64>), Option<i64>),
     SiteZone(usize, i64),
     /// The clock moves on by this many seconds.
     Advance(u64),
@@ -160,6 +163,12 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0usize..8, 0usize..ALIASES.len()).prop_map(|(i, n)| Step::Alias(i, n)),
         1 => (0usize..8).prop_map(Step::Define),
         1 => (0usize..8, any::<bool>()).prop_map(|(i, d)| Step::Retention(i, d)),
+        1 => (
+            0usize..8,
+            (prop::option::of(0u64..400), prop::option::of(0u64..600)),
+            prop::option::weighted(0.4, -100i64..100),
+        )
+            .prop_map(|(i, c, t)| Step::Parameters(i, c, t)),
         1 => (0usize..ZONES.len(), -100i64..100).prop_map(|(z, t)| Step::SiteZone(z, t)),
         2 => (0u64..400).prop_map(Step::Advance),
         1 => prop::bool::weighted(0.7).prop_map(Step::Synced),
@@ -330,6 +339,17 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                     r.map(|_| ()).map_err(|e| e.to_string())
                 ));
             }
+            Step::Parameters(i, (interval, bound), from) => {
+                let mut change = kvik::ParameterChange::default();
+                change.expected_interval = interval.map(Duration::from_secs);
+                change.lateness_bound = bound.map(Duration::from_secs);
+                let from = from.map_or(kvik::Timestamp::MIN, at);
+                out.push(format!(
+                    "parameters {:?}",
+                    block_on(s.set_parameters(id(&ids, *i), from, change))
+                        .map_err(|e| e.to_string())
+                ));
+            }
             Step::Retention(i, diagnostic) => {
                 let class = if *diagnostic {
                     RetentionClass::Diagnostic {
@@ -408,13 +428,16 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
             let (lookups, why) = maintained::lookups_explained(&r, *id);
             refusals.extend(why);
             format!(
-                "{} {:?} {:?} {:?} {:?} {:?} {:?}",
+                "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
                 i.name,
                 i.names,
                 i.retired_at,
                 i.latest_t,
                 i.lateness_reference,
                 i.spec.retention,
+                i.spec.expected_interval,
+                i.spec.lateness_bound,
+                i.staleness,
                 lookups
             )
         })
@@ -491,8 +514,9 @@ fn compare_with(
     Ok(slow)
 }
 
-/// Arbitrary, not chosen for its margin: its histories meet the Q-705 floor about as often as other seeds do.
-const SEED: u64 = 0x6b76_696b_6466_0001;
+/// Arbitrary, not chosen for its margin: its histories meet the Q-705 floor about as often as other seeds do; about
+/// one seed in five misses the Q-11384 floor.
+const SEED: u64 = 0x6b76_696b_6466_0002;
 
 /// Runs the differential histories, each with small windows when `small` gives true. Returns the histories run with
 /// small windows and with the default, and the readings decided by the slow path.

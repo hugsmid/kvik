@@ -22,3 +22,10 @@ path = "fuzz_targets/envelope.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "uploaded"
+path = "fuzz_targets/uploaded.rs"
+test = false
+doc = false
+bench = false

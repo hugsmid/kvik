@@ -276,4 +276,17 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn a_mark_of_a_newer_version_reports_the_marks_own_versions() {
+        let mut b = slot(7).encode();
+        b[8..12].copy_from_slice(&4u32.to_le_bytes());
+        let crc = crc32c(&b[..124]);
+        b[124..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            read_mark(&b, &[9; 16]).unwrap_err().versions(),
+            (4, MARK_VERSION)
+        );
+        assert_eq!(MARK_VERSION, 3);
+    }
 }

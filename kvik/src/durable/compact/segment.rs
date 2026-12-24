@@ -25,6 +25,13 @@ struct Shape {
     commit: Commit,
 }
 
+impl Shape {
+    /// Bytes it is counted at.
+    fn cost(&self) -> u64 {
+        64 + 48 * self.blocks.len() as u64
+    }
+}
+
 /// What the sealer wrote about a segment: positions and per-series fact counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Sealed {
@@ -59,6 +66,8 @@ pub(super) struct Segment {
     len: usize,
     bytes: Vec<u8>,
     shapes: Option<Vec<Shape>>,
+    /// The sum of `shapes`' costs, kept because the run asks for it after every step.
+    shapes_held: u64,
     next: usize,
     pub(super) sealed: Sealed,
 }
@@ -74,6 +83,7 @@ impl Segment {
             len,
             bytes: Vec::new(),
             shapes: None,
+            shapes_held: 0,
             next: 0,
             sealed: Sealed::default(),
         })
@@ -89,11 +99,13 @@ impl Segment {
 
     /// Bytes this segment holds in memory.
     pub(super) fn held(&self) -> u64 {
-        let shapes = self.shapes.as_ref().map_or(0, |s| {
-            s.iter()
-                .map(|b| 64 + 48 * b.blocks.len() as u64)
-                .sum::<u64>()
-        });
+        self.bytes.capacity() as u64 + self.shapes_held
+    }
+
+    /// [`Self::held`] with the shapes added up afresh.
+    #[cfg(test)]
+    pub(super) fn recounted_held(&self) -> u64 {
+        let shapes = self.shapes.iter().flatten().map(Shape::cost).sum::<u64>();
         self.bytes.capacity() as u64 + shapes
     }
 
@@ -133,6 +145,7 @@ impl Segment {
         let Some(s) = shapes.get(self.next) else {
             self.bytes = Vec::new();
             self.shapes = Some(Vec::new());
+            self.shapes_held = 0;
             return Ok(Event::End);
         };
         self.next += 1;
@@ -220,7 +233,7 @@ impl Segment {
                 .filter(|&(_, n)| n > 0)
                 .collect(),
         };
-        let shapes = report
+        let shapes: Vec<Shape> = report
             .batches
             .iter()
             .map(|b| Shape {
@@ -240,6 +253,7 @@ impl Segment {
                 commit: b.commit,
             })
             .collect();
+        self.shapes_held = shapes.iter().map(Shape::cost).sum();
         self.shapes = Some(shapes);
         Ok(())
     }
