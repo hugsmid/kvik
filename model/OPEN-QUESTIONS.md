@@ -17045,3 +17045,18 @@ bytes pass the check of `spec.md` §3 Segments, so the creation was tried again 
 whatever the free bytes say. Health says `Reason::FilesRefused` with the free bytes until a creation succeeds
 (`refused_creations_wait_a_second_each_spend_no_id_and_are_reported`).
 **Settle by.** Settled.
+
+## Q-13814 — A tree whose log above its checkpoint was released (lead)
+Lead, durability. Nothing holds a release back to the tree's checkpoint K.
+**Scenario.** A store runs for longer than `log.release_after` with the tree off, or with checkpoints that fail, and
+releases segments above K. The tree continued from K lacks the released facts, and the next checkpoint makes that lasting.
+**Ruled (lead).** A start, a checkpoint and a reader ask the manifest whether anything above K was released, in K's
+generation or a later one, and then discard the tree or read facts. Roots of earlier builds may be wrong already and
+nothing in them tells, so such a root is discarded once where the store has ever released log, by the manifest or
+because the manifest was rebuilt; a store that released nothing keeps its tree. A root written under the rule has 1 in
+its header's `format_minor` (`format-tree.md` T.12 Released log), a field an earlier build writes as 0 and ignores, so
+after a downgrade the root is judged once more. Pinned in `kvik/src/durable/tree/released_rebuild_tests/above_k.rs` and
+`a_tree_scan_from_an_older_generation_ends_where_the_log_above_it_was_released`.
+**Question for the second pass of the format freeze.** Whether this stays in `format_minor`, the one place where that
+field decides anything, or takes a field of the root's body with a new `format_major`.
+**Settle by.** The format freeze.

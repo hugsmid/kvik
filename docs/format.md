@@ -112,7 +112,7 @@ elsewhere, so a reader passes over it and the writer replaces it.
 |---|---|---|---|
 | A.1 | another `kind` than the file's name gives | not the file looked for: an error of its own or invalid, never a version refusal | a kind is not added inside a file |
 | A.1 | newer `format_major` | refused; a lease is invalid (A.15) | the layout is unknown; a lease only holds files back |
-| A.1 | `format_minor`, `flags`, bytes 56..60 | not read; a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
+| A.1 | `format_minor`, `flags`, bytes 56..60 | not read, a tree root's `format_minor` apart (`format-tree.md` T.12); a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
 | A.2 | block type | refused, or skipped with `skippable`; at a place a compacted file names, invalid | the rule above; no block of a compacted file is skippable |
 | A.2 | `flags` bits 1 to 7, bytes 2..4 | not read; in a tree file, rebuilt | a later critical meaning takes a new block type (Q-12978) |
 | A.5, `format-chunk.md` | column id | refused below `0x80`, else skipped | the rule above |
@@ -220,7 +220,8 @@ region, or the torn tail, that holds it.
   versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150) by the log, manifest,
   `STORE`, lease, cursor, derived, file and chunk readers; a tree file (`format-tree.md`) must carry exactly the
   supported version, and 0 is refused there (Q-7900).
-- `format_minor` is the writer's minor version when the file was created. It is diagnostic: compatibility is decided
+- `format_minor` is the writer's minor version when the file was created. It is diagnostic, but for a tree root, whose
+  writer's start rule it gives (`format-tree.md` T.12 Released log): compatibility is decided
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
   new major version.

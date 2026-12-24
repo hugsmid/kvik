@@ -413,7 +413,7 @@ impl DurableReader {
             &self.env,
             self.store_id,
             v.cut(),
-            v.lost_ranges(),
+            (v.lost_ranges(), v.log_released),
         )
     }
 
@@ -822,6 +822,7 @@ impl DurableReader {
             self.cuts.clone(),
         );
         v.closed_taken = w.closed_seen;
+        v.log_released = log.ever_released();
         Ok(Arc::new(v))
     }
 

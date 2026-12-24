@@ -23,6 +23,8 @@ use crate::series::{ChangedAtKind, Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, Value};
 
+mod above_k;
+
 const S: i64 = 1_000_000_000;
 const MIN: i64 = 60 * S;
 const HOUR: i64 = 60 * MIN;

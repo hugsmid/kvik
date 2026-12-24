@@ -152,6 +152,7 @@ fn t3(w: &World) {
             now: w.now,
             reset_after: None,
             lost: &[],
+            released: false,
         },
         |_| false,
     )
