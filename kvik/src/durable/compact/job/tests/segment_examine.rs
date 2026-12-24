@@ -114,6 +114,7 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
     let twin = listed_store("examine-crash-twin");
     let w = twin.open(Job::ListOnly);
     let d = first_listed(&twin, &w.store_id);
+    await_segment_ahead(&twin);
     damage(&twin, &d);
     let ops = ops_of_a_quarantine(&twin, &w, &d);
     w.shutdown().unwrap();
@@ -126,9 +127,10 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         let r = listed_store(&format!("examine-crash-{n}"));
         let w = r.open(Job::ListOnly);
         let d = first_listed(&r, &w.store_id);
+        // Before the damage: the writer's maintenance quarantines a damaged segment it reads.
+        await_segment_ahead(&r);
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
-        await_segment_ahead(&r);
         r.fs.crash_after(n);
         for _ in 0..50 {
             if e.next() == Next::Idle {
