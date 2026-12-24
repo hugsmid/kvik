@@ -647,7 +647,7 @@ mod tests {
             Ok(())
         }
         fn sync_data(&self) -> io::Result<()> {
-            self.0.sync_data()
+            unreachable!("a new segment's length is synced with its data")
         }
         fn sync_all(&self) -> io::Result<()> {
             self.0.sync_all()
@@ -661,6 +661,18 @@ mod tests {
         fn try_lock_exclusive(&self) -> io::Result<bool> {
             self.0.try_lock_exclusive()
         }
+    }
+
+    #[test]
+    fn a_new_segment_is_synced_with_its_metadata() {
+        let fs = Halting {
+            fs: MemFs::new(),
+            halt: Arc::default(),
+            left: Arc::new(AtomicUsize::new(usize::MAX)),
+        };
+        create_segment(&fs, &new_segment(256 << 10), &fs.halt).unwrap();
+        let syncs = fs.fs.ops().iter().filter(|o| o.op == MemOp::Sync).count();
+        assert_eq!(syncs, 1);
     }
 
     #[test]
