@@ -169,7 +169,7 @@ impl Pair {
 
 /// Q-10552: the log's maintenance thread creates the segment ahead of use (a zero fill, its sync, a directory sync)
 /// while the store runs; a countdown set before the creation ends would count its operations or not by timing.
-fn await_segment_ahead(w: &World) {
+pub fn await_segment_ahead(w: &World) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let ops = w.fs.ops();
@@ -265,7 +265,8 @@ fn invalidate_last_batches(w: &World, n: usize) {
     }
 }
 
-/// The log's zero fill of a new segment writes in chunks of this size; a batch write is smaller.
+/// The log's zero fill of a new segment writes in chunks of this size; the batch writes of this bridge, one reading
+/// each, are smaller.
 const FILL_CHUNK: u64 = 64 << 10;
 
 /// Every fact position of the series, in order: positions differ between the backends, their order does not.
