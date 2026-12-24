@@ -383,25 +383,44 @@ fn the_origin_is_followed_by_the_first_batch_of_the_log_and_by_no_later_one() {
     assert_eq!(released.commit_time_after(LogPos::default()), None);
 }
 
+/// `batch` in `generation`, committed at 100.
+fn batch_of(generation: u32, first: u64) -> ReadEvent {
+    let ReadEvent::Batch(mut b) = batch(first, vec![fact(0, 1.0)]) else {
+        unreachable!()
+    };
+    (b.first.generation, b.last.generation) = (generation, generation);
+    b.commit_time = 100;
+    ReadEvent::Batch(b)
+}
+
 /// Every generation starts at sequence 1 (`spec.md` §2.3), so only its first batch follows the end of the one before.
 #[test]
 fn the_last_batch_of_a_generation_is_followed_by_the_first_of_the_next() {
-    let g1 = |first: u64| {
-        let ReadEvent::Batch(mut b) = batch(first, vec![fact(0, 1.0)]) else {
-            unreachable!()
-        };
-        (b.first.generation, b.last.generation) = (1, 1);
-        b.commit_time = 100;
-        ReadEvent::Batch(b)
-    };
     let p = |sequence| LogPos {
         generation: 0,
         sequence,
     };
-    for (first, want) in [(1, Some(100)), (2, None)] {
+    for (generation, first, want) in [(1, 1, Some(100)), (1, 2, None), (2, 1, None)] {
+        let at = format!("{generation}:{first}");
         let mut i = Index::without_facts();
-        i.apply(&[batch(5, vec![fact(0, 1.0)]), g1(first)], MARK);
-        assert_eq!(i.commit_time_after(p(5)), want, "{first}");
-        assert_eq!(i.commit_time_after(p(6)), None, "{first}: 6 is missing");
+        i.apply(
+            &[batch(5, vec![fact(0, 1.0)]), batch_of(generation, first)],
+            MARK,
+        );
+        assert_eq!(i.commit_time_after(p(5)), want, "{at}");
+        assert_eq!(i.commit_time_after(p(6)), None, "{at}: 6 is missing");
     }
+}
+
+/// A cursor file may name any position.
+#[test]
+fn the_last_position_there_can_be_has_no_batch_that_follows_it() {
+    let last = |generation| LogPos {
+        generation,
+        sequence: u64::MAX,
+    };
+    let mut i = Index::without_facts();
+    i.apply(&[batch(5, vec![fact(0, 1.0)]), batch_of(1, 1)], MARK);
+    assert_eq!(i.commit_time_after(last(0)), None);
+    assert_eq!(i.commit_time_after(last(1)), None);
 }

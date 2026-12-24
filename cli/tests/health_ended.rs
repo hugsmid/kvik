@@ -14,7 +14,7 @@ use kvik_backup::fake::{MemSink, block_on};
 use kvik_log::directory::{Family, generations};
 use kvik_log::fs::StdFs;
 
-/// Where the child of [`a_killed_store_exits_zero_once_its_file_is_stale`] keeps its store.
+/// Where the child of [`a_killed_store_exits_one_once_its_file_is_stale_until_it_opens_again`] keeps its store.
 const CHILD_DIR: &str = "KVIK_HEALTH_ENDED_CHILD";
 
 fn is_free(dir: &std::path::Path) -> bool {
@@ -36,7 +36,7 @@ fn a_store_shut_down_cleanly_exits_zero_once_its_file_is_stale() {
 }
 
 #[test]
-#[ignore = "the writer that a_killed_store_exits_zero_once_its_file_is_stale runs as a child and kills"]
+#[ignore = "the writer that a_killed_store_exits_one_once_its_file_is_stale_until_it_opens_again runs as a child and kills"]
 fn child_writer() {
     let Some(dir) = std::env::var_os(CHILD_DIR) else {
         return;
@@ -46,7 +46,7 @@ fn child_writer() {
 }
 
 #[test]
-fn a_killed_store_exits_zero_once_its_file_is_stale() {
+fn a_killed_store_exits_one_once_its_file_is_stale_until_it_opens_again() {
     let d = Dir::new("killed");
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "child_writer"])
@@ -60,6 +60,63 @@ fn a_killed_store_exits_zero_once_its_file_is_stale() {
     child.wait().unwrap();
     assert!(is_free(&d));
     age(&d);
+    assert_unclean(&health(&d));
+    let s = open(&d, Failing::new());
+    until("the start never cleared it", || {
+        let said = health(&d);
+        (said.code == Some(0), said.all)
+    });
+    block_on(s.shutdown()).unwrap();
+    age(&d);
+    let said = health(&d);
+    assert_eq!(said.code, Some(0), "{}", said.all);
+}
+
+/// Exit 1 with the time of the last write; no writer holds the store.
+fn assert_unclean(said: &Said) {
+    assert_eq!(said.code, Some(1), "{}", said.all);
+    assert!(said.has(&["status", "writer", "none"]), "{}", said.all);
+    assert!(
+        said.all
+            .contains("the store stopped without a shutdown and last wrote its status at 20"),
+        "{}",
+        said.all
+    );
+}
+
+#[test]
+fn a_store_opened_and_closed_at_once_leaves_a_clean_stop() {
+    let d = Dir::new("at-once");
+    for _ in 0..3 {
+        let s = block_on(Store::open(config(&d, Failing::new()))).unwrap();
+        block_on(s.shutdown()).unwrap();
+        age(&d);
+        let said = health(&d);
+        assert_eq!(said.code, Some(0), "{}", said.all);
+        assert!(said.has(&["status", "writer", "none"]), "{}", said.all);
+    }
+}
+
+/// Power lost after the rename and before the bytes reached the disk (`format.md` A.18: the file is not synced).
+#[test]
+fn a_store_whose_last_status_file_is_torn_exits_one_and_one_without_a_file_zero() {
+    let d = Dir::new("torn");
+    let s = open(&d, Failing::new());
+    await_status(&d);
+    block_on(s.shutdown()).unwrap();
+    let (_, path) = generations(&StdFs, &d, Family::Status).remove(0);
+    let whole = std::fs::read(&path).unwrap();
+    for len in [0, whole.len() / 2] {
+        std::fs::write(&path, &whole[..len]).unwrap();
+        let said = health(&d);
+        assert_eq!(said.code, Some(1), "{}", said.all);
+        assert!(
+            said.all.contains("its last status file does not read"),
+            "{}",
+            said.all
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
     let said = health(&d);
     assert_eq!(said.code, Some(0), "{}", said.all);
 }
@@ -119,8 +176,7 @@ fn a_faulted_store_that_cannot_write_a_last_file_exits_one_while_it_holds_the_lo
         said.all
     );
     let _ = block_on(s.shutdown());
-    let said = health(&d);
-    assert_eq!(said.code, Some(0), "{}", said.all);
+    assert_unclean(&health(&d));
 }
 
 #[test]
