@@ -6,6 +6,7 @@ use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
+use crate::durable::read::chunks::{Chunks, LiveFile};
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
@@ -334,4 +335,85 @@ fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
     assert!(rebuilt[0] < whole[0], "the file's facts are gone");
     assert_eq!(rebuilt[2], whole[2], "the others are not");
     w.shutdown().unwrap();
+}
+
+/// The live file whose period holds `t`.
+fn holding(r: &Rig, w: &Writer, t: i64) -> FileDescription {
+    let all = Chunks::try_read(&r.fs, &r.dir, &w.store_id, u64::MAX).unwrap();
+    let held = |f: &&LiveFile| {
+        let l = &f.layout;
+        f.class == FileClass::Current
+            && (l.period_start..l.period_start + l.period_len).contains(&t)
+    };
+    let f = all.files().iter().find(held).unwrap();
+    let mut live = live_compacted(w).into_iter();
+    live.find(|d| d.file_id == f.file_id).unwrap()
+}
+
+fn index_offset(r: &Rig, w: &Writer, f: &FileDescription) -> usize {
+    use kvik_chunk::file::{CompactedFile, Identity};
+    let id = Identity {
+        store_id: w.store_id,
+        generation: f.generation,
+        file_id: f.file_id,
+    };
+    let file = CompactedFile::open(r.fs.read(&n_path(r, f)).unwrap(), &id, None);
+    usize::try_from(file.unwrap().trailer().index_offset).unwrap()
+}
+
+/// Q-12881: what a tree rebuilt without a file's rows would cover as empty is refused, and right again once the file
+/// is whole; the periods above the file are covered meanwhile.
+#[test]
+fn a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it() {
+    for (name, damaged, newer) in [
+        ("unread-damaged", true, false),
+        ("unread-damaged-newer", true, true),
+        ("unread-missing", false, false),
+        ("unread-missing-newer", false, true),
+    ] {
+        let (r, w, id, _) = two_files(name, true);
+        let whole = settled(&r, &w, id);
+        let (a, b) = (holding(&r, &w, 1), holding(&r, &w, 2 * WEEK));
+        assert_ne!(a.file_id, b.file_id);
+        damage(&r, &a);
+        assert!(w.record_file_lost(call(&a)).unwrap().report.recorded);
+        w.shutdown().unwrap();
+        drop(w);
+        let w = open(&r);
+        if newer {
+            put(&w, id, r.config.env.clock.wall().0 - 1);
+        }
+        let path = n_path(&r, &b);
+        let good = r.fs.read(&path).unwrap();
+        // The state is built before the damage, which a build of it would refuse.
+        let own = w.reader().unwrap();
+        own.with_latest(|_| Ok(())).unwrap();
+        if damaged {
+            r.fs.poke(&path, index_offset(&r, &w, &b) + 20, b"XXXXXXXX");
+        } else {
+            r.fs.remove_file(&path).unwrap();
+        }
+        let tried = w.settle_store().map(|_| ()).map_err(|e| format!("{e:?}"));
+        assert!(tried.is_err(), "{name}");
+        let covered = root(&r).covered;
+        assert!(!covered.is_empty(), "{name}: {tried:?}");
+        assert!(
+            covered.iter().all(|c| c.from >= 3 * WEEK),
+            "{name}: {covered:?}"
+        );
+        let (got, want, _) = counts(&own, id);
+        drop(own);
+        assert!(want.is_err(), "{name}: {want:?}");
+        assert_eq!(got, want, "{name}");
+        if !damaged {
+            r.fs.open(&path, kvik_log::fs::OpenMode::CreateNew).unwrap();
+        }
+        r.fs.poke(&path, 0, &good);
+        let _ = w.shutdown();
+        drop(w);
+        let w = open(&r);
+        let healed = settled(&r, &w, id);
+        assert_eq!(healed[2], whole[2], "{name}");
+        w.shutdown().unwrap();
+    }
 }

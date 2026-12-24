@@ -15831,6 +15831,9 @@ as for late data. The swap of a live file recomputes nothing: its rows were neve
 recorded lost file matches it, but there the rows were left out from the lost-range record to the listing, so an
 aggregate tree or series directory rebuilt in that time lacks them after the file is back (inferred from the code, not
 measured). Reads of facts and the closing count are right either way.
+A file that cannot be read and that no record names is another case: a tree rebuilt meanwhile takes its period as holding
+rows of every series, so it covers the periods above it and stops at that file with its name, never covering its rows as
+empty (`a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it`).
 **Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
 rebuild after the listing reads them (`a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows`). The
 tree root's count (Q-13286) does not tell the trees apart: the record stays, so one built between the two still agrees
