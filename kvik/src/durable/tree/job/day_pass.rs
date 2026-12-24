@@ -11,10 +11,9 @@ use kvik_tree::part::ENTRY_WEIGHT;
 use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Fact, SeriesAt, TreeFiles};
 
-use super::losses::report;
+use super::losses::{each_folded_row, report};
 use super::{Writes, facts_from};
 use crate::durable::index::Stored;
-use crate::durable::read::source::each_row;
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 use crate::durable::reader::facts::plan;
@@ -161,12 +160,11 @@ pub(super) fn unit(
         let ids: Vec<SeriesId> = members.iter().map(|&i| SeriesId(series[i].id)).collect();
         let plan = plan(r, v, &ids, ReadView::Current).map_err(|e| e.to_string())?;
         let mut rows: Vec<Vec<Stored>> = members.iter().map(|_| Vec::new()).collect();
-        each_row(r, v, &plan, from, to - 1, |s| {
+        each_folded_row(r, v, &plan, from, to - 1, |s| {
             if let Ok(k) = ids.binary_search(&SeriesId(s.row.series_id)) {
                 rows[k].push(s);
             }
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
         for rows in &rows {
             report(r, v, rows);
         }

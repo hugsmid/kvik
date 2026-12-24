@@ -18,6 +18,11 @@ pub(super) struct Standing {
     answered: Vec<(LogPos, LogPos)>,
     /// The global floor of the root that discard published: only nodes at or above it leave the ranges out.
     floor: u64,
+    /// The losses that stood while the tree's job read facts since that discard: nodes may leave them out unanswered.
+    folded: Vec<(LogPos, LogPos)>,
+    /// Losses withdrawn whose facts nodes may leave out though they read whole again (Q-13582, Q-13777), each with the
+    /// floor of the root the next discard published; none yet: `u64::MAX`.
+    returned: Vec<(LossReport, u64)>,
     recorded: Arc<[LostRange]>,
     /// Rises with every change to the losses found or recorded and to the marks of compacted files.
     changes: u64,
@@ -28,11 +33,25 @@ impl Standing {
         self.changes += 1;
     }
 
-    /// A withdrawn loss that is found again was readable in between, so nodes may have taken its facts back.
+    /// A withdrawn loss that is found again was readable in between, so nodes may have taken its facts back. One that
+    /// was neither answered nor folded without needs nothing: no node leaves its facts out.
     pub(super) fn withdrawn(&mut self, l: &LossReport) {
-        if let Some((first, last)) = range(l) {
-            self.answered.retain(|&(a, z)| last < a || z < first);
+        let Some((first, last)) = range(l) else {
+            return;
+        };
+        let nodes = self.answered.len() + self.folded.len();
+        let apart = |&(a, z): &(LogPos, LogPos)| last < a || z < first;
+        self.answered.retain(apart);
+        self.folded.retain(apart);
+        if self.answered.len() + self.folded.len() < nodes {
+            self.returned
+                .retain(|(r, _)| !(l.first <= r.first && r.last <= l.last));
+            self.returned.push((l.clone(), u64::MAX));
         }
+    }
+
+    pub(super) fn recorded(&self) -> &Arc<[LostRange]> {
+        &self.recorded
     }
 
     fn answers(&self, l: &LossReport, floor: u64) -> bool {
@@ -48,10 +67,23 @@ fn range(l: &LossReport) -> Option<(LogPos, LogPos)> {
 }
 
 impl State {
+    /// `ranges` less those withdrawn since they were taken, whose facts are read again.
+    fn still_found(&self, mut ranges: Vec<(LogPos, LogPos)>) -> Vec<(LogPos, LogPos)> {
+        ranges.retain(|&(first, last)| {
+            let mut found = self.found.iter().filter_map(range);
+            found.any(|(a, z)| a <= first && last <= z)
+        });
+        ranges
+    }
+
+    /// The losses that nodes of tree floor `floor` may differ from the facts in: those found that no discard has
+    /// answered for it, and those withdrawn that none has since.
     fn unanswered(&self, floor: u64) -> impl Iterator<Item = &LossReport> {
+        let returned = self.standing.returned.iter();
         self.found
             .iter()
             .filter(move |l| !self.standing.answers(l, floor))
+            .chain(returned.filter(move |r| floor < r.1).map(|r| &r.0))
     }
 }
 
@@ -89,17 +121,33 @@ impl Latch {
     /// `ranges` were taken before any fact its nodes are folded from was read (Q-2182).
     pub(crate) fn answer(&self, ranges: Vec<(LogPos, LogPos)>, floor: u64) {
         let mut s = self.lock();
-        s.standing.answered = ranges;
+        s.standing.answered = s.still_found(ranges);
+        s.standing.folded.clear();
         s.standing.floor = floor;
+        for r in &mut s.standing.returned {
+            r.1 = r.1.min(floor);
+        }
     }
 
     /// Notes that no node holds a fact of those of `ranges` above `k`, the K of the root a checkpoint starts from:
     /// `ranges` were taken before the checkpoint's cut. A discard then need not follow once K has passed them.
     pub(crate) fn answer_above(&self, ranges: Vec<(LogPos, LogPos)>, k: LogPos) {
-        let answered = &mut self.lock().standing.answered;
-        for r in ranges {
-            if r.0 > k && !answered.contains(&r) {
-                answered.push(r);
+        let mut s = self.lock();
+        for r in s.still_found(ranges) {
+            if r.0 > k && !s.standing.answered.contains(&r) {
+                s.standing.answered.push(r);
+            }
+        }
+    }
+
+    /// Notes that the tree's job reads facts, which leave out every loss found by now: called on both sides of the
+    /// read, as one may be found or withdrawn during it.
+    pub(crate) fn folds(&self) {
+        let mut s = self.lock();
+        let s = &mut *s;
+        for r in s.found.iter().filter_map(range) {
+            if !s.standing.folded.contains(&r) {
+                s.standing.folded.push(r);
             }
         }
     }

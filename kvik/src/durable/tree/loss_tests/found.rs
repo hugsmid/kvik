@@ -44,6 +44,7 @@ pub(in crate::durable) fn fact_batches(fs: &MemFs, dir: &Path) -> Vec<ReadBatch>
 const BAD: &[u8] = b"XXXXXXXX";
 
 /// Bytes of one batch on disk, damaged and made whole again as a test goes.
+#[derive(Clone, Debug)]
 pub(in crate::durable) struct Region {
     file_id: u64,
     at: usize,
@@ -51,6 +52,11 @@ pub(in crate::durable) struct Region {
 }
 
 impl Region {
+    /// A device read finds its segment whole (Q-10420).
+    pub(in crate::durable) fn withdrawn(&self, latch: &Latch) {
+        latch.withdraw(self.file_id);
+    }
+
     /// Within `b`, which reads whole.
     pub(in crate::durable) fn of(fs: &MemFs, dir: &Path, b: &ReadBatch) -> Region {
         let at = b.offset as usize + 40;
@@ -153,7 +159,7 @@ fn a_reader_that_has_not_read_the_damage_answers_from_the_tree() {
 
 /// A running store whose tree serves the day, its last batch but one then damaged and found by its process. Gives the
 /// day's reads before that.
-fn found_running(name: &str) -> (Store, Vec<String>) {
+pub(super) fn found_running(name: &str) -> (Store, Region, Vec<String>) {
     let mut st = whole(name);
     st.w = open(&st, 1);
     step(&st, Duration::ZERO);
@@ -161,13 +167,14 @@ fn found_running(name: &str) -> (Store, Vec<String>) {
     let (before, want, used) = day(&st, &r);
     assert!(used > 0);
     assert_eq!(before, want);
-    damage(&st);
+    let region = Region::batch(&st.fs, &st.dir, 1);
+    region.lost(&st.fs, &st.dir);
     assert_eq!(read_all(&st.fs, &st.dir, &st.w.latch), 1);
-    (st, before)
+    (st, region, before)
 }
 
 /// Steps through a checkpoint and the backfill after it.
-fn checkpoints(st: &Store) {
+pub(super) fn checkpoints(st: &Store) {
     for _ in 0..3 {
         step(st, 2 * INTERVAL);
     }
@@ -175,7 +182,7 @@ fn checkpoints(st: &Store) {
 
 #[test]
 fn the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss() {
-    let (st, before) = found_running("loss-answered");
+    let (st, _, before) = found_running("loss-answered");
     let r = st.w.reader().unwrap();
     let (got, want, used) = day(&st, &r);
     assert_eq!((used, &got), (0, &want));
@@ -196,7 +203,7 @@ fn the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_lo
 /// The cut may hold facts the loss took, so the nodes folded from it are not taken for clean.
 #[test]
 fn a_loss_found_between_the_cut_and_the_discard_is_not_answered() {
-    let (st, _) = found_running("loss-between");
+    let (st, _, _) = found_running("loss-between");
     let r = st.w.reader().unwrap();
     let w = st.w.clone();
     let late = Run::new(&st.dir, Point::TreeCut, move || found_loss_in(&w, 1, 1));

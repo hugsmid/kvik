@@ -10,6 +10,7 @@ use kvik_log::writer::Position as LogPos;
 
 use super::{Job, State};
 use crate::durable::index::Stored;
+use crate::durable::read::source::{Plan, each_row};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 
@@ -31,6 +32,21 @@ pub(super) fn report(r: &DurableReader, v: &View, rows: &[Stored]) {
         .map(|s| s.position)
         .filter(|&p| !v.chunks().compacted(p));
     r.latch().read_rows(v.lost_ranges(), log);
+}
+
+/// [`each_row`] for the nodes, which then leave out the facts of every loss that stands during the read (Q-13777).
+pub(super) fn each_folded_row(
+    r: &DurableReader,
+    v: &View,
+    plan: &Plan,
+    from: i64,
+    to: i64,
+    take: impl FnMut(Stored),
+) -> Result<(), String> {
+    r.latch().folds();
+    each_row(r, v, plan, from, to, take).map_err(|e| e.to_string())?;
+    r.latch().folds();
+    Ok(())
 }
 
 impl Job {

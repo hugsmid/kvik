@@ -50,10 +50,107 @@ fn a_loss_that_read_whole_after_its_discard_stands_again_when_found_again() {
         l.answer(l.found_ranges(), 5);
         assert!(!l.unanswered_below(&[], at(99), 5));
         l.withdraw(f.file_id);
-        assert!(!l.unanswered_below(&[], at(99), 0));
         l.note(&[f]);
         assert!(l.unanswered_below(&[], at(99), 5), "10 to {last}");
+        l.answer(l.found_ranges(), 6);
+        assert!(!l.unanswered_below(&[], at(99), 6), "10 to {last}");
     }
+}
+
+/// Q-13582.
+#[test]
+fn a_loss_withdrawn_after_it_was_answered_stands_until_the_next_discard() {
+    for by_checkpoint in [false, true] {
+        let l = Latch::default();
+        let f = find(10, 12);
+        l.note(std::slice::from_ref(&f));
+        if by_checkpoint {
+            l.answer_above(l.found_ranges(), at(9));
+        } else {
+            l.answer(l.found_ranges(), 5);
+        }
+        let stands = |k, floor| l.unanswered_below(&[], at(k), floor);
+        assert!(!stands(99, 5));
+        l.withdraw(f.file_id);
+        assert!(l.found().is_empty());
+        assert_eq!([9, 10].map(|k| stands(k, 5)), [false, true]);
+        l.answer_above(l.found_ranges(), at(9));
+        assert!(stands(99, 5), "no discard");
+        l.answer(l.found_ranges(), 7);
+        assert_eq!([6, 7, 8].map(|f| stands(99, f)), [true, false, false]);
+        l.answer(l.found_ranges(), 9);
+        assert!(!stands(99, 7), "answered once");
+    }
+}
+
+#[test]
+fn a_loss_withdrawn_before_any_answer_does_not_stand() {
+    let l = Latch::default();
+    let f = find(10, 12);
+    l.note(std::slice::from_ref(&f));
+    l.withdraw(f.file_id);
+    assert!(!l.unanswered_below(&[], at(99), 0));
+    // One answered elsewhere is no answer to it.
+    let mut other = find(20, 22);
+    other.report.file_id = Some(f.file_id + 1);
+    l.note(&[other]);
+    l.answer(l.found_ranges(), 5);
+    l.note(std::slice::from_ref(&f));
+    l.withdraw(f.file_id);
+    assert!(!l.unanswered_below(&[], at(99), 5));
+}
+
+/// Q-13777.
+#[test]
+fn a_loss_withdrawn_after_the_job_folded_without_it_stands_until_the_next_discard() {
+    let l = Latch::default();
+    let f = find(10, 12);
+    l.note(std::slice::from_ref(&f));
+    l.folds();
+    l.withdraw(f.file_id);
+    assert!(l.unanswered_below(&[], at(99), 5));
+    l.answer(l.found_ranges(), 6);
+    assert!(!l.unanswered_below(&[], at(99), 6));
+    l.note(std::slice::from_ref(&f));
+    l.folds();
+    // What the job folded before a discard is in no node after it.
+    l.answer(Vec::new(), 7);
+    l.withdraw(f.file_id);
+    assert!(!l.unanswered_below(&[], at(99), 7));
+}
+
+#[test]
+fn a_loss_withdrawn_between_the_cut_and_the_answer_is_not_answered_when_found_again() {
+    for above in [false, true] {
+        let l = Latch::default();
+        let f = find(10, 12);
+        l.note(std::slice::from_ref(&f));
+        let ranges = l.found_ranges();
+        l.withdraw(f.file_id);
+        if above {
+            l.answer_above(ranges, at(9));
+        } else {
+            l.answer(ranges, 5);
+        }
+        l.note(&[f]);
+        assert!(l.unanswered_below(&[], at(99), 5), "above {above}");
+    }
+}
+
+#[test]
+fn a_withdrawn_loss_a_record_holds_is_counted_once() {
+    let recorded: Arc<[LostRange]> = [record(10, 10, 12), record(30, 30, 30)].into();
+    let l = Latch::default();
+    l.set_recorded(&recorded);
+    let f = find(10, 12);
+    l.note(std::slice::from_ref(&f));
+    l.answer(l.found_ranges(), 5);
+    assert_eq!(l.left_out(&recorded).len(), 2);
+    l.withdraw(f.file_id);
+    assert_eq!(l.left_out(&recorded)[..], recorded[1..], "by the count");
+    assert!(!l.unanswered_below(&recorded, at(99), 5), "alone");
+    l.note(&[f]);
+    assert_eq!(l.left_out(&recorded).len(), 2);
 }
 
 #[test]

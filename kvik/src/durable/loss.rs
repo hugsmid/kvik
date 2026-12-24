@@ -180,6 +180,7 @@ impl Latch {
             let kept = f.file_id != Some(file_id);
             if !kept {
                 s.standing.withdrawn(f);
+                s.held.read_whole(s.standing.recorded(), f);
             }
             kept
         });

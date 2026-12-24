@@ -20,7 +20,6 @@ use super::read::{STRETCH_MAX, past_stretch};
 use super::stretch::Scanning;
 use crate::durable::index::Stored;
 use crate::durable::loss::Latch;
-use crate::durable::read::source::each_row;
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 use crate::durable::registry::Series;
@@ -744,7 +743,7 @@ fn facts_of(
     to: i64,
 ) -> Result<Vec<Fact>, String> {
     let mut rows: Vec<Stored> = Vec::new();
-    each_row(r, v, plan, from, to, |s| rows.push(s)).map_err(|e| e.to_string())?;
+    losses::each_folded_row(r, v, plan, from, to, |s| rows.push(s))?;
     losses::report(r, v, &rows);
     Ok(facts_from(series, rows))
 }

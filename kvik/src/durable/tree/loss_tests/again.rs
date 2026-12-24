@@ -1,10 +1,12 @@
 //! A recorded region that reads whole again, and one that is then lost again (Q-13773): the count of recorded losses
 //! a root's nodes leave out follows what the process has read, not the records alone.
 
-use super::found::Region;
+use super::found::{Region, checkpoints, found_running, read_all};
 use super::*;
+use crate::durable::pause::{Point, Run};
 use crate::durable::scan::{Gate, SCAN_GATES};
 use crate::durable::seed::tests::world::write_directory;
+use crate::durable::tree::job::INTERVAL;
 
 /// [`whole`], its last batch but one lost and recorded by a start `how`, which discards the tree and writes none.
 /// Gives the region, the boot and the day's reads before the loss.
@@ -202,4 +204,66 @@ fn a_checkpoint_that_folds_the_region_before_the_scan_has_met_it_publishes_no_ro
     region.lost(&st.fs, &st.dir);
     let lost = assert_run(&mut st, boot, "lost again");
     assert!(lost[0].contains("count: 102"), "{}", lost[0]);
+}
+
+/// Q-13582.
+#[test]
+fn a_found_loss_withdrawn_after_a_checkpoint_answered_it_discards_the_tree_once_and_the_nodes_hold_the_region_again()
+ {
+    let (mut st, region, before) = found_running("again-withdrawn");
+    checkpoints(&st);
+    let lost = assert_day(&st, false, "answered");
+    assert!(lost[0].contains("count: 101"), "{}", lost[0]);
+    let old = root(&st);
+    region.reads_whole(&st.fs, &st.dir);
+    region.withdrawn(&st.w.latch);
+    let r = st.w.reader().unwrap();
+    let (got, want, used) = day(&st, &r);
+    assert_eq!((&got, &want, used), (&before, &before, 0), "from the facts");
+    checkpoints(&st);
+    let once = root(&st);
+    assert!(once.floor > old.floor, "discarded");
+    let (got, want, used) = day(&st, &r);
+    assert_eq!((&got, &want), (&before, &before));
+    assert!(used > 0, "from nodes");
+    st.emit(Intent::Normal, &[(1_800, Some(6.0))]);
+    checkpoints(&st);
+    assert_eq!(root(&st).floor, once.floor, "once");
+    assert_day(&st, true, "after a checkpoint more");
+    st.w.shutdown().unwrap();
+}
+
+/// Q-13777.
+#[test]
+fn a_loss_the_job_folded_without_and_withdrawn_before_any_answer_discards_the_tree() {
+    let mut st = whole("again-between");
+    st.w = open(&st, 1);
+    step(&st, Duration::ZERO);
+    let r = st.w.reader().unwrap();
+    let (before, _, _) = day(&st, &r);
+    let region = Region::batch(&st.fs, &st.dir, 1);
+    // One of another segment, for which the next checkpoint writes the tree again.
+    let mut other = crate::durable::tree::tests::a_find(0, 1, 1);
+    other.report.file_id = Some(u64::MAX);
+    st.w.latch.note(&[other]);
+    let (fs, dir, latch) = (st.fs.clone(), st.dir.clone(), st.w.latch.clone());
+    let late = {
+        let region = region.clone();
+        Run::new(&st.dir, Point::TreeCut, move || {
+            region.lost(&fs, &dir);
+            assert_eq!(read_all(&fs, &dir, &latch), 1);
+        })
+    };
+    step(&st, 2 * INTERVAL);
+    drop(late);
+    let without = root(&st);
+    assert!(!without.covered.is_empty());
+    region.reads_whole(&st.fs, &st.dir);
+    region.withdrawn(&st.w.latch);
+    let (got, want, used) = day(&st, &r);
+    assert_eq!((&got, &want, used), (&before, &before, 0), "from the facts");
+    checkpoints(&st);
+    assert!(root(&st).floor > without.floor, "discarded");
+    assert_eq!(assert_day(&st, true, "written again"), before);
+    st.w.shutdown().unwrap();
 }

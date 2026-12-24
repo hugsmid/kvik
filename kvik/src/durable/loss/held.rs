@@ -9,6 +9,8 @@ use kvik_log::reader::ReadEvent;
 use kvik_log::writer::Position as LogPos;
 
 use super::{Find, Latch, State};
+use crate::durable::index::log_pos;
+use crate::health::LossReport;
 
 /// The lists [`Latch::left_out`] keeps an answer for: the writer's own and those of its reader's last views.
 const LISTS: usize = 4;
@@ -47,6 +49,15 @@ impl Held {
         self.spans.splice(over, [(first, last)]);
         self.lists.clear();
         true
+    }
+
+    /// Notes that the positions of `l`, a loss withdrawn, read whole if they reach a range of the log in `recorded`.
+    pub(super) fn read_whole(&mut self, recorded: &[LostRange], l: &LossReport) {
+        if let (Some(first), Some(last)) = (l.first.map(log_pos), l.last.map(log_pos))
+            && recorded.iter().any(|r| log_range_reached(r, first, last))
+        {
+            self.insert(first, last);
+        }
     }
 
     /// Whether it changed anything.

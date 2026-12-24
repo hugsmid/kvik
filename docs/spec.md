@@ -689,12 +689,14 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
   that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
   reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
-  (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no discard: the next checkpoint reads
-  without its facts. Delivery takes stored nodes by the same rule. A process that has not read the damage cannot know of
-  it, and may answer from the tree until it reads the damage or the loss is recorded; so may an evaluation or a query
-  already running when the loss is found. A loss whose facts a live compacted file serves (Q-10445) keeps no reader from
-  a root, but the writer's process discards the tree for it and rebuilds as for any other: until the rebuild has passed
-  them, delivery defers wide windows and readers take facts (Q-13584).
+  (Q-13287). A loss that nodes were written without and that is then withdrawn, its segment read whole, stands as one
+  found until the writer has discarded the tree for it (Q-13582). A loss found above the checkpoint, or while the tree
+  is empty, needs no discard: the next checkpoint reads without its facts. Delivery takes stored nodes by the same
+  rule. A process that has not read the damage cannot know of it, and may answer from the tree until it reads the
+  damage or the loss is recorded; so may an evaluation or a query already running when the loss is found. A loss whose
+  facts a live compacted file serves (Q-10445) keeps no reader from a root, but the writer's process discards the tree
+  for it and rebuilds as for any other: until the rebuild has passed them, delivery defers wide windows and readers
+  take facts (Q-13584).
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

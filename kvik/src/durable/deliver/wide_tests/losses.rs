@@ -179,6 +179,26 @@ fn a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole() {
     run(&mut r, 19.75);
 }
 
+/// Q-13582.
+#[test]
+fn a_funnel_takes_no_node_over_a_found_loss_withdrawn_after_it_was_answered() {
+    let mut r = a_peak("loss-withdrawn", 3 * DAY);
+    let region = Region::batch(&r.fs, &r.config.dir, 1);
+    let latch = w(&r).latch.clone();
+    region.lost(&r.fs, &r.config.dir);
+    assert_eq!(read_all(&r.fs, &r.config.dir, &latch), 1);
+    rebuild(&r);
+    r.on(|d| d.drop_folds());
+    assert_eq!(rise(&mut r, 70), [(Some(19.75), false)]);
+    region.reads_whole(&r.fs, &r.config.dir);
+    region.withdrawn(&latch);
+    let deferred = r.stats().window_deferred;
+    assert_eq!(rise(&mut r, 70), [], "no node to give 50 from");
+    assert!(r.stats().window_deferred > deferred);
+    rebuild(&r);
+    assert_eq!(rise(&mut r, 70), [(Some(50.0), false)]);
+}
+
 #[test]
 fn a_resync_and_a_reattach_over_a_found_loss_are_flagged_or_from_facts() {
     // Wider than a day there is no value to give; within it the facts give one.
