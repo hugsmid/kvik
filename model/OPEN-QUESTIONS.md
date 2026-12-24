@@ -16391,7 +16391,8 @@ Lead, limits. A reader looks by name for every file id a listing lacks below the
 it may have; a mark far past the listed segments made that walk as long as the mark says.
 **Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
 a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
-read goes on at the next segment. No gap a writer leaves, now or by an earlier build, makes a reader or an open refuse.
+read goes on at the next segment. A search for one position goes to that listing, once a call, when it has met more
+absent names than the limit. No gap below a segment that is there makes a reader or an open refuse.
 Only a mark whose own segment is gone is an error, `SegmentMissing`, or
 `GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
 `log/src/reader/tests/far_gap.rs`.

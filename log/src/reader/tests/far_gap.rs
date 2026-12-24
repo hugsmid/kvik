@@ -4,7 +4,7 @@ use super::parts_and_lookup::{fact, names, reader, store};
 use super::*;
 use crate::name::SegmentName;
 use crate::reader::segments::MAX_PROBES;
-use crate::reader::{Wanted, Within};
+use crate::reader::{Wanted, WantedAt, Within};
 use crate::store::{LOG_DIR, StoreDir};
 use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
 
@@ -183,4 +183,44 @@ fn a_listed_segment_gone_beside_a_far_gap_is_still_missing() {
         ),
         Err(e) => panic!("{e:?}"),
     }
+}
+
+/// Only a search that meets more absent names than the limit lists the directory, and once a call.
+#[test]
+fn a_lookup_at_positions_takes_no_listing_unless_too_many_names_are_absent() {
+    let f = far();
+    let mut above = Vec::new();
+    let mut below = Vec::new();
+    for e in reader(&f.fs, 78).refresh().unwrap().events {
+        if let ReadEvent::Batch(b) = e {
+            let to = if above.is_empty() && b.first.sequence <= 60 * 20 {
+                &mut below
+            } else {
+                &mut above
+            };
+            let Item::Fact(i) = &b.content.items[0] else {
+                panic!("{b:?}")
+            };
+            to.push(WantedAt {
+                series_id: i.series_id,
+                t: i.t,
+                position: b.first,
+            });
+        }
+    }
+    let near = above.split_off(above.len() - 10);
+    let listing_fails = |skip| {
+        let kind = std::io::ErrorKind::Other;
+        f.fs.fail_nth(crate::fs::FaultOp::ReadDir, LOG_DIR, skip, kind);
+    };
+    let mut r = reader(&f.fs, 79);
+    listing_fails(0);
+    let got = r.lookup_at(&near, &|_, _, _| false).unwrap();
+    assert!(got.complete.iter().all(|c| *c));
+    assert!(r.start_after(near[0].position).unwrap());
+    assert!(r.lookup_at(&below[..1], &|_, _, _| false).is_err());
+    listing_fails(2);
+    let got = r.lookup_at(&below, &|_, _, _| false).unwrap();
+    assert!(got.complete.iter().all(|c| *c));
+    assert_eq!(got.facts.len(), below.len());
 }
