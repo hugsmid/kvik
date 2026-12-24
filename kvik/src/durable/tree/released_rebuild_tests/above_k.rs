@@ -9,6 +9,7 @@ use kvik_tree::root::CHECKED_MINOR;
 
 use super::*;
 use crate::durable::reader::DurableReader;
+use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::windows::nodes::NODES_USED;
 use crate::durable::windows::{buckets, window_of};
 use crate::read::{Aggregate, CalendarWindow, Resolution, Window};
@@ -210,7 +211,10 @@ fn a_discard_the_disk_refuses_is_tried_again_and_a_clean_stop_publishes_nothing_
             rig.config.tree.enabled = true;
             let kind = std::io::ErrorKind::StorageFull;
             rig.fs.fail_nth(op, "/tree/", 0, kind);
+            // A step of `kvik-maint` would meet the fault first.
+            HAND_STEPPED_AT_OPEN.set(true);
             rig.reopen();
+            HAND_STEPPED_AT_OPEN.set(false);
             let synced = rig.w.log().as_ref().unwrap().sync_mark().unwrap();
             let job = rig.w.tree.as_ref().unwrap();
             job.step(synced, Duration::ZERO, false);
