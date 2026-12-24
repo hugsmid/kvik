@@ -157,6 +157,8 @@ impl SeriesFold {
         let Some(latch) = self.latch.get() else {
             return;
         };
+        // Q-13774: the fold may have been seeded above a region that reads whole again, whose facts it then lacks.
+        f.broken |= latch.holds_any();
         let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
         for (first, last) in latch.closed_since(&mut f.closed_seen) {
             if first <= taken && !positions_recorded(&f.recorded, first, last) {

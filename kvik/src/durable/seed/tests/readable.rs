@@ -188,6 +188,7 @@ fn a_scan_that_meets_a_recorded_region_that_reads_whole_voids_the_directory() {
         !matches!(live, crate::read::Live::None),
         "the region's only fact"
     );
+    fill(&w);
     w.shut();
     region.lost(&w);
     the_loss_leaves_no_stale_directory(&mut w);
