@@ -382,13 +382,15 @@ impl DurableReader {
 }
 
 /// The position above which a lookup of the facts above `above` and at or below `upto` asks the log. Below C(g) it is not
-/// asked, so that a segment gone or damaged there is not missed (Q-12942, Q-13724).
+/// asked, so that a segment gone or damaged there is not missed (Q-12942, Q-13724); a lookup wholly there asks above all
+/// the log holds, and reads its mark alone.
 fn log_above(v: &View, above: Option<LogPos>, upto: LogPos) -> Option<LogPos> {
     if v.chunks().files().is_empty() {
         return above;
     }
     let spans = v.chunks().tail_spans(above, upto);
-    spans.first().map_or(Some(upto), |s| s.0)
+    let first = spans.first();
+    first.map_or(Some(v.cut().durable), |s| s.0)
 }
 
 fn unreadable() -> QueryError {

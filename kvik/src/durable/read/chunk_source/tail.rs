@@ -19,7 +19,7 @@ use super::split::{agree, read, readers, segments};
 use crate::durable::buckets;
 use crate::durable::index::Stored;
 use crate::durable::reader::DurableReader;
-use crate::durable::reader::facts::{facts, facts_of};
+use crate::durable::reader::facts::{at, facts, facts_of};
 use crate::env::MemFs;
 use crate::error::QueryError;
 use crate::read::{Resolution, View as ReadView};
@@ -101,20 +101,27 @@ impl Fs for Opens {
     }
 }
 
-/// `kept` segments below C(g), and one sealed and one unsealed above it; no tree, as its reads depend on how far it is
-/// behind.
+/// `kept` segments below C(g), and one sealed and one unsealed above it, each with every series, as is the last
+/// below it; no tree, as its reads depend on how far it is behind.
 fn kept_below(name: &str, kept: usize) -> ChunkRig {
     let mut rig = ChunkRig::with_tree(name, 4, false);
     let row = |k: usize| [(k % 4, k as i64 * MS, 1.0)];
+    let every = |k: usize| [0, 1, 2, 3].map(|s| (s, k as i64 * MS, 1.0));
     rig.emit(&row(0));
     for k in 1..=kept {
-        rig.seal_then(&row(k));
+        if k + 1 < kept {
+            rig.seal_then(&row(k));
+        } else {
+            rig.seal_then(&every(k));
+        }
         // A description names a bounded number of inputs.
         if k % 100 == 0 || k == kept {
             assert!(rig.compact() > 0);
         }
     }
-    rig.seal_then(&row(kept + 1));
+    rig.seal_then(&every(kept + 1));
+    // A seal by the clock takes the batch that follows it or not: the segment in use holds one either way.
+    rig.emit(&every(kept + 2));
     rig
 }
 
@@ -174,6 +181,43 @@ fn the_first_read_of_each_shape_opens_as_many_segments_at_200_kept_below_the_com
 fn the_first_read_of_each_shape_opens_as_many_segments_at_1_000_kept_below_the_compacted_prefix_as_at_10_000()
  {
     opens_do_not_grow(1_000, 10_000);
+}
+
+/// After a read of the whole store, `at` as of ever older positions below C(g), each with an empty first span, so that it
+/// asks what lies before: the segment opens of each.
+fn opens_as_of_older_positions(rig: &ChunkRig) -> Vec<u64> {
+    let fs = Opens::new(rig.fs.clone());
+    let r = reader_on(rig, Arc::new(fs.clone()));
+    let read = || facts(r.clone(), rig.ids[0], all(), ReadView::Current).unwrap();
+    assert!(read().map(Result::unwrap).count() > 0);
+    let v = r.snapshot().unwrap();
+    let (&generation, &through) = v.chunks().through().iter().next().unwrap();
+    let log = rig.path().join(LOG_DIR);
+    fs.take(&log);
+    let mut opens = Vec::new();
+    for part in [4, 3, 2, 1] {
+        let sequence = through * part / 5;
+        let view = ReadView::AsOf(Position {
+            generation,
+            sequence,
+        });
+        let asked = r.lookups();
+        let got = at(&r, rig.ids[0], Timestamp(T0 + 10 * H), view).unwrap();
+        assert!(got.unwrap().position.sequence <= sequence);
+        assert!(r.lookups() > asked, "it asks the log");
+        opens.push(fs.take(&log).0);
+    }
+    assert_eq!(read().map(Result::unwrap).count(), read().count());
+    opens
+}
+
+#[test]
+fn at_as_of_older_and_older_positions_below_the_compacted_prefix_opens_as_many_segments_at_40_as_at_200()
+ {
+    let of = |name, kept| opens_as_of_older_positions(&kept_below(name, kept));
+    let (few, many) = (of("as-of-few", 40), of("as-of-many", 200));
+    assert_eq!(few, many);
+    assert!(few.iter().all(|&n| n == few[0] && n <= 10), "{few:?}");
 }
 
 /// Whether the batch is sealed behind, whether a run compacts what is sealed and a merge follows it, and the rows.
@@ -325,6 +369,25 @@ fn a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across
         sequence,
     });
     let held = read(&oracle, &rig, all(), below);
+    let upto_prefix = |r: &Arc<DurableReader>| {
+        let wanted = [Wanted {
+            series_id: rig.ids[0].0,
+            from: i64::MIN,
+            to: i64::MAX,
+        }];
+        let within = Within {
+            budget: u64::MAX / 4,
+            upto: Some(kvik_log::writer::Position {
+                generation,
+                sequence,
+            }),
+            ..Within::default()
+        };
+        let v = r.snapshot().unwrap();
+        r.lookup_within(&v, &wanted, within).unwrap().0.unwrap()
+    };
+    let looked = upto_prefix(&oracle);
+    assert!(!looked.is_empty());
     // The fourth is the last below C(g).
     for (gone, lost) in [
         (&s[1..2], false),
@@ -353,6 +416,7 @@ fn a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across
                 held,
                 "{which} without {gone:?}"
             );
+            assert_eq!(upto_prefix(r), looked, "{which} without {gone:?}");
             for ((shape, got), (_, want)) in answers(r, &rig).into_iter().zip(&whole) {
                 if lost {
                     assert!(got.is_err(), "{which} {shape} without {gone:?}: {got:?}");
