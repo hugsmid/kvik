@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shards of the `test` job in `.github/workflows/ci.yml`, one job per OS and shard.
+# Shards of the `test` and `test-macos` jobs in `.github/workflows/ci.yml`, one job per OS and shard.
 #
 #   test-shards.sh matrix        JSON list of shard names; fails unless check passes
 #   test-shards.sh check         checks that each default member is in exactly one shard, and lists them
@@ -21,15 +21,16 @@
 # which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower and
 # macOS about 2.3. Here at 1,024 cases (train 18): part c's library tests 590 s, durable::tree
 # 490 s, part e 450 s with its build, each led by one long property. Rebalance when a shard's
-# job nears 20 minutes.
+# job nears 20 minutes. The matrix keeps the table's order, and macOS starts two shards at a time
+# in that order, so the longest there (kvik-e, 64 minutes) is first.
 set -euo pipefail
 
 SHARDS='
+kvik-e  kvik#e
 kvik-a  kvik#a
 kvik-b  kvik#b
 kvik-c  kvik#c
 kvik-d  kvik#d
-kvik-e  kvik#e
 log     log
 model   model --rest
 '

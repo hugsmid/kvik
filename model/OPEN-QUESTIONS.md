@@ -7558,6 +7558,8 @@ slower runner. The feature adds only `time::jiff_conversions`; the second run re
 **Decision (provisional).** The jiff run keeps every test but runs in a job of its own (`test-jiff`, one per OS), so
 each job is one run of kvik's tests. Alternative not taken: narrow it to `--lib time::` plus `--doc`, which saves a
 runner per OS but no longer runs the rest of the crate with the feature on.
+**Changed 24 Dec 2026.** The jiff run is on Linux and Windows only: macOS runners are few and jobs waiting for one are
+dropped, while the feature's conversions do not depend on the system. macOS runs every other test in `test-macos`.
 Test: the `test (…, kvik)` and `test (…, kvik-jiff)` jobs each within half their limit.
 **Settle by.** The owner, before the next change to the test job's shards.
 
