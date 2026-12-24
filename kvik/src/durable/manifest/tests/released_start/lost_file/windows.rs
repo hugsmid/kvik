@@ -2,7 +2,7 @@
 //! Q-13286).
 
 use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
-use super::super::executor_loss::log_loss;
+use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
@@ -353,6 +353,36 @@ fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
     let rebuilt = settled(&r, &w, id);
     assert!(rebuilt[0] < whole[0], "the file's facts are gone");
     assert_eq!(rebuilt[2], whole[2], "the others are not");
+    w.shutdown().unwrap();
+}
+
+/// Q-13581: the kept log ends two weeks before the newest facts, which only the copies of a released prefix recorded
+/// lost serve.
+#[test]
+fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_counts_what_its_copies_serve()
+ {
+    let (r, w, id, segments) = two_files("lost-window-prefix", true);
+    let whole = settled(&r, &w, id);
+    assert!(whole[2] > 0);
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    for d in &segments {
+        log_loss_over(&mut a, d);
+    }
+    drop(a);
+    let w = open(&r);
+    assert_eq!(settled(&r, &w, id), whole);
+    // And the one by which the start joins them up to the kept log.
+    let lost = root(&r).lost;
+    assert_eq!(lost as usize, segments.len() + 1);
+    put(&w, id, WEEK);
+    w.shutdown().unwrap();
+    drop(w);
+    let w = open(&r);
+    let more = [whole[0], whole[1] + 1, whole[2]];
+    assert_eq!(settled(&r, &w, id), more);
+    assert_eq!(root(&r).lost, lost);
     w.shutdown().unwrap();
 }
 

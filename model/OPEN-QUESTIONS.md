@@ -318,7 +318,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13578 | §5.6; Q-13287 | A found loss refuses the whole root, not the parts or nodes it touches (provisional, lead) |
 | Q-13579 | §5.6; Q-13287 | A reader process cannot see that the tree was written again for a loss it found (provisional, lead) |
 | Q-13580 | §6 Conditions; Q-13287, Q-750 | Facts the deliverer holds in memory from a range found lost since (provisional, lead) |
-| Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (provisional, lead) |
+| Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (settled, lead) |
 | Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (provisional, lead) |
 | Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
 | Q-13584 | §5.6; Q-13287, Q-10445 | A found loss that live compacted files serve discards the tree (provisional, lead) |
@@ -8986,7 +8986,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13578 | 7.3 | With a store large enough that one damaged batch makes its charts too slow |
 | Q-13579 | 8.5 | With the change that records a loss while the store runs |
 | Q-13580 | 8.5 | With the change that records a loss while the store runs |
-| Q-13581 | 9.1 | Before a release with compaction and the tree both on by default |
+| Q-13581 | 9.1 | Settled: the backfill takes the newest time of the compacted files too |
 | Q-13582 | 8.5 | With the next change to how a found loss is withdrawn |
 | Q-13583 | 7.4 | With a backfill measured on the target hardware |
 | Q-13584 | 7.4 | With a backfill measured on the target hardware |
@@ -17254,14 +17254,14 @@ own.
 **Settle by.** The change that records a loss while the store runs.
 
 ## Q-13581 — A backfill that starts below facts a compacted copy alone serves (lead)
-Lead, reads, correctness. Found while testing Q-13287, not caused by it. A backfill starts at the latest `t` the latest
+Lead, reads, correctness. Found while testing Q-13287, not caused by it. A backfill started at the latest `t` the latest
 values give each series. After a restart over a released prefix whose range is recorded lost while live compacted files
 serve it (Q-10445), that latest `t` was lower than the latest fact served: the tree was written as covering the days
-above it with no entry, and a window over them counted 0 where the facts count 2. Measured in a test rig that removes
-the released segments by hand; whether a store reaches it by itself was not checked.
-**Provisional default (recommended).** Left as it is here. The fix is to take the latest `t` from the same source the
-backfill reads its facts from, in a change of its own with a test that settles twice across a restart.
-**Settle by.** Before a release with compaction and the tree both on by default.
+above it with no entry, and a window over them counted 0 where the facts count 2.
+**Settled.** Closed by Q-13286 and Q-11597: a backfill also takes a series' newest time from the compacted files its cut
+serves. Without that the pin below counts 0 where the facts count 2.
+**Pinned by.**
+`a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_counts_what_its_copies_serve`.
 
 ## Q-13582 — A tree written again for a loss whose segment then reads whole (lead)
 Lead, reads. Not caused by Q-13287. A read finds a region lost, a checkpoint discards the tree and writes it again
