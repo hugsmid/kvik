@@ -123,7 +123,7 @@ impl ManifestPort for StorePort {
         let bytes = self
             .fs
             .open(&self.dir.join(MANIFEST), OpenMode::Read)
-            .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE))?;
+            .and_then(|f| kvik_log::manifest::read_open(&*f))?;
         drop(d);
         let img = image::read(&bytes, &self.store_id).map_err(io::Error::other)?;
         if let Some(c) = img

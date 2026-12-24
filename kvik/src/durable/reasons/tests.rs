@@ -219,6 +219,8 @@ fn table() -> Vec<(Reason, Option<u16>)> {
             },
             Some(20),
         ),
+        (Reason::FilesRefused { free: 1 }, Some(21)),
+        (Reason::ManifestLong { bytes: 1 }, Some(22)),
         (Reason::Superseded { generation: 1 }, None),
         (Reason::Other { reason: e() }, Some(0xffff)),
         (Reason::ClockSkew(SeriesId(1)), Some(0xffff)),
@@ -230,7 +232,7 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
     for (r, want) in table() {
         assert_eq!(code(&r), want, "{r:?}");
         let level = match (&r, want) {
-            (Reason::DiskCritical { .. }, _) => health::CRITICAL,
+            (Reason::DiskCritical { .. } | Reason::FilesRefused { .. }, _) => health::CRITICAL,
             _ if r.needs_attention() => health::DEGRADED,
             _ => health::OK,
         };
@@ -239,7 +241,7 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
     let (level, codes) = status(&all);
     assert_eq!(level, health::CRITICAL);
-    assert_eq!(codes, (2..=20).chain([0xffff]).collect::<Vec<u16>>());
+    assert_eq!(codes, (2..=22).chain([0xffff]).collect::<Vec<u16>>());
     assert_eq!(status(&[]), (health::OK, Vec::new()));
 }
 
@@ -361,6 +363,26 @@ fn a_healthy_stores_hook_reads_and_writes_only_the_growth_samples_once_an_hour()
         });
         r.w.shutdown().unwrap();
     }
+}
+
+#[test]
+fn a_long_manifest_is_told_by_the_hook_and_measured_again_by_a_caller_or_after_an_hour() {
+    let r = open("manifest-long", Arc::new(MemFs::new()));
+    let s = &r.w.sources;
+    let long = |bytes| Some(Reason::ManifestLong { bytes });
+    let hold = |bytes| lock(&s.last).manifest = Some((Duration::ZERO, bytes));
+    hold(LONG_MANIFEST_FILE - 1);
+    assert_eq!(s.manifest_long(Ask::Hook, HOUR / 2), None);
+    hold(LONG_MANIFEST_FILE);
+    assert_eq!(
+        s.manifest_long(Ask::Hook, HOUR / 2),
+        long(LONG_MANIFEST_FILE)
+    );
+    assert!(long(1).unwrap().needs_attention());
+    assert_eq!(s.manifest_long(Ask::Hook, HOUR), None);
+    hold(LONG_MANIFEST_FILE);
+    assert_eq!(s.manifest_long(Ask::Caller, HOUR / 2), None);
+    r.w.shutdown().unwrap();
 }
 
 #[test]

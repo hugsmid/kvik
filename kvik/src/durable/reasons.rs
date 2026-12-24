@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use kvik_log::directory::status::{health, reason};
+use kvik_log::fs::OpenMode;
+use kvik_log::manifest::LONG_MANIFEST_FILE;
 use kvik_log::writer::STATUS_INTERVAL;
 
 use super::acks::Acks;
@@ -14,6 +16,9 @@ use super::{Counters, backup, compact, lock, loss, pos, repair_copy, scrub, tree
 use crate::config::Limits;
 use crate::disk::{Look, Watch as DiskWatch};
 use crate::health::{LossKind, PathStats, Reason, SetAsideReport};
+
+/// How long the hook keeps the manifest's length.
+const HOUR: Duration = Duration::from_secs(3_600);
 
 /// What the reasons are built from. The writer owns every part too, and no part holds the writer.
 #[derive(Debug)]
@@ -44,6 +49,8 @@ pub(crate) struct Last {
     losses: Option<(Seen, Losses)>,
     delivery: Unchecked,
     filling: Option<Reason>,
+    /// The manifest's length and when it was taken.
+    manifest: Option<(Duration, u64)>,
 }
 
 /// What a loss answer was made from, and when.
@@ -105,6 +112,22 @@ impl Sources {
         Some(self.reasons(Ask::Hook, losses))
     }
 
+    /// A hook takes the length once an hour.
+    fn manifest_long(&self, ask: Ask, mono: Duration) -> Option<Reason> {
+        let kept = lock(&self.last).manifest;
+        let bytes = match (ask, kept) {
+            (Ask::Hook, Some((at, bytes))) if mono.saturating_sub(at) < HOUR => bytes,
+            _ => {
+                let path = self.reports.dir.join(kvik_files::MANIFEST);
+                let f = self.reports.env.fs.open(&path, OpenMode::Read);
+                let bytes = f.and_then(|f| f.len()).unwrap_or(0);
+                lock(&self.last).manifest = Some((mono, bytes));
+                bytes
+            }
+        };
+        (bytes >= LONG_MANIFEST_FILE).then_some(Reason::ManifestLong { bytes })
+    }
+
     fn reasons(&self, ask: Ask, losses: Losses) -> Vec<Reason> {
         let r = &*self.reports;
         let mut out: Vec<Reason> = Vec::new();
@@ -158,6 +181,7 @@ impl Sources {
             .any(|r| matches!(r, Reason::DiskLow { .. } | Reason::DiskCritical { .. }));
         out.extend(self.filling(ask, mark_held));
         let mono = self.mono();
+        out.extend(self.manifest_long(ask, mono));
         let damaged = r.latch.damage_reasons();
         out.extend(damaged.into_iter().map(|r| self.copy.annotate(r, mono)));
         let checked = self.scrub.as_ref().map(|s| s.reasons());
@@ -320,6 +344,8 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::IngestWaiting(_) => reason::INGEST_WAITING,
         Reason::DiskLow { .. } => reason::DISK_LOW,
         Reason::DiskCritical { .. } => reason::DISK_CRITICAL,
+        Reason::FilesRefused { .. } => reason::FILES_REFUSED,
+        Reason::ManifestLong { .. } => reason::MANIFEST_LONG,
         Reason::DiskFilling { .. } => reason::DISK_FILLING,
         Reason::SealBlocked { .. } => reason::SEAL_BLOCKED,
         Reason::SegmentDamaged { .. } => reason::SEGMENT_DAMAGED,
@@ -346,7 +372,8 @@ pub(crate) fn status(reasons: &[Reason]) -> (u8, Vec<u16>) {
     let mut codes: Vec<u16> = reasons.iter().filter_map(code).collect();
     codes.sort_unstable();
     codes.dedup();
-    let level = if codes.contains(&reason::DISK_CRITICAL) {
+    let critical = [reason::DISK_CRITICAL, reason::FILES_REFUSED];
+    let level = if critical.iter().any(|c| codes.contains(c)) {
         health::CRITICAL
     } else if reasons.iter().any(Reason::needs_attention) {
         health::DEGRADED

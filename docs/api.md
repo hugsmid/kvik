@@ -229,7 +229,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
                                    // nothing was taken from it; the call fails again until the file is put right
-    Corrupt { file },              // damage, a mark whose file is more than 65,536 unlisted segments ahead among it (Q-13159)
+    Corrupt { file },              // damage, more than 65,536 unlisted segments up to a mark whose own segment is gone among it (Q-13159)
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
@@ -965,6 +965,8 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     CompactionBehind { lag: Duration, cause: CompactionCause },
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
+    FilesRefused { free: u64 },    // the disk takes no new log segment though `free` bytes are free, as without inodes or over a quota (Q-13813)
+    ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)

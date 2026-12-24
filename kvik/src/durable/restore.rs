@@ -304,12 +304,10 @@ pub(crate) fn manifest_intact(
     store_id: &[u8; 16],
 ) -> Result<(), OpenError> {
     let path = dir.join(kvik_files::MANIFEST);
-    let bytes = kvik_log::fs::read_file(fs, &path, kvik_log::manifest::MAX_MANIFEST_FILE).map_err(
-        |source| OpenError::Io {
-            path: path.clone(),
-            source,
-        },
-    )?;
+    let bytes = kvik_log::manifest::read_path(fs, &path).map_err(|source| OpenError::Io {
+        path: path.clone(),
+        source,
+    })?;
     match kvik_log::manifest::read_manifest(&bytes, store_id) {
         Err(kvik_log::manifest::ManifestError::Corrupt(_)) => {
             Err(OpenError::Corrupt { file: path })

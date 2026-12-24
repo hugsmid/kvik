@@ -151,6 +151,8 @@ pub fn reason_name(id: u16) -> String {
         reason::BACKUP_REFUSED => "backup_refused".into(),
         reason::LISTING_BLOCKED => "listing_blocked".into(),
         reason::MANIFEST_HELD => "manifest_held".into(),
+        reason::FILES_REFUSED => "files_refused".into(),
+        reason::MANIFEST_LONG => "manifest_long".into(),
         other => format!("reason_{other}"),
     }
 }

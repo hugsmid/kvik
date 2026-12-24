@@ -21,8 +21,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kvik_log::fs::{Fs, FsFile, OpenMode, read_file};
-use kvik_log::manifest::MAX_MANIFEST_FILE;
+use kvik_log::fs::{Fs, FsFile, OpenMode};
 
 use crate::catalogue::{Catalogue, CatalogueError};
 use crate::compaction::{Breach, Judgement, judge, publish_shape};
@@ -247,7 +246,7 @@ impl Appender {
         fs.sync_dir(dir)?;
         remove_leftover(fs, dir)?;
         let path = dir.join(MANIFEST);
-        let bytes = read_file(fs, &path, MAX_MANIFEST_FILE)?;
+        let bytes = kvik_log::manifest::read_path(fs, &path)?;
         let image = read(&bytes, &store_id)?;
         if image.is_corrupt() || image.missing_restore_record().is_some() {
             return Ok(Opened::Corrupt(Box::new(image)));

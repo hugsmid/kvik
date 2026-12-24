@@ -465,6 +465,11 @@ pub enum Reason {
         /// Free bytes; 0 if unknown.
         free: u64,
     },
+    /// A segment creation failed for lack of space that the free bytes do not show: no free inode, a quota.
+    FilesRefused {
+        /// Free bytes.
+        free: u64,
+    },
     /// A segment's seal is blocked; it is retried.
     SealBlocked {
         /// The segment.
@@ -593,9 +598,10 @@ struct Disk {
     low: bool,
     /// A creation failed for lack of space; it is requested again when a check passes.
     creation_waits: bool,
-    /// The first check after that failure, while free space is unknown: the retry comes
-    /// [`UNKNOWN_SPACE_RETRY_INTERVAL`] later.
+    /// The first check after that failure, from which the wait for the retry counts.
     waits_since: Option<Duration>,
+    /// The last creation failed for lack of space.
+    refused: bool,
 }
 
 /// The writer's synchronous core. See the module documentation.
@@ -895,7 +901,10 @@ impl LogWriter {
             r.push(Reason::IngestWaiting(w));
         }
         let free = self.disk.free.unwrap_or(0);
-        if self.disk.critical || self.disk.creation_waits {
+        if self.disk.refused && self.space_for_segment() {
+            r.push(Reason::FilesRefused { free });
+        }
+        if self.disk.critical || (self.disk.refused && !self.space_for_segment()) {
             r.push(Reason::DiskCritical { free });
         } else if self.disk.low {
             r.push(Reason::DiskLow { free });
@@ -991,22 +1000,28 @@ impl LogWriter {
     }
 
     /// The result of a [`SegmentRequest`]. A creation that failed for lack of space is asked for again when a
-    /// free-space check passes (free space at least `disk_critical` + `segment_size`, checked every second; with free
-    /// space unknown, [`UNKNOWN_SPACE_RETRY_INTERVAL`] later); any other failure makes the store read-only.
+    /// free-space check passes (free space at least `disk_critical` + `segment_size`, checked every second and
+    /// [`DISK_CHECK_INTERVAL`] later at the earliest; with free space unknown, [`UNKNOWN_SPACE_RETRY_INTERVAL`]
+    /// later); any other failure makes the store read-only.
     pub fn segment_created(&mut self, result: Result<AheadSegment, CreateError>) {
         self.requested = false;
         match result {
             Ok(s) if self.fault.is_none() => {
                 self.want_full = false;
+                self.disk.refused = false;
                 self.ahead = Some(s);
                 if self.waiting == Some(Wait::NoSegment) {
                     self.waiting = None;
                 }
             }
             Ok(_) => {}
-            Err(CreateError::NoSpace) => {
-                // The id is not reused: the next request takes a new one (A.12: never reused).
+            Err(CreateError::NoSpace { made }) => {
+                // Only the id of a file that existed is spent (A.12: never reused); no other request ran beside this one.
+                if !made {
+                    self.next_file_id -= 1;
+                }
                 self.disk.creation_waits = true;
+                self.disk.refused = true;
                 self.disk.checked_at = None;
                 self.disk.waits_since = None;
             }
@@ -1158,18 +1173,23 @@ impl LogWriter {
         let low = crate::fs::low_mark(total, self.cfg.disk_low_percent, self.cfg.disk_low_bytes);
         self.disk.low = free.is_some_and(|f| f < low);
         if self.disk.creation_waits {
+            // The free bytes do not show every lack of space (no free inode, a quota).
+            let since = *self.disk.waits_since.get_or_insert(now);
             let passes = match free {
-                Some(f) => f >= self.cfg.disk_critical + self.cfg.segment_size,
-                None => {
-                    let since = *self.disk.waits_since.get_or_insert(now);
-                    now >= since + UNKNOWN_SPACE_RETRY_INTERVAL
-                }
+                Some(_) => self.space_for_segment() && now >= since + DISK_CHECK_INTERVAL,
+                None => now >= since + UNKNOWN_SPACE_RETRY_INTERVAL,
             };
             if passes {
                 self.disk.creation_waits = false;
                 self.disk.waits_since = None;
             }
         }
+    }
+
+    /// Whether the free space last seen has room for a segment above the critical mark.
+    fn space_for_segment(&self) -> bool {
+        let needed = self.cfg.disk_critical.saturating_add(self.cfg.segment_size);
+        self.disk.free.is_some_and(|f| f >= needed)
     }
 
     fn ingest_blocked_by_disk(&self) -> bool {

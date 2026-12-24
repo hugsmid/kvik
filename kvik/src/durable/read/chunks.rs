@@ -380,7 +380,7 @@ fn live_files(
 
 fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {
     let f = fs.open(&dir.join(MANIFEST), OpenMode::Read)?;
-    crate::durable::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE)
+    kvik_log::manifest::read_open(&*f)
 }
 
 #[cfg(test)]

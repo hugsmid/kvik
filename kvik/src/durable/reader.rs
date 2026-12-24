@@ -563,9 +563,8 @@ impl DurableReader {
                 &self.dir.join(kvik_log::store::MANIFEST),
                 kvik_log::fs::OpenMode::Read,
             )
-            .and_then(|f| {
-                crate::durable::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE)
-            }) {
+            .and_then(|f| kvik_log::manifest::read_open(&*f))
+        {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e.to_string())),

@@ -38,8 +38,8 @@ use crate::directory::logdir::{
 use crate::directory::series::{SeriesDirectory, SeriesEntry};
 use crate::directory::status::{StatusFile, counter, flag};
 use crate::directory::{self, Family, Frame};
-use crate::fs::{Fs, read_file};
-use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
+use crate::fs::Fs;
+use crate::manifest::read_manifest;
 use crate::mark::ResetStamp;
 use crate::setaside::RestoredEnd;
 use crate::store::MANIFEST;
@@ -853,7 +853,7 @@ pub fn writer_catalogue(
     store_id: &[u8; 16],
     generation: u32,
 ) -> std::io::Result<Catalogue> {
-    let bytes = read_file(fs, &dir.join(MANIFEST), MAX_MANIFEST_FILE).ok();
+    let bytes = crate::manifest::read_path(fs, &dir.join(MANIFEST)).ok();
     let manifest = bytes.as_ref().and_then(|b| read_manifest(b, store_id).ok());
     logdir::catalogue_from_disk(fs, dir, generation, manifest.as_ref().zip(bytes.as_deref()))
 }

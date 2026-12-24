@@ -5,9 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::directory::catalogue::read_exact_at;
-use crate::fs::{Fs, FsFile, OpenMode, read_file};
+use crate::fs::{Fs, FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::MAX_MANIFEST_FILE;
 use crate::mark::{MarkSlot, read_mark};
 use crate::name::SegmentName;
 use crate::reader::MAX_PROBES;
@@ -184,7 +183,7 @@ pub(crate) fn listed_on_disk(
     dir: &Path,
     store_id: &[u8; 16],
 ) -> std::collections::BTreeSet<(u32, u64)> {
-    read_file(fs, &dir.join(crate::store::MANIFEST), MAX_MANIFEST_FILE)
+    crate::manifest::read_path(fs, &dir.join(crate::store::MANIFEST))
         .ok()
         .and_then(|b| {
             crate::manifest::read_manifest(&b, store_id)

@@ -6,12 +6,13 @@
 use super::files::read_at_full;
 use super::{LogReader, ReaderError, io_err};
 use crate::block::{BLOCK_HEADER_LEN, BlockHeader};
-use crate::fs::{FileIdentity, FsFile, OpenMode, read_span};
+use crate::fs::{FileIdentity, FsFile, OpenMode};
 use crate::manifest::{
-    LostRange, MAX_MANIFEST_FILE, Record, ReleasedPrefix, extend_released, read_manifest,
-    read_records, released_prefix,
+    LostRange, RECORD_REBUILD, Record, ReleasedPrefix, extend_released, read_manifest,
+    read_records, read_tail, released_prefix,
 };
 use crate::store::MANIFEST;
+use crate::writer::Position;
 
 /// What the reader parsed of the manifest. `valid_end` is 0 before the first read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub(super) struct HeldManifest {
     pub(super) lost: Vec<LostRange>,
     /// The released prefix of the same bytes as `epoch` (reader cuts 3.5).
     pub(super) released: Option<ReleasedPrefix>,
+    /// It was rebuilt once: the residence records of before are not known (`spec.md` §7 Manifest).
+    rebuilt: bool,
 }
 
 /// What a reader holds of the manifest, enough to tell whether a later file extends it (Q-7093).
@@ -73,7 +76,7 @@ impl ManifestWitness {
             .as_ref()
             .map_or(0, |(o, b)| o + b.len() as u64)
             .min(f.len()?);
-        Ok(Some(span(f, 0, end)?))
+        Ok(Some(read_tail(f, 0, end)?))
     }
 }
 
@@ -102,7 +105,7 @@ pub fn manifest_moved(
     if len <= end {
         return Ok(false);
     }
-    let tail = span(&*f, end, len)?;
+    let tail = read_tail(&*f, end, len)?;
     match read_records(&tail, end, w.epoch) {
         Ok((records, _)) => Ok(!records.is_empty()),
         Err(e) => Err(std::io::Error::other(e.to_string())),
@@ -133,6 +136,20 @@ impl LogReader {
     /// The released prefix of the held manifest.
     pub fn released(&self) -> Option<&ReleasedPrefix> {
         self.manifest.released.as_ref()
+    }
+
+    /// Whether the log may ever have released a segment, by the held manifest.
+    pub fn ever_released(&self) -> bool {
+        self.manifest.rebuilt || self.manifest.released.is_some()
+    }
+
+    /// Whether the manifest, read again, may name a position above `after` released: one with a release that gives no
+    /// end (Q-7094), or rebuilt, may.
+    pub fn released_above(&self, after: Position) -> Result<bool, ReaderError> {
+        let now = self.check_manifest()?;
+        let m = now.as_ref().map_or(&self.manifest, |(m, _)| m);
+        let above = |p: &ReleasedPrefix| p.unranged || p.through.is_some_and(|t| t > after);
+        Ok(m.rebuilt || m.released.as_ref().is_some_and(above))
     }
 
     /// What the reader holds of the manifest, to judge a later file by (Q-7093).
@@ -186,10 +203,11 @@ impl LogReader {
             HeldManifest::default()
         };
         if !same_file {
-            let bytes = span(&*f, 0, len).map_err(io_err(&path))?;
+            let bytes = read_tail(&*f, 0, len).map_err(io_err(&path))?;
             let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
             next.lost = m.lost_ranges().cloned().collect();
             next.released = released_prefix(&bytes, &m);
+            next.rebuilt = rebuilt(&m.records);
             next.epoch = m.last_epoch();
             // Q-4475: never an end inside padding; a file shorter than the held end is read whole.
             next.valid_end = m
@@ -201,7 +219,7 @@ impl LogReader {
                 .last()
                 .map(|r| (r.offset, record_bytes(&bytes, 0, r)));
         } else {
-            let tail = span(&*f, held.valid_end, len).map_err(io_err(&path))?;
+            let tail = read_tail(&*f, held.valid_end, len).map_err(io_err(&path))?;
             let (records, end) =
                 read_records(&tail, held.valid_end, held.epoch).map_err(ReaderError::Manifest)?;
             if let Some(r) = records.last() {
@@ -210,6 +228,7 @@ impl LogReader {
             }
             next.valid_end = records.last().map_or(end, |r| r.end.max(end));
             extend_released(&mut next.released, &tail, held.valid_end, &records);
+            next.rebuilt |= rebuilt(&records);
             next.lost.extend(records.into_iter().filter_map(|r| r.lost));
         }
         next.identity = identity;
@@ -217,12 +236,8 @@ impl LogReader {
     }
 }
 
-/// The manifest's bytes from `from` to `to`, `to` within [`MAX_MANIFEST_FILE`].
-fn span(f: &dyn FsFile, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
-    if to > MAX_MANIFEST_FILE {
-        return Err(crate::fs::too_long(to, MAX_MANIFEST_FILE));
-    }
-    read_span(f, from, to.saturating_sub(from))
+fn rebuilt(records: &[Record]) -> bool {
+    records.iter().any(|r| r.record_type == RECORD_REBUILD)
 }
 
 /// The bytes of record `r` in `bytes`, which start at file offset `base`; its padding past the end of the file is left
@@ -275,10 +290,11 @@ mod tests {
     fn a_span_ending_at_the_manifests_limit_is_read_and_one_past_it_refused() {
         let (fs, bytes, _) = witnessed();
         let f = fs.open(Path::new(M), OpenMode::Read).unwrap();
-        assert_eq!(span(&*f, 0, bytes.len() as u64).unwrap(), bytes);
+        assert_eq!(read_tail(&*f, 0, bytes.len() as u64).unwrap(), bytes);
+        use crate::manifest::MAX_MANIFEST_FILE;
         let last = MAX_MANIFEST_FILE - 1;
-        assert!(span(&*f, last, MAX_MANIFEST_FILE).unwrap().is_empty());
-        let e = span(&*f, last, MAX_MANIFEST_FILE + 1).unwrap_err();
+        assert!(read_tail(&*f, last, MAX_MANIFEST_FILE).unwrap().is_empty());
+        let e = read_tail(&*f, last, MAX_MANIFEST_FILE + 1).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
     }
 

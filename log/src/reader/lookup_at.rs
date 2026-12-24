@@ -119,7 +119,8 @@ impl LogReader {
         Ok(out)
     }
 
-    /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]).
+    /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]); among
+    /// the ids a listing has where there may be more than are looked for by name (Q-13159).
     pub(super) fn segment_holding(
         &self,
         sequence: u64,
@@ -127,7 +128,15 @@ impl LogReader {
         last: u64,
         bases: &mut HashMap<u64, Option<u64>>,
     ) -> Result<Option<u64>, ReaderError> {
-        search_holding(sequence, last, |k| self.base_of(generation, k, last, bases))
+        if last <= self.probe_limit {
+            return search_holding(sequence, last, |k| self.base_of(generation, k, last, bases));
+        }
+        let ids: Vec<u64> = self.listed_ids(generation, last)?.into_iter().collect();
+        let id = |k: u64| ids[usize::try_from(k - 1).expect("an index of `ids`")];
+        let found = search_holding(sequence, ids.len() as u64, |k| {
+            self.base_of(generation, id(k), last, bases)
+        })?;
+        Ok(found.map(id))
     }
 
     /// The base sequence of segment `file_id` ([`LogReader::segment_base_or_unreadable`]), remembered for the call;

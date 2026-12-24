@@ -1,0 +1,186 @@
+//! A store whose ids skip more names than a pass looks for (Q-13159): a run of creations the disk refused leaves one.
+
+use super::parts_and_lookup::{fact, names, reader, store};
+use super::*;
+use crate::name::SegmentName;
+use crate::reader::segments::MAX_PROBES;
+use crate::reader::{Wanted, Within};
+use crate::store::{LOG_DIR, StoreDir};
+use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
+
+const GAP: u64 = MAX_PROBES + 1;
+
+struct Far {
+    fs: Arc<MemFs>,
+    /// The last segment below the gap and the first above it.
+    below: SegmentName,
+    above: SegmentName,
+}
+
+fn put_in(log: &Log, calls: std::ops::Range<i64>) {
+    for k in calls {
+        let items = (0..20).map(|i| fact(i, k, k as u64)).collect();
+        log.submit(items).unwrap().wait().unwrap();
+    }
+}
+
+fn restarted(fs: &Arc<MemFs>) -> Log {
+    let store = StoreDir::open(fs.clone(), Path::new("s"), None).unwrap();
+    let cfg = WriterConfig {
+        segment_size: 16 << 10,
+        max_batch_bytes: 4 << 10,
+        disk_critical: 0,
+        disk_low_bytes: 0,
+        relaxed_limits: true,
+        ..WriterConfig::default()
+    };
+    let w = LogWriter::open(store, cfg, Some([2; 16]), Duration::ZERO, 0).unwrap();
+    Log::start(w, Arc::new(SystemClock::default())).unwrap()
+}
+
+/// A log of three stretches of 60 calls, `GAP` ids unused between the first and the second.
+fn far() -> Far {
+    let (fs, log) = store(60);
+    log.shutdown().unwrap();
+    let below = *names(&fs).last().unwrap();
+    // What a creation cut short leaves: the next start removes it, and its id is spent.
+    let burnt = SegmentName {
+        file_id: below.file_id + GAP,
+        sealed: false,
+        ..below
+    };
+    let path = Path::new("s").join(LOG_DIR).join(burnt.to_string());
+    fs.open(&path, crate::fs::OpenMode::CreateNew).unwrap();
+    let log = restarted(&fs);
+    put_in(&log, 60..180);
+    log.shutdown().unwrap();
+    let all = names(&fs);
+    let above = *all.iter().find(|n| n.file_id > below.file_id).unwrap();
+    assert!(above.file_id > below.file_id + GAP, "{all:?}");
+    Far { fs, below, above }
+}
+
+fn facts_of(events: &[ReadEvent]) -> usize {
+    events
+        .iter()
+        .map(|e| match e {
+            ReadEvent::Batch(b) => b.content.items.len(),
+            e => panic!("{e:?}"),
+        })
+        .sum()
+}
+
+/// The facts of the whole log: 180 calls of 20, and the 12 revisions of [`store`].
+const ALL: usize = 180 * 20 + 12;
+
+#[test]
+fn a_store_with_a_far_gap_is_read_whole_and_looked_up() {
+    let f = far();
+    let mut r = reader(&f.fs, 70);
+    assert_eq!(facts_of(&r.refresh().unwrap().events), ALL);
+    let wanted: Vec<Wanted> = (0..20)
+        .map(|series_id| Wanted {
+            series_id,
+            from: i64::MIN,
+            to: i64::MAX,
+        })
+        .collect();
+    let got = r
+        .lookup_within(&wanted, &|_, _, _| false, Within::default())
+        .unwrap();
+    assert!(got.complete.iter().all(|c| *c));
+    assert_eq!(got.facts.len(), ALL);
+    let at = r.position_at(i64::MAX, &|_, _, _| false).unwrap();
+    let through = Some(r.state().durable);
+    assert!(at.complete);
+    assert_eq!(at.position, through);
+}
+
+#[test]
+fn a_reader_stopped_below_a_far_gap_goes_on_over_it() {
+    let f = far();
+    let mut r = reader(&f.fs, 72);
+    let mut read = 0;
+    while r.view.file_id < f.below.file_id {
+        read += facts_of(&r.refresh_some(1).unwrap().0.events);
+    }
+    read += facts_of(&r.refresh().unwrap().events);
+    assert_eq!(read, ALL);
+}
+
+#[test]
+fn a_reader_starts_at_every_position_on_each_side_of_a_far_gap() {
+    let f = far();
+    let mut starts = Vec::new();
+    for e in reader(&f.fs, 73).refresh().unwrap().events {
+        if let ReadEvent::Batch(b) = e {
+            starts.push(b.first);
+        }
+    }
+    let total = starts.len();
+    let lens: Vec<_> =
+        f.fs.read_dir(&Path::new("s").join(LOG_DIR))
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| Some((SegmentName::parse(&e.name)?, e.len)))
+            .collect();
+    for (k, first) in starts.iter().enumerate().step_by(7) {
+        let mut r = reader(&f.fs, 74);
+        let after = Position {
+            sequence: first.sequence - 1,
+            ..*first
+        };
+        assert!(k == 0 || r.start_after(after).unwrap(), "{first:?}");
+        if k > 0 {
+            let ahead = lens
+                .iter()
+                .filter(|(n, _)| n.sealed && n.file_id >= r.view.file_id)
+                .map(|(_, len)| len)
+                .sum::<u64>();
+            assert_eq!(r.sealed_bytes_ahead().unwrap(), ahead);
+        }
+        assert_eq!(r.refresh().unwrap().events.len(), total - k, "{first:?}");
+    }
+}
+
+#[test]
+fn a_reader_starts_past_a_segment_followed_by_a_far_gap() {
+    let f = far();
+    let mut r = reader(&f.fs, 75);
+    let n = f.below;
+    let after = r.start_past(n.generation, n.file_id).unwrap();
+    assert!(after.is_some());
+    assert_eq!(r.view.file_id, f.above.file_id);
+    assert!(!r.refresh().unwrap().events.is_empty());
+}
+
+#[test]
+fn a_segment_a_listing_misses_is_found_by_the_one_taken_again() {
+    let f = far();
+    let all = names(&f.fs);
+    let r = reader(&f.fs, 76);
+    let mark = r.read_mark().unwrap();
+    let mut listed = all.clone();
+    listed.retain(|n| n.file_id != all[1].file_id && n.file_id <= mark.file_id);
+    r.fill(&mut listed, &mark).unwrap();
+    assert!(listed.contains(&all[1]));
+    assert!(listed.is_sorted_by_key(|n| n.file_id));
+}
+
+#[test]
+fn a_listed_segment_gone_beside_a_far_gap_is_still_missing() {
+    let f = far();
+    let all = names(&f.fs);
+    let gone = all[1];
+    f.fs.remove_file(&Path::new("s").join(LOG_DIR).join(gone.to_string()))
+        .unwrap();
+    let got = reader(&f.fs, 77).refresh();
+    match got {
+        Err(ReaderError::SegmentMissing { file_id }) => assert_eq!(file_id, gone.file_id),
+        Ok(u) => assert!(
+            u.events.iter().any(|e| matches!(e, ReadEvent::Hole { .. })),
+            "never silent"
+        ),
+        Err(e) => panic!("{e:?}"),
+    }
+}

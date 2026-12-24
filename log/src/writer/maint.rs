@@ -84,7 +84,10 @@ impl AheadSegment {
 pub enum CreateError {
     /// Lack of space: the partial file was deleted; the writer retries when a free-space check passes
     /// (`spec.md` §3 Segments).
-    NoSpace,
+    NoSpace {
+        /// A file was created under the id, so the id is spent (`format.md` A.12).
+        made: bool,
+    },
     /// Any other failure, a failed sync included: a write or sync failure on the log (`spec.md` §3).
     Fault(Fault),
     /// Stopped before its next file operation because the store became read-only.
@@ -141,7 +144,11 @@ fn create_inner(
     }
     let file = match fs.open(&path, OpenMode::CreateNew) {
         Ok(f) => f,
-        Err(e) if no_space(&e) => return Err(CreateError::NoSpace),
+        Err(e) if no_space(&e) => {
+            let left = fs.remove_file(&path);
+            let made = !left.is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            return Err(CreateError::NoSpace { made });
+        }
         Err(e) => return Err(CreateError::Fault(fault(FaultOp::Create, &path, &e))),
     };
     let header = FileHeader::new(
@@ -165,7 +172,7 @@ fn create_inner(
                 drop(file);
                 // The partial file is deleted; if even that fails, the next start removes it (A.4 table).
                 let _ = fs.remove_file(&path);
-                return Err(CreateError::NoSpace);
+                return Err(CreateError::NoSpace { made: true });
             }
             return Err(CreateError::Fault(fault(FaultOp::Write, &path, &e)));
         }

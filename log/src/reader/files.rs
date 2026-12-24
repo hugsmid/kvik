@@ -107,12 +107,22 @@ impl LogReader {
 
     /// The bytes of the sealed segments the reader reads from where it starts. Placed by [`LogReader::start_after`]:
     /// from that segment to the mark's, by name in the mark's generation, the only one it starts in. Otherwise every
-    /// sealed segment, by a listing. Past the names a pass looks for in vain (Q-13159) it is `GapTooLong`.
+    /// sealed segment, by a listing. By a listing too where the mark's segment lies past the names a pass looks for
+    /// (Q-13159); without that segment it is `GapTooLong`.
     pub fn sealed_bytes_ahead(&self) -> Result<u64, ReaderError> {
         if self.view.generation.is_none() {
             return Ok(self.sealed_lens()?.fold(0, u64::saturating_add));
         }
         let mark = self.read_mark_held()?;
+        let first = self.view.file_id;
+        if self.far(first, &mark)? {
+            return Ok(self
+                .sealed_named()?
+                .filter(|(n, _)| {
+                    n.generation == mark.generation && (first..=mark.file_id).contains(&n.file_id)
+                })
+                .fold(0, |sum, (_, len)| sum.saturating_add(len)));
+        }
         let mut bytes = 0u64;
         let mut absent: Option<(u64, u64)> = None;
         for file_id in self.view.file_id..=mark.file_id {
@@ -143,12 +153,15 @@ impl LogReader {
     }
 
     fn sealed_lens(&self) -> Result<impl Iterator<Item = u64>, ReaderError> {
+        Ok(self.sealed_named()?.map(|(_, len)| len))
+    }
+
+    fn sealed_named(&self) -> Result<impl Iterator<Item = (SegmentName, u64)>, ReaderError> {
         Ok(crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
             .map_err(io_err(&self.log_dir))?
             .unwrap_or_default()
             .into_iter()
-            .filter(|e| SegmentName::parse(&e.name).is_some_and(|n| n.sealed))
-            .map(|e| e.len))
+            .filter_map(|e| Some((SegmentName::parse(&e.name).filter(|n| n.sealed)?, e.len))))
     }
 
     /// The segments of the log by file id, under either extension; none for a missing directory.

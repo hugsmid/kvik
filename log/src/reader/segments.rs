@@ -10,8 +10,7 @@ use crate::fs::OpenMode;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
 
-/// Names one pass looks for of segments no listing has (Q-13159). Segments are released as a prefix, so the gaps of a
-/// store the writer wrote stay far below it.
+/// Names one pass looks for of segments no listing has; above it the listing is taken again instead (Q-13159).
 pub(crate) const MAX_PROBES: u64 = 1 << 16;
 
 /// The first and last file id [`LogReader::fill`] would look for, up to the end of the gap at which it would have
@@ -105,7 +104,8 @@ impl LogReader {
 
     /// Adds to the sorted, deduplicated `names` every id from the lowest listed to below `mark`'s that the listing lacks
     /// and a probe finds (RC-19). An id between two listed generations is probed under each from the lower to the upper,
-    /// the two neighbours first. Past [`MAX_PROBES`] names it probes none: `GapTooLong`.
+    /// the two neighbours first. Past [`MAX_PROBES`] names it probes none: with the mark's segment among `names` the
+    /// listing taken again settles the gaps, else it is `GapTooLong` (Q-13159).
     pub(super) fn fill(
         &self,
         names: &mut Vec<SegmentName>,
@@ -115,7 +115,10 @@ impl LogReader {
             return Ok(());
         };
         if let Some((from, to)) = over_limit(names, mark, self.probe_limit) {
-            return Err(ReaderError::GapTooLong { from, to });
+            if names.last().is_none_or(|n| n.file_id < mark.file_id) {
+                return Err(ReaderError::GapTooLong { from, to });
+            }
+            return self.list_again(names, mark);
         }
         let mut found = Vec::new();
         let mut k = 0;
@@ -143,6 +146,66 @@ impl LogReader {
             names.sort_by_key(|n| n.file_id);
         }
         Ok(())
+    }
+
+    /// Adds to `names`, a listing taken since `mark` was read, those a second one has. Each segment up to the mark's
+    /// existed before both and is renamed once, by its seal, so no two listings in a row miss it (Q-13159).
+    fn list_again(&self, names: &mut Vec<SegmentName>, mark: &MarkSlot) -> Result<(), ReaderError> {
+        let have: BTreeSet<u64> = names.iter().map(|n| n.file_id).collect();
+        let mut again = self.listing_to(mark)?;
+        again.retain(|n| n.file_id < mark.file_id && !have.contains(&n.file_id));
+        if !again.is_empty() {
+            names.append(&mut again);
+            names.sort_by_key(|n| n.file_id);
+        }
+        Ok(())
+    }
+
+    /// The next segment of the mark's generation above `file_id`, up to the mark's: by name, and past the names a pass
+    /// looks for by a listing taken twice (Q-13159).
+    pub(super) fn next_present(
+        &self,
+        file_id: u64,
+        mark: &MarkSlot,
+    ) -> Result<Option<OpenSegment>, ReaderError> {
+        let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
+        for id in (file_id.saturating_add(1)..=mark.file_id).take(limit) {
+            if let Some(s) = self.probe(id, mark.generation)? {
+                return Ok(Some(s));
+            }
+        }
+        if !self.far(file_id, mark)? {
+            return Ok(None);
+        }
+        let listed = self.listed_ids(mark.generation, mark.file_id)?;
+        match listed.range(file_id.saturating_add(1)..).next() {
+            Some(id) => self.probe(*id, mark.generation),
+            None => Ok(None),
+        }
+    }
+
+    /// The file ids of `generation` up to `last`, the mark's, by a listing taken twice ([`LogReader::list_again`]).
+    pub(super) fn listed_ids(
+        &self,
+        generation: u32,
+        last: u64,
+    ) -> Result<BTreeSet<u64>, ReaderError> {
+        let mut ids = BTreeSet::new();
+        for _ in 0..2 {
+            let names = self.segments()?.into_iter();
+            ids.extend(
+                names
+                    .filter(|n| n.generation == generation && n.file_id > 0 && n.file_id <= last)
+                    .map(|n| n.file_id),
+            );
+        }
+        Ok(ids)
+    }
+
+    /// Whether more ids lie between `from` and the mark's segment, which is there, than are looked for by name.
+    pub(super) fn far(&self, from: u64, mark: &MarkSlot) -> Result<bool, ReaderError> {
+        Ok(mark.file_id.saturating_sub(from) > self.probe_limit
+            && self.probe(mark.file_id, mark.generation)?.is_some())
     }
 
     /// The segments of a listing up to the mark's, filled by name and the mark's required; the listing is taken
@@ -219,8 +282,8 @@ impl LogReader {
         } else {
             None
         };
-        self.fill(names, mark)?;
         names.extend(at_mark);
+        self.fill(names, mark)?;
         names.extend(older);
         Ok(())
     }

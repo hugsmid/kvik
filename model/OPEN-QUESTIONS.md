@@ -16366,20 +16366,28 @@ not touched; `docs/api.md` says to set the option on writer and reader. Alternat
 **Settle by.** The API freeze.
 
 ## Q-13158 — The limit of a file whose format sets no length (lead)
-Lead, limits. The manifest grows by a record at a time, a registry file by an entry, and a compacted file with its
-rows; no format rule bounds them, and a limit below what a writer can produce would refuse a good store.
-**Provisional default.** The manifest and a registry file are read up to 1 GiB, room for a million records of 1 KiB.
-A tree part is read at the length its root records. A compacted file, whose manifest record gives no length, a chunk
-index object and a label part are limited only by the memory that can be had.
-**Settle by.** The format freeze: a length in the publish record would bound a compacted file.
+Lead, limits. The manifest grows by a record at a time, about 500 bytes a sealed segment, and nothing shortens it; a
+registry file grows by an entry, and a compacted file with its rows. No format rule bounds them, and a limit below what
+a writer can produce refuses a good store.
+**Ruled (lead) for the manifest.** It is read up to 256 GiB, some 500 million sealed segments, and the memory taken
+grows with the bytes read, never with the length the file claims (`log/src/manifest/file.rs`). Health says
+`Reason::ManifestLong` from 1 GiB on, as every open reads the whole file: that is about 20 years at the default seal interval
+and 8 months at a seal every 10 seconds.
+**Provisional default for the rest.** A registry file is read up to 1 GiB. A tree part is read at the length its root
+records. A compacted file, whose manifest record gives no length, a chunk index object and a label part are limited only
+by the memory that can be had.
+**Settle by.** The format freeze: a length in the publish record would bound a compacted file, and a manifest that can
+be written anew would shorten a long one.
 
 ## Q-13159 — How many unlisted segments a reader looks for by name (lead)
 Lead, limits. A reader looks by name for every file id a listing lacks below the mark's (RC-19), under each generation
 it may have; a mark far past the listed segments made that walk as long as the mark says.
-**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for; a reader already
-caught up counts the absent ids it passes over. Above it the read fails as damage (`ReaderError::GapTooLong`,
-`Corrupt`), the same at every call. Segments are removed as a prefix, and the walk starts at the lowest listed, so the
-gaps of a store the writer made stay far below. A reader whose followed segment was removed is told so first, as before.
+**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
+a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
+read goes on at the next segment. No gap a writer leaves, now or by an earlier build, makes a reader or an open refuse.
+Only a mark whose own segment is gone is an error, `SegmentMissing`, or
+`GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
+`log/src/reader/tests/far_gap.rs`.
 **Settle by.** The API freeze.
 
 ## Q-13160 — The default deadline of a SQL statement (lead)
@@ -17029,3 +17037,11 @@ most a second later, sees that the handle's file has no name and opens the new o
 **Provisional default (recommended).** Leave it. The poll would have to ask the file system for the handle's link count
 each time, for a file nothing in the store deletes, to save at most a second.
 **Settle by.** The next change to the reader's mark poll.
+
+## Q-13813 — A disk that refuses files while bytes are free (lead)
+Lead, durability. A file system without free inodes, or an account over its quota, refuses a new segment though the free
+bytes pass the check of `spec.md` §3 Segments, so the creation was tried again at once, each time under a new file id.
+**Ruled (lead).** A creation that made no file gives its id back, and at least a second passes between two tries,
+whatever the free bytes say. Health says `Reason::FilesRefused` with the free bytes until a creation succeeds
+(`refused_creations_wait_a_second_each_spend_no_id_and_are_reported`).
+**Settle by.** Settled.

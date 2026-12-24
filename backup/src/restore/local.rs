@@ -12,9 +12,9 @@ use kvik_files::image;
 use kvik_files::record::{Body, Record};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::{MANIFEST, MANIFEST_NEW};
-use kvik_log::fs::{OpenMode, read_file};
+use kvik_log::fs::OpenMode;
 use kvik_log::header::{FileHeader, kind};
-use kvik_log::manifest::{LostRange, MAX_MANIFEST_FILE};
+use kvik_log::manifest::LostRange;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOCK, LOG_DIR, STORE};
 
@@ -69,7 +69,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
     if !present.contains(MANIFEST) {
         return Ok(Found::NotEmpty);
     }
-    let bytes = read_file(&*local.fs, &local.dir.join(MANIFEST), MAX_MANIFEST_FILE)?;
+    let bytes = kvik_log::manifest::read_path(&*local.fs, &local.dir.join(MANIFEST))?;
     let Some(h) = FileHeader::decode(&bytes).filter(|h| h.kind == kind::MANIFEST) else {
         return Ok(Found::NotEmpty);
     };

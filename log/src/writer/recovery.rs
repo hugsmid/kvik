@@ -18,8 +18,8 @@ use crate::entries::{Entry, IntervalLength, MarkState, Recovery};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::manifest::{
-    LossCause, LostRange, MAX_MANIFEST_FILE, ManifestError, ManifestRead, RECORD_LOST_RANGE,
-    encode_record, listed_segments, read_manifest,
+    LossCause, LostRange, ManifestError, ManifestRead, RECORD_LOST_RANGE, encode_record,
+    listed_segments, read_manifest,
 };
 use crate::mark::{
     MARK_LEN, MarkSlot, ResetStamp, SLOT_OFFSETS, encode_mark_file, read_mark, read_slots,
@@ -798,7 +798,7 @@ pub(super) fn start(
     {
         return Ok(read_only(fault(FaultOp::Sync, &log_dir, &e), report, halt));
     }
-    let manifest_bytes = store.read_file(&store.dir().join(MANIFEST), MAX_MANIFEST_FILE)?;
+    let manifest_bytes = crate::manifest::read_path(&**store.fs(), &store.dir().join(MANIFEST))?;
     let manifest = read_manifest(&manifest_bytes, &store_id).map_err(manifest_error)?;
     // The registry file (A.16) is a derived file: its `through` is a source of F, and every id it names counts toward
     // the id floor (`spec.md` §2.1, §3 Recovery rule 3).
@@ -1526,7 +1526,7 @@ pub(super) fn start(
                         match create_segment(&*fs, &req, halt) {
                             Ok(a) => a,
                             Err(CreateError::Fault(f)) => return ro(f, report),
-                            Err(CreateError::NoSpace) | Err(CreateError::Halted) => {
+                            Err(CreateError::NoSpace { .. }) | Err(CreateError::Halted) => {
                                 let e = io::Error::new(
                                     io::ErrorKind::StorageFull,
                                     "no space for the recovery entry's segment",

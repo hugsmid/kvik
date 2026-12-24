@@ -33,7 +33,6 @@ use kvik_log::facts::FactsBlock;
 use kvik_log::fs::{Fs, NO_LIMIT, OpenMode, read_file, read_span};
 use kvik_log::header::{FileHeader, HEADER_LEN, kind as hdr_kind};
 use kvik_log::lease::{LEASE_LEN, LeaseSlot};
-use kvik_log::manifest::MAX_MANIFEST_FILE;
 use kvik_log::mark::{MARK_LEN, MarkSlot, SLOT_LEN, SLOT_OFFSETS, SlotRead};
 use kvik_log::reader::MAX_SEGMENT_FILE;
 use kvik_log::registry::{MAX_REGISTRY_FILE, RegistryError, decode as decode_registry};

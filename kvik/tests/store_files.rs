@@ -283,8 +283,9 @@ fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     }
 }
 
+/// Q-13159: a gap of ids with its two neighbours present is a gap; a mark whose segment is not there is an error.
 #[test]
-fn a_reader_of_a_store_whose_mark_names_a_far_file_reports_damage() {
+fn a_store_with_a_far_gap_opens_and_reads_and_a_far_mark_with_no_segment_is_an_error() {
     let d = Dir::new("far-mark");
     let dir = d.store();
     let id = filled(&dir);
@@ -299,20 +300,43 @@ fn a_reader_of_a_store_whose_mark_names_a_far_file_reports_damage() {
     });
     let generation = slots.iter().flatten().next().unwrap().generation;
     std::fs::write(&path, encode_mark_file(slots)).unwrap();
-    std::fs::write(
-        dir.join(format!("log/{generation:08x}-{far:016x}.open")),
-        b"",
-    )
-    .unwrap();
-
     let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
     for _ in 0..2 {
         match r.facts(id, at(0)..at(9), View::History).map(drop) {
-            Err(QueryError::Corrupt { file }) => {
-                let said = file.display().to_string();
-                assert!(said.contains("are not listed"), "{said}");
+            Err(QueryError::NotAvailable { reason }) => {
+                assert_eq!(reason, format!("segment {far} is missing"));
             }
             got => panic!("{got:?}"),
         }
     }
+    drop(r);
+    let e = open(config(&dir)).map(shut).unwrap_err();
+    assert!(e.to_string().contains("missing"), "{e}");
+
+    std::fs::write(&path, mark).unwrap();
+    let ahead = dir.join(format!("log/{generation:08x}-{far:016x}.open"));
+    std::fs::write(ahead, b"").unwrap();
+    let above = format!("{generation:08x}-{far:016x}");
+    let sealed_above = || {
+        let names = std::fs::read_dir(dir.join("log")).unwrap();
+        names
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .any(|n| n > above && n.ends_with(".kvl"))
+    };
+    let mut c = config(&dir);
+    c.log.seal_interval = Duration::from_millis(20);
+    let s = open(c).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut n = 1;
+    while !sealed_above() {
+        assert!(Instant::now() < deadline, "no segment above the gap");
+        n += 1;
+        emit(&s, n);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let all = |r: &Reader| history(r, id).len() as i64;
+    assert_eq!(all(&s.reader()), n);
+    shut(s);
+    assert_eq!(all(&Reader::open(ReaderConfig::new(&dir)).unwrap()), n);
+    shut(open(config(&dir)).unwrap());
 }
