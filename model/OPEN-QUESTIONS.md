@@ -17064,3 +17064,13 @@ after a downgrade the root is judged once more. Pinned in `kvik/src/durable/tree
 **Question for the second pass of the format freeze.** Whether this stays in `format_minor`, the one place where that
 field decides anything, or takes a field of the root's body with a new `format_major`.
 **Settle by.** The format freeze.
+
+## Q-13815 — What a restore carries and the suspect storage (lead)
+Lead, health. A restore dates the losses it carries by its own record, so old losses the source had closed made the new
+storage suspect for `repair.suspect_within`, and naming them seen did not end it.
+**Ruled (lead).** `Reason::StorageSuspect` leaves out the corruptions of losses that only a restore record names; they
+stay listed and alert until seen. A finding dated ahead of the clock counts only once it is within the window, so a clock
+set back does not keep the storage suspect until then
+(`losses_a_restore_carried_do_not_make_its_storage_suspect_and_new_ones_do`,
+`a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window`).
+**Settle by.** Settled.

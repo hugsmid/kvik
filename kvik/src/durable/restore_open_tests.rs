@@ -14,6 +14,9 @@ use kvik_files::appender::{Appender, Opened};
 use kvik_log::fs::MemFs;
 use kvik_log::store::read_descriptor;
 
+#[path = "restore_carried_tests.rs"]
+mod carried;
+
 use super::*;
 use crate::env::ManualClock;
 use crate::series::{Kind, SeriesSpec, ValueType};

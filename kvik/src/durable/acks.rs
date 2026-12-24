@@ -24,6 +24,8 @@ pub(crate) struct Acks {
     closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
+    /// The corruptions a restore carried from its source.
+    carried: BTreeSet<Corruption>,
 }
 
 /// The latest field-1 entry of an identity: its extent when last acknowledged or closed. The catalogue takes the union
@@ -161,6 +163,7 @@ impl Acks {
             closings,
             losses,
             corruptions,
+            carried: c.carried_losses().map(Corruption::Loss).collect(),
         }
     }
 
@@ -296,14 +299,16 @@ impl Acks {
     }
 
     /// The number of corruptions found within `repair.suspect_within` of `now`, seen or not, once it reaches
-    /// `repair.suspect_after` (Q-247); counted from the records at each call (repair-85c I-13).
+    /// `repair.suspect_after` (Q-247), those a restore carried from its source left out: its record gives no date of
+    /// theirs, and the source's storage is not this one. Counted from the records at each call (repair-85c I-13).
     pub(crate) fn suspect(&self, repair: &RepairConfig, now: i64) -> Option<(u32, Span)> {
         let within = Span::try_from(repair.suspect_within).unwrap_or(Span(i64::MAX));
-        let since = now.saturating_sub(within.0);
         let n = self
             .corruptions
             .iter()
-            .filter(|(_, _, r)| r.found_at.0 >= since)
+            .filter(|(k, _, _)| !self.carried.contains(k))
+            // A clock set back later leaves a finding dated ahead of it, for no longer than one dated behind.
+            .filter(|(_, _, r)| now.abs_diff(r.found_at.0) <= within.0.unsigned_abs())
             .count();
         let n = u32::try_from(n).unwrap_or(u32::MAX);
         (n >= repair.suspect_after.max(1)).then_some((n, within))
@@ -407,7 +412,7 @@ pub(crate) fn catalogue(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<
             kvik_log::fs::OpenMode::Read,
         )
         .ok()?;
-    let bytes = super::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE).ok()?;
+    let bytes = kvik_log::manifest::read_open(&*f).ok()?;
     let image = kvik_files::image::read(&bytes, store_id).ok()?;
     Catalogue::replay(image.records()).ok()
 }

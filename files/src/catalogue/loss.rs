@@ -129,6 +129,7 @@ impl Catalogue {
         written_at: i64,
         l: &LostRange,
     ) {
+        self.carried_losses.remove(&l.identity);
         let back: BTreeSet<FileRef> = self
             .losses
             .get(&l.identity)
@@ -383,6 +384,11 @@ impl Catalogue {
         self.findings()
             .chain(self.losses.keys().map(|id| Corruption::Loss(*id)))
             .map(|c| (c, self.seen.contains(&c)))
+    }
+
+    /// The identities of losses that a restore carried from its source and no record since names.
+    pub fn carried_losses(&self) -> impl Iterator<Item = RecordPosition> + '_ {
+        self.carried_losses.iter().copied()
     }
 
     /// The corruptions an acknowledgement names seen.
