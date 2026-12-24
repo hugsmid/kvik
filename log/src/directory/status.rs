@@ -33,6 +33,16 @@ pub mod flag {
     pub const PARTIAL: u8 = 1;
 }
 
+/// What the file says of the writer's stop (A.18, Q-13677); a reader takes any other value as [`stop::UNMARKED`].
+pub mod stop {
+    /// Nothing: a writer from before the mark.
+    pub const UNMARKED: u8 = 0;
+    /// The writer runs, and marks a clean stop in a later file.
+    pub const RUNNING: u8 = 1;
+    /// The last file of a clean stop.
+    pub const CLEAN: u8 = 2;
+}
+
 /// Counter ids (A.18). Every id is ignorable: a reader skips one it does not know.
 pub mod counter {
     /// Readings queued now.
@@ -117,6 +127,8 @@ pub struct StatusFile {
     pub health: u8,
     /// Flags ([`flag`]).
     pub flags: u8,
+    /// Whether the writer stopped cleanly ([`stop`]).
+    pub stop: u8,
     /// The pressure flag (`format.md` A.18; set by roadmap 9.0g, clear before it).
     pub pressure: bool,
     /// When the flag was last set.
@@ -138,7 +150,7 @@ impl StatusFile {
         b.push(self.health);
         b.push(u8::from(self.pressure));
         b.push(self.flags);
-        b.push(0);
+        b.push(self.stop);
         b.extend_from_slice(&self.pressure_since.unwrap_or(0).to_le_bytes());
         b.extend_from_slice(&self.slot_count.to_le_bytes());
         b.extend_from_slice(&(self.reasons.len() as u32).to_le_bytes());
@@ -186,6 +198,7 @@ impl StatusFile {
                 mark_synced: position_at(body, 8),
                 health: body[20],
                 flags: body[22],
+                stop: body[23],
                 pressure: body[21] == 1,
                 pressure_since: (since != 0).then_some(since),
                 slot_count: u32_at(body, 32),
@@ -228,6 +241,7 @@ mod tests {
             },
             health: health::DEGRADED,
             flags: flag::PARTIAL,
+            stop: stop::CLEAN,
             pressure: true,
             pressure_since: Some(5),
             slot_count: 1,

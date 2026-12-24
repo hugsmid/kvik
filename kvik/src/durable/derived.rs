@@ -464,6 +464,21 @@ impl SealHook for Hook {
         })
     }
 
+    /// Where the losses were never read, as in a store closed at once, the file is partial.
+    fn stop_status(&self) -> Option<StatusContent> {
+        self.status().or_else(|| {
+            let p = self.parts.get().filter(|p| !p.read_only())?;
+            Some(StatusContent {
+                health: health::OK,
+                partial: true,
+                pressure: false,
+                reasons: Vec::new(),
+                counters: p.counters(),
+                slot_count: p.slot_count,
+            })
+        })
+    }
+
     /// The codes are the last file's: making them again can read the log and write the growth sample.
     fn last_status(&self, halted: bool) -> Option<StatusContent> {
         let p = self.parts.get().filter(|p| halted || p.read_only())?;

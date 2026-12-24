@@ -1,11 +1,11 @@
 //! The status file on `kvik-maint` (`format.md` A.18): on its interval and at a change of level or pressure, and once
-//! more when the store turns read-only (Q-13673).
+//! more when the store turns read-only (Q-13673) or stops cleanly (Q-13677).
 
 use std::time::Duration;
 
 use super::pressure::PressureHold;
 use super::{Directories, Position, STATUS_INTERVAL, STATUS_POLL, StatusContent, Work};
-use crate::directory::status::{StatusFile, counter, flag};
+use crate::directory::status::{StatusFile, counter, flag, stop};
 use crate::directory::{self, Family};
 
 #[derive(Debug, Default)]
@@ -49,7 +49,7 @@ impl Directories {
         {
             let level = content.health;
             let since = self.status.pressure.since;
-            if self.write_status(content, pressure, since, synced, now, wall) {
+            if self.write_status(content, stop::RUNNING, (pressure, since), synced, now, wall) {
                 self.status.at = Some(now);
                 self.status.last = Some((level, pressure));
             }
@@ -79,7 +79,8 @@ impl Directories {
         if self.number_status().is_err() {
             self.failed(Work::Status, now);
         } else {
-            self.status.ended = self.write_status(content, false, None, synced, now, wall);
+            self.status.ended =
+                self.write_status(content, stop::RUNNING, (false, None), synced, now, wall);
         }
         if self.status.ended {
             None
@@ -100,6 +101,20 @@ impl Directories {
         self.last_status(halted, synced, now, wall);
     }
 
+    /// Marks a clean stop in one more file, tried once: no other says that the writer shut down (Q-13677).
+    pub(in crate::writer) fn clean_stop(&mut self, synced: Position, now: Duration, wall: i64) {
+        if self.status.ended || self.refused.contains(&Family::Status) {
+            return;
+        }
+        self.backoff.remove(&Work::Status);
+        if let Some(content) = self.call(|h| h.stop_status())
+            && self.number_status().is_ok()
+        {
+            self.status.ended =
+                self.write_status(content, stop::CLEAN, (false, None), synced, now, wall);
+        }
+    }
+
     /// Before the start's first step the files on disk are not known, and a reader takes the highest id.
     fn number_status(&mut self) -> std::io::Result<()> {
         if self.listed() {
@@ -117,8 +132,8 @@ impl Directories {
     fn write_status(
         &mut self,
         content: StatusContent,
-        pressure: bool,
-        pressure_since: Option<i64>,
+        stop: u8,
+        (pressure, pressure_since): (bool, Option<i64>),
         synced: Position,
         now: Duration,
         wall: i64,
@@ -136,6 +151,7 @@ impl Directories {
             mark_synced: synced,
             health: content.health,
             flags: if content.partial { flag::PARTIAL } else { 0 },
+            stop,
             pressure,
             pressure_since,
             slot_count: content.slot_count,

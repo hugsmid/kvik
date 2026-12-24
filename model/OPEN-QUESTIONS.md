@@ -15152,7 +15152,8 @@ level `ok`. An ingest wait raises it only once it has lasted 10 s (Q-13678).
 Lead, command line. It was 0 whatever the table said.
 **Ruled (22 December).** 1, after the table, while the tool's own reader needs attention or a status file in force has a
 level other than `ok`, partial or not: the flag changes nothing. A file that is out of date fails while the writer's
-lock is held, since a fault is not a shutdown, and nothing otherwise: a store that is shut down is well. An ingest wait
+lock is held, since a fault is not a shutdown, and nothing otherwise: a store that is shut down is well. (A killed
+one is told apart since Q-13677.) An ingest wait
 counts from 10 s (Q-13678). The points this left open are Q-13674 to Q-13677.
 **Settle by.** Settled: pinned in `cli/tests/health_ended.rs` and `cli/tests/output.rs`.
 
@@ -15301,12 +15302,43 @@ writer opens the store and writes its first file. A person who shuts the store a
 **Settle by.** The next public interface review.
 
 ## Q-13677 — A killed store (lead)
-Lead, command line. The system lets go of a killed process's lock, so once the file is out of date the tool sees what a
-clean shutdown leaves, and exits 0. Until then the file says what the store last said.
-**Provisional default (recommended).** Accepted, as the ruling ties the failure to the held lock, and said in
-`cli/README.md`: whoever must know that the process runs asks the system. The alternative is a mark of a clean stop in
-the last file of a shutdown: a file out of date without it, and no lock held, would then fail too. It costs a file at
-each shutdown, and a store killed on purpose, or on a machine that lost power, fails until its next start.
+Lead, command line and format. The system lets go of a killed process's lock, so once the file was out of date the tool
+saw what a clean shutdown leaves, and exited 0.
+**Ruled (24 December).** A store fails loudly: a shutdown's last status file carries a mark of a clean stop
+(`format.md` A.18, byte 23), and a file out of date without it, with no lock held, makes `kvik health` exit 1 and say
+that the store stopped without a shutdown and when it last wrote. A start clears it. A file from before the mark says
+nothing and exits as it did. It costs a file at each shutdown, and a store killed on purpose, or copied while it runs,
+fails until its next start.
+**Settle by.** Settled: pinned in `cli/tests/health_ended.rs`, `cli/tests/health_stop.rs` and
+`log/tests/directories_faults.rs`.
+
+## Q-13828 — A power loss and the unsynced status file (lead)
+Lead, command line. The status file is never synced. A power loss can leave the file before it, the newest one torn
+(often empty), or none at all.
+**Provisional default (recommended).** The file before it is judged by its own mark. A newest file that is there and
+does not read fails while no writer holds the store, whatever an older one says: no shutdown or start leaves one. It
+cannot tell a power loss while the store ran from one in the moments after a shutdown, nor a build from before the mark,
+and the message says the first. No file at all fails nothing: a store restored and never opened has none, and neither
+has one that an older build opened and closed at once. Syncing the last file of a shutdown would remove the first
+doubt, against A.18's rule that no derived file is synced.
+**Settle by.** The format freeze.
+
+## Q-13829 — Which stops count as clean (lead)
+Lead, format. `Log::shutdown` is one way for a store to end; a drop, a full disk and a late failure are others.
+**Provisional default (recommended).** Only a `shutdown` whose log part went well. A drop without one leaves no mark, as
+`api.md` calls it equivalent to a crash. A shutdown that cannot write the file, as below `limits.disk_critical`, leaves
+none either and reads as a kill; it is tried once, so that a full disk does not hold up a stop. The registry file and the
+cursor files are written after the mark: a failure there is returned by `shutdown` and is not seen by `kvik health`,
+and costs a longer start or deliveries sent again, no data.
+**Settle by.** The format freeze.
+
+## Q-13830 — A store killed while it opens (lead)
+Lead, command line. A start clears the mark with its first status file, about a second after the open. A writer killed
+before that, as one that runs out of memory in every recovery, leaves the file of the run before: after a clean stop
+that one still says so, and the tool exits 0 between two tries.
+**Provisional default (recommended).** Accepted: while a try holds the lock the tool exits 1 (Q-13675), and whoever
+starts the process sees it end. The alternative is a status file written before the recovery, one more write in every
+start.
 **Settle by.** The next public interface review.
 
 ## Q-13679 — Which batches count as unconfirmed (lead)

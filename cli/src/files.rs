@@ -8,7 +8,7 @@ use kvik::env::Fs;
 use kvik_files::restore::RestoreRecord;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::status::{StatusFile, counter, health, reason};
-use kvik_log::directory::{self, Family, Frame};
+use kvik_log::directory::{self, DerivedError, Family, Frame};
 use kvik_log::entries::Entry;
 use kvik_log::lease::{LeaseSlot, read_leases};
 use kvik_log::store::StoreDescriptor;
@@ -92,6 +92,21 @@ pub fn status(
     store_id: &[u8; 16],
 ) -> Result<Option<(Frame, StatusFile)>, kvik_log::FormatError> {
     directory::read_latest(fs, dir, Family::Status, |b| StatusFile::decode(b, store_id))
+}
+
+/// Whether the newest status file is there and does not read, as one that a power loss tore.
+pub fn status_torn(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
+    let newest = directory::generations(fs, dir, Family::Status);
+    let Some((id, path)) = newest.first() else {
+        return false;
+    };
+    let Ok(bytes) = crate::verify::read_file_bytes(fs, path) else {
+        return false;
+    };
+    match StatusFile::decode(&bytes, store_id) {
+        Ok((f, _)) => f.file_id != *id,
+        Err(e) => matches!(e, DerivedError::Invalid(_)),
+    }
 }
 
 /// Whether the store is a restore drill's: whoever serves it holds the lock and writes no status file. A manifest that

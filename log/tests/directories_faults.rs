@@ -2,8 +2,10 @@
 mod dirs_rig;
 
 use dirs_rig::*;
+use kvik_log::directory::status::stop;
 use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
-use kvik_log::writer::{Fault, FaultOp, Log, SystemClock};
+use kvik_log::writer::{Fault, FaultOp, Log, Stopper, SystemClock};
+use std::sync::OnceLock;
 
 fn loss(identity: u64, first: u64, last: u64, extends: bool) -> LostRange {
     LostRange {
@@ -333,6 +335,7 @@ fn a_halted_writer_writes_one_last_status_file_and_no_other() {
     let (id, last) = status_of(&fs).unwrap();
     assert!(id > before);
     assert_eq!((last.reasons, last.pressure), (vec![7], false));
+    assert_eq!((healthy.stop, last.stop), (stop::RUNNING, stop::RUNNING));
     // The generation before is removed after the rename that shows the file.
     until("the older file stays", || {
         directory::generations(&fs, &dir(), Family::Status).len() == 1
@@ -390,4 +393,91 @@ fn a_halt_before_the_starts_work_still_writes_a_file_newer_than_those_on_disk() 
     until("no last status file", || ended(&fs));
     assert_eq!(status_of(&fs).unwrap().0, 8);
     assert!(log.shutdown().is_err());
+}
+
+/// Q-13677.
+#[test]
+fn a_shutdown_marks_a_clean_stop_in_one_last_file() {
+    let fs = MemFs::new();
+    let log = run(writer(&fs));
+    until("no status file", || status_of(&fs).is_some());
+    let (before, running) = status_of(&fs).unwrap();
+    assert_eq!(running.stop, stop::RUNNING);
+    log.shutdown().unwrap();
+    let (id, last) = status_of(&fs).unwrap();
+    assert!(id > before);
+    assert_eq!((last.stop, last.health), (stop::CLEAN, health::OK));
+    assert_eq!(directory::generations(&fs, &dir(), Family::Status).len(), 1);
+}
+
+/// The start's work may not have begun: the file still takes an id above those on disk.
+#[test]
+fn a_shutdown_at_once_marks_a_clean_stop_over_the_file_of_a_killed_writer() {
+    for _ in 0..50 {
+        let fs = MemFs::new();
+        let w = writer(&fs);
+        let old = Frame {
+            generation: 0,
+            file_id: 7,
+            written_at: T0,
+        };
+        let killed = StatusFile {
+            stop: stop::RUNNING,
+            ..StatusFile::default()
+        };
+        let bytes = killed.encode(old, STORE_ID).unwrap();
+        directory::write_file(&fs, &dir(), Family::Status, 7, &bytes).unwrap();
+        run(w).shutdown().unwrap();
+        let (id, last) = status_of(&fs).unwrap();
+        assert!(id > 7);
+        assert_eq!(last.stop, stop::CLEAN);
+    }
+}
+
+#[test]
+fn a_shutdown_whose_last_file_the_disk_refuses_leaves_no_mark() {
+    let fs = MemFs::new();
+    let log = run(writer(&fs));
+    until("no status file", || status_of(&fs).is_some());
+    fs.set_free_space(0);
+    log.shutdown().unwrap();
+    assert_eq!(status_of(&fs).unwrap().1.stop, stop::RUNNING);
+}
+
+/// Stops the store's writes from its last step, after the writer's own shutdown.
+#[derive(Default)]
+struct FaultsAtTheEnd(OnceLock<Stopper>);
+
+impl SealHook for FaultsAtTheEnd {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+    fn status(&self) -> Option<StatusContent> {
+        Ending.status()
+    }
+    fn last_status(&self, halted: bool) -> Option<StatusContent> {
+        Ending.last_status(halted)
+    }
+    fn step(&self, _: Position, _: Duration, stopping: bool) -> Option<Duration> {
+        if stopping {
+            self.0.get().unwrap().stop_writes(fault());
+        }
+        None
+    }
+}
+
+#[test]
+fn a_fault_in_the_last_step_of_a_shutdown_leaves_a_read_only_file_and_no_mark() {
+    let fs = MemFs::new();
+    let hook = Arc::new(FaultsAtTheEnd::default());
+    let opts = DirectoryOptions {
+        hook: Some(hook.clone()),
+        status_interval: Some(Duration::from_secs(60)),
+    };
+    let log = Log::start_with(writer(&fs), Arc::new(SystemClock::default()), Some(opts)).unwrap();
+    let _ = hook.0.set(log.stopper());
+    until("no status file", || status_of(&fs).is_some());
+    let _ = log.shutdown();
+    let (_, last) = status_of(&fs).unwrap();
+    assert_eq!((last.health, last.stop), (health::READ_ONLY, stop::RUNNING));
 }

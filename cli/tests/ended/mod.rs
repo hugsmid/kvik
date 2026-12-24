@@ -233,12 +233,26 @@ pub fn await_status(dir: &Path) {
 
 /// Replaces the newest status file with the same one written five minutes ago, more than twice its interval.
 pub fn age(dir: &Path) {
+    let s = newest(dir).1;
+    age_as(dir, s.stop);
+}
+
+fn newest(dir: &Path) -> (Frame, StatusFile) {
     let id = kvik_log::store::read_descriptor(&StdFs, dir)
         .unwrap()
         .store_id;
-    let (f, s) = read_latest(&StdFs, dir, Family::Status, |b| StatusFile::decode(b, &id))
+    read_latest(&StdFs, dir, Family::Status, |b| StatusFile::decode(b, &id))
         .unwrap()
-        .expect("a status file");
+        .expect("a status file")
+}
+
+/// [`age`], with another mark of the stop.
+pub fn age_as(dir: &Path, stop: u8) {
+    let id = kvik_log::store::read_descriptor(&StdFs, dir)
+        .unwrap()
+        .store_id;
+    let (f, s) = newest(dir);
+    let s = StatusFile { stop, ..s };
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap();

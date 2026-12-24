@@ -5,7 +5,7 @@ use std::io::Write;
 use kvik::env::Env;
 use kvik::{Health, Live, Reader, Select, Selection, SeriesId, Snapshot, Timestamp};
 use kvik_log::directory::Frame;
-use kvik_log::directory::status::{StatusFile, flag, health};
+use kvik_log::directory::status::{StatusFile, flag, health, stop};
 
 use crate::Error;
 use crate::args::Args;
@@ -242,7 +242,7 @@ fn age(now: Timestamp, frame: &Frame, s: &StatusFile) -> (i64, bool) {
 }
 
 /// The status file's rows, and why it needs attention. The lock is looked at only where a running writer would have
-/// written a file by now: beside one out of date, or none (Q-13674, Q-13675).
+/// written a file by now: beside one out of date or torn, or none (Q-13674, Q-13675, Q-13828).
 fn status(c: &Ctx<'_>, store_id: &[u8; 16], t: &mut Table, attention: &mut Vec<String>) {
     let (dir, fs) = (&c.args.store, &*c.env.fs);
     let now = c.env.clock.wall();
@@ -253,13 +253,21 @@ fn status(c: &Ctx<'_>, store_id: &[u8; 16], t: &mut Table, attention: &mut Vec<S
         Ok(Some((f, s))) => age(now, f, s).1 && s.health != health::READ_ONLY,
         Ok(None) => !files::is_drill(fs, dir, store_id),
     };
-    let writer = overdue.then(|| kvik_log::store::writer_holds(fs, dir));
-    if matches!(writer, Some(Ok(true))) {
-        // The writer may have written since the first look.
+    let torn = || files::status_torn(fs, dir, store_id);
+    let writer = (overdue || torn()).then(|| kvik_log::store::writer_holds(fs, dir));
+    if writer.is_some() {
+        // The writer may have written since the first look, its last file at a stop too.
         found = read();
     }
     let held = matches!(writer, Some(Ok(true)));
+    let free = matches!(writer, Some(Ok(false)));
     let silent = "a writer holds the store and has written no status";
+    let unclean = "the store stopped without a shutdown";
+    if free && torn() {
+        attention.push(format!(
+            "{unclean}, or lost power just after one: its last status file does not read"
+        ));
+    }
     match &found {
         Err(e) => add(t, "status", "unsupported", e.to_string()),
         Ok(None) => {
@@ -278,6 +286,9 @@ fn status(c: &Ctx<'_>, store_id: &[u8; 16], t: &mut Table, attention: &mut Vec<S
                 add(t, "status", "pressure", "unknown (stale)");
                 if stale && held {
                     attention.push(format!("{silent} for {} s", age / 1_000_000_000));
+                } else if stale && free && s.stop == stop::RUNNING {
+                    let at = c.clock.time(kvik::Timestamp(frame.written_at));
+                    attention.push(format!("{unclean} and last wrote its status at {at}"));
                 }
             } else {
                 if s.health != health::OK {

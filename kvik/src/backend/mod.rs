@@ -1863,11 +1863,9 @@ impl Slot {
             }
         }
         let (_, first, committed) = above?;
-        let follows = first <= Position::new(p.generation, p.sequence + 1)
-            || (first.sequence == 1 && before == Some(p));
         let age = now.0.saturating_sub(committed);
         let age = std::time::Duration::from_nanos(u64::try_from(age).unwrap_or(0));
-        follows.then_some(age)
+        follows(p, first, before).then_some(age)
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.
@@ -1947,4 +1945,25 @@ impl Slot {
         }
         ts(self.model.now)
     }
+}
+
+/// Whether a batch from `first`, with the batch ending at `before` as the last at or below `p`, follows `p` directly. A
+/// generation in between may have been released or lost whole.
+fn follows(p: Position, first: Position, before: Option<Position>) -> bool {
+    let adjacent = p.generation.checked_add(1) == Some(first.generation);
+    first <= Position::new(p.generation, p.sequence.saturating_add(1))
+        || (adjacent && first.sequence == 1 && before == Some(p))
+}
+
+#[test]
+fn a_batch_follows_a_position_in_its_generation_or_from_the_start_of_the_next() {
+    let p = Position::new;
+    let end = p(0, 5);
+    assert!(follows(end, p(0, 6), Some(end)));
+    assert!(!follows(end, p(0, 7), Some(end)));
+    assert!(follows(end, p(1, 1), Some(end)));
+    assert!(!follows(end, p(1, 1), Some(p(0, 4))));
+    assert!(!follows(end, p(1, 2), Some(end)));
+    assert!(!follows(end, p(2, 1), Some(end)));
+    assert!(!follows(p(0, u64::MAX), p(1, 1), Some(end)));
 }

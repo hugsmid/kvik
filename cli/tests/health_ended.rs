@@ -11,6 +11,7 @@ use std::time::Duration;
 use ended::*;
 use kvik::{BackupConfig, CompactionConfig, Encryption, RestoreMode, Store, StoreConfig};
 use kvik_backup::fake::{MemSink, block_on};
+use kvik_log::directory::status::stop;
 use kvik_log::directory::{Family, generations};
 use kvik_log::fs::StdFs;
 
@@ -84,10 +85,27 @@ fn assert_unclean(said: &Said) {
     );
 }
 
+/// `docs/api.md` Handles: a drop without a shutdown is a crash.
+#[test]
+fn a_store_dropped_without_a_shutdown_exits_one_once_its_file_is_stale() {
+    let d = Dir::new("dropped");
+    let s = open(&d, Failing::new());
+    await_status(&d);
+    drop(s);
+    assert!(is_free(&d));
+    age(&d);
+    assert_unclean(&health(&d));
+}
+
 #[test]
 fn a_store_opened_and_closed_at_once_leaves_a_clean_stop() {
     let d = Dir::new("at-once");
-    for _ in 0..3 {
+    for _ in 0..5 {
+        // Killed before.
+        if !generations(&StdFs, &d, Family::Status).is_empty() {
+            age_as(&d, stop::RUNNING);
+            assert_unclean(&health(&d));
+        }
         let s = block_on(Store::open(config(&d, Failing::new()))).unwrap();
         block_on(s.shutdown()).unwrap();
         age(&d);

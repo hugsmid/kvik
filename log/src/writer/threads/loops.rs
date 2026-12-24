@@ -476,8 +476,17 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             drop(m);
             if let Some(d) = dirs.as_mut() {
                 if stop {
-                    let synced = lock(&s.info).stats.mark_synced;
+                    let (synced, stopped) = {
+                        let i = lock(&s.info);
+                        (i.stats.mark_synced, i.stopped)
+                    };
                     d.finish(synced, s.clock.monotonic(), s.clock.wall());
+                    // `Log::detach` does not wait for the writer, whose shutdown may still fail.
+                    if s.halt.is_set() {
+                        last_status(s, d, true);
+                    } else if stopped && s.shut_down.load(Ordering::SeqCst) {
+                        d.clean_stop(synced, s.clock.monotonic(), s.clock.wall());
+                    }
                     return;
                 }
                 if dirs_next.is_some_and(|t| t <= now) {

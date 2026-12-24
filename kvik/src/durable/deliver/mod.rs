@@ -99,7 +99,7 @@ pub(crate) const SECOND: i64 = 1_000_000_000;
 fn next(p: LogPos) -> LogPos {
     LogPos {
         generation: p.generation,
-        sequence: p.sequence + 1,
+        sequence: p.sequence.saturating_add(1),
     }
 }
 

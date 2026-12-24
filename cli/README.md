@@ -82,9 +82,13 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
   by the tool's own read, by a status file no older than twice its interval whose level is not `ok`, by one of any age
   whose level is `read_only`, or because a writer holds the store while the file is older than that or absent: the
   writer has written no status since, as one that a fault stops does. stderr names the reasons. A store that no writer
-  holds and whose file is out of date fails nothing, and a killed writer leaves the same as a clean shutdown, so check
-  that the process runs where that matters. `status partial` changes nothing; the level decides. A file with interval 0
-  fails nothing but by `read_only`, and a restore drill's store needs no file. A writer that starts over an old file
+  holds fails too where its file is out of date and no shutdown marked it: the store was killed, or dropped without a
+  shutdown, or its shutdown could not write the file. stderr says that it stopped without a shutdown and when it last
+  wrote, until a writer opens it again. So does one whose last status file does not read, as a power loss leaves it. A
+  store that was shut down fails nothing, and neither does one last written by a version from before the mark, nor one
+  without a status file, so check that the process runs where that matters. For up to twice its interval, two minutes,
+  the file of a killed store still says what the store last said. `status partial` changes nothing; the
+  level decides. A file with interval 0 fails nothing but by `read_only`, and a restore drill's store needs no file. A writer that starts over an old file
   fails until its first status file, about a second after it has opened. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
   running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.

@@ -3,10 +3,12 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use super::super::directories::{DirectoryOptions, SealHook, SeriesEntries};
+use super::super::directories::{DirectoryOptions, SealHook, SeriesEntries, StatusContent};
 use super::super::{MarkSync, Position, WriterConfig};
 use super::{Fault, Log, LogWriter, SystemClock, Watch, lock};
 use crate::content::Item;
+use crate::directory::status::{StatusFile, stop};
+use crate::directory::{Family, read_latest};
 use crate::facts::{FactFlags, FactRow, Quality, Value};
 use crate::fs::MemFs;
 use crate::store::{NewStore, StoreDir};
@@ -151,4 +153,58 @@ fn a_hook_step_asking_for_a_mark_sync_while_the_writer_finishes_its_seals_does_n
         synced.as_ref().is_ok_and(|p| *p >= durable),
         "the mark sync a hook asks for during the seal wait is served: {synced:?}"
     );
+}
+
+struct Healthy;
+
+impl SealHook for Healthy {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+    fn status(&self) -> Option<StatusContent> {
+        Some(StatusContent::default())
+    }
+}
+
+/// As `Log::detach` leaves it: `kvik-maint` ends before the writer's shutdown, whose outcome it cannot know (Q-13677).
+#[test]
+fn a_maintenance_thread_that_ends_before_the_writer_marks_no_clean_stop() {
+    let new = NewStore {
+        store_id: [1; 16],
+        created_at: 0,
+        site_zone: "Etc/UTC".into(),
+        tzdata: "2026a".into(),
+        software: "test".into(),
+    };
+    let fs = MemFs::new();
+    let store = StoreDir::open(Arc::new(fs.clone()), Path::new("s"), Some(&new)).unwrap();
+    let w = LogWriter::open(
+        store,
+        WriterConfig::default(),
+        Some([2; 16]),
+        Duration::ZERO,
+        0,
+    )
+    .unwrap();
+    let opts = DirectoryOptions {
+        hook: Some(Arc::new(Healthy)),
+        ..DirectoryOptions::default()
+    };
+    let log = Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap();
+    let mark = || {
+        read_latest(&fs, Path::new("s"), Family::Status, |b| {
+            StatusFile::decode(b, &[1; 16])
+        })
+        .unwrap()
+        .map(|(_, s)| s.stop)
+    };
+    until("a status file", || mark().is_some());
+    log.shared.shut_down.store(true, Ordering::SeqCst);
+    lock(&log.shared.maint).stop = true;
+    log.shared.notify_maint();
+    until("kvik-maint ended", || {
+        log.maint.as_ref().unwrap().is_finished()
+    });
+    assert_eq!(mark(), Some(stop::RUNNING));
+    log.shutdown().unwrap();
 }

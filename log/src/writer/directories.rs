@@ -107,6 +107,12 @@ pub trait SealHook: Send + Sync {
         None
     }
 
+    /// The content of the file that marks a clean stop (Q-13677); `None`: no such file, as for a store that turned
+    /// read-only.
+    fn stop_status(&self) -> Option<StatusContent> {
+        self.status()
+    }
+
     /// The store's own derived files, stepped after the log's on `kvik-maint` (the summary tree's checkpoints), with
     /// the mark synced through `synced`; `stopping` at a clean shutdown. Returns how long until it is due again.
     fn step(&self, synced: Position, now: Duration, stopping: bool) -> Option<Duration> {

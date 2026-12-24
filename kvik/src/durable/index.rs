@@ -352,7 +352,7 @@ impl Index {
             sequence += item.sequences();
         }
         let follows = self.commits.last().is_some_and(|(p, _)| {
-            (p.generation, p.sequence + 1) == (b.first.generation, b.first.sequence)
+            (p.generation, p.sequence.saturating_add(1)) == (b.first.generation, b.first.sequence)
         });
         if follows {
             self.after_gap.remove(&b.last);
@@ -540,8 +540,11 @@ impl Index {
                 let mut before = self.commits.range(Bound::Unbounded, Bound::Included(&p));
                 before.next_back().is_some_and(|(q, _)| *q == p)
             };
-            (first.generation, first.sequence) <= (p.generation, p.sequence + 1)
-                || (first.generation > p.generation && first.sequence == 1 && ends_there())
+            let next = (p.generation, p.sequence.saturating_add(1));
+            // A generation in between may have been released or lost whole.
+            let adjacent = p.generation.checked_add(1) == Some(first.generation);
+            (first.generation, first.sequence) <= next
+                || (adjacent && first.sequence == 1 && ends_there())
         });
         follows.then_some(*t)
     }

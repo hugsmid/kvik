@@ -241,9 +241,9 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
 - Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
-  drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
-  one of the store's own threads, or while unwinding, the threads are not joined there and the lock is released when
-  the writer thread ends.
+  drop returns; it is equivalent to a process crash (nothing acknowledged is lost), and `kvik health` says so until
+  the next start (Q-13677). When the last clone is dropped on one of the store's own threads, or while unwinding, the
+  threads are not joined there and the lock is released when the writer thread ends.
 - A second `Store::open` on the same directory, also in the same process, fails with `OpenError::Locked`; the engine
   keeps an in-process table of open store paths besides the operating-system lock.
 
@@ -943,7 +943,9 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
 // The writer's status file (`format.md` A.18) carries these reasons as codes, so `kvik health` shows them from another
 // process. The command prints its table, then exits 1 while its reader's health, or a status file no older than twice
 // its interval, needs attention, whether or not the file is partial; while a file of any age says that the store turned
-// read-only; and while a writer holds the store beside a file that is older or absent (Q-13227, Q-13674 to Q-13677).
+// read-only; while a writer holds the store beside a file that is older or absent; and while none holds it beside an
+// older file that no `shutdown` marked as its last, or one that does not read: the store was killed or dropped, or lost
+// power (Q-13227, Q-13674 to Q-13677, Q-13828, Q-13829).
 // An ingest wait counts there once it has lasted 10 s (Q-13678); `Store::health` lists it at once
 pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
