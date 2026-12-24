@@ -404,7 +404,7 @@ fn a_failed_spawn_leaves_no_source() {
 fn a_superseded_store_has_no_source() {
     let b = backed(|_| {});
     let key = keys(&b.s).claim(1);
-    b.sink.mem.set(&key, b"claim");
+    b.sink.mem.set(&key, &superseded::sealed_claim(&b.s, 1));
     later(&b.r, &b.s, 1_000, 1);
     until("the thread never ended", || {
         lock(&w(&b.s).backup.shared().unwrap()).ended

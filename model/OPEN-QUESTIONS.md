@@ -16440,6 +16440,7 @@ hand-driven job that meets a held slot publishes nothing and is due again after 
 took one step and went on. With the slot held over that step it fails every time.
 **Decision.** The tests step the job until it has published, dropping its retry wait, a minute of the real clock
 (`publish` in the job's tests). The seven tests of `quarantine_marks` and five of `holds` that took one step do so.
+A plan that meets a held slot waits as long: the tests drop that wait too (`to_publish`).
 **Settle by.** Settled.
 
 ## Q-12965 — The test of a shutdown during a caller's turn waited for a turn the caller need not get

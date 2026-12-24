@@ -43,10 +43,14 @@ impl Rig {
     }
 
     fn open_with(&self, job: bool, scrub: ScrubConfig) -> Arc<Writer> {
+        self.open_sealing(job, scrub, SEAL)
+    }
+
+    fn open_sealing(&self, job: bool, scrub: ScrubConfig, seal: Duration) -> Arc<Writer> {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
-            seal_interval: SEAL,
+            seal_interval: seal,
             ..LogConfig::default()
         };
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
@@ -755,15 +759,33 @@ fn a_segment_sealed_shorter_in_place_is_listed_the_same_from_the_memo() {
     let id = define(&w);
     emit(&w, id, 0, "R-0000");
     r.seal(&w, id, 1);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    // No timed seal comes between these, however slowly they are written.
+    let w = r.open_sealing(true, ScrubConfig::default(), Duration::from_secs(3_600));
     for t in 2..6 {
         emit(&w, id, t, &format!("R-{t:04}"));
     }
+    w.shutdown().unwrap();
+    let w = r.open(true);
     r.seal(&w, id, 6);
-    let store_id = w.store_id;
     w.shutdown().unwrap();
     // An identical copy of the first segment, which the memo sets aside.
     let (copy, _) = put_sealed_1000(&r, &[]);
-    let (generation, file_id) = r.sealed_files()[1];
+    let plan = |f: (u32, u64), b: &[u8]| {
+        let ident = SegmentIdentity {
+            store_id,
+            file_id: f.1,
+            generation: f.0,
+        };
+        kvik_log::reseal::plan(b, &ident, &Default::default()).unwrap()
+    };
+    let batches = |f: &(u32, u64)| {
+        let bytes = r.fs.read(&r.segment_path(f.0, f.1)).unwrap();
+        plan(*f, &bytes).batches.len()
+    };
+    let mut files = r.sealed_files().into_iter().filter(|f| f.1 != copy.file_id);
+    let (generation, file_id) = files.find(|f| batches(f) > 3).unwrap();
     // The memo is of the unlisted segments: the one replaced is among them, then is not.
     for listed in [vec![], vec![(generation, file_id)]] {
         let listed = listed.into_iter().collect();
@@ -773,12 +795,7 @@ fn a_segment_sealed_shorter_in_place_is_listed_the_same_from_the_memo() {
         assert!(!before.contains(&(copy.generation, copy.file_id)));
         let p = r.segment_path(generation, file_id);
         let mut bytes = r.fs.read(&p).unwrap();
-        let ident = SegmentIdentity {
-            store_id,
-            file_id,
-            generation,
-        };
-        let plan = |b: &[u8]| kvik_log::reseal::plan(b, &ident, &Default::default()).unwrap();
+        let plan = |b: &[u8]| plan((generation, file_id), b);
         let last = *plan(&bytes).batches.last().unwrap();
         bytes[last.offset as usize + 20] ^= 0xff;
         let new = plan(&bytes).bytes(&bytes);

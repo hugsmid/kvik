@@ -1156,12 +1156,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
             0,
         ),
     });
-    r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
-            job.step();
-        }
-        matches!(job.state, State::Publish(..))
-    });
+    to_publish(&r, &mut job);
     let State::Publish(outputs, _) = &job.state else {
         unreachable!()
     };
@@ -1248,8 +1243,11 @@ fn system() -> Arc<dyn Clock> {
     Arc::new(kvik_log::writer::SystemClock::default())
 }
 
+/// Steps `job` until its outputs are ready. A plan that finds the slot held by the store's own lister waits a minute of
+/// the real clock, which this drops.
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
+        job.replan();
         if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
