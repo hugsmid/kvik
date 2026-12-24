@@ -18,6 +18,8 @@ pub const ENTRY_LEN: u16 = 96;
 /// An entry's size as written since the start counts (A.18 entry fields 96 to 120).
 pub const ENTRY_LEN_COUNTS: u16 = 120;
 const PREFIX: usize = 48;
+/// Body flag bit 0 (A.18 offset 46): [`SeriesDirectory::complete`].
+const COMPLETE: u16 = 1 << 0;
 
 /// Entry flag bits (A.18).
 pub mod flag {
@@ -271,6 +273,9 @@ pub struct SeriesDirectory {
     /// The time the candidates and pending facts are judged at: the later of the write time and every receive time
     /// the entries cover.
     pub judged_at: i64,
+    /// The entries hold the state of the facts release took from the log; a build from before that rule sets nothing
+    /// (A.18 Released log).
+    pub complete: bool,
     /// The entries, in strictly ascending series id.
     pub entries: Vec<SeriesEntry>,
 }
@@ -285,7 +290,7 @@ impl SeriesDirectory {
         b.extend_from_slice(&self.judged_at.to_le_bytes());
         b.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         b.extend_from_slice(&ENTRY_LEN_COUNTS.to_le_bytes());
-        b.extend_from_slice(&[0; 2]);
+        b.extend_from_slice(&if self.complete { COMPLETE } else { 0 }.to_le_bytes());
         for e in &self.entries {
             e.encode(&mut b);
         }
@@ -325,6 +330,7 @@ impl SeriesDirectory {
                 lost: u32_at(body, 12),
                 stamp: stamp_at(body, 16),
                 judged_at: i64_at(body, 32),
+                complete: u16_at(body, 46) & COMPLETE != 0,
                 entries,
             },
         ))
@@ -450,6 +456,7 @@ mod tests {
             lost: 1,
             stamp: None,
             judged_at: 160,
+            complete: true,
             entries,
         };
         let frame = Frame {

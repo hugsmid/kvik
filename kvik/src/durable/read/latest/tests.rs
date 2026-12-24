@@ -681,6 +681,7 @@ pub(in crate::durable::read) fn write_directory_under(
         lost: 0,
         stamp: stamp.or((st.stamp != Default::default()).then_some(st.stamp)),
         judged_at: e.judged_at,
+        complete: true,
         entries: e.entries,
     };
     let id = kvik_log::directory::generations(&*env.fs, dir, Family::Series)

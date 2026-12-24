@@ -1347,7 +1347,8 @@ generation at or below it that the root's lost ranges (the manifest's, merged by
 written, saturating at `u32::MAX`; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
 time the candidates and pending facts are judged at (the latest of the write time, every `received_at` the entries
 cover and, after a start that took the state of released facts, the wall clock it took them at); 40 count `u32`; 44
-`record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
+`record_size` `u16` (96 in v1, 120 with the start counts); 46 flags `u16` (bit 0 `complete`, Released log below; the
+others reserved). Entries are in strictly ascending series id
 and hold the series' state as of `through` (`spec.md` §7 Derived files). After a start over a released prefix the
 latest state of the released facts (latest `t`, lateness reference, candidate, pending fact and last arrival) comes
 from the compacted files, the counts from the kept log alone (Q-13618, Q-13620). A file is a function of the kept log only
@@ -1355,6 +1356,15 @@ while no position at or below `through` has been lost since (more covered now th
 identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its
 deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
+
+**Released log** (Q-13619). A build from before `complete` wrote zero there and could leave the released facts' state
+out of a directory it wrote after a start over a released prefix; nothing else in the file tells. So a writer's start
+passes over a directory without `complete` where the manifest records a release, was rebuilt or does not read, and in
+a restored generation; the start reads the kept log, and the directory it writes, as every one written since, has the
+bit. Where nothing was ever released the start continues it as before. An earlier build does not read the bit: it
+continues the directory and writes zero again, so the next start judges its file again. A reader uses the directory
+either way: with none it would know no more of the released facts. A directory whose `through` is below the last
+released position is not continued by the fold either, whatever its bits: the facts between are in no kept batch.
 
 **Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
 vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only

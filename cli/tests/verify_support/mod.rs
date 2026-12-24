@@ -432,6 +432,7 @@ impl GoldenStore {
             lost: 0,
             stamp: None,
             judged_at: T0 + 30 * S,
+            complete: true,
             entries: vec![SeriesEntry {
                 series_id: 1,
                 latest_t: Some(T0 + 30 * S),
