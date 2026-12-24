@@ -15477,10 +15477,12 @@ not absence: a damaged segment above the floor is read whole and judged by its r
 still reads one below the bound. A lookup of positions that all lie at or below C(g), such as the probe of an `at` as of
 an old position, asks the log above the view's last durable position: the log holds nothing for it, the summary keeps
 its floor, and a hole above C(g) does not end it, as it does not end a read of facts as of such a position. The mark's
-stamp and the count of vanished segments are still read. What was released is said by the bound as before (Q-12937).
-Pinned as
+stamp and the count of vanished segments are still read. A reader that took facts from the last segment below the bound
+and finds it gone without a record cannot tell that it ended there: its lookups above that bound are incomplete, and
+those of a new reader whole. What was released is said by the bound as before (Q-12937). Pinned as
 `a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
-`a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup` and
+`a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup`,
+`a_segment_facts_were_taken_from_that_was_the_last_below_the_bound_holds_back_that_reader_alone` and
 `what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`, and through the reads of a store that compacts as
 `a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across_or_above_it_is_not_available` and
 `at_as_of_older_and_older_positions_below_the_compacted_prefix_opens_as_many_segments_at_40_as_at_200`.

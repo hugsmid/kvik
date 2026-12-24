@@ -360,6 +360,30 @@ fn a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_
     }
 }
 
+/// Q-13724: no segment there says that it ended below the bound.
+#[test]
+fn a_segment_facts_were_taken_from_that_was_the_last_below_the_bound_holds_back_that_reader_alone()
+{
+    for by_walk in [false, true] {
+        let mut w = Timed::new();
+        w.seal(8);
+        let all = w.sealed();
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        if by_walk {
+            r = walks(r);
+        }
+        assert!(whole(&look(&mut r, &[all_of(1)])));
+        let [last, next] = [3, 4].map(|k| after(&w, all[k]));
+        remove(&w, &all[3..4]);
+        stamp_again(&w, &seen);
+        assert!(!whole(&within(&mut r, 1, last)));
+        assert!(whole(&within(&mut r, 1, next)));
+        for mut new in [w.reader(), walks(w.reader())] {
+            assert!(whole(&within(&mut new, 1, last)));
+        }
+    }
+}
+
 #[test]
 fn a_walk_whose_bound_rises_counts_no_segment_vanished() {
     let mut w = Timed::new();

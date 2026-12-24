@@ -630,15 +630,33 @@ fn above_bounds(
             let Some(got) = look(&h, l, &wanted, within, None)? else {
                 continue;
             };
-            // A summary that begins lower still reads the damaged segments below the bound, and with none to begin at
-            // nothing says that a segment gone lay below it.
-            let took = |of: &BTreeSet<u64>| l.took.iter().any(|id| of.contains(id));
-            let held = took(&h.dropped) || (from == 0 && took(&h.removed));
+            // A summary that begins lower still reads the damaged segments below the bound, and nothing says of a
+            // segment gone above the one it begins at that it ended below the bound (Q-13724).
+            let took = |of: &BTreeSet<u64>, from| l.took.range(from..).any(|id| of.contains(id));
+            let held = took(&h.dropped, 0) || took(&h.removed, from);
             let sound = sound && h.damaged.is_empty() && !held;
             prop_assert!(!sound || got.complete == [true; 4], "above {:?}", bound);
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_release_above_a_bound_that_ends_with_a_segment_gone_leaves_a_new_reader_whole() {
+    let write = |rise| (Op::Write(1, 1, 0), rise, None);
+    let ops = vec![
+        (Op::Seal, 156, None),
+        write(81),
+        (Op::Remove(13_037), 218, None),
+        write(250),
+        write(244),
+        write(64),
+        (Op::Seal, 22, None),
+        (Op::Restore, 52, None),
+        write(213),
+        (Op::ReleaseOwn(1), 141, None),
+    ];
+    above_bounds(ops, (4 << 20, None)).unwrap();
 }
 
 proptest! {
