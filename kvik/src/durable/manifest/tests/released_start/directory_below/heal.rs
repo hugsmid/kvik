@@ -142,7 +142,7 @@ fn an_earlier_builds_directory_beside_a_rebuilt_manifest_is_passed_over() {
 
 /// Of the directories that a power loss or an earlier build leaves, the one that stands may end below the release.
 #[test]
-fn a_complete_directory_that_ends_below_the_released_log_is_not_continued() {
+fn a_complete_directory_is_continued_from_the_last_released_position_on_and_not_below_it() {
     let (r, w, ids) = three_sealed(
         "heal-behind",
         Kind::Text,
@@ -160,15 +160,20 @@ fn a_complete_directory_that_ends_below_the_released_log_is_not_continued() {
     unseeded_start(&r);
     let whole = entry(&r, ids[0]).unwrap();
     let (frame, mut d) = newest(&r);
-    let first = gone[0].range.unwrap().0;
-    d.through = LogPos {
-        generation: first.0,
-        sequence: first.1,
-    };
     d.entries.clear();
-    replace(&r, (frame, &d));
-    assert!(!start_and_stop(&r));
-    assert_eq!(entry(&r, ids[0]), Some(whole));
+    // What the start leaves of the entry taken out says whether it continued the directory.
+    for (end, left) in [
+        (gone[0].range.unwrap().0, Some(whole)),
+        (gone[1].range.unwrap().1, None),
+    ] {
+        d.through = LogPos {
+            generation: end.0,
+            sequence: end.1,
+        };
+        replace(&r, (frame, &d));
+        start_and_stop(&r);
+        assert_eq!(entry(&r, ids[0]), left, "{end:?}");
+    }
 }
 
 #[test]
