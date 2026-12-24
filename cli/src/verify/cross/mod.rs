@@ -234,6 +234,7 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
         local_kvc.insert((c.generation, c.file_id), c);
     }
 
+    let lost_in_bucket = super::checks::merged_bucket_losses(summary);
     let mut manifest_kvl: BTreeSet<(u32, u64)> = BTreeSet::new();
     let mut manifest_kvc: BTreeSet<(u32, u64)> = BTreeSet::new();
 
@@ -267,11 +268,24 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
                     }
                 } else if on_hot && !man.catalogue.released().contains_key(&desc.file_ref()) {
                     let mut r = VerifyRow::ok(rel.clone(), "log-segment");
-                    r.fail(
-                        ResultKind::Error,
-                        "A.14",
-                        "listed as live on hot tier in MANIFEST but missing on disk",
-                    );
+                    let lost = desc.range.filter(|(first, last)| {
+                        let mut of = lost_in_bucket.iter();
+                        of.any(|(from, to)| from <= first && last <= to)
+                    });
+                    match lost {
+                        Some((first, last)) => r.note(
+                            "A.14",
+                            format!(
+                                "missing on disk and recorded as lost in the bucket: {}-{}",
+                                first.1, last.1
+                            ),
+                        ),
+                        None => r.fail(
+                            ResultKind::Error,
+                            "A.14",
+                            "listed as live on hot tier in MANIFEST but missing on disk",
+                        ),
+                    }
                     rows.entry(rel).or_insert(r);
                 }
             }

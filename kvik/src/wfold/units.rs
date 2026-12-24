@@ -24,6 +24,16 @@ impl Unit {
         }
     }
 
+    /// A unit over the node's span, its readings not held.
+    pub fn of_node(n: kt::Node) -> Unit {
+        Unit {
+            start: n.start,
+            end: n.end,
+            raw: None,
+            node: Some(n),
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         self.raw.is_none() && self.node.is_none()
     }
@@ -66,12 +76,14 @@ impl Unit {
                 .raw
                 .as_ref()
                 .map_or(0, |r| r.iter().map(reading_bytes).sum())
-            + self.node.as_ref().map_or(0, |n| {
-                std::mem::size_of::<kt::Node>()
-                    + n.first.as_ref().map_or(0, reading_bytes)
-                    + n.last.as_ref().map_or(0, reading_bytes)
-            })
+            + self.node.as_ref().map_or(0, node_bytes)
     }
+}
+
+pub(super) fn node_bytes(n: &kt::Node) -> usize {
+    std::mem::size_of::<kt::Node>()
+        + n.first.as_ref().map_or(0, reading_bytes)
+        + n.last.as_ref().map_or(0, reading_bytes)
 }
 
 pub(super) fn reading_bytes(r: &Reading) -> usize {
@@ -163,12 +175,7 @@ pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
                     .is_some_and(|l| l.end == u.start.saturating_add(len));
             if whole {
                 let node = kt::merge_all(p, u.start, run.iter().filter_map(|u| u.node.as_ref()));
-                out.push(Unit {
-                    start: u.start,
-                    end: u.start.saturating_add(len),
-                    raw: None,
-                    node: Some(node),
-                });
+                out.push(Unit::of_node(node));
                 i += per;
             } else {
                 out.push(u.clone());
@@ -177,4 +184,14 @@ pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
         }
         *middle = out;
     }
+}
+
+/// Readings held raw by `units`.
+#[cfg(test)]
+pub(super) fn raw_readings(units: &[Unit]) -> usize {
+    units
+        .iter()
+        .filter_map(|u| u.raw.as_ref())
+        .map(Vec::len)
+        .sum()
 }

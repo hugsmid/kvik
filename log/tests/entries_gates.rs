@@ -35,6 +35,14 @@ fn field_err(field: u16) -> Result<EntriesBlock, BodyError> {
     Err(BodyError::Invalid(ContentError::Field { entry: 0, field }))
 }
 
+fn refused(field: u16, value: u8) -> Result<EntriesBlock, BodyError> {
+    Err(BodyError::Unsupported(Element::FieldValue {
+        entry_type: 5,
+        field,
+        value,
+    }))
+}
+
 fn presence(field: u16) -> Result<EntriesBlock, BodyError> {
     Err(BodyError::Invalid(ContentError::FieldPresence {
         entry: 0,
@@ -269,7 +277,7 @@ fn change_code_four_is_a_watch_and_five_an_unwatch() {
     assert_eq!(r.op, RouteOp::Unwatch);
     assert_eq!(
         decode_one(5, replace(unwatch(), 51, vec![6])),
-        field_err(51)
+        refused(51, 6)
     );
 }
 
@@ -369,9 +377,6 @@ fn gate_fields_are_refused_on_funnel_changes() {
 fn gate_field_values_are_range_checked() {
     let bad = |f: Fields, id: u16| assert_eq!(decode_one(5, f), field_err(id));
     bad(replace(watch_change(), 68, vec![b'a'; 65]), 68);
-    bad(replace(watch_change(), 69, vec![3]), 69);
-    bad(replace(watch_change(), 71, vec![3]), 71);
-    bad(replace(watch_change(), 72, vec![4]), 72);
     bad(replace(watch_change(), 76, f64b(-0.1)), 76);
     bad(replace(watch_change(), 76, f64b(f64::INFINITY)), 76);
     bad(replace(watch_change(), 77, i64b(0)), 77);
@@ -414,8 +419,7 @@ fn gate_field_values_are_range_checked() {
     bad(members(vec![vec![5]]), 74);
     bad(members(vec![[vec![5], vec![b'a'; 256]].concat()]), 74);
     bad(members(vec![vec![5, 0xff]]), 74);
-    bad(members(vec![vec![0, 0]]), 74);
-    bad(members(vec![vec![6, 0]]), 74);
+    bad(members(vec![vec![]]), 74);
     let m = |k: usize| members((0..k).map(|i| vec![3, i as u8, 0, 0, 0]).collect());
     assert!(decode_one(5, m(64)).is_ok());
     bad(m(65), 74);
@@ -429,6 +433,37 @@ fn gate_field_values_are_range_checked() {
     bad(replace(watch_set(), 75, [i64b(-1), i64b(0)].concat()), 75);
     bad(replace(watch_set(), 75, [i64b(0), i64b(-1)].concat()), 75);
     bad(replace(watch_set(), 75, i64b(0)), 75);
+}
+
+#[test]
+fn an_undefined_code_or_tag_of_a_gate_field_is_a_version_refusal() {
+    let set = replace(watch_set(), 74, vec![1; 9]);
+    for (base, field, defined) in [
+        (watch_change(), 69, 1..=2u8),
+        (watch_change(), 71, 1..=2),
+        (watch_change(), 72, 1..=3),
+        (set, 74, 1..=5),
+        (watch_window(), 79, 1..=10),
+        (watch_window(), 80, 0..=1),
+    ] {
+        let value = base.iter().find(|f| f.0 == field).unwrap().1.clone();
+        for code in 0..=255u8 {
+            let mut v = value.clone();
+            v[0] = code;
+            let got = decode_one(5, replace(base.clone(), field, v));
+            if defined.contains(&code) {
+                assert!(
+                    !matches!(got, Err(BodyError::Unsupported(_))),
+                    "field {field} code {code}"
+                );
+            } else {
+                assert_eq!(got, refused(field, code));
+            }
+        }
+    }
+    // A tag of a later version says how long its value is.
+    let long = replace(watch_set(), 74, vec![6; 40]);
+    assert_eq!(decode_one(5, long), refused(74, 6));
 }
 
 #[test]
@@ -528,10 +563,8 @@ fn window_fields_out_of_range_are_refused_by_name() {
     bad(78, i64b(0));
     bad(78, i64b(-1));
     bad(78, vec![1, 0, 0, 0]);
-    bad(79, vec![0]);
-    bad(79, vec![11]);
+    bad(79, vec![1, 0]);
     bad(80, vec![0, 2, 0, 0, 0]);
-    bad(80, vec![2, 0, 0, 0, 0]);
     bad(80, vec![1, 0, 0, 0]);
     bad(81, 1001u16.to_le_bytes().to_vec());
     bad(81, vec![0]);
@@ -589,7 +622,7 @@ fn an_unknown_input_value_is_refused() {
     for v in [0, 3, 255] {
         assert_eq!(
             decode_one(5, replace(watch_change(), 71, vec![v])),
-            field_err(71)
+            refused(71, v)
         );
     }
 }

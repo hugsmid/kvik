@@ -412,7 +412,7 @@ impl Slot {
             ));
         }
         // The monotonic clock of the last session says nothing about this
-        // one: live staleness falls back to event time until the next commit.
+        // one: live staleness counts from `received_at` until the next commit.
         self.committed_mono.clear();
         self.open = true;
         self.epoch += 1;
@@ -1562,7 +1562,7 @@ impl Slot {
                 // monotonic clock since its last commit (spec §5.4).
                 Some(limit) => match self.committed_mono.get(&id) {
                     Some(m) => self.model.mono - m > limit,
-                    None => self.model.now - f.t > limit,
+                    None => self.model.now.saturating_sub(f.received_at) > limit,
                 },
             },
         };

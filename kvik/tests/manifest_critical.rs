@@ -1,18 +1,23 @@
 //! A MANIFEST record with an unknown critical element is a version refusal on every open path (`format.md` A.14,
-//! common rules).
+//! common rules), and so is a commit block with an undefined flag (A.7).
 
 mod common;
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use common::block_on;
-use common::durable::World;
-use kvik::OpenError;
+use common::durable::{World, gauge, num};
+use kvik::{Live, OpenError, QueryError};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::record::{Body, Publish, Record};
+use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::encode_block;
-use kvik_log::manifest::read_manifest;
+use kvik_log::crc::crc32c;
+use kvik_log::manifest::{LossCause, LostRange, read_manifest};
+use kvik_log::name::SegmentName;
+use kvik_log::scan::{ScanLimit, scan};
 
 fn desc(k: u8, id: u64, inputs: Vec<FileRef>) -> FileDescription {
     FileDescription {
@@ -116,8 +121,33 @@ fn publish(
     })
 }
 
-/// The five shapes the brief names, each as the blocks to append from `epoch`.
-pub fn cases(epoch: u64) -> Vec<(&'static str, Vec<u8>)> {
+/// A file-scoped lost range whose scope (field 14) is `scope`.
+fn lost_with_scope(epoch: u64, scope: u8) -> Vec<u8> {
+    let b = record(
+        epoch,
+        Body::LostRange(LostRange {
+            identity: (0, 1),
+            first: (0, 1),
+            last: (0, 2),
+            file_id: 9,
+            offset: 0,
+            length: 64,
+            cause: LossCause::Corruption,
+            boot_id: [3; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: Some(2),
+        }),
+    );
+    let at = find(&b, &[14, 0, 1, 0, 2]) + 4;
+    with_body_byte(&b, at, scope)
+}
+
+/// The shapes, each as the blocks to append from `epoch`.
+fn cases(epoch: u64) -> Vec<(&'static str, Vec<u8>)> {
     let empty = |e| record(e, Body::Empty);
     let p = record(epoch, publish(vec![compacted(9)], vec![], vec![]));
     let s = record(
@@ -140,6 +170,10 @@ pub fn cases(epoch: u64) -> Vec<(&'static str, Vec<u8>)> {
         (
             "publish with layout flag 0x10",
             with_body_byte(&l, flag_at, 0x10 | l[16 + flag_at]),
+        ),
+        (
+            "middle lost range with scope 1",
+            [lost_with_scope(epoch, 1), empty(epoch + 1)].concat(),
         ),
         ("publish retiring a .kvl", r),
     ]
@@ -171,6 +205,17 @@ fn store_with(name: &str, i: usize) -> World {
     w
 }
 
+/// Every file's bytes, except the lock's, the leases' and the status file's.
+fn files(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let kept = |p: &PathBuf| {
+        !p.ends_with("LOCK") && !p.ends_with("STATUS") && p.extension().is_none_or(|e| e != "lease")
+    };
+    let paths = w.fs.paths().into_iter().filter(kept);
+    paths
+        .filter_map(|p| Some((p.clone(), w.fs.read(&p)?)))
+        .collect()
+}
+
 fn writer(w: &World, compaction: bool) -> Result<kvik::Store, OpenError> {
     let mut c = w.config();
     c.compaction.enabled = compaction;
@@ -179,8 +224,9 @@ fn writer(w: &World, compaction: bool) -> Result<kvik::Store, OpenError> {
 
 #[test]
 fn a_store_whose_manifest_holds_an_unknown_critical_field_does_not_open() {
-    for (i, (what, _)) in cases(1).into_iter().enumerate().take(4) {
+    for (i, (what, _)) in cases(1).into_iter().enumerate().take(5) {
         let w = store_with(&format!("critical{i}"), i);
+        let before = files(&w);
         let r = kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env()));
         assert!(
             matches!(r, Err(OpenError::UnsupportedFormat { .. })),
@@ -192,6 +238,10 @@ fn a_store_whose_manifest_holds_an_unknown_critical_field_does_not_open() {
                 matches!(s, Err(OpenError::UnsupportedFormat { .. })),
                 "{what}: writer, compaction {compaction}"
             );
+            assert!(
+                files(&w) == before,
+                "{what}: compaction {compaction}: a file changed"
+            );
         }
     }
 }
@@ -200,7 +250,7 @@ fn a_store_whose_manifest_holds_an_unknown_critical_field_does_not_open() {
 /// a writer holds the manifest it cannot trust rather than refusing as a version.
 #[test]
 fn a_publish_record_retiring_a_log_segment_is_invalid() {
-    let (_, block) = cases(2).remove(4);
+    let (_, block) = cases(2).remove(5);
     let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
     assert_eq!(
         Record::decode(block[0], false, &block[16..16 + len]),
@@ -221,5 +271,78 @@ fn a_reader_refuses_an_unknown_critical_field_written_after_it_opened() {
     match r.refresh() {
         Err(kvik::QueryError::UnsupportedFormat { file, .. }) => assert_eq!(file, path),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Sets the commit flags of the batch `back` before the last in the segment holding the most, checksums included;
+/// its path and the commit block's offset.
+fn flag_commit(w: &World, back: usize, flags: u32) -> (PathBuf, usize) {
+    let store_id = kvik_log::store::read_descriptor(&*w.fs, Path::new(&w.dir))
+        .unwrap()
+        .store_id;
+    let commits = |path: &Path, bytes: &[u8]| -> Vec<u64> {
+        let name = SegmentName::parse(path.file_name().unwrap().to_str().unwrap()).unwrap();
+        let id = SegmentIdentity {
+            store_id,
+            file_id: name.file_id,
+            generation: 0,
+        };
+        scan(bytes, &id, ScanLimit::End).map_or(Vec::new(), |r| {
+            r.batches.iter().map(|b| b.commit_offset()).collect()
+        })
+    };
+    let (path, bytes, offsets) = w
+        .segments()
+        .into_iter()
+        .map(|(p, b)| {
+            let c = commits(&p, &b);
+            (p, b, c)
+        })
+        .max_by_key(|(_, _, c)| c.len())
+        .unwrap();
+    let at = offsets[offsets.len() - 1 - back] as usize;
+    let mut block = bytes[at..at + 64].to_vec();
+    block[60..64].copy_from_slice(&flags.to_le_bytes());
+    let body = crc32c(&block[16..]);
+    block[8..12].copy_from_slice(&body.to_le_bytes());
+    let header = crc32c(&block[..12]);
+    block[12..16].copy_from_slice(&header.to_le_bytes());
+    w.fs.poke(&path, at, &block);
+    (path, at)
+}
+
+/// Q-4140, Q-12976. After the power loss the mark lags behind the batch, so a reader process sees nothing of it.
+#[test]
+fn a_store_whose_log_holds_a_commit_with_an_undefined_flag_does_not_open() {
+    for (clean, flags, back) in [(true, 1, 0), (true, 1 << 7, 2), (false, 1, 2)] {
+        let case = format!("clean {clean}, flags {flags:#x}, {back} before the last");
+        let mut w = World::new(&format!("commit-flag-{clean}-{flags}"));
+        let s = w.open();
+        let id = block_on(s.define_series(gauge("a/b/c"))).unwrap();
+        for k in 0..3 {
+            block_on(s.emit(&[num(id, k, k as f64)])).unwrap();
+        }
+        if clean {
+            block_on(s.shutdown()).unwrap();
+        } else {
+            w.power_loss(s);
+        }
+        let (path, at) = flag_commit(&w, back, flags);
+        let before = files(&w);
+        match w.reader().live(id) {
+            Err(QueryError::UnsupportedFormat { file, .. }) if clean => {
+                assert_eq!(file, path, "{case}");
+            }
+            Ok(Live::None) if !clean => {}
+            other => panic!("{case}: reader {other:?}"),
+        }
+        match block_on(kvik::Store::open(w.config())) {
+            Err(OpenError::UnsupportedFormat { file, offset, .. }) => {
+                assert_eq!((file, offset), (path, Some(at as u64)), "{case}");
+            }
+            Err(e) => panic!("{case}: {e:?}"),
+            Ok(_) => panic!("{case}: opened"),
+        }
+        assert!(files(&w) == before, "{case}: a file changed");
     }
 }

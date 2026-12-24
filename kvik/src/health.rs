@@ -399,6 +399,37 @@ pub struct BackupStats {
     pub uploaded_bytes: u64,
     /// Retries.
     pub retries: u64,
+    /// The scheduled check of the bucket.
+    pub check: BucketCheckStats,
+}
+
+/// The scheduled check of the bucket (`spec.md` §8 Hashes): the pass times are kept across restarts, the rest counts
+/// this process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BucketCheckStats {
+    /// When the latest pass started.
+    pub pass_started: Option<Timestamp>,
+    /// When the last complete pass ended.
+    pub last_pass_completed: Option<Timestamp>,
+    /// Copies the latest pass found in the bucket's listing.
+    pub objects_checked: u64,
+    /// Objects looked up one by one, those a listing left out and those asked for a damaged file.
+    pub lookups: u64,
+    /// Copies judged lost.
+    pub lost: u64,
+    /// Copies judged damaged: other content, or downloads that do not verify.
+    pub corrupted: u64,
+    /// Objects a pass downloaded and verified.
+    pub sampled: u64,
+    /// The bytes of those objects.
+    pub sampled_bytes: u64,
+    /// Objects the latest pass listed under a key a rebuild or a retirement left behind.
+    pub superseded: u64,
+    /// Objects the latest pass listed under a later restatement than any record gives.
+    pub ahead: u64,
+    /// Why the check's last step failed, until one succeeds.
+    pub error: Option<String>,
 }
 
 /// Restore statistics.

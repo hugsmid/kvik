@@ -616,3 +616,27 @@ fn a14_sealed_segment_range_disagreeing_with_its_manifest_record_is_an_a14_error
     assert_row(&out, res, path, "error", "A.14");
     assert!(find_row(&out, path).3.contains("range"), "{out}");
 }
+
+#[test]
+fn a7_a_commit_flag_this_version_does_not_read_is_named_as_a_refusal() {
+    for flags in [1u32, 1 << 9] {
+        let g = GoldenStore::new();
+        let rel = "log/00000000-0000000000000003.open";
+        let mut bytes = g.read(rel);
+        let id = SegmentIdentity {
+            store_id: STORE_ID,
+            file_id: 3,
+            generation: 0,
+        };
+        let at = scan(&bytes, &id, ScanLimit::End).unwrap().batches[0].commit_offset() as usize;
+        bytes[at + 60..at + 64].copy_from_slice(&flags.to_le_bytes());
+        let body = crc32c(&bytes[at + 16..at + 64]);
+        bytes[at + 8..at + 12].copy_from_slice(&body.to_le_bytes());
+        let header = crc32c(&bytes[at..at + 12]);
+        bytes[at + 12..at + 16].copy_from_slice(&header.to_le_bytes());
+        g.write(rel, &bytes);
+        let (out, res) = g.run("verify --no-lease --format jsonl");
+        assert_row(&out, res, rel, "error", "A.3");
+        assert!(out.contains("commit flag bits"), "{out}");
+    }
+}

@@ -97,7 +97,7 @@ same errors):
   `rounded` fact flag are never set, and the `out_of_range` count stays 0.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`. **Backup from the store**
+- **Partial restore** (`RestoreMode::Partial`): `BackupError::NotSupportedYet`, on both backends. **Backup from the store**
   (`Store::attach_backup`) is built on the durable backend and needs `compaction.enabled`, without which it is
   `NotSupportedYet`, as it is on the model backend. `Store::export_set_aside` is built on the durable backend and
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
@@ -162,8 +162,11 @@ Durable backend:
   take local days from the time-zone rules the model embeds, not from the release `Env::tz` reports (Q-93 (c)).
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller
-  waits for it; a reader process, and a writer before its first such commit after opening, measure it in event
-  time (`now − t` of the live-state fact), as the model backend does after a restart (Q-16, Q-140).
+  waits for it; a reader process, and a writer before its first such commit after opening, measure `now` less the
+  `received_at` of the live-state fact, as the model backend does after a restart (Q-16, Q-140). With the system clock
+  set back across the restart the backends differ: this one starts `now` again from the system clock, so the series
+  reads fresh until that clock has passed the receipt by more than S; the model backend keeps its `now`, so its age
+  goes on from there (Q-12981).
 - The log's timers (group commit, mark sync, sealing) run on the process's monotonic clock, not on `Env::clock`,
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
 - A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
@@ -187,7 +190,7 @@ Different from `docs/api.md`:
   result struct is `#[non_exhaustive]`, built with `new`, the setters, or `default()` and field assignment.
 - **Errors**: the backend adds `NotSupportedYet` to `DefineError`, `ConsumerError::NotSupportedYet`,
   `QueryError::Invalid` (a malformed query) and `QueryError::Closed`. `ConsumerError` carries the funnel-compilation
-  errors (`Route`, `Pattern` with its `RouteError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle`
+  errors (`Route`, `Pattern` with its `PatternError`, `RouteCycle`) and `UnknownPoint`, and `DefineError::RouteCycle`
   refuses an alias that closes a cycle; the backup errors are `BackupError`.
 - **`Health::Closed`** after the writer shuts down, and **`Reason::ClockSkew`** (spec §9 row 5).
 - **`Backend`**, `StoreConfig::backend` and `ReaderConfig::backend` choose the backend.

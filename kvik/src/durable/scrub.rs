@@ -68,9 +68,9 @@ pub(crate) struct Item {
 /// What the catalogue says of a file now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Look {
-    /// Listed live with this hash and named by no uncleared quarantine record.
+    /// Listed live with this hash and named damaged on hot by no uncleared quarantine record.
     Live([u8; 32]),
-    /// A quarantine record names it.
+    /// A quarantine record names it damaged on hot (reason 1).
     Quarantined,
     /// Retired or unknown.
     Gone,
@@ -78,7 +78,7 @@ pub(crate) enum Look {
 
 /// The catalogue as the check sees it; `None` while it cannot be read now (the slot is driven).
 pub(crate) trait Source: Send {
-    /// The live local segments and compacted files with a hash and no uncleared finding, in key order.
+    /// The live local segments and compacted files with a hash and no uncleared reason 1 finding, in key order.
     fn live(&mut self) -> Option<Vec<Item>>;
     /// One file.
     fn look(&mut self, key: Key) -> Option<Look>;

@@ -102,8 +102,9 @@ The keys roadmap section 4 needs; all may change between opens.
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
-| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). Durable backend only |
+| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
 | `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
+| `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -143,7 +144,7 @@ roadmap 8.5) are fixed too:
 |---|---|---|---|
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
-| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
+| `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
 | `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1 |
 
 ## Core types (accepted at gate 3.3)
@@ -222,7 +223,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
-`ConsumerError::Pattern(RouteError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
+`ConsumerError::Pattern(PatternError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
 or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming the cycle (roadmap 5.2). A
 `Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`; a `Start::Time` whose position lies
 in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup errors are added by roadmap
@@ -354,6 +355,8 @@ store.emit_with(&readings, Intent::Revise).await?;
 - **One call is one batch unit:** its readings are committed in one batch or not at all, in order. A call is at
   most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks encoded alone, the unit of the batch
   limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
+  A caller sending a backlog puts many readings in a call or keeps several calls in flight: a few callers sending one
+  reading a call, each waiting for its acknowledgement, are paced by the sync budget (spec §3 Group commit, Q-12886).
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
@@ -472,7 +475,7 @@ enum Live { Value(Fact), None, Unknown }
   funnels at every start, as the example does (Q-91 (c)).
 - A name pattern, in a funnel or in `emits`, has exactly the three `/`-separated segments of a name, each a literal
   or `*`, which matches one whole segment (spec §4 Funnel, Q-88). It is refused when routes are compiled, on both
-  backends, with `ConsumerError::Pattern` and a `RouteError`, checked in this order: `TooLong { len }` (over 255
+  backends, with `ConsumerError::Pattern` and a `PatternError`, checked in this order: `TooLong { len }` (over 255
   bytes), `Segments { found }` (not three segments), `EmptySegment`, `PartialWildcard` (a `*` inside a segment, such
   as `plant/line-*/power`). There is no escape: a name segment holding `*` is matched only by `*`. Two patterns
   overlap when, segment by segment, they are equal or either is `*`; an id overlaps a pattern when any name of its
@@ -481,7 +484,7 @@ enum Live { Value(Fact), None, Unknown }
   returned as the funnel in force; a stored `emits` so refused is refused when declared again (Q-670 (b)).
 ```rust
 #[non_exhaustive]
-pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySegment, PartialWildcard }
+pub enum PatternError { TooLong { len: usize }, Segments { found: usize }, EmptySegment, PartialWildcard }
 ```
 
 ### Gates
@@ -530,7 +533,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
 | Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint) nothing is replayed, counted as `transitions_not_replayed`. |
-| Limits and errors | 4,096 gates per consumer, 65,536 per store. New errors: `ConsumerError::Gate(GateError)` with `GateError` { `Levels`, `Set`, `Deadband`, `Duration`, `Coverage`, `Selector`, `Pattern(RouteError)`, `Name`, `NameInUse`, `NoSuchGate`, `TooMany` } (Q-1581); `set_by` is `None` after a reseed (Q-1392). Constants `MAX_GATES_PER_CONSUMER`, `MAX_GATES_PER_STORE`, `MAX_GATE_LEVELS`, `MAX_GATE_MEMBERS`, `MAX_GATE_INSTANCES`, `MAX_GATE_NAME`, `MAX_GATE_DURATION`. |
+| Limits and errors | 4,096 gates per consumer, 65,536 per store. New errors: `ConsumerError::Gate(GateError)` with `GateError` { `Levels`, `Set`, `Deadband`, `Duration`, `Coverage`, `Selector`, `Pattern(PatternError)`, `Name`, `NameInUse`, `NoSuchGate`, `TooMany` } (Q-1581); `set_by` is `None` after a reseed (Q-1392). Constants `MAX_GATES_PER_CONSUMER`, `MAX_GATES_PER_STORE`, `MAX_GATE_LEVELS`, `MAX_GATE_MEMBERS`, `MAX_GATE_INSTANCES`, `MAX_GATE_NAME`, `MAX_GATE_DURATION`. |
 | Raw series | A consumer watching raw series receives at attach and after a restart each watched series' latest value with its event time; deliveries carry event time (built with the public API, conditions step 3, Q-1140). |
 
 ## Reader processes (accepted at gate 3.3)
@@ -578,7 +581,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (roadmap 4.6). Roadmap 5.4 adds `live`, windows, `buckets` and calendar results, evaluated from the facts the
   reader holds (a tree checkpoint plus the log since it serves them from roadmap 7.1). A reader process keeps its
   own window clock, `now`, from its open. It has no instant of the writer's last commit, so it measures the live
-  staleness of an observed series in event time, `now − t` of the live-state fact (open: Q-140).
+  staleness of an observed series from the receipt of the live-state fact, `now − received_at` (Q-140): it can say
+  stale while the writer's process, refreshed by a late fact or a revision since, says fresh.
 - `reader.health()` reports what the files hold (loss reports), not the writer's counters.
 - From roadmap 9.0c a reader process holds per series the bounded latest-value state of the series directory
   (`format.md` A.18) and the registry, not every fact: it continues the newest valid directory and reads the log above
@@ -1055,7 +1059,13 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
-//               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+//               uploaded_bytes, retries, check: BucketCheckStats }
+// BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
+//               the latest pass found listed */, lookups, lost, corrupted /* copies judged so in this process */, sampled,
+//               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
+//               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
+//               step failed; it never counts as a stalled backup */ }
+// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
                                                                    // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
@@ -1309,7 +1319,7 @@ only, boxed `Send` futures):
   read that found none (Q-10413).
 - **Verified.** `Verified::check` is the only way to make a `Verified`: the bucket reported the expected size and
   SHA-256 when asked ("verified in another tier", spec §8 Hashes). It proves what the bucket reports, not the bytes,
-  which the sampled download checks. Eviction (roadmap 8.1) requires one.
+  which the sampled download checks. On a store with a backup, releasing a log segment requires one (spec §7 Release).
 
 The trait and its types are defined in the leaf crate `kvik-sink-api` and re-exported by `kvik` unchanged. The
 S3-compatible implementation, its retries and timeouts, and an in-memory fake bucket with injected faults are in
@@ -1333,12 +1343,11 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
   Ingest never waits on the sink. With `log.release_after` set, a sealed segment is released only once it and the
   compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
-  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
-  with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
-  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
-  attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
-  key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
+  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are
+  listed for upload only while `compaction.enabled` is on, so with it off `attach_backup` refuses `NotSupportedYet`
+  before touching the bucket (Q-10520). The last record goes up once a later one is written, so `queued_records` is 1
+  at rest (Q-10521). Compacted files go up from `data/` as segments do (same hash check, envelope and key form), after
+  every queued log segment; a publish record goes up once the files it names are copied. A file
   whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
@@ -1346,6 +1355,18 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
+- **The check of the bucket** (spec §8 Hashes, Self-repair). Once per `scrub.period` the `kvik-backup` thread lists the
+  store's files, looks up each copy the listing leaves out and downloads one object to verify it. What it costs the
+  bucket: one list request per thousand objects, one lookup per missing object, repeated
+  until `repair.lost_tries` of them span `repair.lost_over`, each with one of the store descriptor beside it, and one
+  download a pass, so with the default period and segment size about 64 MiB a month at most, or one compacted file
+  where that is larger. `backup.sample_download` off saves the download, `scrub.period` `None` all of it. A copy judged
+  lost goes up again from the local file; one with other content does not, and alerts until the object is removed by
+  hand (Q-12777). Either is an `Alert::Corruption` until it is seen, also once repaired, and holds the file's release
+  until a new copy is recorded. A damaged local file with no recorded copy is asked for by its key at once, not at the
+  next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. With `scrub.period` `None`
+  nobody asks, and it keeps waiting. A local file that fails its hash at an upload is read next by the local check
+  (Q-10247).
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:
 `export_series(&reader, id, &ExportOptions, writer)` for one file, `export_partitioned(&reader, id, &ExportOptions,

@@ -101,7 +101,7 @@ impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
                     after,
                     reason: state.reason().to_owned(),
                 },
-                Tried::Lost => Fetched::Lost,
+                Tried::Lost(_) => Fetched::Lost,
                 Tried::Unanswered => Fetched::Unreachable {
                     reason: state.reason().to_owned(),
                 },

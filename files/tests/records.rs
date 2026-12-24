@@ -209,7 +209,7 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
     let again = r.encode().unwrap();
     assert_eq!(decode_block(&again).unwrap(), r);
     assert!(is_canonical(&again));
-    // A required field twice, a cause out of range, field 100 twice: invalid.
+    // A cause A.14 does not define is a version refusal (Q-7300); field 100 twice is invalid.
     let l = Record::new(
         2,
         0,
@@ -220,10 +220,14 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
     let cause_at = b.windows(4).position(|w| w == [7, 0, 1, 0]).unwrap();
     b[cause_at + 4] = 6;
     let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
-    assert!(matches!(
+    assert_eq!(
         Record::decode(b[0], false, &b[16..16 + len]),
-        Err(RecordError::Invalid(_))
-    ));
+        Err(RecordError::Unsupported(Element::FieldValue {
+            entry_type: record_type::LOST_RANGE,
+            field: 7,
+            value: 6
+        }))
+    );
     let twice = raw(
         record_type::EMPTY,
         0,

@@ -386,7 +386,7 @@ mod tests {
     use crate::config::{LogConfig, StoreConfig};
     use crate::consume::{DeliveryKind, Funnel, Select, Start};
     use crate::env::{Env, ManualClock, MemFs};
-    use crate::error::RouteError;
+    use crate::error::PatternError;
     use crate::series::{Kind, SeriesSpec, ValueType};
     use crate::types::{Intent, Reading, SeriesId, Value};
 
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(routes[0].1, funnel);
         assert!(matches!(
             w.route("c", &funnel),
-            Err(Error::Pattern(RouteError::PartialWildcard))
+            Err(Error::Pattern(PatternError::PartialWildcard))
         ));
         emit(&w, line, &clock);
         emit(&w, literal, &clock);

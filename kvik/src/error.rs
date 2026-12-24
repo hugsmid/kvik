@@ -503,7 +503,7 @@ pub enum ConsumerError {
     /// A name pattern, in a funnel or in `emits`, is refused when routes are
     /// compiled (spec §4 Funnel).
     #[error("pattern refused: {0}")]
-    Pattern(RouteError),
+    Pattern(PatternError),
     /// A route or a change of `emits` would close a cycle between consumers
     /// (spec §4 Routing; an alias that would is [`DefineError::RouteCycle`]).
     /// Not produced by the model backend, which accepts only consumers that
@@ -542,7 +542,7 @@ pub enum ConsumerError {
 /// `/`-separated segments of a name, each a literal or `*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum RouteError {
+pub enum PatternError {
     /// Longer than 255 bytes (`format.md` A.6 field 55).
     #[error("{len} bytes, more than 255")]
     TooLong {

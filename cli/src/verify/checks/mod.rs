@@ -17,7 +17,9 @@ use kvik_files::tier::CopyVerified;
 use kvik_log::FORMAT_MAJOR;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
-use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex};
+use kvik_log::body::{
+    COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex, undefined_commit_flags,
+};
 use kvik_log::content::BatchContent;
 use kvik_log::crc::crc32c;
 use kvik_log::cursor::{CursorError, decode as decode_cursor};
@@ -58,7 +60,9 @@ mod tree;
 use chunk::*;
 use control::*;
 use derived::*;
-pub(crate) use loss::{merged_log_ranges, resolve_loss_faults, torn_tail_covered};
+pub(crate) use loss::{
+    merged_bucket_losses, merged_log_ranges, resolve_loss_faults, torn_tail_covered,
+};
 use segment::*;
 use tree::*;
 
@@ -149,8 +153,11 @@ pub(crate) fn verify_file(
     let mut row = VerifyRow::ok(rel, kind.label());
     match kind {
         FileKind::Store => unreachable!(),
-        FileKind::Lock | FileKind::RebuildMarker | FileKind::DiskSamples | FileKind::ScrubState => {
-        }
+        FileKind::Lock
+        | FileKind::RebuildMarker
+        | FileKind::DiskSamples
+        | FileKind::ScrubState
+        | FileKind::BucketCheckState => {}
         FileKind::Temp => {
             row.fail(
                 ResultKind::Warning,

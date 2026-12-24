@@ -17,6 +17,7 @@ use crate::port::PortError;
 mod driver;
 mod mark;
 mod probe;
+mod queue;
 mod vouch;
 
 pub use driver::Uploader;

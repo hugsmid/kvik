@@ -130,6 +130,13 @@ impl Shared {
         !waited
     }
 
+    /// The files whose copy this run judged lost or damaged (`NoCopy`).
+    pub(crate) fn no_copies(&self) -> Vec<FileRef> {
+        let s = self.lock();
+        let judged = s.files.iter().filter(|(_, t)| t.out == Some(None));
+        judged.map(|(f, _)| *f).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn hand_back_for_test(&self, f: FileRef) {
         self.lock().files.entry(f).or_default().out = Some(None);
@@ -189,11 +196,12 @@ impl Shared {
     }
 }
 
-/// The live compacted file `f` and its verified copy, if it has one.
+/// The live compacted file `f` and its verified copy, if it has one no finding says the bucket lost or damaged.
 fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
     let e = c
         .file(f)
-        .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
+        .filter(|e| e.is_live() && f.kind == kind::COMPACTED)
+        .filter(|_| c.bucket_finding(f).is_none())?;
     Some(RestoredFile {
         description: e.description.clone(),
         tier: e.tier,
@@ -222,11 +230,13 @@ impl Writer {
         Duration::from_nanos(self.env.clock.monotonic().0)
     }
 
-    /// The candidates now: damaged by the latch or a quarantine record, and [`Shared::candidate`].
+    /// The candidates now: damaged by the latch or a reason 1 record, and [`Shared::candidate`].
     fn copy_candidates(&self, c: &Catalogue) -> Vec<FileRef> {
-        Damaged::of(self.marks(c), c)
+        let marks = self.marks(c);
+        Damaged::of(marks.iter().copied(), c)
             .iter()
             .copied()
+            .filter(|f| marks.contains(f) || c.damaged_on_hot(*f))
             .filter(|f| self.copy.candidate(c, *f))
             .collect()
     }
@@ -354,7 +364,7 @@ pub(crate) fn roll_forward(
         else {
             continue;
         };
-        if c.quarantined().get(&file) != Some(&epoch) {
+        if c.hot_finding(file) != Some(epoch) {
             continue;
         }
         let n = final_path(dir, g, file_id);

@@ -126,6 +126,7 @@ fn plain_body(vt: &[u8], values: &[u64], extra: &[(u8, Vec<u8>)]) -> Vec<u8> {
 #[test]
 fn value_ranges_are_checked() {
     let v = |column, row| Err(DecodeError::Value { column, row });
+    let code = |column, value| Err(DecodeError::Unsupported(Element::Code { column, value }));
     assert!(Block::decode(&plain_body(&[1, 1], &[5, 6], &[])).is_ok());
     assert_eq!(
         Block::decode(&plain_body(
@@ -133,21 +134,21 @@ fn value_ranges_are_checked() {
             &[5, 6],
             &[(column::QUALITY, vec![0, 4])]
         )),
-        v(column::QUALITY, 1)
+        code(column::QUALITY, 4)
     );
     assert_eq!(
         Block::decode(&plain_body(&[1, 6], &[5, 6], &[])),
-        v(column::VALUE_TYPE, 1)
+        code(column::VALUE_TYPE, 6)
     );
     assert_eq!(
         Block::decode(&plain_body(&[0, 1], &[5, 6], &[])),
-        v(column::VALUE_TYPE, 0)
+        code(column::VALUE_TYPE, 0)
     );
     let scale = |s: u8| (column::SCALE, vec![s]);
     assert!(Block::decode(&plain_body(&[2], &[5], &[scale(18)])).is_ok());
     assert_eq!(
         Block::decode(&plain_body(&[2], &[5], &[scale(19)])),
-        v(column::SCALE, 0)
+        code(column::SCALE, 19)
     );
     assert_eq!(
         Block::decode(&plain_body(&[2], &[i64::MIN as u64], &[scale(2)])),
@@ -522,6 +523,43 @@ fn f64_encodings_are_refused_for_other_value_types() {
         Err(DecodeError::Encoding {
             column: column::VALUE
         })
+    );
+}
+
+/// A defined encoding on a column that does not take it stays invalid; one of a later version is a refusal.
+#[test]
+fn an_undefined_encoding_or_code_wins_over_invalid_content_and_a_disallowed_encoding_does_not() {
+    let body = plain_body(&[4, 1], &[2, 6], &[]);
+    let d = directory(&body).unwrap();
+    for (i, &(column, _, _)) in d.iter().enumerate() {
+        for enc in 0..=255u8 {
+            let mut x = d.clone();
+            x[i].1 = enc;
+            let refused = matches!(
+                Block::decode(&rebuild(2, &x)),
+                Err(DecodeError::Unsupported(Element::Encoding { column: c, encoding: e }))
+                    if (c, e) == (column, enc)
+            );
+            assert_eq!(refused, enc > encoding::SCALED_DELTA, "{column} {enc}");
+        }
+    }
+    // The bool of row 0 is out of range; so is what a later value type, quality or scale would add.
+    let code = |column, value| Err(DecodeError::Unsupported(Element::Code { column, value }));
+    assert_eq!(
+        Block::decode(&plain_body(&[4, 6], &[2, 6], &[])),
+        code(column::VALUE_TYPE, 6)
+    );
+    assert_eq!(
+        Block::decode(&plain_body(
+            &[4, 1],
+            &[2, 6],
+            &[(column::QUALITY, vec![0, 4])]
+        )),
+        code(column::QUALITY, 4)
+    );
+    assert_eq!(
+        Block::decode(&plain_body(&[4, 2], &[2, 6], &[(column::SCALE, vec![19])])),
+        code(column::SCALE, 19)
     );
 }
 

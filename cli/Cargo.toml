@@ -1,7 +1,7 @@
 [package]
 name = "kvik-cli"
 version = "0.1.0"
-description = "The read-only command-line tool for kvik stores"
+description = "The command-line tool for kvik stores"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,7 @@ kvik = { path = "../kvik" }
 kvik-chunk = { path = "../chunk" }
 kvik-files = { path = "../files" }
 kvik-log = { path = "../log" }
+kvik-sink = { path = "../sink" }
 kvik-tree = { path = "../tree" }
 kvik-sql = { path = "../sql", optional = true }
 sha2 = { version = "0.11", default-features = false }

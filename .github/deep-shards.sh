@@ -124,6 +124,7 @@ backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
 backup-compacted backup upload_compacted
+backup-check    backup bucket_check_model
 backup-plan     backup restore_plan
 backup-restore  backup restore_properties
 backup-chain    backup restore_chain_properties
@@ -137,7 +138,7 @@ kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
 kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
-kvik-wfold      kvik  lib         wfold::tests::
+kvik-wfold      kvik  lib         wfold::tests:: wfold::node_tests::
 kvik-ingest     kvik  lib         durable::ingest::
 kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits:: durable::tree::reads::blocks::a_ durable::tree::reads::blocks::lookups_ durable::tree::reads::minutes:: durable::tree::reads::window_reads::
 kvik-tree-reads-1 kvik lib     durable::tree::reads::generated::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1

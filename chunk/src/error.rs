@@ -60,6 +60,20 @@ pub enum Element {
     Column(u8),
     /// Undefined fact flag bits (8–15).
     FactFlags(u16),
+    /// An encoding of a known column that C.3 to C.8 do not define.
+    Encoding {
+        /// The column.
+        column: u8,
+        /// The encoding id.
+        encoding: u8,
+    },
+    /// A quality, value type or scale that `docs/format.md` A.5 does not define.
+    Code {
+        /// The column.
+        column: u8,
+        /// The value.
+        value: u8,
+    },
 }
 
 /// Why a block body could not be decoded.
@@ -86,7 +100,7 @@ pub enum DecodeError {
         /// The column.
         column: u8,
     },
-    /// An encoding that is not allowed for the column (an unknown encoding included).
+    /// An encoding that is not allowed for the column (an undefined one is [`Element::Encoding`]).
     #[error("encoding not allowed for column {column}")]
     Encoding {
         /// The column.

@@ -168,8 +168,8 @@ pub use consume::{
     TriggerCause,
 };
 pub use error::{
-    BackupError, ConsumerError, DefineError, EmitError, Fault, OpenError, QueryError, Refusal,
-    RouteError, SettleError, Wait, WriteError,
+    BackupError, ConsumerError, DefineError, EmitError, Fault, OpenError, PatternError, QueryError,
+    Refusal, SettleError, Wait, WriteError,
 };
 pub use gate::{
     Gate, GateError, GateId, GateInstanceState, GateKind, GateState, Input, InputWindow, Level,
@@ -178,11 +178,11 @@ pub use gate::{
     TransitionId,
 };
 pub use health::{
-    Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, Closed, CompactionCause,
-    ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health,
-    IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState, MaintenanceStats,
-    MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest, RestoreStats, ScrubStats,
-    SeriesStats, SetAsideReport, Stats, Waits,
+    Alert, BackupRefusal, BackupStats, BucketCheckStats, ClockJump, ClockStats, Closed,
+    CompactionCause, ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats,
+    FillLevel, Health, IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState,
+    MaintenanceStats, MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest,
+    RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
