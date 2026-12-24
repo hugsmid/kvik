@@ -1,7 +1,7 @@
 //! What a running reader answers once its latest state is broken and the series' definitions are only in the compacted
 //! files (Q-1006, Q-13289).
 
-use super::windows::{open, reader, two_files, width};
+use super::windows::{open, reader, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
