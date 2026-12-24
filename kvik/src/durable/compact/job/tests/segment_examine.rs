@@ -126,17 +126,21 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
     let twin = listed_store("examine-crash-twin");
     let w = twin.open(Job::ListOnly);
     let d = first_listed(&twin, &w.store_id);
+    await_segment_ahead(&twin);
     damage(&twin, &d);
     let ops = ops_of_a_quarantine(&twin, &w, &d);
     w.shutdown().unwrap();
     assert!(ops > 0);
     let mut recorded = 0;
     let mut whole = false;
+    let mut last_done = Vec::new();
     // The writer's own threads share the op counter, so the twin's count is a floor: sweep until a run ends uncrashed.
     for n in 0..=4 * ops + 64 {
         let r = listed_store(&format!("examine-crash-{n}"));
         let w = r.open(Job::ListOnly);
         let d = first_listed(&r, &w.store_id);
+        // Before the damage: the writer's maintenance quarantines a damaged segment it reads.
+        await_segment_ahead(&r);
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
         r.fs.crash_after(n);
@@ -147,6 +151,7 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
             e.step();
         }
         let crashed = r.fs.crashed();
+        last_done.extend(crashed_after(&r.fs));
         drop(e);
         let _ = w.shutdown();
         drop(w);
@@ -170,6 +175,10 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
     }
     assert!(whole, "the sweep reaches a run that ends uncrashed");
     assert!(recorded > 0, "the last crash point comes after the sync");
+    assert!(
+        last_done.contains(&(FaultOp::Write, MANIFEST.into())),
+        "no crash between the record's write and its sync: {last_done:?}"
+    );
 }
 
 /// Compacts the listed store, then, when `quarantine`, damages its oldest segment and quarantines it; then steps

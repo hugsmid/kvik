@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::block_on;
+use common::crash_bridge::await_segment_ahead;
 use common::world::{World, gauge, ready, resync};
 use kvik::{
     ConditionsConfig, Consumer, ConsumerError, DeliveryKind, Funnel, Gate, GateId, GateState,
@@ -780,6 +781,7 @@ fn crash_history(name: &str, history: &[Op]) -> Result<(), TestCaseError> {
                 power,
                 seed,
             } => {
+                await_segment_ahead(&w);
                 w.fs.crash_after(usize::from(*ops));
                 let _ = block_on(s.emit(&[Reading::new(id, w.clock.wall(), Value::F64(90.0))]));
                 drain(&mut c, usize::from(*n), &mut track, true)?;

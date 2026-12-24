@@ -7,7 +7,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
 use kvik_files::image::read as read_image;
 use kvik_files::release::Backup;
-use kvik_log::fs::MemFs;
+use kvik_log::fs::{FaultOp, MemFs};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MANIFEST};
 
@@ -254,6 +254,56 @@ impl Rig {
     }
 }
 
+/// How far past a crash to crash next: `step`, but 16 operations inside the zero-fill of a segment, whose writes are
+/// alike. The first and last 16 writes of a fill keep `step`.
+fn next_crash(fs: &MemFs, step: usize) -> usize {
+    const LEN: u64 = 64 << 10;
+    let done: Vec<_> = fs.ops().into_iter().filter(|o| o.ok).collect();
+    let in_fill = done.last_chunk::<16>().is_some_and(|last| {
+        last.iter()
+            .all(|o| o.op == FaultOp::Write && o.len == LEN && o.path == last[0].path)
+            && last[15].offset + 33 * LEN <= LogConfig::default().segment_size
+    });
+    if in_fill { 16 } else { step }
+}
+
+/// Waits until the log's maintenance thread has created the segment ahead of use and no operation has run for a
+/// while, so that a countdown set next counts the caller's operations only (Q-10552).
+fn await_segment_ahead(r: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = usize::MAX;
+    loop {
+        let ops = r.fs.ops();
+        let newest = ops
+            .iter()
+            .filter(|o| o.path.extension().is_some_and(|e| e == "open"))
+            .max_by(|a, b| a.path.file_name().cmp(&b.path.file_name()))
+            .map(|o| o.path.clone());
+        let created = newest.is_some_and(|p| {
+            let last = ops.iter().rposition(|o| o.path == p).unwrap();
+            ops[last].op == FaultOp::Sync
+                && ops[last..]
+                    .iter()
+                    .any(|o| o.op == FaultOp::SyncDir && p.parent() == Some(o.path.as_path()))
+        });
+        if created && ops.len() == seen {
+            return;
+        }
+        seen = ops.len();
+        assert!(
+            Instant::now() < deadline,
+            "the segment ahead is never created"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The last operation done before a crash, and the name of its file; `None` if there was no crash.
+fn crashed_after(fs: &MemFs) -> Option<(FaultOp, String)> {
+    let o = fs.ops().pop().filter(|_| fs.crashed())?;
+    Some((o.op, o.path.file_name()?.to_string_lossy().into_owned()))
+}
+
 fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
@@ -369,6 +419,7 @@ fn a_kill_at_any_file_operation_of_the_job_leaves_a_store_that_catches_up_with_r
             completed = !r.fs.crashed();
             drop(w);
         }
+        let step = next_crash(&r.fs, 3);
         r.fs.restart();
         let w = r.open(Job::On);
         let id = w.store_id;
@@ -379,7 +430,7 @@ fn a_kill_at_any_file_operation_of_the_job_leaves_a_store_that_catches_up_with_r
         for (name, bytes) in &before {
             assert_eq!(after.get(name), Some(bytes), "R-2 at {n}: {name}");
         }
-        n += 3;
+        n += step;
     }
     assert!(n > 30, "the loop reached past the open: {n}");
 }

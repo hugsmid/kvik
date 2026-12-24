@@ -359,7 +359,8 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
     let wall = base.r.clock.wall();
     let mono = crate::env::Clock::monotonic(&base.r.clock);
     let start = Timestamp(wall.0 - i64::try_from(mono.0).unwrap());
-    let segs0 = base.r.segments().len();
+    let segs0_names: Vec<_> = base.r.segments().into_keys().collect();
+    let segs0 = segs0_names.len();
     let held = |r: &Rig| r.clock.wall().0 - wall.0 < i64::try_from(AFTER.as_nanos()).unwrap();
     let check_hold = |r: &Rig| {
         assert!(
@@ -369,6 +370,7 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
     };
     let mut n = 0;
     let mut unlinked = false;
+    let mut last_done = Vec::new();
     loop {
         // Each crash point starts at the merge publish on its own clock, so every one crashes inside the hold.
         let clock = ManualClock::new(start);
@@ -381,6 +383,7 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
         let crashed = match r.try_open(Job::ListOnly) {
             Ok(w) => {
                 let mut job = job_for(&r, &w);
+                await_segment_ahead(&r);
                 r.fs.crash_after(n);
                 for _ in 0..400 {
                     drive(&r, &mut job, 1);
@@ -393,6 +396,7 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
                     }
                 }
                 let crashed = r.fs.crashed();
+                last_done.extend(crashed_after(&r.fs));
                 unlinked = !crashed && r.segments().len() < segs0;
                 drop(job);
                 drop(w);
@@ -423,6 +427,16 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
     }
     assert!(unlinked, "the uncrashed run reached the unlink");
     assert!(n > 0, "a crash point before the unlink");
+    assert!(
+        last_done.contains(&(FaultOp::Write, MANIFEST.into())),
+        "no crash between a manifest write and its sync: {last_done:?}"
+    );
+    assert!(
+        segs0_names
+            .iter()
+            .any(|s| last_done.contains(&(FaultOp::Remove, s.clone()))),
+        "no crash between a segment's unlink and the directory sync: {last_done:?}"
+    );
     drop(base.job);
     base.w.shutdown().unwrap();
 }
