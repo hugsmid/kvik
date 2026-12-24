@@ -519,6 +519,8 @@ fn a_fault_writes_one_last_status_file_with_the_read_only_level() {
         let batches = |f: &StatusFile| f.counter(kvik_log::directory::status::counter::BATCHES);
         assert!(batches(&shown().unwrap()).is_some_and(|n| n > 0));
         let ids = || kvik_log::directory::generations(&fs, r.w.dir(), Family::Status);
+        // The new file is in place before the older one is removed (format A.18).
+        until("the older status file stayed", || ids().len() == 1);
         let before = ids();
         for _ in 0..4 {
             r.clock.advance(STATUS_INTERVAL + Duration::from_secs(1));
