@@ -235,7 +235,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
                                    // nothing was taken from it; the call fails again until the file is put right
-    Corrupt { file },              // damage, a mark whose file is more than 65,536 unlisted segments ahead among it (Q-13159)
+    Corrupt { file },              // damage, more than 65,536 unlisted segments up to a mark whose own segment is gone among it (Q-13159)
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
@@ -1005,9 +1005,11 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held,
         // OutOfSpace, Failed, Stopped (a step panicked: no more compaction until the next open, Q-4111)
+    FilesRefused { free: u64 },    // the disk takes no new log segment though `free` bytes are free, as without inodes or over a quota (Q-13813)
+    ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
-    StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
+    StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247); losses a restore carried from its source are not counted (Q-13815)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
 // The writer's status file (`format.md` A.18) carries these reasons as codes, so `kvik health` shows them from another
@@ -1595,11 +1597,19 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
   the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is
   itself a link is followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
-- **Modes (Unix).** `StdFs`, and so `Env::system()`, creates files 0600 and directories 0700, a restore's included, so
-  a store is private to its account whatever the umask allows. An existing file or directory keeps its mode: an older
-  store opens unchanged, and only the files made from then on are private (Q-13157). For a store read under another
-  account, `Env::shared_files(self) -> Env` puts `SharedFs` in `fs`, which leaves the modes to the process's umask; set
-  it on the writer (`StoreConfig::env`, or the `Env` of `Store::restore_in`) **and** on every reader
+- **Modes (Unix).** `StdFs`, and so `Env::system()`, creates a new store's files 0600 and directories 0700, a
+  restore's into a new directory included, so a store is private to its account whatever the umask allows. In a store
+  that exists the new files follow its `STORE` file: where that lets in more than its owner they take its mode, whatever
+  the umask, those the `kvik` command makes included, and otherwise they are private (Q-13157). An existing file or
+  directory keeps its mode. To make an older store private, stop its writer and take the others' access from every file
+  and directory (`chmod -R go= <dir>`): the files made later follow `STORE`. A reader that meets a file it may not read
+  reports `Io` with that file. For a store read under another
+  account, `Env::shared_files(self) -> Env` puts `SharedFs` in `fs`, which leaves the modes to the process's umask. Set
+  on a store that is private already, it reaches only the files made from then on: the older ones, `STORE` and the
+  directories need a `chmod`, as does a store restored without it. Under it a reader must still be able to write its
+  lease in `leases/`, which a umask of 022 does not allow another account. An `Fs` that wraps another forwards
+  `of_store`, or its files take the modes of the `Fs` it wraps. Set `shared_files`
+  on the writer (`StoreConfig::env`, or the `Env` of `Store::restore_in`) **and** on every reader
   (`ReaderConfig::env`), since the writer reads each reader's lease: one it cannot read holds every file until it
   expires, and is then removed. Windows gives new files their directory's access rules under either (Q-13041).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls

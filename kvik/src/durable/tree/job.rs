@@ -663,7 +663,9 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
+        let released = super::stretch::ever_released(&self.dir, &self.env, &self.id.store_id);
         let at = Opening {
+            released: released.map_err(|e| format!("tree start: {e}"))?,
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
@@ -690,6 +692,7 @@ impl Job {
             #[cfg(test)]
             let opened = pace::released_at_scan(opened);
             return match opened {
+                Err(e) if pace::released(&e) && report.discarded => Ok(None),
                 Err(e) if pace::released(&e) => {
                     self.discard_released(st, now)?;
                     Ok(None)

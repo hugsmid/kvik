@@ -112,7 +112,7 @@ elsewhere, so a reader passes over it and the writer replaces it.
 |---|---|---|---|
 | A.1 | another `kind` than the file's name gives | not the file looked for: an error of its own or invalid, never a version refusal | a kind is not added inside a file |
 | A.1 | newer `format_major` | refused; a lease is invalid (A.15) | the layout is unknown; a lease only holds files back |
-| A.1 | `format_minor`, `flags`, bytes 56..60 | not read; a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
+| A.1 | `format_minor`, `flags`, bytes 56..60 | not read, a tree root's `format_minor` apart (`format-tree.md` T.12); a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
 | A.2 | block type | refused, or skipped with `skippable`; at a place a compacted file names, invalid | the rule above; no block of a compacted file is skippable |
 | A.2 | `flags` bits 1 to 7, bytes 2..4 | not read; in a tree file, rebuilt | a later critical meaning takes a new block type (Q-12978) |
 | A.5, `format-chunk.md` | column id | refused below `0x80`, else skipped | the rule above |
@@ -220,7 +220,8 @@ region, or the torn tail, that holds it.
   versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150) by the log, manifest,
   `STORE`, lease, cursor, derived, file and chunk readers; a tree file (`format-tree.md`) must carry exactly the
   supported version, and 0 is refused there (Q-7900).
-- `format_minor` is the writer's minor version when the file was created. It is diagnostic: compatibility is decided
+- `format_minor` is the writer's minor version when the file was created. It is diagnostic, but for a tree root, whose
+  writer's start rule it gives (`format-tree.md` T.12 Released log): compatibility is decided
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
   new major version.
@@ -292,7 +293,8 @@ of `segment_size` created in its place (Q-3523, Q-3600). A reader does not check
 with the real `base_sequence`; the first batch's sync makes that durable. If creation fails for lack of space, the
 partial file is deleted, health is critical, ingest waits, and creation is retried when a free-space check passes
 (`spec.md` §3 Segments: at least `disk_critical` + `segment_size` free, checked every second; every 30 seconds where
-free space is unknown); nothing is fatal. Any other failure of a creation, a failed sync included, is a write
+free space is unknown; never within a second of the last try); a creation that made no file leaves its `file_id` for
+the next (Q-13813); nothing is fatal. Any other failure of a creation, a failed sync included, is a write
 failure on the log. Lack of space at a batch write or sync stays a write failure (`spec.md` §3). On copy-on-write
 file systems zero-filling reserves nothing; that is accepted and documented, not refused.
 
@@ -825,17 +827,19 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
   makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
   platform, so the store directory, or one inside it, may be a link (Q-13156).
-- **Creating.** On Unix a new file is 0600 and a new directory 0700, or both as the umask leaves them where the
-  application asks for it (`api.md` Environment seams, Q-13041). Nothing changes the mode of a file or directory that
-  exists, and no reader or writer judges one.
+- **Creating.** On Unix a new store's files are 0600 and its directories 0700, or both as the umask leaves them where
+  the application asks for it (`api.md` Environment seams, Q-13041). In a store that exists, a new file takes the mode of
+  `STORE` where that lets in more than its owner, and a new directory the same with the search bit beside each read bit
+  (Q-13157). Nothing changes the mode of a file or directory that exists, and nothing else judges one.
 - **Lengths.** A file longer than its format allows is refused before memory is taken for it: a header and one 16 MiB
   block for `STORE`, the derived files (A.18) and the tree root; a header and two for a cursor file; 1 GiB and 32 MiB
-  for a log segment. A manifest and a registry file, whose formats set no length, are read up to 1 GiB; a compacted file
-  up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
+  for a log segment. A registry file, whose format sets no length, is read up to 1 GiB, and a manifest up to 256 GiB, the
+  memory for it growing with the bytes read; a compacted file up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
   block inside a file is checked against the 16 MiB a body may have before it is read, and memory that cannot be had
   is an error of that read, never the end of the process (Q-13042).
 - **Gaps.** A reader looks by name for the file ids below the mark's that a listing lacks, at most 65,536 names in one
-  pass; a longer gap is damage, reported without looking (Q-13159).
+  pass. A longer gap below a listed segment is judged from the listing taken again; one up to
+  a mark whose own segment is gone is an error, reported without looking (Q-13159).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health
@@ -1616,7 +1620,7 @@ store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u3
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
 unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
 behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
-manifest held, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+manifest held, 21 files refused, 22 manifest long, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice

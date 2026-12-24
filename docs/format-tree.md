@@ -248,6 +248,14 @@ Q-12526), is kept when it and every
 part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
 removed (Q-12457). Any other root of another stamp is refused and its parts removed.
 
+**Released log.** A tree is continued from K only while the log above K is whole: a start, a checkpoint or a reader that
+finds log above K released (`spec.md` §7 Release) discards the tree, or reads facts, whatever generation K is of. A root
+whose header has `format_minor` 1 or more was written by a build that keeps this rule; one with 0 may stand above
+released facts it never folded, and nothing in it tells. So a root of `format_minor` 0 is discarded once by the start,
+and passed over by a reader, where the manifest records a release or was rebuilt, and is kept as it stands in a store
+that has released nothing (Q-13814). A build from before the rule ignores the field, continues the root and writes 0
+again, so the next start judges the root again.
+
 **Compatibility.** Nothing in a root or a part says which staleness limit its nodes were folded under. A build from
 before 1.0 that does not know a changed expected interval folds and serves the series under the old limit, and a tree
 it wrote is served here as it stands until this version rebuilds it (Q-13683).
@@ -271,4 +279,6 @@ the next start of a build with the field rebuilds it once more.
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated
 files and a fuzz target over raw and re-checksummed bytes); every refusal of T.11 and T.12 has a named vector; golden
 files of a part, an empty part, a newer major version and a root; and a root is refused by a reader and discarded by a
-writer whenever `lost` differs from the manifest's count, in either direction.
+writer whenever `lost` differs from the manifest's count, in either direction. A root over log released above its K is discarded
+with K in the generation of the release and in an older one, and a root of `format_minor` 0 is discarded once where the
+log has released a segment and kept where it has not.

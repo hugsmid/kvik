@@ -456,14 +456,22 @@ fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u3
 }
 
 /// Whether `r` may serve `cut`, whose manifest records `lost` losses at or below a K: of its store, generation and
-/// reset stamp, with K at or below P (T7's precondition), and folded without the same losses at or below K (Q-13286).
-fn fits(r: &Root, store_id: [u8; 16], cut: &Cut, lost: impl FnOnce(LogPos) -> u32) -> bool {
+/// reset stamp, with K at or below P (T7's precondition), folded without the same losses at or below K (Q-13286), and
+/// checked if the log has ever `released` (T.12 Released log).
+fn fits(
+    r: &Root,
+    store_id: [u8; 16],
+    cut: &Cut,
+    released: bool,
+    lost: impl FnOnce(LogPos) -> u32,
+) -> bool {
     let p = cut.durable;
     r.header.generation == p.generation
         && r.header.store_id == store_id
         && r.reset == cut.stamp
         && r.checkpoint <= p
         && r.checkpoint.generation == p.generation
+        && (r.checked() || !released)
         && r.lost == lost(r.checkpoint)
 }
 
@@ -474,7 +482,7 @@ pub(crate) fn at_cut(
     env: &Env,
     store_id: [u8; 16],
     cut: &Cut,
-    lost: &Arc<[LostRange]>,
+    (lost, released): (&Arc<[LostRange]>, bool),
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
@@ -483,7 +491,11 @@ pub(crate) fn at_cut(
         Some(r) => r,
         None => {
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
-            let usable = |r: &Root| fits(r, store_id, cut, |k| count_lost(&c.counted, lost, k));
+            let usable = |r: &Root| {
+                fits(r, store_id, cut, released, |k| {
+                    count_lost(&c.counted, lost, k)
+                })
+            };
             match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
@@ -559,7 +571,7 @@ mod tests {
     #[test]
     fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
         let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
-            super::fits(r, id, cut, |k| lost_at(lost, k))
+            super::fits(r, id, cut, false, |k| lost_at(lost, k))
         };
         let at = |generation, sequence| LogPos {
             generation,

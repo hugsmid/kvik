@@ -682,7 +682,8 @@ impl LogReader {
     /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
     /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645), for its
     /// lookups too (Q-11700); returns the last position passed over. `None`, changing nothing, when that is not the
-    /// mark's generation, there is no later segment or its header cannot be read.
+    /// mark's generation, there is no later segment, one the manifest lists is absent before it (an id never used is
+    /// none) or its header cannot be read.
     pub fn start_past(
         &mut self,
         generation: u32,
@@ -692,21 +693,23 @@ impl LogReader {
             return Ok(None);
         }
         let mark = self.read_mark()?;
-        let next = file_id.saturating_add(1);
-        if generation != mark.generation || next > mark.file_id {
+        if generation != mark.generation || file_id >= mark.file_id {
             return Ok(None);
         }
-        let name = SegmentName {
-            generation: mark.generation,
-            file_id: next,
-            sealed: next < mark.file_id,
+        let Some((found, f)) = self.next_present(file_id, &mark)? else {
+            return Ok(None);
         };
+        let next = found.file_id;
+        if next > file_id + 1 {
+            let (bytes, m) = self.manifest_now()?;
+            let listed = crate::manifest::listed_segments(&bytes, &m);
+            let absent = (generation, file_id + 1)..(generation, next);
+            if listed.range(absent).next().is_some() {
+                return Ok(None);
+            }
+        }
         // An invalid header answers `None` here, as documented, not the search's error (Q-10842).
-        let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base(found, &*f)?,
-            None => None,
-        };
-        let Some(base) = base else {
+        let Some(base) = self.segment_base(found, &*f)? else {
             return Ok(None);
         };
         let after = Position {

@@ -150,6 +150,24 @@ fn a_corruption_older_than_the_window_does_not_count() {
 }
 
 #[test]
+fn a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window() {
+    let (r, clock) = on_clock("ahead", RepairConfig::default().suspect_within(DAY));
+    let w = Writer::open(&r.config).unwrap();
+    for file_id in [900, 901] {
+        let body = quarantined(&file(file_id));
+        let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+        let ahead = w.env.clock.wall().0 + 10 * within(DAY).0;
+        slot.wait().unwrap().append(body, ahead).unwrap();
+    }
+    assert_eq!(suspect_alert(&w.attention()), None);
+    clock.advance(9 * DAY);
+    assert_eq!(suspect_alert(&w.attention()), Some((2, within(DAY))));
+    clock.advance(2 * DAY + Duration::from_nanos(1));
+    assert_eq!(suspect_alert(&w.attention()), None);
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn storage_suspect_degrades_health_and_a_corruption_alert_alone_does_not() {
     let (r, _) = on_clock("health", RepairConfig::default());
     let w = Writer::open(&r.config).unwrap();

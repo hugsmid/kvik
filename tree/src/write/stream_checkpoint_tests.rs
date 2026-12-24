@@ -461,6 +461,7 @@ fn counted(w: &mut World) -> Gauge {
             now: w.now,
             reset_after: None,
             lost: &[],
+            released: false,
         },
         |_| false,
     )

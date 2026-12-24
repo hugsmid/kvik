@@ -65,6 +65,18 @@ pub enum Reason {
         /// Free bytes.
         free: u64,
     },
+    /// The disk refuses new files for lack of space that its free bytes do not show, such as free inodes or a quota:
+    /// ingest waits, and the creation is tried again every second (`spec.md` §3 Segments).
+    FilesRefused {
+        /// Free bytes.
+        free: u64,
+    },
+    /// The manifest, which every open reads whole and keeps every record of, has grown past 1 GiB: a longer
+    /// `log.seal_interval` slows its growth. Nothing is wrong yet.
+    ManifestLong {
+        /// Its length.
+        bytes: u64,
+    },
     /// A file system is filling: a notice is information, a warning needs attention; neither changes behaviour
     /// (design retention-local-cold §3).
     DiskFilling {
@@ -286,6 +298,11 @@ impl fmt::Display for Reason {
             Reason::IngestWaiting(w) => write!(f, "ingest waiting: {w}"),
             Reason::DiskLow { free } => write!(f, "free space low: {free} bytes"),
             Reason::DiskCritical { free } => write!(f, "free space critical: {free} bytes"),
+            Reason::FilesRefused { free } => write!(
+                f,
+                "the disk refuses new files, out of inodes or over a quota: {free} bytes free"
+            ),
+            Reason::ManifestLong { bytes } => write!(f, "manifest long: {bytes} bytes"),
             Reason::DiskFilling {
                 level,
                 used,

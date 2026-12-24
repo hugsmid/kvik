@@ -17,7 +17,6 @@ use kvik_log::mark::read_mark;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST, MARK};
 
-use super::super::compact::read_whole;
 use super::local_scan::scan;
 use super::sealed_losses::sealed_losses;
 use crate::error::OpenError;
@@ -181,8 +180,5 @@ fn segments_by_name(fs: &dyn Fs, dir: &Path) -> io::Result<BTreeSet<FileRef>> {
 }
 
 fn read(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    read_whole(
-        &*fs.open(path, OpenMode::Read)?,
-        kvik_log::manifest::MAX_MANIFEST_FILE,
-    )
+    kvik_log::manifest::read_open(&*fs.open(path, OpenMode::Read)?)
 }

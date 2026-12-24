@@ -214,7 +214,7 @@ fn restore(w: Timed, generation: u32) -> (Timed, SetAside) {
 
 /// What a reader's files are asked for, and the faults it meets.
 #[derive(Debug, Default)]
-struct Seen {
+pub(super) struct Seen {
     /// Opens of a segment under either name, found or not; reads of an index; listings of `log/`.
     opens: AtomicU64,
     indexes: AtomicU64,
@@ -227,7 +227,7 @@ struct Seen {
 
 impl Seen {
     /// The counts since the last call.
-    fn take(&self) -> (u64, u64, u64) {
+    pub(super) fn take(&self) -> (u64, u64, u64) {
         let of = |a: &AtomicU64| a.swap(0, Ordering::SeqCst);
         (of(&self.opens), of(&self.indexes), of(&self.listings))
     }
@@ -239,9 +239,9 @@ impl Seen {
 }
 
 #[derive(Debug)]
-struct Watching {
-    inner: Arc<MemFs>,
-    seen: Arc<Seen>,
+pub(super) struct Watching {
+    pub(super) inner: Arc<MemFs>,
+    pub(super) seen: Arc<Seen>,
 }
 
 #[derive(Debug)]

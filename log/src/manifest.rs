@@ -14,10 +14,12 @@ use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
 mod extend;
+mod file;
 mod released;
 mod values;
 mod withdrawn;
 pub use extend::extend_recorded;
+pub use file::{read_open, read_path, read_tail};
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
 pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 pub(crate) use withdrawn::withdrawn_ranges;
@@ -47,8 +49,10 @@ pub const RECORD_RESIDENCE: u8 = 0x29;
 pub const RECORD_TIER_GONE: u8 = 0x2A;
 /// A segment-withdrawn record (A.14, Q-11576).
 pub const RECORD_SEGMENT_WITHDRAWN: u8 = 0x2B;
-/// The longest manifest read; its format sets no length (Q-13158).
-pub const MAX_MANIFEST_FILE: u64 = 1 << 30;
+/// The longest manifest read, some 500 million sealed segments; its format sets no length (Q-13158).
+pub const MAX_MANIFEST_FILE: u64 = 1 << 38;
+/// The length from which health reports the manifest (Q-13158).
+pub const LONG_MANIFEST_FILE: u64 = 1 << 30;
 /// Bytes of a record body before its field list.
 const RECORD_PREFIX: usize = 24;
 /// The bytes of a restore record's field 9 before its file description (`format.md` A.14 `0x25`).

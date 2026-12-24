@@ -459,6 +459,48 @@ fn a_catch_up_from_a_kept_old_generation_into_the_new_one_gets_every_fact_once()
     }
 }
 
+/// T.12 Released log: a K of the generation before the restore starts the scan at the log's first segment.
+#[test]
+fn a_tree_scan_from_an_older_generation_ends_where_the_log_above_it_was_released() {
+    use crate::durable::tree::stretch::dirty_from_log;
+    // Segments released past the old generation's.
+    for (more, whole) in [(None, true), (Some(0), true), (Some(1), false)] {
+        let Restored {
+            r, s, w, end, old, ..
+        } = restored_with(false, 3);
+        if let Some(more) = more {
+            let gone = compact_and_release(&r, &w, old, true);
+            unlink(&r, &gone);
+            let next: Vec<_> = sealed_names(&r)[..more]
+                .iter()
+                .map(|n| describe(&r, w.store_id, n))
+                .collect();
+            if !next.is_empty() {
+                let released = Residence {
+                    segments: next.clone(),
+                    residence: RELEASED_NO_COPY,
+                };
+                let body = released.to_body();
+                slot(&w).wait().unwrap().append(body, 12).unwrap();
+                unlink(&r, &next);
+            }
+        }
+        let k = kvik_log::writer::Position {
+            generation: end.generation,
+            sequence: end.sequence,
+        };
+        let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+        let scan = |k| dirty_from_log(&r.dir, &r.config.env, k, synced);
+        assert_eq!(scan(k).is_ok(), whole, "{more:?}");
+        let below = kvik_log::writer::Position {
+            sequence: end.sequence - 1,
+            ..k
+        };
+        assert_eq!(scan(below).is_ok(), more.is_none(), "{more:?}");
+        crate::durable::restore::open_tests::shut(s);
+    }
+}
+
 /// Q-4402: nothing of a later generation shows that the position's is gone, only the log's end. Nothing is written
 /// after: the deliverer's own reader has read into a segment no release takes, the log's highest.
 #[test]

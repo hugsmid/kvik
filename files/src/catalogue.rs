@@ -175,6 +175,8 @@ pub struct Catalogue {
     rebuild_acks: BTreeSet<u64>,
     floors: BTreeMap<u8, u64>,
     restores: Vec<RestoreRecord>,
+    /// The identities of losses only a restore record names.
+    carried_losses: BTreeSet<RecordPosition>,
     /// Publish record field 3 of each compacted file that has one (Q-1850).
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
@@ -513,6 +515,7 @@ impl Catalogue {
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
             self.record_loss(epoch, epoch, written_at, l);
+            self.carried_losses.insert(l.identity);
         }
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);

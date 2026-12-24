@@ -10,9 +10,8 @@ use kvik::{
     SinkError, Store,
 };
 use kvik_files::record::Body;
-use kvik_log::fs::read_file;
 use kvik_log::header::FileHeader;
-use kvik_log::manifest::{LostRange, MAX_MANIFEST_FILE};
+use kvik_log::manifest::LostRange;
 
 use crate::show::{Clock, position};
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
@@ -130,7 +129,7 @@ fn say(
 /// carried inside the restore record (`docs/format.md` A.14), so they are not among them.
 fn lost(fs: &dyn Fs, dir: &Path) -> Result<Vec<LostRange>, BackupError> {
     let path = dir.join(kvik_files::MANIFEST);
-    let bytes = read_file(fs, &path, MAX_MANIFEST_FILE).map_err(|e| BackupError::Io {
+    let bytes = kvik_log::manifest::read_path(fs, &path).map_err(|e| BackupError::Io {
         op: "read",
         path,
         kind: e.kind(),

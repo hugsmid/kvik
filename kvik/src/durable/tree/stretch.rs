@@ -82,10 +82,35 @@ pub(crate) struct Scanning {
     out: Stretch,
     after: LogPos,
     upto: LogPos,
+    /// The reader starts in the segment that holds the position after `after`: release takes a prefix, so none above
+    /// it is gone.
+    placed: bool,
+}
+
+/// The log above K was released, or may have been: what the scan would mark is not all there (T.12 Released log).
+const RELEASED: ReaderError = ReaderError::Released {
+    file_id: 0,
+    through: None,
+    record: 0,
+};
+
+/// Whether the log of `dir` may ever have released a segment, by a manifest that reads, as [`LogReader::ever_released`]
+/// has it; one that does not may name a release.
+pub(crate) fn ever_released(dir: &Path, env: &Env, store_id: &[u8; 16]) -> std::io::Result<bool> {
+    use kvik_log::manifest::{RECORD_REBUILD, read_manifest, read_path, released_prefix};
+    let bytes = match read_path(&*env.fs, &dir.join(kvik_log::store::MANIFEST)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(read_manifest(&bytes, store_id).map_or(true, |m| {
+        released_prefix(&bytes, &m).is_some()
+            || m.records.iter().any(|r| r.record_type == RECORD_REBUILD)
+    }))
 }
 
 impl Scanning {
-    /// `None` when the stretch is empty.
+    /// `None` when the stretch is empty; `Released` when the log no longer holds all of it.
     pub(crate) fn open(
         dir: &Path,
         env: &Env,
@@ -96,15 +121,29 @@ impl Scanning {
             return Ok(None);
         }
         let mut reader = crate::durable::start::log_reader(dir, env)?;
-        if after.sequence > 0 {
-            let _ = reader.start_after(after)?;
-        }
-        Ok(Some(Scanning {
+        let placed = after.sequence > 0 && reader.start_after(after)?;
+        let mut s = Scanning {
             reader: Some(reader),
             out: Stretch::default(),
             after,
             upto,
-        }))
+            placed,
+        };
+        // Of the mark's generation, the position after K is in the kept log or gone.
+        if !placed && after.sequence > 0 && after.generation == upto.generation {
+            return Err(RELEASED);
+        }
+        s.whole()?;
+        Ok(Some(s))
+    }
+
+    /// Fails with `Released` where the scan passes over a released start in silence.
+    fn whole(&mut self) -> Result<(), ReaderError> {
+        let reader = self.reader.as_ref().expect("open until finished");
+        if !self.placed && reader.released_above(self.after)? {
+            return Err(RELEASED);
+        }
+        Ok(())
     }
 
     /// Takes in the next piece of [`PART`] items; returns whether more follow. The segment in hand is kept between
@@ -117,6 +156,10 @@ impl Scanning {
                 self.out
                     .take(b.first, &b.content.items, self.after, self.upto);
             }
+        }
+        if !more {
+            // Released since the open.
+            self.whole()?;
         }
         Ok(more)
     }

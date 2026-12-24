@@ -7593,6 +7593,8 @@ slower runner. The feature adds only `time::jiff_conversions`; the second run re
 **Decision (provisional).** The jiff run keeps every test but runs in a job of its own (`test-jiff`, one per OS), so
 each job is one run of kvik's tests. Alternative not taken: narrow it to `--lib time::` plus `--doc`, which saves a
 runner per OS but no longer runs the rest of the crate with the feature on.
+**Changed 24 Dec 2026.** The jiff run is on Linux and Windows only: macOS runners are few and jobs waiting for one are
+dropped, while the feature's conversions do not depend on the system. macOS runs every other test in `test-macos`.
 Test: the `test (…, kvik)` and `test (…, kvik-jiff)` jobs each within half their limit.
 **Settle by.** The owner, before the next change to the test job's shards.
 
@@ -16208,6 +16210,9 @@ as for late data. The swap of a live file recomputes nothing: its rows were neve
 recorded lost file matches it, but there the rows were left out from the lost-range record to the listing, so an
 aggregate tree or series directory rebuilt in that time lacks them after the file is back (inferred from the code, not
 measured). Reads of facts and the closing count are right either way.
+A file that cannot be read and that no record names is another case: a tree rebuilt meanwhile takes its period as holding
+rows of every series, so it covers the periods above it and stops at that file with its name, never covering its rows as
+empty (`a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it`).
 **Ruling.** Both are, by the swap and by the listing a start makes (`spec.md` §8 Self-repair). Before the listing, the
 series directory's fold is broken for the rest of the run and `derived/series.void` is made durable; the file is not
 listed while that fails. The files the marker voids are removed by the maintenance thread or the next start. After the
@@ -16667,8 +16672,8 @@ compaction off nothing said that the store runs with no manifest writer.
 **Settle by.** Settled: pinned in the manifest's unit tests.
 
 ## Q-13036 — What makes an object under a claim's key a claim
-Owner, format and durability. Amends Q-340. A claim marker was 12 plain bytes, read by whether its key exists, so an
-object there that is no claim counted as one.
+Owner, format and durability. Amends Q-340. What a store takes for the claim of a
+later generation, and what it does about any other object under such a key.
 **Ruled (owner).** A claim marker is an envelope like every other file of the backup (`format.md` A.17 Claim marker); its
 plaintext is unchanged. A free generation is still found by existence alone. A store or a restore is superseded only by a
 claim that opens under its key, is 12 bytes and names its key's generation, at any generation above its own. Another
@@ -17040,28 +17045,41 @@ refused. Windows follows links to files too.
 **Settle by.** The API freeze.
 
 ## Q-13157 — The modes of new files in an existing store with wider modes (lead)
-Lead, defaults. A store made before Q-13041 has files the umask left readable to others; the files it makes from then
-on are private, so a reader under another account stops seeing the newest segments after an upgrade until the option
-is set.
-**Provisional default.** Private unless `Env::shared_files` is set, whatever the modes beside it; existing files are
-not touched; `docs/api.md` says to set the option on writer and reader. Alternative: follow the mode of `STORE`.
-**Settle by.** The API freeze.
+Lead, defaults. A store made before Q-13041 has files the umask left readable to others. With private new files a reader
+under another account loses the whole store after an upgrade, as it needs the newest segments and the replaced files.
+**Ruled (lead).** The files of an existing store follow the mode of its `STORE` file, whoever makes them: the store, a
+rebuild, `record-lost` or a restore into it. Where `STORE` lets in more than its owner a new file takes its mode,
+whatever the umask, and a directory the search bits beside it. `Env::shared_files` and the private default decide for a
+new store. `shared_files` set on a private store works for the files made from then on. No existing file is touched;
+`docs/api.md` says what needs a `chmod`. A file that may not be read is reported as that (`ReaderError::Io`), never as
+a reason to run again. Pinned in `kvik/tests/store_files.rs`, `cli/tests/writes.rs`, `log/src/fs/std_fs.rs` and
+`a_file_the_account_may_not_read_is_reported_as_itself`.
+**Settle by.** Settled.
 
 ## Q-13158 — The limit of a file whose format sets no length (lead)
-Lead, limits. The manifest grows by a record at a time, a registry file by an entry, and a compacted file with its
-rows; no format rule bounds them, and a limit below what a writer can produce would refuse a good store.
-**Provisional default.** The manifest and a registry file are read up to 1 GiB, room for a million records of 1 KiB.
-A tree part is read at the length its root records. A compacted file, whose manifest record gives no length, a chunk
-index object and a label part are limited only by the memory that can be had.
-**Settle by.** The format freeze: a length in the publish record would bound a compacted file.
+Lead, limits. The manifest grows by a record at a time, about 500 bytes a sealed segment, and nothing shortens it; a
+registry file grows by an entry, and a compacted file with its rows. No format rule bounds them, and a limit below what
+a writer can produce refuses a good store.
+**Ruled (lead) for the manifest.** It is read up to 256 GiB, some 500 million sealed segments, and the memory taken
+grows with the bytes read, never with the length the file claims (`log/src/manifest/file.rs`). Health says
+`Reason::ManifestLong` from 1 GiB on, as every open reads the whole file: that is about 20 years at the default seal interval
+and 8 months at a seal every 10 seconds.
+**Provisional default for the rest.** A registry file is read up to 1 GiB. A tree part is read at the length its root
+records. A compacted file, whose manifest record gives no length, a chunk index object and a label part are limited only
+by the memory that can be had.
+**Settle by.** The format freeze: a length in the publish record would bound a compacted file, and a manifest that can
+be written anew would shorten a long one.
 
 ## Q-13159 — How many unlisted segments a reader looks for by name (lead)
 Lead, limits. A reader looks by name for every file id a listing lacks below the mark's (RC-19), under each generation
 it may have; a mark far past the listed segments made that walk as long as the mark says.
-**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for; a reader already
-caught up counts the absent ids it passes over. Above it the read fails as damage (`ReaderError::GapTooLong`,
-`Corrupt`), the same at every call. Segments are removed as a prefix, and the walk starts at the lowest listed, so the
-gaps of a store the writer made stay far below. A reader whose followed segment was removed is told so first, as before.
+**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
+a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
+read goes on at the next segment. No gap a writer leaves, now or by an earlier build, makes a reader or an open refuse.
+A lookup's summary of the segments goes on over such a gap by a listing as well.
+Only a mark whose own segment is gone is an error, `SegmentMissing`, or
+`GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
+`log/src/reader/tests/far_gap.rs`.
 **Settle by.** The API freeze.
 
 ## Q-13160 — The default deadline of a SQL statement (lead)
@@ -18057,3 +18075,36 @@ over its twelve.
 Test: `log/tests/pacing/home.rs`
 `sixteen_batch_syncs_run_at_the_fast_interval_after_a_stall_begins_then_the_ceilings_rate_holds`.
 **Settle by.** The next change to spec §3 Group commit.
+
+## Q-13813 — A disk that refuses files while bytes are free (lead)
+Lead, durability. A file system without free inodes, or an account over its quota, refuses a new segment though the free
+bytes pass the check of `spec.md` §3 Segments, so the creation was tried again at once, each time under a new file id.
+**Ruled (lead).** A creation that made no file gives its id back, and at least a second passes between two tries,
+whatever the free bytes say. Health says `Reason::FilesRefused` with the free bytes until a creation succeeds
+(`refused_creations_wait_a_second_each_spend_no_id_and_are_reported`).
+**Settle by.** Settled.
+
+## Q-13814 — A tree whose log above its checkpoint was released (lead)
+Lead, durability. Nothing holds a release back to the tree's checkpoint K.
+**Scenario.** A store runs for longer than `log.release_after` with the tree off, or with checkpoints that fail, and
+releases segments above K. The tree continued from K lacks the released facts, and the next checkpoint makes that lasting.
+**Ruled (lead).** A start, a checkpoint and a reader ask the manifest whether anything above K was released, in K's
+generation or a later one, and then discard the tree or read facts. Roots of earlier builds may be wrong already and
+nothing in them tells, so such a root is discarded once where the store has ever released log, by the manifest or
+because the manifest was rebuilt; a store that released nothing keeps its tree. A root written under the rule has 1 in
+its header's `format_minor` (`format-tree.md` T.12 Released log), a field an earlier build writes as 0 and ignores, so
+after a downgrade the root is judged once more. Pinned in `kvik/src/durable/tree/released_rebuild_tests/above_k.rs` and
+`a_tree_scan_from_an_older_generation_ends_where_the_log_above_it_was_released`.
+**Question for the second pass of the format freeze.** Whether this stays in `format_minor`, the one place where that
+field decides anything, or takes a field of the root's body with a new `format_major`.
+**Settle by.** The format freeze.
+
+## Q-13815 — What a restore carries and the suspect storage (lead)
+Lead, health. A restore dates the losses it carries by its own record, so old losses the source had closed made the new
+storage suspect for `repair.suspect_within`, and naming them seen did not end it.
+**Ruled (lead).** `Reason::StorageSuspect` leaves out the corruptions of losses that only a restore record names; they
+stay listed and alert until seen. A finding dated ahead of the clock counts only once it is within the window, so a clock
+set back does not keep the storage suspect until then
+(`losses_a_restore_carried_do_not_make_its_storage_suspect_and_new_ones_do`,
+`a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window`).
+**Settle by.** Settled.

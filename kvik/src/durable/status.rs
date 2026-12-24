@@ -374,6 +374,7 @@ pub(super) fn health_reason(r: LogReason) -> Reason {
         LogReason::IngestWaiting(w) => Reason::IngestWaiting(wait_out(w)),
         LogReason::DiskLow { free } => Reason::DiskLow { free },
         LogReason::DiskCritical { free } => Reason::DiskCritical { free },
+        LogReason::FilesRefused { free } => Reason::FilesRefused { free },
         LogReason::SealBlocked { file_id } => Reason::SealBlocked { file_id },
         LogReason::SegmentDamaged { file_id } => Reason::SegmentDamaged { file_id },
         LogReason::SegmentUnreadable { file_id } => Reason::SegmentUnreadable { file_id },

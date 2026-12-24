@@ -96,8 +96,18 @@ impl kvik_log::writer::Clock for ReaderClock {
     }
 }
 
-/// The newest `t` of each series.
-pub(crate) type NewestTimes = Arc<BTreeMap<u32, i64>>;
+/// The newest `t` of the compacted files: of each series, and the latest any may have in a file that cannot be read.
+#[derive(Debug)]
+struct NewestTimes {
+    by_series: BTreeMap<u32, i64>,
+    unread: Option<i64>,
+}
+
+impl NewestTimes {
+    fn of(&self, id: u32) -> Option<i64> {
+        self.by_series.get(&id).copied().max(self.unread)
+    }
+}
 
 /// See the module documentation.
 #[derive(Debug)]
@@ -413,7 +423,7 @@ impl DurableReader {
             &self.env,
             self.store_id,
             v.cut(),
-            v.lost_ranges(),
+            (v.lost_ranges(), v.log_released),
         )
     }
 
@@ -563,9 +573,8 @@ impl DurableReader {
                 &self.dir.join(kvik_log::store::MANIFEST),
                 kvik_log::fs::OpenMode::Read,
             )
-            .and_then(|f| {
-                crate::durable::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE)
-            }) {
+            .and_then(|f| kvik_log::manifest::read_open(&*f))
+        {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e.to_string())),
@@ -823,6 +832,7 @@ impl DurableReader {
             self.cuts.clone(),
         );
         v.closed_taken = w.closed_seen;
+        v.log_released = log.ever_released();
         Ok(Arc::new(v))
     }
 
@@ -851,26 +861,38 @@ impl DurableReader {
         self.lock().part = part;
     }
 
-    /// The greatest `t` of each series the compacted files hold at `v`'s cut. The latest state may lack a released
+    /// The greatest `t` series `id` may have in the compacted files at `v`'s cut: a file that cannot be read may hold
+    /// any series up to its period's end, and a read there names it (Q-12881). The latest state may lack a released
     /// fact (Q-11597), also one that continues a series directory: a start over the kept log alone writes such.
-    pub(crate) fn compacted_latest(&self, v: &View) -> Result<NewestTimes, String> {
+    pub(crate) fn compacted_latest(&self, v: &View, id: u32) -> Result<Option<i64>, String> {
         let epoch = v.chunks().epoch();
         let mut kept = super::lock(&self.compacted_latest);
         if let Some((e, held)) = &*kept
             && *e == epoch
         {
-            return Ok(held.clone());
+            return Ok(held.of(id));
         }
-        let read = super::read::chunk_source::latest_by_series(
+        let mut unread = None;
+        let by_series = super::read::chunk_source::latest_by_series(
             &*self.env.fs,
             &self.dir,
             self.store_id,
             v.chunks(),
+            |f, e| {
+                let l = &f.layout;
+                let end = l
+                    .period_start
+                    .saturating_add(l.period_len.saturating_sub(1));
+                unread = unread.max(Some(end));
+                super::read::chunk_source::damaged(e)
+                    || matches!(e, kvik_chunk::file::FileError::Io(_))
+            },
         )
         .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
-        let read = Arc::new(read);
-        *kept = Some((epoch, read.clone()));
-        Ok(read)
+        let read = NewestTimes { by_series, unread };
+        let latest = read.of(id);
+        *kept = Some((epoch, read));
+        Ok(latest)
     }
 
     /// Live values found in the log because a state could not tell.

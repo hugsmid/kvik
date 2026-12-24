@@ -9,11 +9,10 @@ use super::files::read_at_full;
 use super::lookup::trailer_of;
 use super::named::Refused;
 use super::{Fingerprint, LogReader, ReaderError, View, io_err};
-use crate::fs::{FsFile, read_file};
+use crate::fs::FsFile;
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::manifest::{
-    LostRange, MAX_MANIFEST_FILE, ManifestRead, listed_segments, read_manifest, released_segments,
-    withdrawn_ranges,
+    LostRange, ManifestRead, listed_segments, read_manifest, released_segments, withdrawn_ranges,
 };
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -340,9 +339,9 @@ impl LogReader {
     }
 
     /// The manifest read once, its bytes with it; empty where there is none.
-    fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
+    pub(super) fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
-        let bytes = match read_file(&*self.cfg.fs, &path, MAX_MANIFEST_FILE) {
+        let bytes = match crate::manifest::read_path(&*self.cfg.fs, &path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io_err(&path)(e)),
@@ -390,16 +389,7 @@ impl LogReader {
                 None => before.sequence,
             }
             .saturating_add(1);
-            // Q-13159: past the names a pass looks for, the segment is missing.
-            let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
-            let mut after = None;
-            for file_id in (fp.file_id.saturating_add(1)..=mark.file_id).take(limit) {
-                after = self.probe(file_id, g)?;
-                if after.is_some() {
-                    break;
-                }
-            }
-            let Some((n, f)) = after else {
+            let Some((n, f)) = self.next_present(fp.file_id, mark)? else {
                 return Ok(false);
             };
             let held = self

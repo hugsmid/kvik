@@ -4,8 +4,9 @@
 opens a reader, never the store: in the store directory it writes only its lease under `leases/`, released when it
 ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). The lease takes the mode your
 umask gives, so that a writer under another account can read it; it holds no readings. `rebuild` and `record-lost`
-open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory. What
-these three create is private to your account (`docs/api.md` Environment seams).
+open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory. In an
+existing store the files these write follow the mode of its `STORE` file; what `restore` puts in a new directory is
+private to your account, and needs a `chmod` where another account reads the store (`docs/api.md` Environment seams).
 
 ```text
 kvik series  --store <dir> [pattern...]

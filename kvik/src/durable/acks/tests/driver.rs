@@ -1,5 +1,7 @@
 //! The repair driver through a live store (repair-85c 2.4, I-7, I-8, I-10, I-11, I-18; invariant 26).
 
+use std::sync::Barrier;
+
 use super::*;
 use crate::config::RepairAcknowledge;
 use crate::durable::repair::driver;
@@ -311,30 +313,35 @@ fn acknowledging_after_the_driver_closed_writes_no_second_closing() {
     w.shutdown().unwrap();
 }
 
+/// The operator's call beside the maintenance steps, each of which reads the losses before it takes the manifest.
 #[test]
-fn a_step_skips_an_identity_another_writer_closed_after_it_read_the_losses() {
-    let (r, clock) = rig_clock("race", RepairConfig::default());
-    let (w, _) = recorded_loss(&r);
-    clock.advance(DAY);
-    let l = data_lost(&w).remove(0);
-    let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
-    let mut d = m.wait().unwrap();
-    let before = driver::closed(d.appender().catalogue());
-    driver::close(
-        &mut d,
-        &l,
-        kvik_files::record::OUTCOME_RESEND_ENDED,
-        0,
-        |_| false,
-    )
-    .unwrap();
-    let now = driver::closed(d.appender().catalogue());
-    let n = driver::close(&mut d, &l, driver::RESEND_ENDED, 0, |id| {
-        now.get(&id) > before.get(&id)
-    })
-    .unwrap();
-    assert_eq!(n, 0);
-    assert_eq!(d.appender().catalogue().closings().count(), 1);
+fn closers_that_race_write_one_closing_record() {
+    for round in 0..40 {
+        let (r, clock) = rig_clock(&format!("race-{round}"), RepairConfig::default());
+        let (w, id) = recorded_loss(&r);
+        let start = Barrier::new(6);
+        std::thread::scope(|s| {
+            for k in 0..5 {
+                let (w, start) = (&w, &start);
+                s.spawn(move || {
+                    start.wait();
+                    for _ in 0..4 {
+                        if k == 0 {
+                            let _ = w.repair_done(id);
+                        } else {
+                            w.drive_repair();
+                        }
+                    }
+                });
+            }
+            start.wait();
+            clock.advance(DAY);
+        });
+        w.drive_repair();
+        assert_eq!(closings(&w), 1, "round {round}");
+        assert!(!has_data_lost(&w));
+        w.shutdown().unwrap();
+    }
 }
 
 #[test]

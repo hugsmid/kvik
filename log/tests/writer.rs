@@ -1180,6 +1180,65 @@ fn a_creation_without_space_deletes_the_partial_file_waits_and_retries() {
     check(&h);
 }
 
+/// The disk has bytes and refuses every new file, as without a free inode or over a quota (Q-13159).
+#[test]
+fn refused_creations_wait_a_second_each_spend_no_id_and_are_reported() {
+    const REFUSALS: usize = 12;
+    let fs = MemFs::new();
+    let mut h = H::with(cfg(), Some(BOOT), fs.clone());
+    let refusals = |fs: &MemFs| {
+        let ops = fs.ops();
+        ops.iter()
+            .filter(|o| o.op == MemOp::Create && !o.ok)
+            .count()
+    };
+    let reported = |h: &H| {
+        let r = h.w.reasons();
+        assert!(!r.iter().any(|r| matches!(r, Reason::DiskCritical { .. })));
+        r.iter()
+            .any(|r| matches!(r, Reason::FilesRefused { free } if *free > 0))
+    };
+    h.step();
+    assert!(!reported(&h));
+    let last = *segments(&fs, false).keys().max().unwrap();
+    for _ in 0..REFUSALS {
+        fs.fail_nth(MemOp::Create, ".open", 0, io::ErrorKind::StorageFull);
+    }
+    let held: Vec<_> = (0..600)
+        .map(|k| {
+            let a = h.submit(vec![fact(1, T0 + k, 250)]);
+            h.step();
+            a
+        })
+        .collect();
+    assert_eq!(refusals(&fs), 1);
+    let mut seen = 1;
+    let mut waited = Duration::ZERO;
+    while seen < REFUSALS {
+        assert!(reported(&h));
+        h.advance(Duration::from_millis(250));
+        waited += Duration::from_millis(250);
+        h.step();
+        let now = refusals(&fs);
+        if now > seen {
+            assert_eq!(now, seen + 1);
+            assert!(waited >= Duration::from_secs(1), "{waited:?}");
+            (seen, waited) = (now, Duration::ZERO);
+        }
+        assert!(waited <= Duration::from_secs(3), "tried again");
+    }
+    for _ in 0..4 {
+        h.advance(Duration::from_secs(1));
+        h.step();
+    }
+    assert!(held.iter().all(|a| h.done[a].is_ok()));
+    assert!(!reported(&h));
+    let ids: Vec<u64> = segments(&fs, false).keys().copied().collect();
+    assert!(*ids.last().unwrap() > last);
+    assert_eq!(ids, (1..=ids.len() as u64).collect::<Vec<_>>());
+    check(&h);
+}
+
 #[test]
 fn with_free_space_unknown_a_failed_creation_is_retried_after_30_seconds() {
     let fs = MemFs::new();

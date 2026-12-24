@@ -135,7 +135,8 @@ impl Store {
     /// store. Fails with [`OpenError::Locked`] while another writer holds the
     /// directory, and with [`OpenError::SiteZoneMismatch`] when
     /// `config.time_zone` is not the zone in force.
-    pub async fn open(config: StoreConfig) -> Result<Store, OpenError> {
+    pub async fn open(mut config: StoreConfig) -> Result<Store, OpenError> {
+        config.env = config.env.of_store(&config.dir);
         let inner = match config.backend {
             Backend::Model => {
                 let (shared, epoch) = backend::open(&config).map_err(|e| e.open(&config.dir))?;
@@ -663,8 +664,10 @@ impl Store {
         options: impl Into<RestoreOptions>,
         env: crate::env::Env,
     ) -> Result<RestoreReport, BackupError> {
+        let dir = dir.into();
+        let env = env.of_store(&dir);
         durable::restore::restore(
-            dir.into(),
+            dir,
             sink,
             &key,
             &options.into(),

@@ -273,7 +273,33 @@ impl LogReader {
         Ok(Put::Slot(seal.base, seal.last))
     }
 
-    /// Brings the summary up to the mark: each id above the last slot by name, with no listing.
+    /// The ids above `last` up to the mark's. Where more than a pass looks for by name lie between, only those a
+    /// listing has and those to be judged if absent: released, or a fact was taken from them (Q-13159).
+    fn ids_past(
+        &mut self,
+        last: SegmentName,
+        mark: &MarkSlot,
+    ) -> Result<Box<dyn Iterator<Item = u64>>, ReaderError> {
+        let past = last.file_id + 1..=mark.file_id;
+        if last.generation != mark.generation || !self.far(last.file_id, mark)? {
+            return Ok(Box::new(past));
+        }
+        let mut ids = self.listed_ids(mark.generation, mark.file_id)?;
+        ids.insert(mark.file_id);
+        ids.extend(self.caches.stood.range(past.clone()));
+        let _ = self.take_manifest();
+        if let Some(released) = &self.manifest.released {
+            let of = |id| (mark.generation, id);
+            let within = released.segments.range(of(*past.start())..=of(*past.end()));
+            ids.extend(within.map(|s| s.1));
+        }
+        Ok(Box::new(
+            ids.into_iter().filter(move |id| past.contains(id)),
+        ))
+    }
+
+    /// Brings the summary up to the mark: each id above the last slot by name, with no listing but past a gap too
+    /// long for that.
     pub(super) fn extend_slots(
         &mut self,
         mark: &MarkSlot,
@@ -304,7 +330,7 @@ impl LogReader {
             });
         }
         let mut below = last.generation;
-        for file_id in last.file_id + 1..=mark.file_id {
+        for file_id in self.ids_past(last, mark)? {
             let at_mark = file_id == mark.file_id;
             let first = if at_mark { mark.generation } else { below };
             let known = self.gone.holds(first, file_id);
