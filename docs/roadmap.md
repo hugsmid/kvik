@@ -103,7 +103,8 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 ## 8. Tiers and backup
 - [ ] 8.1 Tier policy and verified eviction (the cold tier's records and catalogue; the local mover is after 1.0)
 - [x] 8.2 Backup sink interface with an S3-compatible implementation, tested against a local fake
-- [ ] 8.3 Restore and rebuild (partial restore is after 1.0)
+- [ ] 8.3 Restore and rebuild (partial restore is after 1.0; built: a restore record in parts, for a store
+  that lists more files than one record holds, `format.md` A.14 `0x25` field 19, Q-292)
 - [ ] 8.4 **Gate** — restore passes end to end
 - [ ] 8.5 Self-repair: a loss is restored from a verified copy, then offered to the application for re-sending, then
   closed by a record, with health back to OK; manual acknowledgement as a setting; scheduled hash check of local files

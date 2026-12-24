@@ -1925,8 +1925,11 @@ proceed.
 **Needed.** A form for a longer list: several `0x25` records of one restore, each naming the same stamp, read as
 one; or a list of log segments by ranges of ids.
 **Built.** The first: critical field 19 of `0x25` numbers the parts (`format.md` A.14; Q-13743), and every reader of a
-manifest takes them as one record. The restore does not write them yet: such a record still fails to encode there
-(`EncodeError::BodyTooLong`).
+manifest takes them as one record. A restore writes them to the manifest at once and uploads them in order before its
+first marker (`spec.md` §8 Generations; Q-13745).
+**Settled**, by the build. The list is now limited by the 1 GiB of a manifest, about 8.4 million log segments, which
+health says before it is reached (Q-13746). Pinned as
+`a_restore_of_150000_segments_writes_two_parts_and_the_next_one_reads_them` in `backup/tests/restore_parts_size.rs`.
 
 ## Q-294 — Where the model's restore differs from the plan
 Recorded by roadmap 8.3a, whose plan is tested against the model (`kvik/tests/restore_plan_model.rs`). To be settled
@@ -8786,7 +8789,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-284 | 8.1 | Upload failures; decided by roadmap 8.1c, (c) settled by the owner's Q-82 rule |
 | Q-285 | 6.2 | Local layout of kinds other than log segments; the upload driver fails on them until then |
 | Q-291 | 8.3d | Recovery-entry loss reports at a restore; recorded by roadmap 8.3a |
-| Q-292 | the restore that writes parts, before 1.0 | Restore record size; recorded by roadmap 8.3a; field 19 of `0x25` (Q-13743) |
+| Q-292 | 8.3 | Settled: a restore record in parts, field 19 of `0x25` (Q-13743, Q-13745); recorded by roadmap 8.3a |
 | Q-294 | 8.3b | Model restore against the plan; recorded by roadmap 8.3a |
 | Q-301 | 8.3 | The files a resumed restore fetches; recorded by roadmap 8.3b; exact for a log-only restore |
 | Q-302 | 8.3 | A restore's lost range and files other than log segments; recorded by roadmap 8.3b |
@@ -17017,8 +17020,10 @@ drill claims nothing and a retry has its claim, so neither looks.
 or any record of generation 0. The reason given in Q-10410, that a restore puts its claim before it reads anything, no
 longer holds to the letter; its rule does, since the claim is still put before any record of the new generation. The
 look is at epoch 1 also where a whole rebuilt manifest follows it; the read after the claim decodes every record listed,
-that one included, so it would fail there too. The record, up to 16 MiB, is fetched twice, once here and once after the
-claim; whether to keep the first copy is settled with Q-615.
+that one included, so it would fail there too. The record, up to 16 MiB, is fetched once: the read after the claim takes
+the bytes got here and judges them as it would its own. A retry has its claim, does not look and fetches the record
+itself. Of a restore record in parts the look sees the first alone. Pinned in `backup/tests/restore_parts.rs` as
+`the_record_looked_at_before_the_claim_is_not_fetched_twice`.
 Pinned in `backup/tests/restore_guards.rs` as
 `a_restore_record_a_later_version_wrote_in_the_newest_generation_is_refused_before_a_claim`,
 `a_restore_record_a_later_version_wrote_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim`,
@@ -17079,3 +17084,36 @@ leave them. The 40 bytes the findings `0x8001` and `0x8002` take at most are cou
 is whole, since they are added after the split. So a record within 104 bytes of the limit is written in two parts though
 one block would hold it. Pinned as `a_rebuild_carries_full_parts_in_order_and_folds_the_same`.
 **Settle by.** The format freeze before 1.0.
+
+## Q-13745 — A generation that holds only the first parts of its restore record (lead)
+Lead, durability. A restore that stops after its claim and before its record is uploaded leaves a generation with no
+record, which the next restore passes over. With a record in parts it can stop between two of them. If its directory is
+lost, the bucket is left with parts 1 to k of n and no marker. Read as records without a marker, that generation would
+fail every later restore, though the one below it is whole.
+**Provisional default (recommended).** A restore uploads the parts in order before any other object of the generation,
+and the first marker after the last part. So a generation with no marker, whose listing is exactly epochs 1 to k, all of
+them parts of one record of more than k, is a restore that did not finish and is passed over, whatever the restore
+accepts. `stat` is asked for the epochs after k first: a part the listing hides is a lagging listing and is retried
+(Q-612). Everything else stays an error. All n parts and no marker is `MarkerMissing`. A marker with a part missing is
+`MarkerUnreached` or `BrokenChain`; where an earlier state is accepted and the last part is missing it is `Record`, with
+the key of the first part. Parts repeated or of two restores are `Record` too. A part that does not open or decode proves
+nothing, so its generation is judged as records without a marker.
+**What stays.** The look before the claim (Q-13541) stops at the highest generation with a record. Where that one is
+passed over, a record of a later version in the generation below is refused only after the claim. A restore whose
+directory is still there and that is called again puts its other parts and its marker before it finds the higher claim;
+its record then lists the same files as before, and the later restore has its own.
+Pinned in `backup/tests/restore_parts.rs`.
+**Settle by.** The format freeze before 1.0.
+
+## Q-13746 — When health says that a backup nears the size a restore can take (lead)
+Lead, durability. A restore writes its record to the new manifest, and no build reads a manifest over 1 GiB. A backup that
+lists more than about 8.4 million log segments, at 128 bytes each, can be kept up to date and cannot be restored.
+**Provisional default (recommended).** `Reason::RestoreLimitNear`, code 21, from three quarters of the limit on while a
+backup is attached; it needs attention, and stands beside `BackupStalled`. The size is that of the record a restore would
+write once everything is uploaded, counted from the manifest when a record is added and never too low. A restore over the
+limit fails with both sizes named, before it writes a file; its claim is spent, since the record is made after it.
+**What stays.** The store's own manifest takes more bytes a segment than the restore record does, so it reaches 1 GiB
+first, and no reason says so.
+Pinned as `a_backup_near_the_restore_limit_is_said_in_health_before_a_restore_fails` and
+`restore_bytes_is_never_below_the_record_a_restore_writes`.
+**Settle by.** The interface freeze before 1.0.

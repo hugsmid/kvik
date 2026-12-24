@@ -955,6 +955,10 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     ManifestHeld { cause: ManifestHold /* Corrupt, Contradicts { detail: String }, CleanUp { error: String } */ },
         // until the store opens again nothing is compacted, with compaction on or off (Q-13035)
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
+    RestoreLimitNear { bytes: u64, limit: u64 },
+        // while a backup is attached, from three quarters of `limit`: a restore of it writes a list of the log segments,
+        // `bytes` long at most, to its manifest, and none is possible once that is over `limit`, 1 GiB, about 8.4
+        // million segments. Beside BackupStalled, not in place of it (Q-13746)
     Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
     SetAside(SetAsideReport),      // information, not degraded (Q-90)
     LossesUnknown { error: String },
@@ -1327,10 +1331,12 @@ only, boxed `Send` futures):
   `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
   lost. A full restore probes the bucket before it claims and refuses one without conditional writes or checksum checks
   as `Refused` (`NoConditionalWrites`, `NoChecksums`; Q-214); a drill does not probe. A source generation that begins
-  with a restore record this version does not read also fails it before it claims (`Record`; Q-13541). An unfinished
-  restore is resumed by calling `Store::restore` again (Q-164 (c)). `Store::restore` creates the directory when absent
-  and holds its `LOCK` for the whole call (a second restore of it fails `Locked`, an open of it `OpenError::Locked`);
-  `LOCK` alone does not make the directory `NotEmpty`. It returns once every file of the record's fetch set is installed
+  with a restore record this version does not read also fails it before it claims (`Record`; Q-13541). One whose
+  restore record is not all there and that has no marker is an unfinished restore and is passed over (Q-13745). A backup
+  that lists more log segments than a manifest holds fails as `RestoreFailed` with both sizes in the reason, after the
+  claim (`RecordTooLarge`; Q-13746). An unfinished restore is resumed by calling `Store::restore` again (Q-164 (c)).
+  `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second restore of it
+  fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory `NotEmpty`. It returns once every file of the record's fetch set is installed
   or recorded lost and the generation's first mark is written, in every mode; a call cut short before the mark is
   finished by calling again. A transient sink fault is retried for as long as it lasts. A directory holding a restore of
   the other mode is `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is

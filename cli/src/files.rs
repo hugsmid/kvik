@@ -151,6 +151,7 @@ pub fn reason_name(id: u16) -> String {
         reason::BACKUP_REFUSED => "backup_refused".into(),
         reason::LISTING_BLOCKED => "listing_blocked".into(),
         reason::MANIFEST_HELD => "manifest_held".into(),
+        reason::RESTORE_LIMIT_NEAR => "restore_limit_near".into(),
         other => format!("reason_{other}"),
     }
 }

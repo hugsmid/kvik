@@ -919,6 +919,9 @@ mod damage_tests;
 #[path = "restore_parts_tests.rs"]
 mod parts_tests;
 
+#[path = "restore_full_size_tests.rs"]
+mod full_size_tests;
+
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;
 

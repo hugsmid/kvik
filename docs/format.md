@@ -1114,7 +1114,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   as for a reserved type, so it is carried unchanged; canonical writing puts them in ascending id order.
   A record must fit one block (A.2 sizes), which holds at most 131,070 log segments, fewer with compacted files. A
   longer one is written in **parts** (Q-292, Q-13743): n consecutive `0x25` records of one restore, 1 to n in order, each
-  with field 19, read as one record.
+  with field 19, read as one record. The 1 GiB a manifest may be bounds them all together (Q-13746).
   Every part repeats fields 1 to 4, and field 10 in a drill's record, with equal values. The entries of fields 5 to 9 and
   14 to 16 are split over the parts in order, a field 15 entry in the part of the field 14 entry it names and a field 16
   entry in the part of the field 9 file it names, so each part keeps every rule above by itself and so do the joined
@@ -1624,7 +1624,7 @@ store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u3
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
 unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
 behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
-manifest held, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+manifest held, 21 restore limit near, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice

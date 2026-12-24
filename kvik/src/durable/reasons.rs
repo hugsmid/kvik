@@ -169,6 +169,7 @@ impl Sources {
         // No length is read: the reason carries the files only.
         let waiting = unlisted.waiting(&log, |_| 0);
         out.extend(self.backup.reason(&*r.env.clock, waiting));
+        out.extend(self.backup.restore_limit_near());
         out
     }
 
@@ -329,6 +330,7 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::ManifestHeld { .. } => reason::MANIFEST_HELD,
         Reason::BackupStalled { .. } => reason::BACKUP_STALLED,
         Reason::BackupRefused(_) => reason::BACKUP_REFUSED,
+        Reason::RestoreLimitNear { .. } => reason::RESTORE_LIMIT_NEAR,
         Reason::SetAside(_) => reason::SET_ASIDE,
         Reason::LossesUnknown { .. } => reason::LOSSES_UNKNOWN,
         Reason::LocalDataUnreadable { .. } => reason::LOCAL_DATA_UNREADABLE,

@@ -132,3 +132,101 @@ fn a_store_with_one_part_damaged_opens_as_one_with_its_whole_restore_record_dama
         }
     }
 }
+
+/// The bucket of `r`'s source restored into `DST` of a copy of `r`, with a record of at most `limit` bytes a body.
+fn restored_with(r: &Rig, objects: &MemSink, limit: usize) -> Rig {
+    let to = copy(r);
+    let sink = MemSink::new();
+    for (k, v) in objects.objects() {
+        sink.set(&k, &v);
+    }
+    let mut n = 0x5eed;
+    let driver = kvik_backup::restore::Restorer::new(
+        Arc::new(sink),
+        Box::new(|id| ChunkedXChaCha::new(KEY, id)),
+        LocalStore {
+            fs: Arc::new(to.fs.clone()),
+            dir: DST.into(),
+        },
+        plan::plan,
+        Box::new(move || {
+            n += 1;
+            n
+        }),
+        config(PlanMode::Full, None),
+    )
+    .with_part_limit(limit);
+    block_on(restore_with(
+        Box::new(driver),
+        DST.into(),
+        &to.env(),
+        &ThreadPause,
+    ))
+    .unwrap();
+    to
+}
+
+/// Every fact and hour bucket of `ids`, by the store's own reader and by one apart from it.
+fn reads(r: &Rig, dir: &str, s: &Store, ids: &[SeriesId]) -> String {
+    use crate::Resolution;
+    let apart = crate::Reader::open(crate::ReaderConfig::new(dir).env(r.env())).unwrap();
+    apart.refresh().unwrap();
+    let at = |secs: i64| Timestamp(1_767_225_600_000_000_000 + secs * 1_000_000_000);
+    let all = |reader: &crate::Reader| {
+        let of = |id: &SeriesId| {
+            let facts: Vec<Fact> = reader
+                .facts(*id, at(0)..at(7_200), View::History)
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(!facts.is_empty());
+            let step = Resolution::Step(Duration::from_secs(900));
+            let buckets = reader.buckets(*id, at(0)..at(7_200), step).unwrap();
+            format!("{facts:?} {buckets:?}")
+        };
+        ids.iter().map(of).collect::<Vec<_>>().join("\n")
+    };
+    let own = all(&s.reader());
+    assert_eq!(all(&apart), own);
+    own
+}
+
+#[test]
+fn a_store_restored_in_parts_reads_the_same_as_its_source() {
+    let r = Rig::new();
+    let (a, b) = source(&r, 24, 4);
+    let sink = MemSink::new();
+    let sink = Arc::new(sink);
+    r.upload(SRC, &sink);
+    let parts = restored_with(&r, &sink, 300);
+    let whole = restored_with(&r, &sink, 1 << 20);
+    assert!(offsets(&parts).len() >= 6);
+    assert_eq!(offsets(&whole).len(), 1);
+
+    // Everything of the source was sealed and copied, so the restored stores hold all of it.
+    let (src, p, w) = (
+        r.open(SRC).unwrap(),
+        parts.open(DST).unwrap(),
+        whole.open(DST).unwrap(),
+    );
+    let ids = [a, b];
+    let before = reads(&r, SRC, &src, &ids);
+    shut(src);
+    assert_eq!(reads(&parts, DST, &p, &ids), before);
+    assert_eq!(reads(&whole, DST, &w, &ids), before);
+    for s in [&p, &w] {
+        for i in 24..40 {
+            emit(s, a, i * 60, i as f64);
+            emit(s, b, i, 0.5);
+        }
+    }
+    let after = reads(&parts, DST, &p, &ids);
+    assert_eq!(after, reads(&whole, DST, &w, &ids));
+    shut(p);
+    shut(w);
+    let (p, w) = (parts.open(DST).unwrap(), whole.open(DST).unwrap());
+    assert_eq!(reads(&parts, DST, &p, &ids), after);
+    assert_eq!(reads(&whole, DST, &w, &ids), after);
+    shut(p);
+    shut(w);
+}

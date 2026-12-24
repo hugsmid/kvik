@@ -219,6 +219,7 @@ fn table() -> Vec<(Reason, Option<u16>)> {
             },
             Some(20),
         ),
+        (Reason::RestoreLimitNear { bytes: 3, limit: 4 }, Some(21)),
         (Reason::Superseded { generation: 1 }, None),
         (Reason::Other { reason: e() }, Some(0xffff)),
         (Reason::ClockSkew(SeriesId(1)), Some(0xffff)),
@@ -239,7 +240,7 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
     let (level, codes) = status(&all);
     assert_eq!(level, health::CRITICAL);
-    assert_eq!(codes, (2..=20).chain([0xffff]).collect::<Vec<u16>>());
+    assert_eq!(codes, (2..=21).chain([0xffff]).collect::<Vec<u16>>());
     assert_eq!(status(&[]), (health::OK, Vec::new()));
 }
 

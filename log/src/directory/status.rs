@@ -99,6 +99,8 @@ pub mod reason {
     pub const LISTING_BLOCKED: u16 = 19;
     /// The manifest is held.
     pub const MANIFEST_HELD: u16 = 20;
+    /// The backup is near the size past which it cannot be restored.
+    pub const RESTORE_LIMIT_NEAR: u16 = 21;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }
