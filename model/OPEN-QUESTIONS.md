@@ -17620,6 +17620,9 @@ code; the state's newest time is measured). The series directory that start writ
 **Provisional default (recommended).** Left as it is here. Such a state should be unsure of every series, as one that
 passed over a segment is (Q-11661), and its directory void for the next start, so that the live value is searched for
 in both; `latest_t` takes the greater, as the tree's rebuild does.
+Tests of the rebuild, from the kept log and from that directory:
+`a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log`,
+`a_tree_rebuilt_from_the_directory_of_a_start_after_a_loss_holds_the_released_rows`.
 **Settle by.** Before a release that offers `record_file_lost` on a store with released segments, with Q-13289.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
