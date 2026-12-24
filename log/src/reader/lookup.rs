@@ -166,6 +166,9 @@ struct SegmentMap {
     batches: Vec<Span>,
     /// Invalid regions met, by start and end offset.
     regions: Vec<(u64, u64)>,
+    /// The last lookup took every one of `regions` as lost. Once one no longer is, the caller has learnt that its bytes
+    /// read whole (Q-10420), and the segment is scanned again; damage never taken as lost costs no scan at each lookup.
+    passed_over: bool,
     resume: Option<Resume>,
     /// The recovery entries met, by the index of their batch in `batches`, with their `after`: a lookup that reads
     /// the batches again voids at each what it took above its `after` from the batches before it, as a scan does
@@ -813,8 +816,13 @@ impl LogReader {
             generation: n.generation,
         };
         let first = facts.len();
+        let lost = |map: &SegmentMap| {
+            map.regions.iter().all(|&(a, z)| {
+                (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
+            })
+        };
         let mut map = self.caches.take_map(file_id);
-        if map.resume.is_some_and(|r| r.offset > len) {
+        if map.resume.is_some_and(|r| r.offset > len) || (map.passed_over && !lost(&map)) {
             map = SegmentMap::default();
         }
         let mut stale = map.batches.iter().any(|s| query.may_hold(s)) && header(&*f, &id).is_none();
@@ -862,10 +870,8 @@ impl LogReader {
         if settled && read == Some(true) {
             map.ended = Some(key);
         }
-        let whole = read.is_some()
-            && map.regions.iter().all(|&(a, z)| {
-                (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
-            });
+        map.passed_over = lost(&map);
+        let whole = read.is_some() && map.passed_over;
         self.caches.put_map(file_id, map);
         whole
     }

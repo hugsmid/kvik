@@ -107,7 +107,7 @@ fn all_facts(fs: &Arc<MemFs>) -> BTreeMap<Position, FactRow> {
 }
 
 /// The one invalid region a fresh reader passes over in segment `file_id`, as `(start, end)`.
-fn passed_over(fs: &Arc<MemFs>, file_id: u64) -> (u64, u64) {
+pub(super) fn passed_over(fs: &Arc<MemFs>, file_id: u64) -> (u64, u64) {
     let regions: Vec<(u64, u64)> = reader(fs, 91)
         .refresh()
         .unwrap()
