@@ -81,7 +81,7 @@ jobs:
 
   test:
     # One job per OS and shard: the whole run on one Windows job outgrew the job limit. Each shard aims at 20 minutes;
-    # the limit leaves room for a slow runner.
+    # the limit leaves room for a slow runner. macOS has the same shards in test-macos.
     name: test (${{ matrix.os }}, ${{ matrix.shard }})
     needs: test-shards
     runs-on: ${{ matrix.os }}
@@ -89,12 +89,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         shard: ${{ fromJSON(needs.test-shards.outputs.shards) }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -108,16 +108,36 @@ jobs:
       - if: matrix.shard == 'kvik-c'
         run: cargo run --locked -p kvik --example quickstart
 
+  test-macos:
+    # The test job on macOS: every shard and step of it, two jobs at a time, since GitHub drops macOS jobs that wait
+    # long for a runner. A job of its own, as max-parallel in `test` would hold back the other systems too. The shards
+    # start in the table's order, the longest first.
+    name: test (${{ matrix.os }}, ${{ matrix.shard }})
+    needs: test-shards
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-latest]
+        shard: ${{ fromJSON(needs.test-shards.outputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+    steps: *test-steps
+
   test-jiff:
     # The kvik tests again with the jiff feature, in jobs of their own so that each job is one run of a part of kvik's
-    # tests (Q-3060), split as the test job's kvik parts are so that macOS fits its limit.
+    # tests (Q-3060), split as the test job's kvik parts are. Not on macOS: the feature adds only time conversions, and
+    # macOS runners are few.
     name: test (${{ matrix.os }}, ${{ matrix.part }}-jiff)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         part: [kvik-a, kvik-b, kvik-c, kvik-d, kvik-e]
     defaults:
       run:
@@ -250,10 +270,12 @@ jobs:
     #     the build.
     #   - Nightly, 40,000 cases: slowest shard about 11 minutes plus the
     #     build; even if its slowest test were 3.1 times slower than locally
-    #     and ran last, about 21 minutes plus the build. Both inside the
-    #     30-minute limit; the first is about half of it.
+    #     and ran last, about 21 minutes plus the build.
     # These are projections from the local timings; compare them with the
-    # nightly run and rebalance the table when a shard grows.
+    # nightly run and rebalance the table when a shard grows. The slowest
+    # shards take up to 30 minutes at 10,000 cases, so the limit is 45
+    # minutes; the scheduled run has four times the cases and a manual run
+    # any number, so theirs is 150.
     #   - The kill loop (log-recovery) and the model histories
     #     (log-histories) run an eighth of the cases, each case a whole
     #     history: at 5,000, 625 histories took 4 s locally in release mode,
@@ -294,7 +316,7 @@ jobs:
     name: deep (${{ matrix.shard }})
     needs: deep-shards
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 45 }}
     strategy:
       fail-fast: false
       matrix:
