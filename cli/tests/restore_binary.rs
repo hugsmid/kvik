@@ -532,7 +532,12 @@ fn a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it() {
         assert_eq!(v.code, 0, "{}{}", v.out, v.err);
     }
     let asked = bucket.count(FakeOp::Any);
-    for inside in ["restored", "a/../restored", "../live/restored"] {
+    for inside in [
+        "restored",
+        "a/../restored",
+        "../live/restored",
+        "new/../../live/restored",
+    ] {
         for drill in [true, false] {
             let ran = restore(inside, drill);
             assert_eq!(ran.code, 1, "{inside}: {}", ran.err);

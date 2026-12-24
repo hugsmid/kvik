@@ -374,6 +374,10 @@ fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
         ("live", "live/a/../b/c", Some("live")),
         ("live", "live/../other/drill", None),
         ("live", "live/../y/z/w", None),
+        ("live", "new/../live/a", Some("live")),
+        ("live", "new/../live", None),
+        ("live", "new/../other/a", None),
+        ("../live", "new/../../live/a", Some("../live")),
         (
             "live/../b/../live",
             "live/../b/../live/a",
@@ -413,15 +417,26 @@ fn led_to(path: &Path) -> Vec<String> {
     at
 }
 
-#[test]
-fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
+/// The shortest path to a directory [`led_to`] gave.
+fn shortest(root: &str, to: &[String]) -> PathBuf {
+    if root == "/" {
+        return Path::new("/").join(to.join("/"));
+    }
+    let from = led_to(Path::new(""));
+    let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let ups = from[shared..].iter().map(|_| "..");
+    ups.chain(to[shared..].iter().map(String::as_str)).collect()
+}
+
+/// Every path of up to five parts from `.`, `..` and two names.
+fn paths_of_dots_and_names() -> Vec<Vec<&'static str>> {
     let mut paths = vec![Vec::new()];
     let mut from = 0;
     for _ in 0..5 {
         let to = paths.len();
         for i in from..to {
             for part in [".", "..", "a", "b"] {
-                let mut longer: Vec<&str> = paths[i].clone();
+                let mut longer: Vec<&'static str> = paths[i].clone();
                 longer.push(part);
                 paths.push(longer);
             }
@@ -429,6 +444,12 @@ fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
         from = to;
     }
     assert_eq!(paths.len(), 1 + 4 + 16 + 64 + 256 + 1_024);
+    paths
+}
+
+#[test]
+fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
+    let paths = paths_of_dots_and_names();
     let mut found = 0;
     for (root, parts) in paths.iter().flat_map(|p| [("", p), ("/", p)]) {
         let written = |n: usize| PathBuf::from(format!("{root}{}", parts[..n].join("/")));
@@ -447,6 +468,28 @@ fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
             let above = target.len() > store.len() && target.starts_with(&store);
             let got = store_above(&fs, &dir).map(|p| led_to(&p));
             assert_eq!(got, above.then_some(store), "{dir:?} {spellings:?}");
+            found += usize::from(above);
+        }
+    }
+    assert!(found > 1_000, "{found}");
+}
+
+/// Q-13560: `new/..` opens nothing while `new` is missing, and the restore would create it.
+#[test]
+fn every_path_through_missing_names_finds_the_store_above_it_and_no_other() {
+    let paths = paths_of_dots_and_names();
+    let mut found = 0;
+    for (root, parts) in paths.iter().flat_map(|p| [("", p), ("/", p)]) {
+        let written = |n: usize| PathBuf::from(format!("{root}{}", parts[..n].join("/")));
+        let dir = written(parts.len());
+        let target = led_to(&dir);
+        let stores: BTreeSet<_> = (0..=parts.len()).map(|n| led_to(&written(n))).collect();
+        for store in stores {
+            let fs = MemFs::new();
+            put_file(&fs, shortest(root, &store).join(STORE).to_str().unwrap());
+            let above = target.len() > store.len() && target.starts_with(&store);
+            let got = store_above(&fs, &dir).map(|p| led_to(&p));
+            assert_eq!(got, above.then_some(store), "{dir:?}");
             found += usize::from(above);
         }
     }
