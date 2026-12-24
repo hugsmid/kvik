@@ -16,13 +16,15 @@ use super::generated::{AGGREGATES, Shape, cases, shape};
 use super::*;
 use crate::durable::loss::Latch;
 use crate::durable::reader::DurableReader;
-use crate::durable::tree::loss_tests::found::{damage_at, fact_batches, read_all};
+use crate::durable::tree::loss_tests::found::{Region, fact_batches, read_all};
 use crate::durable::windows::nodes::NODES_USED;
 use crate::durable::{buckets_of, window_of};
 use crate::error::QueryError;
 use crate::read::Resolution;
 use crate::time::TimeRange;
 use crate::{SettleError, Window};
+
+mod again;
 
 /// `(ago, code)` into a series, each older than what the deliverer keeps in memory, where a loss would not reach it
 /// (Q-13580).
@@ -88,6 +90,7 @@ struct History {
     before: Vec<(Late, Vec<Op>)>,
     place: Place,
     losses: Vec<Loss>,
+    again: Option<again::Again>,
 }
 
 const LOSSES: usize = 3;
@@ -174,6 +177,7 @@ fn histories() -> impl Strategy<Value = History> {
             before,
             place,
             losses,
+            again: None,
         })
 }
 
@@ -194,6 +198,16 @@ struct Seen {
     changed: u32,
     /// Checkpoints before, between and after the losses.
     places: [u32; 3],
+    again: again::Seen,
+}
+
+/// A late batch that was damaged.
+#[derive(Clone)]
+struct Damaged {
+    first: LogPos,
+    last: LogPos,
+    file_id: u64,
+    region: Region,
 }
 
 struct Run {
@@ -201,20 +215,24 @@ struct Run {
     shapes: Vec<Shape>,
     /// Late batches not yet damaged, by last position.
     whole: Vec<LogPos>,
-    damaged: Vec<(LogPos, LogPos)>,
+    damaged: Vec<Damaged>,
+    /// The one of `damaged` whose bytes were put back, and perhaps lost again.
+    moved: Option<again::Moved>,
     outside: Option<Arc<DurableReader>>,
 }
 
-/// Whether each of `damaged` is among the losses `latch` has found or `recorded` holds.
-fn knows(damaged: &[(LogPos, LogPos)], latch: &Latch, recorded: &[LostRange]) -> bool {
-    let found = latch.found_ranges();
+fn records(recorded: &[LostRange], d: &Damaged) -> bool {
     let pair = |p: LogPos| (p.generation, p.sequence);
-    damaged.iter().all(|&(a, z)| {
-        found.iter().any(|&(first, last)| first <= a && z <= last)
-            || recorded
-                .iter()
-                .any(|l| l.first <= pair(a) && pair(z) <= l.last)
-    })
+    recorded
+        .iter()
+        .any(|l| l.first <= pair(d.first) && pair(d.last) <= l.last)
+}
+
+fn finds(latch: &Latch, d: &Damaged) -> bool {
+    let found = latch.found_ranges();
+    found
+        .iter()
+        .any(|&(first, last)| first <= d.first && d.last <= last)
 }
 
 impl Run {
@@ -231,12 +249,31 @@ impl Run {
             shapes: h.shapes.clone(),
             whole: Vec::new(),
             damaged: Vec::new(),
+            moved: None,
             outside: None,
         }
     }
 
     fn writer(&self) -> Arc<crate::durable::Writer> {
         self.r.store().writer().unwrap().clone()
+    }
+
+    /// Whether every loss is in the manifest's `recorded`.
+    fn all_recorded(&self, recorded: &[LostRange]) -> bool {
+        self.damaged.iter().all(|d| records(recorded, d))
+    }
+
+    /// Whether the writer's process (0) or the reader's (1), of `latch`, knows what the disk holds of every batch
+    /// damaged. Only then are its windows those of the facts, which each lookup reads from the disk. A batch damaged
+    /// once is known when found or recorded; for one put back or lost again neither says which it is now, so it is
+    /// known once that process has read it since ([`again::Moved`]).
+    fn knows(&self, process: usize, latch: &Latch, recorded: &[LostRange]) -> bool {
+        self.moved.as_ref().is_none_or(|m| m.met[process])
+            && self.damaged.iter().enumerate().all(|(i, d)| {
+                self.moved.as_ref().is_some_and(|m| m.which == i)
+                    || finds(latch, d)
+                    || records(recorded, d)
+            })
     }
 
     fn emit(&self, k: usize, readings: &[(i64, u8)], intent: Intent) {
@@ -264,6 +301,7 @@ impl Run {
         let env = &self.r.config.env;
         let r = DurableReader::open(&self.r.config.dir, env, secs(HOUR), secs(HOUR)).unwrap();
         self.outside = Some(Arc::new(r));
+        self.opened();
     }
 
     fn settle(&mut self) {
@@ -271,7 +309,7 @@ impl Run {
         self.emit(GAUGE, &[(0, 3)], Intent::Normal);
         let w = self.writer();
         // Before the call: a loss a start's scan finds during it is answered by the next checkpoint alone.
-        let known = knows(&self.damaged, &w.latch, &w.latch.recorded());
+        let known = self.knows(0, &w.latch, &w.latch.recorded());
         let store = self.r.store();
         let mut settled = store.settle();
         // A unit in hand over an advance of the clock past its cut's greatest age fails once (Q-2553).
@@ -307,7 +345,10 @@ impl Run {
             Op::Tick => self.r.tick(),
             Op::Checkpoint => self.r.checkpoint(),
             Op::Settle => self.settle(),
-            Op::Restart(scan) => self.r.restart(*scan),
+            Op::Restart(scan) => {
+                self.r.restart(*scan);
+                self.restarted();
+            }
             Op::Open => self.open(),
         }
     }
@@ -328,8 +369,14 @@ impl Run {
         let (fs, dir) = (&self.r.fs, &self.r.config.dir);
         let batches = fact_batches(fs, dir);
         let b = batches.iter().find(|b| b.last == at).expect("the batch");
-        damage_at(fs, dir, b);
-        self.damaged.push((b.first, b.last));
+        let region = Region::of(fs, dir, b);
+        region.lost(fs, dir);
+        self.damaged.push(Damaged {
+            first: b.first,
+            last: b.last,
+            file_id: b.file_id,
+            region,
+        });
     }
 
     fn meet(&mut self, met: Met) {
@@ -338,12 +385,14 @@ impl Run {
                 let (fs, dir) = (self.r.fs.clone(), self.r.config.dir.clone());
                 if writer {
                     read_all(&fs, &dir, &self.writer().latch);
+                    self.met(0);
                 }
                 if outside {
                     if self.outside.is_none() {
                         self.open();
                     }
                     read_all(&fs, &dir, self.outside.as_ref().unwrap().latch());
+                    self.met(1);
                 }
             }
             Met::Recorded => {
@@ -354,13 +403,16 @@ impl Run {
                     fs.remove_file(&p).unwrap();
                 }
                 self.r.restart(true);
-                let w = self.writer();
+                self.restarted();
                 assert!(
-                    knows(&self.damaged, &Latch::default(), &w.latch.recorded()),
+                    self.all_recorded(&self.writer().latch.recorded()),
                     "the start records every loss"
                 );
             }
-            Met::Restarted => self.r.restart(true),
+            Met::Restarted => {
+                self.r.restart(true);
+                self.restarted();
+            }
             Met::Not => {}
         }
     }
@@ -378,9 +430,9 @@ impl Run {
     fn check(&self, seen: &mut Seen) {
         let (w, now) = (self.writer(), self.r.now());
         let recorded = w.latch.recorded();
-        let all_recorded = knows(&self.damaged, &Latch::default(), &recorded);
+        let all_recorded = self.all_recorded(&recorded);
         // Taken first: a scan of the start may find a loss at any time.
-        let known = knows(&self.damaged, &w.latch, &recorded);
+        let known = self.knows(0, &w.latch, &recorded);
         for s in &self.shapes {
             let id = self.r.ids[s.0].0;
             // The fold held since the last check, then one of its own.
@@ -399,6 +451,7 @@ impl Run {
                 }
                 assert!(!doubt.incomplete, "{s:?}");
                 let (nodes, refused) = match (self.damaged.is_empty(), all_recorded) {
+                    _ if self.moved.is_some() => (self.nodes_again(&mut seen.again), None),
                     (true, _) => (&mut seen.whole, None),
                     (_, true) => (&mut seen.again_recorded, Some(&mut seen.refused_recorded)),
                     _ => (&mut seen.again_found, Some(&mut seen.refused_found)),
@@ -418,7 +471,7 @@ impl Run {
         }
         if let Some(r) = &self.outside {
             let v = r.snapshot().unwrap();
-            let known = knows(&self.damaged, r.latch(), v.lost_ranges());
+            let known = self.knows(1, r.latch(), v.lost_ranges());
             r.end(v).unwrap();
             if known {
                 self.check_reader(r, 1, seen);
@@ -449,6 +502,9 @@ impl Run {
             if !self.damaged.is_empty() {
                 seen.reads[which] += 1;
                 seen.read_nodes[which] += used;
+                if self.moved.is_some() {
+                    self.reads_again(which, used, &mut seen.again);
+                }
             }
         }
     }
@@ -487,6 +543,9 @@ fn run(h: &History, seen: &mut Seen) {
         x.check(seen);
         let last = i + 1 == h.losses.len();
         seen.places[1 + usize::from(last)] += u32::from(l.place != Place::Empty);
+    }
+    if let Some(a) = &h.again {
+        x.again(a, seen);
     }
 }
 

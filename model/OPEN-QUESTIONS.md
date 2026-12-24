@@ -17328,7 +17328,8 @@ region and that counts it lost is discarded once if the region reads whole at th
 lost again by then.
 The alternative, to discard whenever a scan takes a batch of a recorded range, discards at every start for as long as
 the region reads whole, and misses the facts a checkpoint or a backfill reads by itself.
-**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs`, `kvik/src/durable/loss/held.rs`,
+**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs`, `kvik/src/durable/loss/held.rs`, the generated histories of
+`wide_windows_over_losses_restored_and_lost_again_give_what_the_facts_give`,
 `a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole` and, in `sql/tests/statements.rs`,
 `sql_windows_and_buckets_over_a_region_lost_twice_give_what_the_facts_give`.
 **Settle by.** The next change to the tree root's format.
