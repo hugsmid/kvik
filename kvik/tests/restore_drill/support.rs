@@ -320,13 +320,13 @@ pub fn at_rest(s: &Store, p: Position) {
     );
 }
 
-/// A sink that refuses to write: a running store's own uploads hide a drill's in the bucket.
+/// A sink that panics at a write, so that one whose error is ignored fails too: a running store's own uploads hide a
+/// drill's in the bucket.
 struct NoPuts(Arc<S3Sink>);
 
 impl BackupSink for NoPuts {
     fn put<'a>(&'a self, key: &'a str, _: Arc<[u8]>, _: [u8; 32]) -> SinkFuture<'a, Stored> {
-        let reason = format!("a drill tried to write {key}");
-        Box::pin(async move { Err(SinkError::Failed { reason }) })
+        panic!("a drill tried to write {key}")
     }
     fn stat<'a>(&'a self, key: &'a str) -> SinkFuture<'a, Option<Stored>> {
         self.0.stat(key)
@@ -516,8 +516,8 @@ pub fn price(name: &str) -> SeriesSpec {
 }
 
 /// Whether health holds nothing against the store. The tree job's cut can expire under a clock that passes hours in a
-/// second, which slows reads and says nothing of the backup; and the host's disk may be past the fill level of a notice,
-/// which changes no behaviour.
+/// second, which slows reads and says nothing of the backup; and the host's disk may be past the fill level of a notice
+/// or a warning, neither of which changes behaviour.
 pub fn healthy(s: &Store) -> bool {
     match s.health() {
         Health::Ok => true,
@@ -526,7 +526,7 @@ pub fn healthy(s: &Store) -> bool {
                 r,
                 Reason::TreeBehind { .. }
                     | Reason::DiskFilling {
-                        level: FillLevel::Notice,
+                        level: FillLevel::Notice | FillLevel::Warning,
                         ..
                     }
             )

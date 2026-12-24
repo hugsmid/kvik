@@ -57,9 +57,9 @@ export DRILL_KEY_FILE=...    # a file of the key's 32 bytes
 cargo run --release -p kvik --example drill -- <empty directory> [<source store>]
 ```
 
-Give the time zone of the source store in place of `Etc/UTC` in the program to compare calendar days too. If the
-source's directory is gone or on another machine, leave it out and compare figures the application knows, such as the
-last value of a few series and a day's aggregate.
+The program compares facts. If you add calendar reads to it, give the time zone of the source store in place of
+`Etc/UTC` first. If the source's directory is gone or on another machine, leave it out, open the drill's directory with
+the application, and compare figures it knows, such as the last value of a few series and a day's aggregate.
 
 ## What to record
 
@@ -93,8 +93,8 @@ What the source acknowledged above `backed_up_through` is not in the bucket; a d
 
 | Answer | Meaning | Do |
 |---|---|---|
-| `Sink(Transient)`, `Sink(Busy)` | A fault that may pass, or a listing that lags behind the uploads | Call again on the same directory (Q-12790). If it never passes, drill from a paused copy |
-| `Sink(Failed)` and other `Sink` errors | The endpoint, credentials or bucket name are wrong, or an object is not what the bucket reports | Read the text; correct the settings and call again |
+| `Sink(Transient)`, `Sink(Busy)` | A fault that may pass, or a listing that lags behind the uploads | Call again on the same directory (Q-12790). If the text names the connection from the first call on, stop and check the endpoint. If it never passes, drill from a paused copy |
+| `Sink(Failed)` and other `Sink` errors | The credentials or the bucket name are wrong, or an object is not what the bucket reports | Read the text; correct the settings and call again |
 | `NoStore` | No store in this bucket | Check the bucket's name; check that the source ever attached |
 | `SeveralStores` | More than one store's objects in the bucket | Each store needs its own bucket; copy one store's objects (one id prefix) to an empty bucket and drill from that |
 | `WrongKey` | The bucket was sealed with another key | Find the key. Without it nothing in the bucket can be read: if the source still runs, treat this as having no backup |
