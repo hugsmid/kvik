@@ -173,6 +173,15 @@ impl SeriesFold {
         lock(&self.fold).applied != LogPos::default()
     }
 
+    /// Drops a directory continued that ends below `through`: the fold is then as at a start with none.
+    pub(crate) fn restart_below(&self, through: LogPos) {
+        let mut f = lock(&self.fold);
+        if f.applied < through {
+            f.applied = LogPos::default();
+            f.series.clear();
+        }
+    }
+
     /// Takes the states of the facts below the kept log, before its first batch (`format.md` A.18): `applied` stays
     /// at the origin, so that every kept fact is folded on them. They are judged at `now`, and nothing after earlier.
     pub(crate) fn below(&self, states: BTreeMap<u32, State>, now: i64) {
@@ -553,7 +562,8 @@ pub(crate) fn passed_over(hook: &Hook) {
     lock(&hook.fold.fold).broken = true;
 }
 
-const END: LogPos = LogPos {
+/// Above every position.
+pub(crate) const END: LogPos = LogPos {
     generation: u32::MAX,
     sequence: u64::MAX,
 };

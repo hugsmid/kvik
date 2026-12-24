@@ -15129,11 +15129,20 @@ A start from the log reads one block for each series whose newest fact is releas
 within noise for 100 such series and about 0.15 s more for 10,000 (`docs/measurements/chunks-step3-release.md`).
 **Settle by.** Roadmap 8.4.
 
-## Q-13619 — a series directory already written without the released facts is not detected (lead)
-A store that met Q-13618 before the fix keeps starting from the directory that lacks the entries.
-**Provisional default.** No healing at the start: a check costs a read of every compacted file's index at each seeded
-start. Removing the `derived/series-*.sdir` files while the store is closed makes the next start write a right one.
-**Settle by.** The first release that can release log segments.
+## Q-13619 — a series directory already written without the released facts (lead)
+A store that met Q-13618 under a build from before its fix has a directory that lacks the entries, and every later
+start trusted it: an alarm on such a series stays silent, and nothing in the file tells.
+**Decision (lead).** It heals by itself. A directory written from now on carries `complete` (`format.md` A.18 body
+flags, bit 0). A writer's start passes over one without it, once, where the log may ever have released a segment (a
+release record, a rebuilt or unreadable manifest, a restored generation), and reads the kept log; elsewhere such a
+directory is continued as before. The bit lies in bytes every build writes as zero and none reads, so no version is
+refused; an earlier build run after this one writes zero again and its directory is judged again. The cost is one
+start from the log (Q-13618), again at each start until one has written a directory.
+A reader uses a directory without the bit: its entries hold at least what the kept log gives, and with none the
+reader would know less. A reader that finds released facts by itself would have to pass over it too.
+A directory that ends below the last released position is not continued by a start from the log either: a power loss
+or an earlier build can leave an older one standing, and the facts between are in no kept batch.
+**Settle by.** The second freeze pass (the bit), and the first release that can release log segments.
 
 ## Q-13620 — the counts after a start from the log over a released prefix (lead)
 Such a start has always counted the kept log's facts only (recorded, late, future, orphans), so the counts fall after
@@ -15147,6 +15156,9 @@ entry that guessed would be trusted by every later start.
 **Provisional default (applied).** The run writes no series directory and removes those on disk, as after a missing
 segment (Q-11661): each start reads the kept log until the file reads again. The store opens, with the damage in
 health (Q-7750).
+**Cost.** One damaged file below the kept log is enough. Until it is repaired every start, and every open of a reader,
+reads the whole kept log, where the next start was seeded before Q-13618's fix, from a directory that lacked entries.
+A reader that does not scan is refused (`Uncovered`) once the kept log passes its allowance (A.18 Cadence).
 **Settle by.** Roadmap 8.5, with self-repair.
 
 ## Q-13622 — a compacted fact the kept log lost, at a start from the log over a released prefix (lead)
@@ -15160,4 +15172,25 @@ and in `attention()`; a condition routed then and a read of the facts take the l
 reader's `live` and `Latest` give no value for the series, as every reader without a series directory does for a series
 with only released facts. A loss at the head of the kept log is not this case: the kept log then begins above it, and
 the compacted files give the whole state, provided the record holds the loss from where the start finds it.
+**Cost.** As Q-13621, from one lost batch that a compacted chunk reaches, and no repair of a file ends it: every start
+and every reader's open reads the whole kept log until the segment with the loss is released too.
 **Settle by.** Roadmap 8.5, with self-repair, as Q-13621.
+
+## Q-13824 — a series marked unsure for good after a start from the log over a released prefix (lead)
+A scheduled series with a released fact ahead of the clock and kept facts later still: the start does not read the
+released one and marks the entry as having facts ahead it does not name. The mark is carried over every later seeded
+start and is never cleared, also once every fact is due. Measured over five starts, before and after the facts fell
+due: `live` and a condition routed then gave the right value each time; the entry named no candidate, so each `live`
+searches the log and the compacted files.
+**Provisional default.** As it is: the answers are right and only their cost stays. The remedy is to read such a series
+as a quiet one, one more block read for each at that start, so that the entry names its facts ahead.
+**Settle by.** Roadmap 8.4.
+
+## Q-13825 — a start from the log over a released prefix with the clock behind the released facts (lead)
+No released fact is current at such a clock, so every quiet series is read back to its first released row or 64 MiB,
+and every other series is marked as in Q-13824. Measured with a clock 2,000 hours behind at the start and right after:
+at the two starts that followed, the conditions routed gave the right state, and the entry of the quiet series was
+right; that of the other kept its mark. The longer start is by reading, not measured.
+**Provisional default.** As it is. The remedy is to judge at the later of the clock and the kept log's newest commit
+time, which bounds the read where the kept log holds a batch.
+**Settle by.** Roadmap 8.4.

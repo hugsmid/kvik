@@ -1364,7 +1364,7 @@ a restored generation; the start reads the kept log, and the directory it writes
 bit. Where nothing was ever released the start continues it as before. An earlier build does not read the bit: it
 continues the directory and writes zero again, so the next start judges its file again. A reader uses the directory
 either way: with none it would know no more of the released facts. A directory whose `through` is below the last
-released position is not continued by the fold either, whatever its bits: the facts between are in no kept batch.
+released position is not continued either, whatever its bits: the facts between are in no kept batch.
 
 **Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
 vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only

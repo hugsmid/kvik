@@ -131,7 +131,7 @@ pub(crate) fn compacted_latest(
 ) -> Result<read::chunk_source::Compacted, OpenError> {
     let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
         .map_err(|_| unreadable_manifest(dir))?;
-    read::chunk_source::latest_by_series(fs, dir, store_id, &chunks, bound)
+    read::chunk_source::latest_by_series(fs, dir, store_id, chunks, bound)
         .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 

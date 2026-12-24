@@ -9,7 +9,7 @@ use crate::directory::logdir::LostEntry;
 use crate::directory::series::SeriesDirectory;
 use crate::directory::{self, DerivedError, Family, Frame, read_latest};
 use crate::fs::Fs;
-use crate::manifest::read_manifest;
+use crate::manifest::{RECORD_REBUILD, read_manifest, released_prefix};
 use crate::store::{MANIFEST, read_all};
 
 /// The positions of `through`'s generation at or below it that lost ranges cover, saturating at `u32::MAX` (A.18
@@ -55,8 +55,8 @@ pub(super) fn lost_of(m: &crate::manifest::ManifestRead) -> Vec<LostEntry> {
 }
 
 /// The newest series directory that is still a function of the kept log (A.18 Validation, as the writer applies
-/// it): of this generation, not behind a reset of this start, and with no lost range at or below its `through`
-/// recorded since it was written.
+/// it): of this generation, not behind a reset of this start, with no lost range at or below its `through` recorded
+/// since it was written, and complete where the log may have released a segment (A.18 Released log).
 pub fn kept_series(
     fs: &dyn Fs,
     dir: &Path,
@@ -66,19 +66,26 @@ pub fn kept_series(
     if directory::series_voided(fs, dir) {
         return None;
     }
-    let lost = read_all(fs, &dir.join(MANIFEST))
-        .ok()
-        .and_then(|b| read_manifest(&b, store_id).ok())
-        .map(|m| lost_of(&m))
-        .unwrap_or_default();
+    let (lost, released) = match read_all(fs, &dir.join(MANIFEST)) {
+        Ok(b) => read_manifest(&b, store_id).map_or((Vec::new(), true), |m| {
+            let rebuilt = m.records.iter().any(|r| r.record_type == RECORD_REBUILD);
+            let released = rebuilt || released_prefix(&b, &m).is_some();
+            (lost_of(&m), released)
+        }),
+        Err(e) => (Vec::new(), e.kind() != std::io::ErrorKind::NotFound),
+    };
+    // The manifest of a restored generation does not say what the one before it released.
+    let released = released || start.generation > 0;
     read_latest(fs, dir, Family::Series, |b| {
         let (f, d) = SeriesDirectory::decode(b, store_id)?;
         let lost_since = d.lost == u32::MAX || lost_below(&lost, d.through) > d.lost;
-        if start.keeps(f.generation, d.stamp, d.through) && !lost_since {
-            Ok((f, d))
-        } else {
-            Err(DerivedError::Invalid("behind a reset or a loss"))
+        if !start.keeps(f.generation, d.stamp, d.through) || lost_since {
+            return Err(DerivedError::Invalid("behind a reset or a loss"));
         }
+        if released && !d.complete {
+            return Err(DerivedError::Invalid("not complete over a released log"));
+        }
+        Ok((f, d))
     })
     .ok()
     .flatten()

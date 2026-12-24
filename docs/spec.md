@@ -479,7 +479,7 @@ A failed sync in any step leaves the engine read-only (§3 Write or sync failure
 
 **Seeded start.** Step 7, and the writer's state for the decisions of §2.4 and the counts of §11, come from the log
 read whole, or, when the files allow it, from a **seed**: the newest series directory that is still a function of
-the kept log (§7 Derived files, as the writer judges it), whose `through` S is at or below the mark and every entry
+the kept log and complete over what was released (§7 Derived files, as the writer judges it; Q-13619), whose `through` S is at or below the mark and every entry
 of which carries the start counts (`format.md` A.18), with the registry file's entries up to S (A.16: every one,
 Q-1001). The writer and the deliverer then take one pass over the log after S, reading the batch ending at S first
 for its commit time (Q-1090). Each series' recent window and decision window start empty with a floor above its

@@ -522,8 +522,10 @@ pub(crate) struct SeriesBelow {
 }
 
 /// What the indexes of the readable live files say of each series.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Compacted {
+    /// The live files the rest was read from.
+    pub(crate) chunks: Chunks,
     /// The greatest `t` (Q-11597).
     pub(crate) latest: BTreeMap<u32, i64>,
     /// The part below the bound asked for.
@@ -538,11 +540,16 @@ pub(crate) fn latest_by_series(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-    chunks: &Chunks,
+    chunks: Chunks,
     bound: LogPos,
 ) -> Result<Compacted, (PathBuf, FileError)> {
-    let mut out = Compacted::default();
-    for f in chunks.files() {
+    let mut out = Compacted {
+        latest: BTreeMap::new(),
+        below: BTreeMap::new(),
+        damaged_below: false,
+        chunks,
+    };
+    for f in out.chunks.files() {
         let (path, cf) = open_live(fs, dir, store_id, f)?;
         let index = match cf.and_then(|cf| cf.index()) {
             Ok(i) => i,

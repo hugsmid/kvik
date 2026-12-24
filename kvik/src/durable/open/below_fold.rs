@@ -11,14 +11,8 @@ use crate::durable::derived::{self, Hook, state::State};
 use crate::durable::index::{Index, Stored};
 use crate::durable::loss::Latch;
 use crate::durable::read::chunk_source::{Carried, ChunkSource, SeriesBelow, row_bytes};
-use crate::durable::read::chunks::Chunks;
 use crate::durable::read::source::{Pass, Read, Source};
 use crate::env::Env;
-
-pub(super) const TOP: LogPos = LogPos {
-    generation: u32::MAX,
-    sequence: u64::MAX,
-};
 
 /// Bytes of rows held at a time, for a group and again for each series of it; tests reach it with a few hundred rows.
 const BUDGET: u64 = if cfg!(test) { 16 << 10 } else { 64 << 20 };
@@ -48,7 +42,7 @@ pub(super) fn complete(
     let Some(compacted) = &restored.compacted else {
         return;
     };
-    let bound = index.first().unwrap_or(TOP);
+    let bound = index.first().unwrap_or(derived::END);
     let mut entries: Vec<(LogPos, &Entry)> = restored
         .rows
         .iter()
@@ -58,6 +52,8 @@ pub(super) fn complete(
     entries.sort_by_key(|(p, _)| *p);
     hook.fold.seed_entries(entries);
     let unkept = |id: u32| index.latest_t(id).is_none();
+    // A directory that ends below the release lacks the facts between (A.18 Released log).
+    hook.fold.restart_below(before(bound));
     if hook.fold.continued() {
         restored.arrivals = hook.fold.arrivals();
         restored.arrivals.retain(|id, _| unkept(*id));
@@ -69,16 +65,12 @@ pub(super) fn complete(
     if hook.fold.broken() {
         return;
     }
-    let Ok(chunks) = Chunks::try_read(&*env.fs, dir, &store_id, u64::MAX) else {
-        derived::passed_over(hook);
-        return;
-    };
     let mut files = Released {
         source: ChunkSource {
             fs: &*env.fs,
             dir,
             store_id,
-            chunks: &chunks,
+            chunks: &compacted.chunks,
             history: true,
             latch,
             blocks: 0,

@@ -389,3 +389,41 @@ fn a_series_directory_of_a_stamp_before_an_intervening_reset_is_not_kept() {
     start.prior_stamp = s.stamp;
     assert!(start.keeps(frame.generation, s.stamp, s.through));
 }
+
+/// `format.md` A.18 Released log. The releases themselves are pinned over a store that made them.
+#[test]
+fn a_series_directory_without_the_complete_bit_is_kept_only_where_nothing_can_have_been_released() {
+    let mut r = Rig::new(cfg());
+    ingest(&mut r, 100, 0);
+    r.settle();
+    let (f, s) = r.series().unwrap();
+    assert!(s.complete);
+    let start = r.w.as_ref().unwrap().directory_start();
+    let manifest = dir().join("MANIFEST");
+    let kept = |r: &Rig, generation: u32, complete: bool| {
+        for (id, path) in directory::generations(&r.fs, &dir(), Family::Series) {
+            assert!(id <= f.file_id);
+            r.fs.remove_file(&path).unwrap();
+        }
+        let frame = Frame { generation, ..f };
+        let d = SeriesDirectory {
+            complete,
+            ..s.clone()
+        };
+        let bytes = d.encode(frame, STORE_ID).unwrap();
+        directory::write_file(&r.fs, &dir(), Family::Series, f.file_id, &bytes).unwrap();
+        let start = DirectoryStart {
+            generation,
+            ..start.clone()
+        };
+        kept_series(&r.fs, &dir(), &STORE_ID, &start).is_some()
+    };
+    assert!(kept(&r, 0, false));
+    assert!(kept(&r, 1, true));
+    assert!(!kept(&r, 1, false), "a restored generation");
+    rewrite(&r, &manifest, &[0xff; 128]);
+    assert!(kept(&r, 0, true));
+    assert!(!kept(&r, 0, false), "a manifest that does not read");
+    r.fs.remove_file(&manifest).unwrap();
+    assert!(kept(&r, 0, false), "no manifest: nothing was released");
+}

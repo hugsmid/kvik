@@ -419,7 +419,7 @@ fn a_released_fact_ahead_that_was_not_read_stays_named_after_a_kept_one_ahead_fa
 fn a_clock_stepped_back_after_the_start_leaves_the_candidate_of_released_facts_judged_at_the_start()
 {
     for series in [1, 3] {
-        let h = [[good(series, 21), good(series, 0)].concat(), vec![]];
+        let h = [[good(series, 21), good(series, 0)].concat(), good(4, 0)];
         follows_the_whole_log(&h, 2, 0, 20);
     }
 }
