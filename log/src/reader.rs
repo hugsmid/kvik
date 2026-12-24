@@ -649,10 +649,10 @@ impl LogReader {
             return Ok(false);
         }
         let next = after.sequence.saturating_add(1);
-        let mut bases = std::collections::HashMap::new();
+        let mut probed = lookup_at::Probed::default();
         let mut holding = None;
         for k in (mark.file_id.saturating_sub(2).max(1)..=mark.file_id).rev() {
-            match self.base_of(mark.generation, k, mark.file_id, &mut bases) {
+            match self.base_of(mark.generation, k, mark.file_id, &mut probed.bases) {
                 Ok(Some(b)) if b <= next => {
                     holding = Some(k);
                     break;
@@ -663,7 +663,7 @@ impl LogReader {
             }
         }
         if holding.is_none() {
-            holding = self.segment_holding(next, mark.generation, mark.file_id, &mut bases)?;
+            holding = self.segment_holding(next, mark.generation, mark.file_id, &mut probed)?;
         }
         if let Some(file_id) = holding {
             self.view = View {

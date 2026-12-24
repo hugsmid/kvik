@@ -175,7 +175,7 @@ roadmap 8.5) are fixed too:
 | `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
 | `repair.copy_wait` | `Duration` | 1 h | ≥ 10 min and above `repair.lost_over`, else the open is refused; so with `lost_over` set to 1 h or more, set this too. How long the backup must have said nothing of a damaged file's copy before the file may be recorded lost (`LostRefusal::Backup`, Q-13022) |
 | `repair.suspect_after` | `u32` | 2 | ≥ 1: this many corruptions within `repair.suspect_within`, seen or not, make the storage suspect (Q-247) |
-| `repair.suspect_within` | `Duration` | 30 days | below 292 years: the window of `repair.suspect_after`, back from now |
+| `repair.suspect_within` | `Duration` | 30 days | below 292 years: the window of `repair.suspect_after`, back from now; a finding dated ahead of the clock counts within the same distance (Q-13815) |
 
 ## Core types (accepted at gate 3.3)
 ```rust

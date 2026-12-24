@@ -638,6 +638,8 @@ impl Job {
                 Ok(())
             }
             Err(e) => {
+                // Files whose scan or discard failed are not started: the stopping step would checkpoint them (T1).
+                st.files = None;
                 st.failed = Some(e.clone());
                 Err(e)
             }

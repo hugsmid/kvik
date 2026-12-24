@@ -17101,7 +17101,8 @@ Lead, limits. A reader looks by name for every file id a listing lacks below the
 it may have; a mark far past the listed segments made that walk as long as the mark says.
 **Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
 a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
-read goes on at the next segment. No gap a writer leaves, now or by an earlier build, makes a reader or an open refuse.
+read goes on at the next segment. A search for one position goes to that listing, once a call, when it has met more
+absent names than the limit. No gap below a segment that is there makes a reader or an open refuse.
 A lookup's summary of the segments goes on over such a gap by a listing as well.
 Only a mark whose own segment is gone is an error, `SegmentMissing`, or
 `GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
@@ -18160,8 +18161,8 @@ Lead, durability. Nothing holds a release back to the tree's checkpoint K.
 **Scenario.** A store runs for longer than `log.release_after` with the tree off, or with checkpoints that fail, and
 releases segments above K. The tree continued from K lacks the released facts, and the next checkpoint makes that lasting.
 **Ruled (lead).** A start, a checkpoint and a reader ask the manifest whether anything above K was released, in K's
-generation or a later one, and then discard the tree or read facts. Roots of earlier builds may be wrong already and
-nothing in them tells, so such a root is discarded once where the store has ever released log, by the manifest or
+generation or a later one, and then discard the tree or read facts. A discard that cannot be written leaves the tree
+unstarted, and the next step starts it again. A root that does not say it was judged is discarded once where the store has ever released log, by the manifest or
 because the manifest was rebuilt; a store that released nothing keeps its tree. A root written under the rule has 1 in
 its header's `format_minor` (`format-tree.md` T.12 Released log), a field an earlier build writes as 0 and ignores, so
 after a downgrade the root is judged once more. Pinned in `kvik/src/durable/tree/released_rebuild_tests/above_k.rs` and

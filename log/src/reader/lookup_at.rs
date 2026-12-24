@@ -1,5 +1,5 @@
 //! A lookup of facts at known positions: each read from the one segment that holds its position, found by the
-//! segments' header base sequences, without a listing of the log directory or any sealed segment's index.
+//! segments' header base sequences, without any sealed segment's index.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,6 +20,13 @@ pub struct WantedAt {
     pub t: i64,
     /// Its position.
     pub position: Position,
+}
+
+/// What one call has found of the segments: base sequences by file id, and the ids of a listing if it took one.
+#[derive(Default)]
+pub(super) struct Probed {
+    pub(super) bases: HashMap<u64, Option<u64>>,
+    listed: Option<Vec<u64>>,
 }
 
 impl LogReader {
@@ -53,7 +60,7 @@ impl LogReader {
             vanished: 0,
         };
         let unbounded = super::lookup::Budget::new(u64::MAX);
-        let mut bases = HashMap::new();
+        let mut probed = Probed::default();
         let mut by_segment: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
         for (i, w) in wanted.iter().enumerate() {
             let at = w.position;
@@ -61,7 +68,7 @@ impl LogReader {
                 && at.sequence <= mark.last_sequence
                 && mark.file_id > 0
             {
-                self.segment_holding(at.sequence, mark.generation, mark.file_id, &mut bases)?
+                self.segment_holding(at.sequence, mark.generation, mark.file_id, &mut probed)?
             } else {
                 None
             };
@@ -123,21 +130,26 @@ impl LogReader {
     }
 
     /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]); among
-    /// the ids a listing has where there may be more than are looked for by name (Q-13159).
+    /// the ids of a listing, taken once a call, where more names are absent than are looked for (Q-13159).
     pub(super) fn segment_holding(
         &self,
         sequence: u64,
         generation: u32,
         last: u64,
-        bases: &mut HashMap<u64, Option<u64>>,
+        probed: &mut Probed,
     ) -> Result<Option<u64>, ReaderError> {
-        if last <= self.probe_limit {
-            return search_holding(sequence, last, |k| self.base_of(generation, k, last, bases));
+        if probed.listed.is_none() {
+            let base = |k| self.base_of(generation, k, last, &mut probed.bases);
+            if let Some(found) = search_within(sequence, last, self.probe_limit, base)? {
+                return Ok(found);
+            }
+            let ids = self.listed_ids(generation, last)?;
+            probed.listed = Some(ids.into_iter().collect());
         }
-        let ids: Vec<u64> = self.listed_ids(generation, last)?.into_iter().collect();
+        let ids = probed.listed.as_deref().unwrap_or_default();
         let id = |k: u64| ids[usize::try_from(k - 1).expect("an index of `ids`")];
         let found = search_holding(sequence, ids.len() as u64, |k| {
-            self.base_of(generation, id(k), last, bases)
+            self.base_of(generation, id(k), last, &mut probed.bases)
         })?;
         Ok(found.map(id))
     }
@@ -174,8 +186,19 @@ impl LogReader {
 pub(super) fn search_holding<E>(
     sequence: u64,
     last: u64,
-    mut base: impl FnMut(u64) -> Result<Option<u64>, E>,
+    base: impl FnMut(u64) -> Result<Option<u64>, E>,
 ) -> Result<Option<u64>, E> {
+    Ok(search_within(sequence, last, u64::MAX, base)?.flatten())
+}
+
+/// [`search_holding`], given up with `None` once more than `limit` ids it tried had no file.
+fn search_within<E>(
+    sequence: u64,
+    last: u64,
+    limit: u64,
+    mut base: impl FnMut(u64) -> Result<Option<u64>, E>,
+) -> Result<Option<Option<u64>>, E> {
+    let mut absent = 0u64;
     let (mut lo, mut hi) = (1u64, last);
     let mut best = None;
     let mut pending = None;
@@ -190,7 +213,12 @@ pub(super) fn search_holding<E>(
                     found = Some((k, b));
                     break;
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    absent += 1;
+                    if absent > limit {
+                        return Ok(None);
+                    }
+                }
                 Err(e) => {
                     unreadable.get_or_insert(e);
                 }
@@ -213,5 +241,5 @@ pub(super) fn search_holding<E>(
             }
         }
     }
-    pending.map_or(Ok(best), Err)
+    pending.map_or(Ok(Some(best)), Err)
 }
