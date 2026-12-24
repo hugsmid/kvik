@@ -4,7 +4,6 @@
 use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
-use crate::QueryError;
 use crate::SeriesKey;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
@@ -24,7 +23,7 @@ type Counts = Result<Vec<u64>, String>;
 
 const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
-fn open(r: &Rig) -> Arc<Writer> {
+pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
     let w = Writer::open(&r.config);
     HAND_STEPPED_AT_OPEN.set(false);
@@ -74,7 +73,7 @@ pub(super) fn two_files(
     (r, w, id, segments)
 }
 
-fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
+pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     let x = Reading::new(id, Timestamp(t), Value::F64(1.0));
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }
@@ -83,7 +82,7 @@ pub(super) fn width(f: &FileDescription) -> u64 {
     f.range.map_or(0, |(a, b)| b.1 - a.1)
 }
 
-fn reader(r: &Rig) -> Arc<DurableReader> {
+pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
 }
 
@@ -141,18 +140,13 @@ fn lose_one(
     damage(r, &f);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     assert_eq!(lost_and_retired(w, &f), (true, true));
-    let (got, want, _) = counts(&own, id);
-    // Q-13289: a running reader then knows no series of a released prefix.
-    let refused = Err(QueryError::UnknownSeries.to_string());
-    assert_eq!(
-        (&got, &want),
-        (&refused, &refused),
-        "the reader that held the root"
-    );
     let (got, want, _) = counts(&reader(r), id);
     let want = want.unwrap();
     assert_ne!(want, before, "the file's facts are gone");
     assert_eq!(got.unwrap(), want, "a new reader");
+    let (got, facts, _) = counts(&own, id);
+    assert_eq!(facts.unwrap(), want, "the facts of the running reader");
+    assert_eq!(got.unwrap(), want, "the reader that held the root");
     assert_eq!(root(r), old, "no checkpoint ran");
     (want, f.range.unwrap())
 }
@@ -311,7 +305,7 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert!(after.seeded());
     let (state, newest) = after
         .with_latest(|v| {
-            let state = latest::series(v, &SeriesKey::Id(id))?.latest_t;
+            let state = latest::series(&after, v, &SeriesKey::Id(id))?.latest_t;
             Ok((state, latest_t(&after, v, u64::from(id.0)).unwrap()))
         })
         .unwrap();
@@ -365,8 +359,6 @@ fn a_funnel_after_a_file_recorded_lost_while_running_takes_no_node_until_the_tre
     w.record_file_lost(call(&f)).unwrap();
     let old = root(&r);
     assert_eq!(folded(&w, id), None, "neither the held fold nor the root");
-    // The reader that ran knows no series of the released prefix (Q-13289); one opened now does.
-    *crate::durable::lock(&w.reader) = None;
     put(&w, id, WEEK);
     let left: u64 = settled(&r, &w, id).iter().sum();
     assert!(root(&r).floor > old.floor);

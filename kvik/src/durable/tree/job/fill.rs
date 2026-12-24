@@ -375,7 +375,7 @@ impl Fill {
 /// empty is published as covered.
 pub(crate) fn latest_t(r: &DurableReader, v: &View, id: u64) -> Result<Option<i64>, String> {
     let id = u32::try_from(id).map_err(|e| e.to_string())?;
-    let info = latest::series(v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
+    let info = latest::series(r, v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
     let compacted = r.compacted_latest(v)?;
     Ok(info.latest_t.map(|t| t.0).max(compacted.get(&id).copied()))
 }

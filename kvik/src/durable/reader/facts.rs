@@ -25,7 +25,7 @@ pub(crate) fn plan(
     let (ids, _) = crate::durable::distinct(ids);
     let mut series = Vec::with_capacity(ids.len());
     for id in &ids {
-        let info = latest::series(v, &SeriesKey::Id(*id))?;
+        let info = latest::series(r, v, &SeriesKey::Id(*id))?;
         series.push((id.0, info.spec.versioned.is_some()));
     }
     let cut = v.cut().durable;

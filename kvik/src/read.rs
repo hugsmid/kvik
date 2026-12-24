@@ -515,7 +515,9 @@ impl Snapshot {
                 id.and_then(|id| m.series.get(&id))
                     .map_or(Err(QueryError::UnknownSeries), copied)
             }
-            SnapshotInner::Durable(d) => Self::on(d, |v| crate::durable::series_at(v, &key)),
+            SnapshotInner::Durable(d) => {
+                Self::on(d, |v| crate::durable::series_at(&d.reader, v, &key))
+            }
         }
     }
 
@@ -524,8 +526,8 @@ impl Snapshot {
         match &self.inner {
             SnapshotInner::Model(m) => m.counts.get(&id).copied().ok_or(QueryError::UnknownSeries),
             SnapshotInner::Durable(d) => Self::on(d, |v| {
-                crate::durable::series_at(v, &SeriesKey::Id(id))?;
-                crate::durable::fact_count_at(v, id.0)
+                crate::durable::series_at(&d.reader, v, &SeriesKey::Id(id))?;
+                crate::durable::fact_count_at(&d.reader, &d.view, id)
             }),
         }
     }

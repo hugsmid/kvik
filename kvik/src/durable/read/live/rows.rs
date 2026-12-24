@@ -191,7 +191,7 @@ fn members(
         };
         out.push(LiveEvent::Joined {
             series: *id,
-            info: Box::new(latest::series(at.v, &SeriesKey::Id(*id))?),
+            info: Box::new(latest::series(at.r, at.v, &SeriesKey::Id(*id))?),
             index,
             part: Part::Rows(rows),
         });

@@ -540,7 +540,8 @@ impl Writer {
         if let Some(r) = self.held(|d| d.series(key)) {
             return r.map_err(Error::query);
         }
-        self.reader()?.with_latest(|v| read::latest::series(v, key))
+        let r = self.reader()?;
+        r.with_latest(|v| read::latest::series(&r, v, key))
     }
 }
 
@@ -557,7 +558,7 @@ pub(crate) fn interval(
     id: SeriesId,
     t: Timestamp,
 ) -> Result<(Timestamp, Timestamp), QueryError> {
-    let info = r.with_latest(|v| read::latest::series(v, &SeriesKey::Id(id)))?;
+    let info = r.with_latest(|v| read::latest::series(r, v, &SeriesKey::Id(id)))?;
     interval_of(&info, t).map_err(Error::query)
 }
 

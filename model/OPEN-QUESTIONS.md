@@ -311,7 +311,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
 | Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (ruled by the lead) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
-| Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 | Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
 | Q-13578 | §5.6; Q-13287 | A found loss refuses the whole root, not the parts or nodes it touches (provisional, lead) |
@@ -385,6 +384,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
 | Q-13298 | `api.md` Handles and life cycle; §4 At-least-once | A confirmation that meets a shutdown already begun (provisional) |
 | Q-13299 | §2.3, §6; Q-13286, Q-13289 | The live value of a series whose newest facts are released, after a start with no series directory (provisional) |
+| Q-13598 | §2.3, §6; Q-13289 | What a broken state costs, and its lateness reference, where compacted files hold facts (provisional) |
+| Q-13599 | §2.1; Q-4401 | A new reader gives an alias twice where the log still holds a compacted one (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -9426,6 +9427,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-7300 | The refusal class of a value a later version writes | `format.md` A.14 and Values this version does not define (settled by the lead): every one-byte code outside its range is a version refusal in both parsers, and no rebuild leaves such a record out (`files/tests/manifest_critical.rs`; golden `unknown-lost-scope.manifest`) |
 | Q-16 | Which commits refresh live staleness, when a fact falls due, and across a restart | §5.4 (ruled by the lead, 11 December 2026, under the owner's delegation): the last commit of a recorded, not outranked, not bad-quality fact that is not `future`, on the monotonic clock; after a restart, `now` less the live-state fact's `received_at`, not below zero (`kvik/tests/staleness.rs`) |
 | Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the live-state fact's `received_at` (`kvik/tests/staleness.rs`) |
+| Q-13289 | A running reader after a loss is recorded over a released prefix | `spec.md` §2.3 Live state, §7 Readers; `api.md` Reader processes |
 | Q-13290 | A file recorded lost inside a range already recorded: what the call returns, and what a start records over a released prefix | `spec.md` §3 Recovery rule 2; `format.md` A.4; `api.md` `record_file_lost` |
 
 ## Where the model differs from the specification
@@ -16928,11 +16930,24 @@ the deliverer (Q-4401) the reader does not take them from there. Scenario: a sto
 compacted, released and removed; one compacted file is recorded lost with `record_file_lost`. From then on the store's
 own reader answers every window with `UnknownSeries`, and settling the tree fails with the same error, until a restart.
 A reader opened after the record answers.
-**Provisional default (recommended).** Left as it is here: the read is refused, not wrong. The fix is to give the
-reader's fact index the entries of the compacted files below the kept log, as the other two do, in a change of its own.
-`a_window_after_a_recorded_file_loss_equals_the_fact_path_before_any_checkpoint` holds the running reader's answer equal
-with and without the tree, in either state.
-**Settle by.** Before a release that offers `record_file_lost` on a store with released segments.
+**Settled.** Once its latest state is broken, a reader gives its fact index the registry entries of the compacted files,
+none above the durable position it reads at, and reads the mark again after them. An index made again after a
+pass-over (Q-11661) takes them again. This is the same fault by another route: with a segment removed while compacted
+files serve it, and the state broken by damage found in the log, a reader lost every definition too. A damaged
+compacted file over a released prefix is an error that names the file (Q-7750), until it is repaired or recorded lost;
+a reader whose state is whole does not read these entries, so it does not meet that error. The index still holds only
+the facts of the kept log. Where compacted files exist, a broken state therefore searches for the live fact in the log
+and the compacted files at the cut, and never keeps what it found, since a kept value would outlive a recorded loss;
+`latest_t` is the greater of the index's and the compacted files'; the fact count is Q-13598. An index whose next
+segment was released before it read it, after a long pause between reads, failed every read from then on; it is now
+read again above the release, as the reader's own state is (Q-7090). Q-13299, a new reader's
+or a restarted store's state over released facts, stays open: the tests compare with the facts, not with such a state.
+Tests: `a_window_after_a_recorded_file_loss_equals_the_fact_path_before_any_checkpoint`,
+`a_second_lost_file_over_the_same_positions_makes_the_tree_stale_again`,
+`a_running_readers_live_value_series_and_fact_count_after_a_recorded_file_loss_are_those_of_the_facts`,
+`a_running_reader_names_a_damaged_compacted_file_over_a_released_prefix_until_it_is_recorded_lost`,
+`a_broken_state_over_a_removed_served_segment_still_knows_every_series`,
+`a_reader_whose_fact_index_is_behind_a_release_reads_on`.
 
 ## Q-13290 — A file recorded lost inside a range already recorded: what the call returns (lead)
 Lead, API. Found with Q-13286. Scenario: a compacted file of a released prefix is recorded lost and the store restarts;
@@ -17031,6 +17046,27 @@ code; the state's newest time is measured). The series directory that start writ
 passed over a segment is (Q-11661), and its directory void for the next start, so that the live value is searched for
 in both; `latest_t` takes the greater, as the tree's rebuild does.
 **Settle by.** Before a release that offers `record_file_lost` on a store with released segments, with Q-13289.
+
+## Q-13598 — What a broken state costs, and its lateness reference, where compacted files hold facts (lead)
+Lead, reads. Found with Q-13289. A reader whose latest state is broken stays so until it is opened again. Where
+compacted files exist its fact index may lack facts, so each live value is a search in the log and the compacted files,
+and `Snapshot::fact_count` reads the whole history of the series, as a stream within the reader's memory. The
+alternative for the count was an error; a count from the index alone would be low with nothing to show it. The
+`lateness_reference` of `SeriesInfo` is still that of the kept log's facts, so after a release it can be older than the
+true one, or absent, as in the state of Q-13299.
+**Provisional default (recommended).** As built. A reader that seeds a new state after a recorded loss would remove the
+searches, the count's read and the older reference together; it belongs with Q-13299.
+**Settle by.** The change that settles Q-13299.
+
+## Q-13599 — A new reader gives an alias twice where the log still holds a compacted one (lead)
+Lead, reads. Found with Q-13289, not caused by it. A series defined in a released segment is given an alias in a later
+segment, which is compacted and still in the log. A reader opened with no series directory to continue takes both
+entries from the compacted files and then the alias again from the log, so `SeriesInfo::names` holds it twice
+(measured). With the definition's segment still there the log's definition starts the names again and nothing is
+doubled; other entries give the same state when applied twice. The fact index of a running reader skips what it holds.
+**Provisional default (recommended).** Left as it is here. The reader's state should skip an entry at a position it
+already holds, in a change of its own with this scenario as its test.
+**Settle by.** With Q-13299.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
 Lead, delivery. Open, given a default.

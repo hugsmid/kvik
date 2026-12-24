@@ -26,6 +26,7 @@ use kvik_log::writer::Position as LogPos;
 use kvik_model as km;
 
 use super::pmap::PMap;
+use super::source::FactStream;
 use super::view::View;
 use crate::durable::derived::state::{Kept, State};
 use crate::durable::history::WINDOW_SPAN;
@@ -38,6 +39,7 @@ use crate::error::QueryError;
 use crate::health::LossReport;
 use crate::read::Live;
 use crate::series::{SeriesInfo, SeriesKey};
+use crate::time::Timestamp;
 use crate::types::SeriesId;
 
 /// One series as a reader holds it: the fold's state, and the full facts the fold met of those the state names
@@ -574,7 +576,12 @@ pub(crate) fn live(
     let latest = v.latest();
     if latest.broken() {
         let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return windows::live_in(facts, r.clocks(), id, now).map_err(crate::backend::Error::query);
+        if holds_every_fact(v) {
+            return windows::live_in(facts, r.clocks(), id, now)
+                .map_err(crate::backend::Error::query);
+        }
+        // Not `searched`: what it keeps is not dropped at a recorded loss.
+        return live_found(r, v, facts.registry(), id, (now, None));
     }
     let series = latest
         .registry()
@@ -618,13 +625,29 @@ pub(crate) fn live_upto(
     id: SeriesId,
     (now, upto): (i64, LogPos),
 ) -> Result<Live, QueryError> {
-    let registry = v.latest().registry_at(upto);
+    live_found(r, v, &v.latest().registry_at(upto), id, (now, Some(upto)))
+}
+
+/// Whether the fact index of a broken state holds every fact at `v`'s cut: it is read from the kept log alone, which
+/// may lack what a compacted file holds (Q-13289).
+fn holds_every_fact(v: &View) -> bool {
+    v.chunks().files().is_empty()
+}
+
+/// Live state of series `id` of `registry` from [`search`].
+fn live_found(
+    r: &DurableReader,
+    v: &View,
+    registry: &Registry,
+    id: SeriesId,
+    (now, upto): (i64, Option<LogPos>),
+) -> Result<Live, QueryError> {
     let series = registry.get(id.0).ok_or(QueryError::UnknownSeries)?;
     let p = windows::params(&series.def);
     if p.timing == KmTiming::Forecast {
         return Ok(Live::None);
     }
-    Ok(match search(r, v, series, &p, (now, Some(upto)))? {
+    Ok(match search(r, v, series, &p, (now, upto))? {
         Some(s) => windows::live_with(&p, r.clocks(), id, &s, now),
         None => Live::None,
     })
@@ -644,23 +667,47 @@ pub(crate) fn registry(v: &View) -> &Registry {
     }
 }
 
-/// What the registry knows about a series at `v`'s cut, from the fact index when the state is broken (Q-1006).
-pub(crate) fn series(v: &View, key: &SeriesKey) -> Result<SeriesInfo, QueryError> {
-    if v.latest().broken() {
-        let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return facts.series(key).map_err(crate::backend::Error::query);
+/// What the registry knows about a series at `v`'s cut, from the fact index when the state is broken (Q-1006), its
+/// `latest_t` then the greater of that and the compacted files' (Q-13289).
+pub(crate) fn series(
+    r: &DurableReader,
+    v: &View,
+    key: &SeriesKey,
+) -> Result<SeriesInfo, QueryError> {
+    if !v.latest().broken() {
+        return v.latest().series(key);
     }
-    v.latest().series(key)
+    let facts = v.index().ok_or(QueryError::CutExpired)?;
+    let mut info = facts.series(key).map_err(crate::backend::Error::query)?;
+    if !holds_every_fact(v) {
+        let compacted = r
+            .compacted_latest(v)
+            .map_err(|reason| QueryError::NotAvailable { reason })?;
+        info.latest_t = info
+            .latest_t
+            .max(compacted.get(&info.id.0).copied().map(Timestamp));
+    }
+    Ok(info)
 }
 
 /// The facts of series `id` at `v`'s cut: the fold's count (a series directory entry's `fact_count`, `format.md` A.18,
-/// and the facts read after it), from the fact index when the state is broken (Q-1006).
-pub(crate) fn fact_count(v: &View, id: u32) -> Result<u64, QueryError> {
-    if v.latest().broken() {
-        let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return Ok(facts.series_facts(id).count() as u64);
+/// and the facts read after it); when the state is broken, from the fact index (Q-1006) or, where compacted files
+/// hold facts, by reading the series' history (Q-13598).
+pub(crate) fn fact_count(
+    r: &Arc<DurableReader>,
+    v: &Arc<View>,
+    id: SeriesId,
+) -> Result<u64, QueryError> {
+    if !v.latest().broken() {
+        return Ok(v.latest().fact_count(id.0));
     }
-    Ok(v.latest().fact_count(id))
+    let facts = v.index().ok_or(QueryError::CutExpired)?;
+    if holds_every_fact(v) {
+        return Ok(facts.series_facts(id.0).count() as u64);
+    }
+    let plan = crate::durable::reader::facts::plan(r, v, &[id], crate::read::View::History)?;
+    let mut all = FactStream::new(r.clone(), v.clone(), plan, i64::MIN, i64::MAX);
+    all.try_fold(0, |n, f| f.map(|_| n + 1))
 }
 
 /// The full facts of candidates the fold did not meet: `id`'s from those already read, else read with every other

@@ -517,7 +517,7 @@ impl Reader {
         let key = key.into();
         self.light(
             |s| s.with(|s| s.series(key.clone())).map_err(|e| e.query()),
-            |r| r.with_latest(|v| crate::durable::series_at(v, &key)),
+            |r| r.with_latest(|v| crate::durable::series_at(r, v, &key)),
         )
     }
 

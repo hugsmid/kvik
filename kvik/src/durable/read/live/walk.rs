@@ -246,7 +246,7 @@ pub(super) fn latest_read(
                 continue;
             }
             let live = at.live(*id)?;
-            let info = latest::series(at.v, &SeriesKey::Id(*id))?;
+            let info = latest::series(at.r, at.v, &SeriesKey::Id(*id))?;
             if let Some(d) = at.due(registry, *id, &live) {
                 l.due.insert(*id, d);
             }

@@ -302,7 +302,7 @@ impl Store {
         by_backend!(self,
             m => m.shared.with(|s| s.series(key)).map_err(|e| e.query()),
             d => d.series(&key),
-            r => r.reader().with_latest(|v| durable::series_at(v, &key)))
+            r => r.reader().with_latest(|v| durable::series_at(r.reader(), v, &key)))
     }
 
     /// Emits a call's readings as one batch and returns its outcomes once it

@@ -60,6 +60,8 @@ pub(crate) struct Index {
     /// A void or a loss removed facts the summaries counted: they are rebuilt by
     /// [`read_summary`](super::summary::read_summary) before they are used (Q-930).
     stale: bool,
+    /// [`Index::restore_below`] was called.
+    took_below: bool,
     /// Told of every batch taken and every void, for the series directory (`format.md` A.18).
     fold: Option<std::sync::Arc<super::derived::SeriesFold>>,
 }
@@ -231,6 +233,7 @@ impl Index {
         &mut self,
         rows: impl IntoIterator<Item = (LogPos, i64, Entry)>,
     ) -> bool {
+        self.took_below = true;
         let mut added = false;
         for (p, t, e) in rows {
             if !e.is_label() && self.entries.get(&p).is_none() {
@@ -248,6 +251,11 @@ impl Index {
         registry.note_fact(self.registry.highest());
         self.registry = registry;
         true
+    }
+
+    /// Whether [`Index::restore_below`] was called, with entries to add or none.
+    pub(crate) fn took_below(&self) -> bool {
+        self.took_below
     }
 
     /// An index that keeps no facts: [`Index::series_facts`] and the calls on facts see none.
