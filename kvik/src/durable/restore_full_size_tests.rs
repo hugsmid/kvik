@@ -241,19 +241,16 @@ fn check(n: u64, parts: usize) {
     // about the end of the first part and the last.
     let last = report.restored_end.sequence;
     let windows = match n {
-        0..=1_000 => vec![first..last + 1],
+        0..=1_000 => vec![(first, last)],
         _ => [first, 131_070.min(last) - 20, last - 39]
-            .map(|w| w..w + 40)
+            .map(|w| (w, last.min(w + 39)))
             .to_vec(),
     };
-    for w in windows {
-        let facts = s
-            .reader()
-            .facts(a, time(w.start)..time(w.end), View::History);
+    for (from, to) in windows {
+        let facts = s.reader().facts(a, time(from)..time(to + 1), View::History);
         let facts = facts.unwrap().map(|f| f.unwrap());
         let facts: Vec<_> = facts.map(|f| (f.position, f.t, f.value)).collect();
-        let end = w.end.min(last + 1);
-        assert_eq!(facts, (w.start..end).map(expected).collect::<Vec<_>>());
+        assert_eq!(facts, (from..=to).map(expected).collect::<Vec<_>>());
     }
     say("read by query");
     let id = block_on(s.define_series(gauge("site/c/power"))).unwrap();
@@ -263,12 +260,14 @@ fn check(n: u64, parts: usize) {
     say("ingested and shut");
     drop(fs);
 
-    // The restored generation is the source of the next restore.
+    // The restored generation is the source of the next restore. In a file system of its own: a directory sync of `MemFs`
+    // walks the names changed and not synced in every directory.
+    let to = Rig::new();
     let again = kvik_backup::restore::Restorer::new(
         sink,
         Box::new(|id| ChunkedXChaCha::new(KEY, id)),
         LocalStore {
-            fs: Arc::new(r.fs.clone()),
+            fs: Arc::new(to.fs.clone()),
             dir: "drill".into(),
         },
         plan::plan,
@@ -278,7 +277,7 @@ fn check(n: u64, parts: usize) {
     let end = block_on(restore_with(
         Box::new(again),
         "drill".into(),
-        &r.env(),
+        &to.env(),
         &ThreadPause,
     ));
     let end = end.unwrap();
