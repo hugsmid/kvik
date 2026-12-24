@@ -312,7 +312,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (ruled by the lead) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
-| Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
 | Q-13578 | §5.6; Q-13287 | A found loss refuses the whole root, not the parts or nodes it touches (provisional, lead) |
 | Q-13579 | §5.6; Q-13287 | A reader process cannot see that the tree was written again for a loss it found (provisional, lead) |
 | Q-13580 | §6 Conditions; Q-13287, Q-750 | Facts the deliverer holds in memory from a range found lost since (provisional, lead) |
@@ -386,6 +385,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13299 | §2.3, §6; Q-13286, Q-13289 | The live value of a series whose newest facts are released, after a start with no series directory (provisional) |
 | Q-13598 | §2.3, §6; Q-13289 | What a broken state costs, and its lateness reference, where compacted files hold facts (provisional) |
 | Q-13599 | §2.1; Q-4401 | A new reader gives an alias twice where the log still holds a compacted one (provisional) |
+| Q-13600 | `format.md` A.18; Q-13292, Q-2870, Q-13148 | Derived files a sound writer removes with no newer one (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -9429,6 +9429,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the live-state fact's `received_at` (`kvik/tests/staleness.rs`) |
 | Q-13289 | A running reader after a loss is recorded over a released prefix | `spec.md` §2.3 Live state, §7 Readers; `api.md` Reader processes |
 | Q-13290 | A file recorded lost inside a range already recorded: what the call returns, and what a start records over a released prefix | `spec.md` §3 Recovery rule 2; `format.md` A.4; `api.md` `record_file_lost` |
+| Q-13292 | `verify` on a running store and a derived file replaced while it runs | `cli/README.md`; Q-12958, Q-13600 |
 
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
@@ -16076,10 +16077,11 @@ first and reads each file later. A running writer writes the next status file (A
 a listed status file can be gone at its read, and the row said "cannot read …: no such file", with exit code 2 on a
 healthy store. A listing slowed by 60 ms shows it. A lease removed as its reader closes has the same shape (from the
 code). A lease held by `verify` keeps neither in place.
-**Decision.** A derived file or a lease not found at its read gets no row, as if listed a moment later: a derived file
-is disposable and a lease lives only as long as its reader. Any other listed file not found stays an error, and so does
-every other read error. A store file a writer replaces or removes under a verify is still reported; not seen to happen.
-Tests: `a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row`,
+**Decision.** A lease not found at its read gets no row, as if listed a moment later: it lives only as long as its
+reader. A derived file not found is looked for again in its newer form, by Q-13292, which replaces the first decision
+here that it too has no row. Any other listed file not found stays an error, and so does every other read error. A
+store file a writer replaces or removes under a verify is still reported; not seen to happen.
+Tests: `a_lease_removed_between_the_listing_and_its_read_has_no_row`,
 `a_log_segment_removed_between_the_listing_and_its_read_is_an_error`.
 **Settle by.** Settled.
 
@@ -16985,15 +16987,18 @@ alternative is to count a root whose `lost` differs as not settled.
 
 ## Q-13292 — `verify` on a running store and a status file replaced while it runs (lead)
 Lead, tools, tests. Found while testing Q-13286, not caused by it. A store keeps one status file. `verify` lists the
-store's files and then reads each; where the writer publishes a new status file in between, the listed one is gone and
-its row says `cannot read derived/status-….stat: no such file`, an error, on a sound store.
-`verify_with_no_lease_makes_no_writes_at_all` fails by it now and then with the writer running: measured on a loaded
-machine, 1 run in 136 with the change of Q-13286 and 1 in 136 without. That `verify` under a lease does the same is
-inferred: a lease holds no derived file.
-**Provisional default (recommended).** Left as it is here. The tool should list the family again when a listed derived
-file is missing, and report an error only if no newer one took its place, in a change of its own with a test that
-replaces the file between the listing and the read.
-**Settle by.** The next change to `verify`, or the next failure of the test.
+store's files and then reads each; where the writer publishes a new status file in between, the listed one is gone. Its
+row was an error on a sound store, and after Q-12958 there was none, so that neither the file nor its successor was
+checked and a store that lost its status file looked sound.
+**Settled.** Where a derived file is gone at its read and the first listing holds a newer one of its family, that one
+has its own row. Otherwise `derived/` is listed again, and every newer file of the family is verified and has the row
+in its place; one that is gone too has the directory listed again, at most three times in all, then no row. With no
+newer file at the first new listing the gone file is an error (A.18), but for the families of Q-13600. This is done at
+the file's place in the walk: the mark is read after `derived/`, so a newer file is judged against a later mark.
+Tests: `a_status_file_replaced_between_the_listing_and_its_read_is_verified_in_its_newer_form`,
+`a_damaged_newer_status_file_is_an_error`, `a_status_file_gone_with_no_newer_one_is_an_error`,
+`a_status_file_gone_beside_a_newer_listed_one_has_no_row`,
+`a_newer_status_file_that_is_gone_too_ends_the_relisting_with_no_row_and_no_error`.
 
 ## Q-13296 — Where the lag ends that a reader's new seed tells (lead)
 Lead, API. A `Tail` is open in a reader process whose reader stands at position 4. Positions 5 to 10 are committed and
@@ -17067,6 +17072,18 @@ doubled; other entries give the same state when applied twice. The fact index of
 **Provisional default (recommended).** Left as it is here. The reader's state should skip an entry at a position it
 already holds, in a change of its own with this scenario as its test.
 **Settle by.** With Q-13299.
+
+## Q-13600 — Derived files a sound writer removes with no newer one (lead)
+Lead, tools. Found with Q-13292, whose rule makes a derived file gone with no newer one an error. A running writer does
+remove some that way. Once a loss is recorded it removes every series directory (Q-2870). It removes the group files of
+an earlier generation after a restore, those that describe a segment as it no longer is (Q-13148), and all but the one
+the root names of a full group, which can be the older one. A `verify` beside it would call a sound store damaged.
+**Provisional default (recommended).** A series directory or a group file gone with no newer one has no row; a newer
+one is verified as for the others. A root or a status file is only ever replaced, so there it is an error. The cost is
+that a series directory or group file removed by something else during a `verify` is not told; the next one does not
+list it, and a store without either is sound. Pinned by
+`a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row`.
+**Settle by.** The next change to `verify` or to what a writer removes from `derived/`.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
 Lead, delivery. Open, given a default.

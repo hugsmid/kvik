@@ -3,6 +3,7 @@
 mod checks;
 mod cross;
 mod labels;
+mod relist;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -54,7 +55,8 @@ pub(crate) struct VerifyRow {
     pub result: ResultKind,
     pub clause: String,
     pub detail: String,
-    /// The file was removed between the listing and its read, as a running store may (Q-12958): no row.
+    /// The file was removed between the listing and its read, as a running store may (Q-12958): a derived file goes
+    /// to [`relist`], a lease has no row.
     pub gone: bool,
 }
 
@@ -352,7 +354,12 @@ pub(crate) fn run(
             ),
             other => checks::verify_file(&*env.fs, &args.store, rel, other, quick, &mut summary),
         };
-        if !row.gone {
+        if row.gone {
+            for r in relist::rows_for_gone(&*env.fs, &args.store, row, &walked, quick, &mut summary)
+            {
+                rows.insert(r.path.clone(), r);
+            }
+        } else {
             rows.insert(rel.clone(), row);
         }
     }

@@ -345,8 +345,15 @@ impl FillHold {
 pub struct Recording {
     inner: Arc<dyn Fs>,
     hold: Option<Arc<FillHold>>,
-    vanish: Vec<PathBuf>,
+    swaps: Arc<Mutex<Vec<Swap>>>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
+}
+
+/// What a running writer does right after a listing of `gone`'s directory: removes `gone` and puts a file in place.
+#[derive(Debug, Clone)]
+pub struct Swap {
+    pub gone: PathBuf,
+    pub put: Option<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug)]
@@ -362,15 +369,15 @@ impl Recording {
         Recording {
             inner,
             hold: None,
-            vanish: Vec::new(),
+            swaps: Arc::default(),
             log: Arc::default(),
         }
     }
 
-    /// [`Recording::new`] that removes each of `vanish` once its directory has been listed.
-    pub fn vanishing(inner: Arc<dyn Fs>, vanish: Vec<PathBuf>) -> Self {
+    /// [`Recording::new`] that makes the first of `swaps` left for a directory at each listing of it.
+    pub fn swapping(inner: Arc<dyn Fs>, swaps: Vec<Swap>) -> Self {
         Recording {
-            vanish,
+            swaps: Arc::new(Mutex::new(swaps)),
             ..Recording::new(inner)
         }
     }
@@ -407,8 +414,14 @@ impl Fs for Recording {
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
         let listed = self.inner.read_dir(path)?;
-        for p in self.vanish.iter().filter(|p| p.parent() == Some(path)) {
-            self.inner.remove_file(p)?;
+        let mut swaps = self.swaps.lock().unwrap();
+        if let Some(i) = swaps.iter().position(|s| s.gone.parent() == Some(path)) {
+            let swap = swaps.remove(i);
+            self.inner.remove_file(&swap.gone)?;
+            if let Some((to, bytes)) = swap.put {
+                let f = self.inner.open(&to, OpenMode::CreateNew)?;
+                f.write_at(&bytes, 0)?;
+            }
         }
         Ok(listed)
     }
