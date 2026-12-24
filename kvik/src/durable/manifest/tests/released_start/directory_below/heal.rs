@@ -1,0 +1,228 @@
+//! A series directory of a build from before `complete` (`format.md` A.18 Released log, Q-13619), and the last arrival
+//! of a released fact that may have been outranked (Q-13823).
+
+use kvik_log::directory::Frame;
+
+use super::*;
+
+const T: i64 = NOW - 1_000 * HOUR_NS;
+
+fn store_id(r: &Rig) -> [u8; 16] {
+    kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id
+}
+
+fn newest(r: &Rig) -> (Frame, SeriesDirectory) {
+    let id = store_id(r);
+    kvik_log::directory::read_latest(&r.fs, &r.dir, Family::Series, |b| {
+        SeriesDirectory::decode(b, &id)
+    })
+    .unwrap()
+    .expect("a series directory")
+}
+
+/// Puts `d` in the place of every series directory there is.
+fn replace(r: &Rig, (frame, d): (Frame, &SeriesDirectory)) {
+    drop_directory(r);
+    let bytes = d.encode(frame, store_id(r)).unwrap();
+    kvik_log::directory::write_file(&r.fs, &r.dir, Family::Series, frame.file_id, &bytes).unwrap();
+}
+
+/// The newest directory as an earlier build writes it after a start from the log: without the entries of `lacks`.
+fn as_an_earlier_build(r: &Rig, lacks: &[SeriesId]) {
+    let (frame, mut d) = newest(r);
+    d.complete = false;
+    d.entries
+        .retain(|e| !lacks.iter().any(|id| id.0 == e.series_id));
+    replace(r, (frame, &d));
+}
+
+fn high(name: &str) -> (Rig, SeriesId) {
+    let (r, w, ids) = three_sealed(
+        name,
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        Timing::Observed,
+        &[(false, &|q| vec![real(q, 0, 70.0)], NONE)],
+    );
+    let gone = compact_and_release(&r, &w, 2, true);
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    unseeded_start(&r);
+    (r, ids[0])
+}
+
+/// The triggers a condition routed now sends within `wait`.
+fn triggers(r: &Rig, id: SeriesId, condition: Condition, wait: Duration) -> Vec<ConditionState> {
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let name = format!("c{}", r.clock.wall().0);
+    let mut c = block_on(s.consumer(&name, Start::Now, Select::None)).unwrap();
+    let funnel = Funnel {
+        condition: Some(condition),
+        ..Funnel::facts(Select::Ids(vec![id]))
+    };
+    block_on(c.route(funnel)).unwrap();
+    let mut out = Vec::new();
+    for _ in 0..50 {
+        r.clock.advance(wait / 50);
+        std::thread::sleep(Duration::from_millis(5));
+        while let Some(d) = c.try_next().unwrap() {
+            if let DeliveryKind::Trigger(t) = d.kind {
+                out.push(t.state);
+            }
+        }
+    }
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    out
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+/// The later turns are a downgrade: the earlier build wrote its own file over the complete one.
+#[test]
+fn an_earlier_builds_directory_over_a_released_log_is_passed_over_once() {
+    let (r, id) = high("heal-released");
+    let whole = entry(&r, id).unwrap();
+    for turn in 0..3 {
+        as_an_earlier_build(&r, &[id]);
+        assert!(!start_and_stop(&r), "turn {turn}");
+        assert_eq!(entry(&r, id), Some(whole), "turn {turn}");
+        assert!(newest(&r).1.complete, "turn {turn}");
+        assert!(start_and_stop(&r), "turn {turn}: once");
+    }
+}
+
+#[test]
+fn a_condition_on_a_released_reading_fires_at_the_first_start_over_an_earlier_builds_directory() {
+    let (r, id) = high("heal-fires");
+    as_an_earlier_build(&r, &[id]);
+    for turn in 0..2 {
+        assert_eq!(
+            triggers(&r, id, Condition::above(50.0), SOON),
+            [ConditionState::True],
+            "turn {turn}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_builds_directory_is_continued_while_the_log_has_released_nothing() {
+    let (r, w, _) = three_sealed("heal-kept", Kind::Text, Timing::Observed, &[]);
+    w.shutdown().unwrap();
+    drop(w);
+    unseeded_start(&r);
+    as_an_earlier_build(&r, &[]);
+    assert!(start_and_stop(&r));
+}
+
+/// Of the directories that a power loss or an earlier build leaves, the one that stands may end below the release.
+#[test]
+fn a_complete_directory_that_ends_below_the_released_log_is_not_continued() {
+    let (r, w, ids) = three_sealed(
+        "heal-behind",
+        Kind::Text,
+        Timing::Observed,
+        &[(
+            false,
+            &|q| vec![text(q, T, "OLD"), text(q, T + 1, "HIGH")],
+            NONE,
+        )],
+    );
+    let gone = compact_and_release(&r, &w, 2, true);
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    unseeded_start(&r);
+    let whole = entry(&r, ids[0]).unwrap();
+    let (frame, mut d) = newest(&r);
+    let first = gone[0].range.unwrap().0;
+    d.through = LogPos {
+        generation: first.0,
+        sequence: first.1,
+    };
+    d.entries.clear();
+    replace(&r, (frame, &d));
+    assert!(!start_and_stop(&r));
+    assert_eq!(entry(&r, ids[0]), Some(whole));
+}
+
+#[test]
+fn a_reader_uses_an_earlier_builds_directory_over_a_released_log() {
+    let (r, id) = high("heal-reader");
+    let want = latest_answers(&r, id).map(|a| format!("{a:?}"));
+    as_an_earlier_build(&r, &[]);
+    assert_eq!(latest_answers(&r, id).map(|a| format!("{a:?}")), want);
+}
+
+/// The state of each stale-for condition of consumer `c` in the resync that ends its resume.
+fn resumed(r: &Rig) -> Vec<Option<ConditionState>> {
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let mut out = None;
+    until("the resync that ends the resume", || {
+        r.clock.advance(Duration::from_millis(10));
+        while let Some(d) = c.try_next().unwrap() {
+            if let DeliveryKind::Resync(p) = d.kind
+                && p.last
+            {
+                out = Some(p.funnels.iter().map(|f| f.condition.clone()).collect());
+            }
+        }
+        out.is_some()
+    });
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    out.unwrap()
+}
+
+/// Q-13823. The last arrival is weeks old at each start, whichever file it is known from.
+#[test]
+fn a_stale_for_condition_on_a_released_series_resumes_as_stale_after_any_start() {
+    let observed: Rows<'_> = &|q| vec![text(q, T, "ONE")];
+    let one: Rows<'_> = &|q| vec![text(q, T, "ONE").changed_at(7)];
+    let outranked: Rows<'_> = &|q| {
+        vec![
+            text(q, T, "HIGH").changed_at(9),
+            text(q, T, "LOW").changed_at(7),
+        ]
+    };
+    let (r, ids) = released(
+        "heal-arrival",
+        &[
+            (false, observed, NONE),
+            (true, one, NONE),
+            (true, outranked, NONE),
+        ],
+    );
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    for id in &ids {
+        let funnel = Funnel {
+            condition: Some(Condition::stale_for(Duration::from_secs(3_600))),
+            ..Funnel::facts(Select::Ids(vec![*id]))
+        };
+        block_on(c.route(funnel)).unwrap();
+    }
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    r.clock.advance(Duration::from_secs(90 * 24 * 3_600));
+    let stale = vec![Some(ConditionState::True); 3];
+    let mut wrong = Vec::new();
+    for start in ["from the log", "seeded", "from the log over a directory"] {
+        match start {
+            "from the log" => drop_directory(&r),
+            "seeded" => assert!(start_and_stop(&r)),
+            _ => crate::durable::seed::WHOLE.set(true),
+        }
+        let got = resumed(&r);
+        crate::durable::seed::WHOLE.set(false);
+        if got != stale {
+            wrong.push(format!("{start}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

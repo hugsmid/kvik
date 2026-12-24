@@ -69,7 +69,9 @@ fn three_sealed(
         .enumerate()
         .map(|(k, (versioned, _, _))| {
             r.clock.advance(Duration::from_secs(1));
-            let spec = SeriesSpec::new(format!("a/b/q{k}"), kind.clone(), "").timing(timing);
+            let spec = SeriesSpec::new(format!("a/b/q{k}"), kind.clone(), "")
+                .timing(timing)
+                .staleness(Duration::from_secs(3_600));
             w.define(&if *versioned {
                 spec.versioned(ChangedAtKind::Version)
             } else {
@@ -765,3 +767,5 @@ fn a_loss_at_the_head_of_the_kept_log_leaves_the_compacted_state_whole() {
     unseeded_start(&r);
     assert_eq!(directories(&r), 0, "a loss no record holds whole");
 }
+
+mod heal;
