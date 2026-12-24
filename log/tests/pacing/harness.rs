@@ -16,6 +16,8 @@ use kvik_log::writer::{
     create_segment,
 };
 use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
 
 pub const T0: i64 = 1_767_225_600_000_000_000;
 pub const US: Duration = Duration::from_micros(1);
@@ -591,6 +593,8 @@ pub fn arb_gap() -> impl Strategy<Value = Duration> {
         3 => (0u64..3_000).prop_map(|u| US * u as u32),
         3 => (0u64..15_000).prop_map(|u| US * u as u32),
         1 => (20u64..60).prop_map(|m| MS * m as u32),
+        // Close enough together to empty the budget.
+        8 => (0u64..300).prop_map(|u| US * u as u32),
     ]
 }
 
@@ -608,7 +612,7 @@ pub fn arb_sync() -> impl Strategy<Value = Duration> {
 
 pub fn arb_history() -> impl Strategy<Value = History> {
     (
-        prop::collection::vec((arb_gap(), arb_wake()), 1..150),
+        prop::collection::vec((arb_gap(), arb_wake()), 1..300),
         (0u64..400).prop_map(|u| US * u as u32),
         prop::collection::vec(arb_sync(), 1..20),
     )
@@ -632,6 +636,25 @@ pub fn arb_bounds() -> impl Strategy<Value = (Duration, Duration)> {
         1 => (0u64..=10).prop_map(|f| (MS * f as u32, Duration::ZERO)),
         1 => (0u64..=20).prop_map(|c| (Duration::ZERO, MS * c as u32)),
     ]
+}
+
+/// The properties over [`arb_history`] reach a held writer only in the histories that empty the budget.
+#[test]
+fn at_least_one_generated_history_in_seven_meets_a_hold() {
+    let mut runner = TestRunner::deterministic();
+    let drawn = (arb_bounds(), arb_history());
+    let met = (0..1_000)
+        .filter(|_| {
+            let ((floor, ceiling), h) = drawn.new_tree(&mut runner).unwrap().current();
+            let setup = Setup {
+                floor,
+                ceiling,
+                ..Setup::base()
+            };
+            reference(&h, setup, true).holds > 0
+        })
+        .count();
+    assert!(met * 7 >= 1_000, "{met} of 1,000 histories meet a hold");
 }
 
 pub fn run(setup: Setup, h: &History) -> (Sim, Schedule) {

@@ -18,6 +18,7 @@ use kvik::{
     Consumer, DeliveryKind, Funnel, LogConfig, Provisional, ProvisionalEvent, ProvisionalFact,
     ProvisionalOptions, Select, SeriesId, Start, Store, StoreConfig, Timestamp, View, Withdrawal,
 };
+use kvik_log::writer::SYNC_BURST;
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, TestCaseError, TestRunner};
 
@@ -574,8 +575,8 @@ fn with_a_one_second_gathering_window_readings_arrive_within_milliseconds() {
             > waited.len() / 2,
         "acknowledgements should wait for the gathering window"
     );
-    // Spec §3 Group commit: at most the window's length over the interval, plus four, batch syncs.
-    let most = began.elapsed().as_secs() as usize + 1 + 4;
+    // Spec §3 Group commit: at most the window's length over the interval, plus the burst, batch syncs.
+    let most = began.elapsed().as_secs() as usize + 1 + SYNC_BURST as usize;
     let n = syncs.load(std::sync::atomic::Ordering::SeqCst);
     assert!(n <= most, "{n} log syncs for 56 calls, at most {most}");
     block_on(s.shutdown()).unwrap();

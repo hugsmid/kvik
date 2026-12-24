@@ -13,7 +13,7 @@ durable mark's slots and segment file names.
   encoders, decoders that apply every check, and canonical decoders that also require the canonical bytes. The
   reader applies the body checks to every batch it accepts.
 - `store` creates and opens a store directory (A.12): the store descriptor, the lock and the layout.
-- `writer` is the commit path (`spec.md` §3): group commit on a sync budget of four batch syncs refilled at one
+- `writer` is the commit path (`spec.md` §3): group commit on a sync budget of eight batch syncs refilled at one
   per interval, which follows the sync's duration between `sync_interval_floor` and `min_sync_interval`, one sync
   per batch, the durable mark with its timed and forced syncs, positions, segments created ahead of use, rolled
   and sealed, and a read-only store after any write or sync failure. A synchronous core makes every decision from

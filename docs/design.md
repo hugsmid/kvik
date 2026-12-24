@@ -24,7 +24,7 @@ in [`spec.md`](spec.md).
 ## Intended shape
 1. **Log.** Readings are validated, stamped and appended to the log in batches; a batch is synced before
    anything else sees it (group commit; a batch with nothing in flight is synced at once while the sync budget
-   holds a sync, and batch syncs run at most one per interval, at least 2 ms, plus a burst of four), except a
+   holds a sync, and batch syncs run at most one per interval, at least 2 ms, plus a burst of eight), except a
    batch of series at the faster durability level (after 1.0, roadmap 5.5b), seen once written, its sync starting within `max_unsynced`
    (spec §2.1 `durability`). Batches are committed on `kvik-writer`, or, with `log.commit_on_caller`, on the
    calling thread while no other commit runs (spec §3 Threads).
@@ -66,7 +66,7 @@ footprint is small for embedded use, and decoding is fast for large scans. Parqu
 the mark synced at every commit (it has no verified boot identity), and is held neither to these budgets nor to the
 durability guarantees of spec §3 Sync primitive. The relaxed figure is enough, as device and human reaction times in automation
 are tens to hundreds of milliseconds. Roadmap 2.2 found that each durable sync writes a minimum amount, which
-unbatched small writers multiply, so batch syncs draw on a sync budget (spec §3 Group commit, Q-980): four syncs,
+unbatched small writers multiply, so batch syncs draw on a sync budget (spec §3 Group commit, Q-980): eight syncs,
 refilled at one per interval, eight times the least of the latest eight sync times between `sync_interval_floor` (2 ms) and
 `min_sync_interval` (10 ms). It caps host writes for every load, staggered writers included, at 500 batch syncs a
 second on a fast device and 100 on one whose sync takes 1.25 ms or more. Under the budget's rate a batch with
