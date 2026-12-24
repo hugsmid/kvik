@@ -14,7 +14,7 @@ mod watch;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kvik_log::manifest::LostRange;
-use kvik_log::reader::TAIL;
+use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
@@ -194,6 +194,11 @@ impl Latch {
         let new = s.withdrawn.get(*seen..).unwrap_or_default().to_vec();
         *seen = s.withdrawn.len();
         new
+    }
+
+    /// Has the lookups of `reader` scan the segments withdrawn since they last did.
+    pub(crate) fn followed_by(&self, reader: &mut LogReader) {
+        reader.scan_again(&self.lock().withdrawn);
     }
 
     /// Every loss found.

@@ -1,4 +1,4 @@
-use super::parts_and_lookup::{names, passed_over, reader, store};
+use super::parts_and_lookup::{names, reader, store};
 use super::*;
 use crate::facts::Value;
 
@@ -289,7 +289,7 @@ fn a_lookup_under_a_new_reset_stamp_or_generation_drops_the_segment_maps_and_one
 
 /// Q-10420.
 #[test]
-fn a_region_taken_as_lost_and_then_not_is_scanned_again_and_one_never_taken_as_lost_is_not() {
+fn a_segment_to_scan_again_gives_the_facts_of_a_region_that_reads_whole_since() {
     let (fs, log) = store(300);
     log.shutdown().unwrap();
     let first = names(&fs).into_iter().find(|n| n.sealed).unwrap();
@@ -301,25 +301,19 @@ fn a_region_taken_as_lost_and_then_not_is_scanned_again_and_one_never_taken_as_l
         from: i64::MIN,
         to: i64::MAX,
     }];
-    let none = |_: u64, _: u64, _: u64| false;
-    let whole = reader(&fs, 31).lookup(&everything, &none).unwrap();
+    let whole = reader(&fs, 31)
+        .lookup(&everything, &|_, _, _| false)
+        .unwrap();
     let good = fs.read(&path).unwrap()[HEADER_LEN + 40];
-    let poke = |b: u8| fs.poke(&path, HEADER_LEN + 40, &[b]);
-    for taken_as_lost in [true, false] {
-        poke(good ^ 0xFF);
-        let region = passed_over(&fs, first.file_id);
-        let lost = |id: u64, a: u64, z: u64| {
-            taken_as_lost && id == first.file_id && region.0 <= a && z <= region.1
-        };
-        let mut r = reader(&fs, 32);
-        let got = r.lookup(&everything, &lost).unwrap();
-        assert_eq!(got.complete, [taken_as_lost]);
-        assert!(got.facts.len() < whole.facts.len());
-        poke(good);
-        for _ in 0..2 {
-            let got = r.lookup(&everything, &none).unwrap();
-            assert_eq!(got.complete, [taken_as_lost]);
-            assert_eq!(got.facts == whole.facts, taken_as_lost);
-        }
-    }
+    fs.poke(&path, HEADER_LEN + 40, &[good ^ 0xFF]);
+    let mut r = reader(&fs, 32);
+    // Taken as lost throughout, as a region the manifest records is.
+    let mut facts = || r.lookup(&everything, &|_, _, _| true).unwrap().facts;
+    let short = facts();
+    assert!(short.len() < whole.facts.len());
+    fs.poke(&path, HEADER_LEN + 40, &[good]);
+    assert_eq!(facts(), short);
+    r.scan_again(&[first.file_id]);
+    let got = r.lookup(&everything, &|_, _, _| true).unwrap();
+    assert_eq!(got.facts, whole.facts);
 }

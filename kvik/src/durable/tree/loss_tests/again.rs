@@ -267,3 +267,25 @@ fn a_loss_the_job_folded_without_and_withdrawn_before_any_answer_discards_the_tr
     assert_eq!(assert_day(&st, true, "written again"), before);
     st.w.shutdown().unwrap();
 }
+
+/// Q-10420: the lookups of the process have passed the region over, and the record still names it.
+#[test]
+fn a_recorded_loss_withdrawn_in_the_run_that_found_it_is_in_the_facts_and_the_nodes_again() {
+    let mut st = whole("again-recorded-withdrawn");
+    let (before, _, _) = day(&st, &reader(&st));
+    let region = Region::batch(&st.fs, &st.dir, 1);
+    region.lost(&st.fs, &st.dir);
+    meet(&mut st, Start::SameBoot);
+    settle(&st);
+    let lost = assert_day(&st, true, "recorded");
+    assert!(lost[0].contains("count: 101"), "{}", lost[0]);
+    region.reads_whole(&st.fs, &st.dir);
+    region.withdrawn(&st.w.latch);
+    let (got, want, _) = day(&st, &st.w.reader().unwrap());
+    assert_eq!((&got, &want), (&before, &before), "withdrawn");
+    st.emit(Intent::Normal, &[(1_800, Some(6.0))]);
+    settle(&st);
+    assert_eq!(root(&st).lost, 0);
+    assert_day(&st, true, "written again");
+    st.w.shutdown().unwrap();
+}

@@ -12976,12 +12976,12 @@ process, so a region the page cache made degraded the store with nothing a perso
 (recommended).** The examination reads the segment from the device with its cache dropped; a hash equal to the
 record's with no invalid region withdraws the found loss from the latch and every finder, counts it in
 `ScrubStats.transient`, and health returns to `Ok`. Open beside it, as before: the reader that passed the region is
-not given its facts again, and the closed ranges already handed to the writer stay taken. Lookups of facts read the
-segment again: one that had passed the region over kept it in its map of the segment, and once the loss was withdrawn
-every later one was `NotAvailable` for the life of the process; the map is now dropped when a region it passed over is
-no longer taken as lost. Pinned by
+not given its facts again, and the closed ranges already handed to the writer stay taken. Lookups of facts scan the
+segment again: one that had passed the region over kept it in its map of the segment, so that every later one was
+`NotAvailable`, or without the region's facts if a record held it, for the life of the process. Pinned by
 `row_1_a_whole_segment_records_nothing_withdraws_the_span_and_counts_transient` and, in `log/src/reader/tests`,
-`a_region_taken_as_lost_and_then_not_is_scanned_again_and_one_never_taken_as_lost_is_not`. **Settle by.** The
+`a_segment_to_scan_again_gives_the_facts_of_a_region_that_reads_whole_since`; in the tree's,
+`a_recorded_loss_withdrawn_in_the_run_that_found_it_is_in_the_facts_and_the_nodes_again`. **Settle by.** The
 examination's review.
 
 ## Q-10421 — An invalid region in a segment whose hash is the record's

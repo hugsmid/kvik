@@ -233,6 +233,7 @@ impl DurableReader {
             );
         }
         let reader = g.as_mut().expect("opened above");
+        self.latch.followed_by(reader);
         reader.serve_through(v.chunks().through());
         let recorded = v.lost_ranges();
         let skip = |file_id: u64, start: u64, end: u64| {
