@@ -17059,8 +17059,8 @@ Lead, durability. Nothing holds a release back to the tree's checkpoint K.
 **Scenario.** A store runs for longer than `log.release_after` with the tree off, or with checkpoints that fail, and
 releases segments above K. The tree continued from K lacks the released facts, and the next checkpoint makes that lasting.
 **Ruled (lead).** A start, a checkpoint and a reader ask the manifest whether anything above K was released, in K's
-generation or a later one, and then discard the tree or read facts. Roots of earlier builds may be wrong already and
-nothing in them tells, so such a root is discarded once where the store has ever released log, by the manifest or
+generation or a later one, and then discard the tree or read facts. A discard that cannot be written leaves the tree
+unstarted, and the next step starts it again. A root that does not say it was judged is discarded once where the store has ever released log, by the manifest or
 because the manifest was rebuilt; a store that released nothing keeps its tree. A root written under the rule has 1 in
 its header's `format_minor` (`format-tree.md` T.12 Released log), a field an earlier build writes as 0 and ignores, so
 after a downgrade the root is judged once more. Pinned in `kvik/src/durable/tree/released_rebuild_tests/above_k.rs` and

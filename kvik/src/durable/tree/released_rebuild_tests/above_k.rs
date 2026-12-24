@@ -198,6 +198,38 @@ fn checkpoints_that_fail_until_the_segments_are_released_leave_no_wrong_tree() {
 }
 
 #[test]
+fn a_discard_the_disk_refuses_is_tried_again_and_a_clean_stop_publishes_nothing_of_the_old_tree() {
+    for op in [FaultOp::Create, FaultOp::Sync] {
+        for step in [false, true] {
+            let at = format!("{op:?}, stepped {step}");
+            let (mut rig, root) = rooted(&format!("above-refused-{op:?}-{step}"));
+            restart(&mut rig, false);
+            go_on(&mut rig, &late());
+            assert!(release(&rig, 9) > 0);
+            rig.w.shutdown().unwrap();
+            rig.config.tree.enabled = true;
+            let kind = std::io::ErrorKind::StorageFull;
+            rig.fs.fail_nth(op, "/tree/", 0, kind);
+            rig.reopen();
+            let synced = rig.w.log().as_ref().unwrap().sync_mark().unwrap();
+            let job = rig.w.tree.as_ref().unwrap();
+            job.step(synced, Duration::ZERO, false);
+            assert_eq!(floor(&rig), root.floor, "{at}: refused");
+            if step {
+                checkpointed(&rig);
+                assert!(floor(&rig) > root.floor, "{at}");
+            }
+            rig.w.shutdown().unwrap();
+            tree_agrees(&rig, &format!("{at}, stopped"));
+            rig.reopen();
+            checkpointed(&rig);
+            assert!(floor(&rig) > root.floor, "{at}");
+            assert!(tree_agrees(&rig, &format!("{at}, opened again")) > 0);
+        }
+    }
+}
+
+#[test]
 fn a_store_without_a_manifest_released_nothing_and_one_that_does_not_read_may_have() {
     let fs = kvik_log::fs::MemFs::new();
     let mut env = crate::env::Env::test(crate::env::ManualClock::new(crate::Timestamp(0)));

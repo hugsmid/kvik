@@ -159,6 +159,19 @@ fn a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts
     w.shutdown().unwrap();
 }
 
+/// The records of a release may be among those the rebuild lost (Q-13814).
+#[test]
+fn a_store_whose_manifest_was_rebuilt_counts_as_one_that_may_have_released_log() {
+    use crate::durable::tree::stretch::ever_released;
+    let (r, store_id) = corrupt_store("rebuilt-released");
+    let w = Writer::open(&r.config).unwrap();
+    w.shutdown().unwrap();
+    let bytes = manifest_bytes(&r.fs, &r.dir);
+    let m = read_manifest(&bytes, &store_id).unwrap();
+    assert!(kvik_log::manifest::released_prefix(&bytes, &m).is_none());
+    assert!(ever_released(&r.dir, &r.config.env, &store_id).unwrap());
+}
+
 #[test]
 fn a_rebuild_changes_no_file_but_the_manifest() {
     let (r, store_id, _) = unnamed_run_store("i14");
