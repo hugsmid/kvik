@@ -386,6 +386,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13598 | §2.3, §6; Q-13289 | What a broken state costs, and its lateness reference, where compacted files hold facts (provisional) |
 | Q-13599 | §2.1; Q-4401 | A new reader gives an alias twice where the log still holds a compacted one (provisional) |
 | Q-13600 | `format.md` A.18; Q-13292, Q-2870, Q-13148 | Derived files a sound writer removes with no newer one (provisional) |
+| Q-13601 | §8 Self-repair, Attention; Q-12749 | Which of two losses a shared finding names, and which acknowledgement sees it (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15400,7 +15401,10 @@ as they were (§8 Attention).
 ## Q-12750 — The order and presence of the repair turn (lead)
 Lead, scheduling. The maintenance thread steps one task at a time, and the chunk job can have work for hours.
 **Provisional default (recommended).** The repair turn is asked first, as its look is cheap and a step is rare, and it
-exists on every start that opens the manifest, with compaction and the scheduled check both off too.
+exists on every start that opens the manifest, with compaction and the scheduled check both off too. A look walks every
+recorded loss, closed ones included, under the lock of the acknowledgements. Measured on an optimised build, on a
+shared machine: 4 µs with 100 open losses and 0.6 µs with 100 closed, 0.18 ms with 10,000 open and 0.07 ms with 10,000
+closed.
 **Settle by.** The next change to the maintenance thread's order.
 
 ## Q-12751 — A repair step may read more than one block (lead)
@@ -15426,7 +15430,9 @@ Lead, API. The model lists a `possible_loss`; the backend did not pass it on.
 
 ## Q-12754 — The self-repair histories replayed through a store (lead)
 Lead, test method. The model's histories live in its own tests, which another crate cannot import.
-**Provisional default (recommended).** The replay restates their operations instead of sharing the file.
+**Provisional default (recommended).** The replay restates their operations instead of sharing the file. The two count
+repeated corruption alike though the model counts an undated corruption as recent and the store counts by date: only a
+finding no record names yet is undated, and the store lists findings from records alone, each dated by its record.
 **Settle by.** When the two drift.
 
 ## Q-12755 — How a corrupt manifest record is named among the corruptions (lead)
@@ -17084,6 +17090,18 @@ that a series directory or group file removed by something else during a `verify
 list it, and a store without either is sound. Pinned by
 `a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row`.
 **Settle by.** The next change to `verify` or to what a writer removes from `derived/`.
+
+## Q-13601 — Which of two losses a shared finding names, and which acknowledgement sees it (lead)
+Lead, API. A segment found damaged once holds two losses recorded after the finding, 3 to 4 and 7 to 8. The finding is
+one corruption (Q-12749) with room for one loss. The model named the last loss, the store the first; and the model's
+`acknowledge_losses` names the finding seen only with the loss it names, the store's did with either. So with the same
+history one alerted after the first acknowledgement and the other did not.
+**Provisional default (recommended).** The model's rule in both: the finding names the last of its losses by identity,
+and its alert stays until that loss is acknowledged, or the finding by `acknowledge_corruptions`. Acknowledging the
+lower loss alone leaves the alert. Acknowledging the last one alone ends it while the lower loss is open; health still
+shows that loss. The alternative, seen once every loss of it is acknowledged, needs a list in the report. Pinned by
+`a_finding_two_losses_share_is_named_and_seen_as_in_the_model` (`kvik/src/durable/acks/tests/model_states.rs`).
+**Settle by.** The next public API review.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
 Lead, delivery. Open, given a default.

@@ -23,6 +23,8 @@ use crate::{LossReport, Position, Span, Timestamp};
 pub(crate) struct Acks {
     closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
+    /// The loss each corruption names: the last of those it caused (`spec.md` §8 Attention).
+    caused: BTreeMap<Corruption, Position>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
 }
 
@@ -109,7 +111,7 @@ impl Acks {
         let mut caused: BTreeMap<Corruption, Position> = BTreeMap::new();
         for (id, r) in &losses {
             for k in &r.causes {
-                caused.entry(*k).or_insert(*id);
+                caused.insert(*k, *id);
             }
         }
         // Spec §8 Attention: a corrupt manifest record is named by its rebuild's identity epoch, which dates it; a
@@ -165,6 +167,7 @@ impl Acks {
         Self {
             closings,
             losses,
+            caused,
             corruptions,
         }
     }
@@ -267,7 +270,7 @@ impl Acks {
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
-    /// for, and the corruption each recorded one came from (`spec.md` §8 Attention).
+    /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601).
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
@@ -287,6 +290,7 @@ impl Acks {
             .iter()
             .filter_map(|i| self.losses.get(i))
             .flat_map(|r| r.causes.iter().copied())
+            .filter(|k| self.caused.get(k).is_some_and(|named| ids.contains(named)))
             .collect();
         (losses, seen)
     }

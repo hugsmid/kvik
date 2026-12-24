@@ -1038,7 +1038,8 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
     // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
     // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
+// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. A finding two losses share names the last of them in `loss`,
+// and acknowledging that one names it seen (Q-13601). acknowledge_corruptions leaves out an id no record shows
 // (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
 // ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
 // (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing

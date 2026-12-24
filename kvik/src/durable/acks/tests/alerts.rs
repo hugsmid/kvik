@@ -60,7 +60,7 @@ fn within(d: Duration) -> Span {
     Span::try_from(d).unwrap()
 }
 
-fn listed(file_id: u64, first: u64, last: u64) -> FileDescription {
+pub(super) fn listed(file_id: u64, first: u64, last: u64) -> FileDescription {
     FileDescription {
         kind: kind::LOG_SEGMENT,
         class: FileClass::None,
@@ -367,7 +367,7 @@ fn a_loss_names_the_latest_finding_of_its_segment_up_to_its_last_position() {
 }
 
 #[test]
-fn a_finding_two_losses_share_names_the_lowest() {
+fn a_finding_two_losses_share_names_the_last() {
     let seg = listed(4, 1, 9);
     let acks = acks_of(&[
         Body::Sealed(vec![seg.clone()]),
@@ -380,7 +380,7 @@ fn a_finding_two_losses_share_names_the_lowest() {
         file_id: 4,
         epoch: Some(2),
     };
-    assert_eq!(ids(&acks), [(id, Some(Position::new(0, 3)))]);
+    assert_eq!(ids(&acks), [(id, Some(Position::new(0, 7)))]);
 }
 
 pub(super) fn fault(w: &Writer) {
