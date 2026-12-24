@@ -132,8 +132,8 @@ fn the_writers_reader_serves_the_rebuilt_root_once_settle_ends_a_rebuild_owed_fr
 
 #[test]
 fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty() {
-    // No timed sync of the mark comes between the readings and the power loss.
-    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    // A timed sync of the mark between the readings and the power loss would leave no reset.
+    crate::durable::tree::tests::MARK_SYNC.set(Duration::from_secs(3_600));
     let mut rig = Rig::new_hand("root-reset-stretch");
     let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
     rig.emit(Intent::Normal, &first);

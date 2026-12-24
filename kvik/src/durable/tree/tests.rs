@@ -46,6 +46,7 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
         .log(LogConfig {
             // The least segment: the memory filesystem zero-fills and copies a whole segment at each open and sync.
             segment_size: 16 << 20,
+            mark_sync: crate::config::MarkSync::Interval(MARK_SYNC.get()),
             ..LogConfig::default()
         })
         .env(env);
@@ -67,6 +68,8 @@ pub(super) fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writ
 }
 
 thread_local! {
+    /// The interval of the timed mark sync of the stores this thread opens.
+    pub(super) static MARK_SYNC: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1)) };
     static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1 << 31)) };
     static SKEW: Arc<std::sync::atomic::AtomicU64> = Arc::default();
 }
