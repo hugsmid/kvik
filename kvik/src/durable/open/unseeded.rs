@@ -78,7 +78,8 @@ pub(super) fn compacted(
     })
 }
 
-/// The error of the first segment passed over that does not even open, such as a link in its place (Q-13040).
+/// The error of the first segment passed over that is there but may not be opened: no regular file (Q-13040) or shut to
+/// this account (Q-13157).
 fn unopened(env: &Env, dir: &Path, skipped: &[(u32, u64)]) -> Option<OpenError> {
     skipped.iter().find_map(|&(generation, file_id)| {
         let name = kvik_log::name::SegmentName {
@@ -88,6 +89,8 @@ fn unopened(env: &Env, dir: &Path, skipped: &[(u32, u64)]) -> Option<OpenError> 
         };
         let path = dir.join(kvik_log::store::LOG_DIR).join(name.to_string());
         let source = env.fs.open(&path, kvik_log::fs::OpenMode::Read).err()?;
-        Some(OpenError::Io { path, source })
+        use std::io::ErrorKind::{InvalidInput, PermissionDenied};
+        matches!(source.kind(), InvalidInput | PermissionDenied)
+            .then_some(OpenError::Io { path, source })
     })
 }
