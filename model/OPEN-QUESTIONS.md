@@ -17349,6 +17349,7 @@ the region. A run stopped before its scan has come to the region leaves the dire
 Lead, reads. Limits of Q-13773.
 1. A swap: of two recorded ranges one reads whole and the other is lost, and between two starts they change places. The
    count is equal and the tree is kept (as Q-13288).
+   So it is when one start records a loss that a checkpoint had already answered and reads another recorded range whole.
 2. A range of several batches of which only some read whole counts as not left out. If more or fewer of them read whole
    later, the count does not move.
 3. When the segment of a region that reads whole is released, later starts no longer read it and count it as lost: one
@@ -17365,11 +17366,16 @@ then mean something else.
 ## Q-13776 — A loss answered but never recorded, whose region the next start reads whole (lead)
 Lead, reads, correctness. A process finds a loss, a checkpoint discards the tree and writes it again without the region,
 and the process ends before any start has recorded the loss. The next start reads the region whole. The nodes leave its
-facts out, and nothing on disk says so: a found loss is not in the root's `lost`. By reading; no store was seen to
-reach it.
+facts out, and nothing on disk says so: a found loss is not in the root's `lost`. By reading. A reader process that opens
+over the region read whole, before the writer's next checkpoint, is in the same place.
+One case of it was measured and is closed. A start records the loss and discards the tree, and the region then reads
+whole. A new reader counts no loss, refuses the newest root, which counts one, and took the root from before the start,
+which counts none: 101 where the facts gave 103. A reader now takes no root of another floor than the newest
+(`format-tree.md` T.12).
 **Provisional default (adopted).** Left as it is. It needs damage that comes and goes across a restart.
 **Recommended.** Let `lost` count the found losses the nodes were written without too. The next start then counts fewer
 and discards, at the cost of a second discard whenever the start does not count the loss the same way.
+**Pinned by.** The closed case: `a_reader_takes_no_root_from_before_a_discard_once_the_region_reads_whole`.
 **Settle by.** The next change to the tree root's format, or the change that records a loss while the store runs.
 
 ## Q-13777 — A loss the tree job folded without, withdrawn before a discard answered it (lead)

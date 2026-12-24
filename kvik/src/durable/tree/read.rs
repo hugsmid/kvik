@@ -4,7 +4,7 @@
 //! them is asked for and kept in a [`BlockCache`] (design tree-memory section 7). Any doubt gives no tree, or facts
 //! for a part's period, and the read takes facts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -575,7 +575,16 @@ pub(crate) fn at_cut(
             match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
-                    let (r, decoded) = newest_root_from(&*env.fs, dir, c.root.as_ref(), usable)?;
+                    // A discard says that the nodes of every root before it are wrong, which a count that has come
+                    // back to theirs would not (Q-13776).
+                    let newest = Cell::new(None);
+                    let undiscarded = |r: &Root| {
+                        let floor = newest.get().unwrap_or(r.floor);
+                        newest.set(Some(floor));
+                        r.floor == floor && usable(r)
+                    };
+                    let (r, decoded) =
+                        newest_root_from(&*env.fs, dir, c.root.as_ref(), undiscarded)?;
                     c.listed_at = Some(Instant::now());
                     c.decoded += u64::from(decoded);
                     r

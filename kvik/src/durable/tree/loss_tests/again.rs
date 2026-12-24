@@ -268,6 +268,24 @@ fn a_loss_the_job_folded_without_and_withdrawn_before_any_answer_discards_the_tr
     st.w.shutdown().unwrap();
 }
 
+/// Q-13776: the root from before the record counts no loss, though its nodes leave the region out.
+#[test]
+fn a_reader_takes_no_root_from_before_a_discard_once_the_region_reads_whole() {
+    let (mut st, region, before) = found_running("again-older-root");
+    checkpoints(&st);
+    let answered = root(&st);
+    assert!(answered.lost == 0 && !answered.covered.is_empty());
+    st.w.shutdown().unwrap();
+    meet(&mut st, Start::SameBoot);
+    step(&st, Duration::ZERO);
+    let discarded = root(&st);
+    assert!(discarded.lost == 1 && discarded.floor > answered.floor);
+    region.reads_whole(&st.fs, &st.dir);
+    let (got, want, used) = day(&st, &reader(&st));
+    assert_eq!((&got, &want, used), (&before, &before, 0));
+    st.w.shutdown().unwrap();
+}
+
 /// Q-10420: the lookups of the process have passed the region over, and the record still names it.
 #[test]
 fn a_recorded_loss_withdrawn_in_the_run_that_found_it_is_in_the_facts_and_the_nodes_again() {
