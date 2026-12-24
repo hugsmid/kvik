@@ -176,6 +176,9 @@ impl InHand {
 pub(crate) enum Unit {
     More,
     Done,
+    /// It published nothing: what it read showed a recorded region read whole or lost again, so the next checkpoint
+    /// meets the losses anew (Q-13773).
+    Stale,
 }
 
 /// A step's budget on the work clock.
@@ -275,7 +278,7 @@ impl Job {
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
-        let found = self.latch.found_ranges();
+        let found = (self.latch.found_ranges(), self.latch.held_cleared());
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         #[cfg(test)]
@@ -400,6 +403,9 @@ impl Job {
         #[cfg(test)]
         {
             st.work_high = c.high_water();
+        }
+        if self.moved(st.met.as_ref(), ck.cut.v()) {
+            return Ok(Unit::Stale);
         }
         let c = ck.c.take().expect("checked above");
         let rebuilding: BTreeSet<u64> = ck.rebuild.iter().map(|&s| u64::from(s)).collect();

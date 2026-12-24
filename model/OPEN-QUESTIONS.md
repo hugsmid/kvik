@@ -322,6 +322,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (provisional, lead) |
 | Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
 | Q-13584 | §5.6; Q-13287, Q-10445 | A found loss that live compacted files serve discards the tree (provisional, lead) |
+| Q-13773 | §5.6, §7; `format-tree.md` T.12; Q-12661 | A recorded region that reads whole again, and the tree (provisional, lead) |
+| Q-13774 | §7; Q-12671, Q-12661 | A scan or a reader that meets a recorded region that reads whole voids the series directories (provisional, lead) |
+| Q-13775 | §5.6; Q-13773, Q-13288 | What the count of losses left out cannot tell (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -8987,6 +8990,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13582 | 8.5 | With the next change to how a found loss is withdrawn |
 | Q-13583 | 7.4 | With a backfill measured on the target hardware |
 | Q-13584 | 7.4 | With a backfill measured on the target hardware |
+| Q-13773 | 8.5 | With the next change to the tree root's format |
+| Q-13774 | 8.5 | With the next change to the scan below a seed |
+| Q-13775 | 8.5 | With the next change to the tree root's format, or a run that shows one of them |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15272,7 +15278,7 @@ none for a series whose only fact is there), while a start from the whole log an
 way the start gives the same answers. The loss is still reported as recorded, so no loss is hidden, and Q-12661 does
 not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
-voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+voids the directories, so the next start reads the whole log. **Settle by.** Settled by Q-13774, which takes the alternative.
 
 ## Q-12687 — When a reader checks a sealed segment's name (lead)
 Lead, format. A.12 had a reader compare every unlisted sealed segment's header with its name when it opens: one file
@@ -16916,9 +16922,10 @@ Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
 `wide_windows_over_losses_give_what_the_facts_give_or_are_deferred`.
 
 ## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
-Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again
-(as in Q-12661) leaves the count as it was, and so does a manifest rebuild that drops one record when another is added
-before the tree is next compared. The nodes may then differ from the facts while the counts agree.
+Lead, reads. The root holds a count, not the records. A manifest rebuild that drops one record when another is added before
+the tree is next compared leaves the count as it was. The nodes may then differ from the facts while the counts agree.
+A recorded region that reads whole and is then lost again did so too; since Q-13773 each of the two moves the count
+once the process has read the region. What is left of that case is in Q-13775.
 **Provisional default.** Accepted: it needs two faults below one K with no checkpoint or start between them. The
 alternative is a hash of the records, which does fit four bytes but turns a harmless rewrite of a record into a rebuild.
 **Settle by.** The next change to the tree root's format, or a run that shows it.
@@ -17290,3 +17297,54 @@ deliverer's refusal before it.
 do not serve, and marks what they do as answered, so that the deliverer takes the tree again at that checkpoint. It
 must then discard if such a file is later found damaged or recorded lost, so it is a change of its own.
 **Settle by.** A backfill measured on the target hardware (gate 7.4).
+
+## Q-13773 — A recorded region that reads whole again, and the tree (lead)
+Lead, reads, correctness. A start records a region lost and its tree is written without it. The region then reads whole
+(as in Q-12661), the tree takes its facts, and it is lost again. One recorded range holds each find, so the manifest's
+count never moved: the root was kept and a calendar day gave a count of 103 where the facts gave 101. The other way
+round failed too: a tree written while the region was lost gave 101 once the facts gave 103.
+**Provisional default (adopted).** `lost` counts the recorded losses the nodes leave out, and a range of the log counts
+as left out until the process has read whole a batch that reaches it; a find that takes that batch away makes it count
+again. The start's reads, the scan below a seed, each round of a reader and the tree job's own reads of facts all say
+what they read. The writer's start, its checkpoints, a reader's cut and the deliverer's folds compare by that one
+rule, so each change of the region costs one discard, and a region that stays readable one in all. A task of the job
+whose own reads change the answer publishes nothing and begins again. A record of a compacted file always counts, and a
+row a compacted file serves says nothing of the log (Q-10445). The bytes of a root are unchanged. Roots an older build
+wrote while such a region read whole are trusted, as directories of before Q-12661 are: one whose nodes hold the
+region and that counts it lost is discarded once if the region reads whole at the next start, and is wrong if it is
+lost again by then.
+The alternative, to discard whenever a scan takes a batch of a recorded range, discards at every start for as long as
+the region reads whole, and misses the facts a checkpoint or a backfill reads by itself.
+**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs`, `kvik/src/durable/loss/held.rs`,
+`a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole` and, in `sql/tests/statements.rs`,
+`sql_windows_and_buckets_over_a_region_lost_twice_give_what_the_facts_give`.
+**Settle by.** The next change to the tree root's format.
+
+## Q-13774 — A directory written above a recorded region that reads whole again (lead)
+Lead, durability. Q-12671 left this case: a start seeded above the region answers without its facts. With Q-13773 it
+also costs the tree: such a start does not know that the region reads whole, so it counts one loss over a root that
+counts none, and would discard the tree at every start.
+**Provisional default (adopted).** The alternative of Q-12671. Once the background scan, or any read of the writer's
+process, has met a batch of a recorded range that reads whole, the fold writes no series directory and those on disk
+are removed, so the next start reads the whole log. The start that meets it still answers its latest values without
+the region. A run stopped before its scan has come to the region leaves the directory, and the next start tries again.
+**Pinned by.** `a_scan_that_meets_a_recorded_region_that_reads_whole_voids_the_directory` and
+`a_start_seeded_above_a_region_that_reads_whole_discards_once`.
+**Settle by.** The next change to the scan below a seed.
+
+## Q-13775 — What the count of losses left out cannot tell (lead)
+Lead, reads. Limits of Q-13773.
+1. A swap: of two recorded ranges one reads whole and the other is lost, and between two starts they change places. The
+   count is equal and the tree is kept (as Q-13288).
+2. A range of several batches of which only some read whole counts as not left out. If more or fewer of them read whole
+   later, the count does not move.
+3. When the segment of a region that reads whole is released, later starts no longer read it and count it as lost: one
+   more discard, with no wrong answer.
+4. While a region reads whole every start reads the whole log: the accepted cost of Q-12661, now also after a scan has
+   met the region.
+5. Facts the tree job read whole, whose region is lost and met by another read of the process before the job has said
+   what it read, are held as read whole although lost. The next start counts the region and discards the tree.
+**Provisional default (adopted).** Accepted: 1 and 2 need several changes of the disk below one K with no read between
+them, and 5 needs the loss to fall within one read of the job. A hash of the ranges left out, with the batches read whole in each, would tell them apart, in four bytes that
+then mean something else.
+**Settle by.** The next change to the tree root's format, or a run that shows one of them.

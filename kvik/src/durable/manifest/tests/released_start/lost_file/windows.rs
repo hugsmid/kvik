@@ -2,7 +2,7 @@
 //! Q-13286).
 
 use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
-use super::super::executor_loss::{log_loss, log_loss_over};
+use super::super::executor_loss::log_loss;
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
@@ -69,6 +69,22 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
         unlink(&r, &segments);
     }
     (r, w, id, segments)
+}
+
+/// Damages the first batch of facts of log segment `d`; gives its loss as a start records it. One recorded over a
+/// batch that reads whole is no loss to the tree (Q-13773).
+fn damage_segment(r: &Rig, d: &FileDescription) -> LostRange {
+    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches};
+    let batches = fact_batches(&r.fs, &r.dir);
+    let b = batches.iter().find(|b| b.file_id == d.file_id).unwrap();
+    damage_at(&r.fs, &r.dir, b);
+    let first = (b.first.generation, b.first.sequence);
+    LostRange {
+        identity: first,
+        first,
+        last: (b.last.generation, b.last.sequence),
+        ..log_loss(d)
+    }
 }
 
 fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
@@ -199,7 +215,8 @@ fn a_loss_a_compacted_copy_serves_discards_the_tree_once_and_loses_no_answer() {
     w.shutdown().unwrap();
     drop(w);
     let old = root(&r);
-    log_loss_over(&mut appender(&r), &segments[0]);
+    let loss = Body::LostRange(damage_segment(&r, &segments[0]));
+    appender(&r).append(loss, 13).unwrap();
     let w = open(&r);
     for r in [w.reader().unwrap(), reader(&r)] {
         let (got, want, _) = counts(&r, id);
@@ -225,7 +242,7 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let (r, w, id, segments) = two_files("lost-window-running", false);
     let whole = settled(&r, &w, id);
     let old = root(&r);
-    let loss = Body::LostRange(log_loss(&segments[0]));
+    let loss = Body::LostRange(damage_segment(&r, &segments[0]));
     slot(&w).wait().unwrap().append(loss, 13).unwrap();
     put(&w, id, WEEK);
     let rebuilt = settled(&r, &w, id);

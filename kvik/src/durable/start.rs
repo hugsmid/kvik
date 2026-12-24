@@ -207,6 +207,7 @@ pub(crate) fn read_kept(
         if !found.is_empty() {
             latch.note(&found);
         }
+        latch.read_events(reader.lost_ranges(), &u.events);
         for e in u.events {
             match e {
                 ReadEvent::Batch(b) => {
@@ -264,6 +265,7 @@ pub(crate) fn read_whole(
     if !found.is_empty() {
         latch.note(&found);
     }
+    latch.read_events(reader.lost_ranges(), &events);
     let mut index = Index::default();
     index.apply(&events, update.state.durable);
     let mut lost = Regions::default();
@@ -319,6 +321,7 @@ pub(crate) struct Tail {
     counters: ById<SeriesStats>,
     lost: Regions,
     finder: Finder,
+    recorded: Vec<LostRange>,
     through: kvik_log::writer::Position,
 }
 
@@ -368,6 +371,7 @@ impl Tail {
             counters,
             lost: Regions::default(),
             finder,
+            recorded: Vec::new(),
             through: seed.through,
         }
     }
@@ -375,6 +379,7 @@ impl Tail {
     /// Counts the manifest's lost ranges as regions the pass passed over, as the whole read meets them (Q-1116), so
     /// that a key lookup below the seed skips one (Q-10571).
     pub(crate) fn seed_lost(&mut self, recorded: &[LostRange]) {
+        self.recorded = recorded.to_vec();
         for l in recorded {
             self.lost
                 .insert(l.file_id, l.offset, l.offset.saturating_add(l.length));
@@ -414,6 +419,7 @@ impl Tail {
         if !found.is_empty() {
             latch.note(&found);
         }
+        latch.read_events(&self.recorded, events);
         for e in events {
             match e {
                 ReadEvent::Batch(b) => {

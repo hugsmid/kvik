@@ -157,7 +157,7 @@ pub struct Opening<'a> {
     pub now: Duration,
     /// This start's reset, if the log's start wrote or adopted a recovery entry.
     pub reset_after: Option<PriorReset>,
-    /// The manifest's lost ranges, those this start recorded among them.
+    /// The manifest's lost ranges, those this start recorded among them, less those the caller has read whole (T.12).
     pub lost: &'a [LostRange],
 }
 
@@ -192,7 +192,7 @@ pub struct TreeFiles {
     dir: PathBuf,
     id: Identity,
     root: Root,
-    /// The manifest's lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
+    /// The lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
     /// that has these.
     lost: Vec<LostRange>,
     /// The root before `root`, on disk; its live parts are kept with the current root's (T6).
@@ -563,10 +563,10 @@ impl TreeFiles {
         f
     }
 
-    /// Takes `lost`, the manifest's lost ranges at the cut the next root's facts are read at, before any is read. The
-    /// tree is discarded when its root was folded without other losses at or below K (Q-13286), or when `also`; true
-    /// then, and when an empty tree's count changed: nothing read before this call may enter the next root. On an
-    /// error before the discarding root is on disk the old ranges are kept, so the next call discards.
+    /// Takes `lost`, the lost ranges the caller counts (T.12) at the cut the next root's facts are read at, before any
+    /// is read. The tree is discarded when its root was folded without other losses at or below K (Q-13286), or when
+    /// `also`; true then, and when an empty tree's count changed: nothing read before this call may enter the next
+    /// root. On an error before the discarding root is on disk the old ranges are kept, so the next call discards.
     pub fn meet_losses(
         &mut self,
         lost: &[LostRange],

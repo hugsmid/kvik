@@ -527,8 +527,8 @@ fn found_below(
 }
 
 /// The one rule for every way to a root (spec §5.6): its nodes leave out as many losses at or below its K as the
-/// manifest records there, `recorded` of a K (Q-13286), and the process has found none there besides, `found` of a K
-/// and a floor (Q-13287).
+/// process counts there, `recorded` of a K over [`Latch::left_out`] (Q-13286, Q-13773), and the process has found
+/// none there besides, `found` of a K and a floor (Q-13287).
 pub(crate) fn losses_fit(
     r: &Root,
     recorded: impl FnOnce(LogPos) -> u32,
@@ -562,12 +562,13 @@ pub(crate) fn at_cut(
     let root = match c.pinned() {
         Some(r) => r,
         None => {
+            let left_out = latch.left_out(v.lost_ranges());
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
             let usable = |r: &Root| {
                 fits(r, store_id, v.cut())
                     && losses_fit(
                         r,
-                        |k| count_lost(&c.counted, v.lost_ranges(), k),
+                        |k| count_lost(&c.counted, &left_out, k),
                         |k, floor| found_below(&c.found, latch, v, (k, floor)),
                     )
             };

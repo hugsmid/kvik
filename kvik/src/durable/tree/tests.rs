@@ -618,11 +618,10 @@ pub(in crate::durable) fn found_loss(st: &Store, first: u64, last: u64) {
     found_loss_in(&st.w, first, last);
 }
 
-/// Has the writer's process find `first..=last` lost, with no byte damaged.
-pub(in crate::durable) fn found_loss_in(w: &Writer, first: u64, last: u64) {
+/// A find of `first..=last` of generation `g`.
+pub(in crate::durable) fn a_find(g: u32, first: u64, last: u64) -> crate::durable::loss::Find {
     use crate::health::{LossCause, LossKind, LossReport, MarkState};
     use crate::types::Position;
-    let g = w.log().as_ref().unwrap().stats().durable.generation;
     let report = LossReport {
         identity: Position::new(g, first),
         kind: LossKind::DataLost,
@@ -646,12 +645,18 @@ pub(in crate::durable) fn found_loss_in(w: &Writer, first: u64, last: u64) {
         generation: g,
         sequence,
     };
-    w.latch.note(&[crate::durable::loss::Find {
+    crate::durable::loss::Find {
         report,
         file_id: 1,
         span: (0, 1),
         closed: (at(first), at(last)),
-    }]);
+    }
+}
+
+/// Has the writer's process find `first..=last` lost, with no byte damaged.
+pub(in crate::durable) fn found_loss_in(w: &Writer, first: u64, last: u64) {
+    let g = w.log().as_ref().unwrap().stats().durable.generation;
+    w.latch.note(&[a_find(g, first, last)]);
 }
 
 #[test]

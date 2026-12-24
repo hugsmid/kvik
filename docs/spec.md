@@ -684,7 +684,9 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
   records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
-  stale. A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
+  stale. A recorded loss that the process has read whole again counts as none, in that number and in the root's, until
+  it is found lost once more; a process that has not read the region cannot know, and counts it as lost (Q-13773). A
+  process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
   that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
   reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
   (Q-13287). A loss found above the checkpoint, or while the tree is empty, needs no discard: the next checkpoint reads
@@ -1032,7 +1034,11 @@ rules, identities and resume.
   Q-12526: an older stamp may predate another reset below `through`); a position at or below a series
   directory's `through` lost since it was written (a new lost range or one extended under its identity) makes it no
   longer one. None is written from a batch that holds a position of a recorded lost range, and those on disk are
-  removed: the region reads whole again but may be lost again uncounted (Q-12661). A part of the log directory whose
+  removed: the region reads whole again but may be lost again uncounted (Q-12661). They are removed too when the scan
+  below a seed, or a reader of the writer's process, meets such a batch, so the next start reads the whole log
+  (Q-13774). That rule is for series directories only. A root of the summary tree is covered by the count it holds of
+  the recorded losses its nodes leave out (§5.6): a recorded range of the log with a batch the process has read whole,
+  and has not found lost since, is not left out and not counted (Q-13773). A part of the log directory whose
   segments the catalogue no longer describes (a replaced segment, a restore, a manifest rebuild) is not used.
 - **Reset stamp and saved points.** The mark carries the current reset stamp: zero until the first reset, then
   the stamp of the last recovery entry a start wrote (§3 Recovery rules 1 and 3) or of the last restore record (§8

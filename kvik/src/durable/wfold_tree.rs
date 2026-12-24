@@ -75,6 +75,7 @@ impl TreeSeat {
     /// comes from this store's own job.
     fn fits(&self, root: &Root, series: u32, head: LogPos) -> bool {
         let recorded = self.latch.recorded();
+        let left_out = self.latch.left_out(&recorded);
         root.header.generation == self.id.generation
             && root.header.store_id == self.id.store_id
             && root.reset == self.id.reset
@@ -82,7 +83,7 @@ impl TreeSeat {
             && served(root, u64::from(series))
             && losses_fit(
                 root,
-                |k| count_lost(&self.counted, &recorded, k),
+                |k| count_lost(&self.counted, &left_out, k),
                 |k, floor| self.latch.unanswered_below(&recorded, k, floor),
             )
     }

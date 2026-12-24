@@ -168,6 +168,8 @@ struct State {
     merge: Option<Merge>,
     /// A backfill walk in hand, kept across checkpoints that do not touch it (Q-2651).
     fill: Option<fill::Fill>,
+    /// What the tree's nodes were to leave out when the losses were last met.
+    met: Option<losses::Met>,
     /// No work before this, after a step that used its budget.
     rest_until: Option<Duration>,
     /// The interval steps begun in the last [`work::CAP_WINDOW`] that did work, as `(start, work)` (Q-2650).
@@ -378,6 +380,12 @@ impl Job {
                 st.task = self.ended(st, h, now);
                 true
             }
+            Ok(Unit::Stale) => {
+                h.abandon();
+                st.fill = None;
+                st.due = Some(now);
+                true
+            }
             Err(e) => {
                 self.failed(st, h, e, now);
                 false
@@ -433,6 +441,10 @@ impl Job {
                 Ok(Unit::More) => {}
                 Ok(Unit::Done) => {
                     let _ = self.ended(st, h, now);
+                    return;
+                }
+                Ok(Unit::Stale) => {
+                    h.abandon();
                     return;
                 }
                 Err(e) => {
@@ -622,14 +634,14 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
-        let recorded = self.latch.recorded();
+        let left_out = self.latch.left_out(&self.latch.recorded());
         let at = Opening {
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
-            lost: &recorded,
+            lost: &left_out,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let found = self.latch.found_ranges();
@@ -733,6 +745,7 @@ fn facts_of(
 ) -> Result<Vec<Fact>, String> {
     let mut rows: Vec<Stored> = Vec::new();
     each_row(r, v, plan, from, to, |s| rows.push(s)).map_err(|e| e.to_string())?;
+    losses::report(r, v, &rows);
     Ok(facts_from(series, rows))
 }
 

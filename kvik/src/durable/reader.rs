@@ -453,7 +453,6 @@ impl DurableReader {
     }
 
     /// The losses its process found.
-    #[cfg(test)]
     pub(crate) fn latch(&self) -> &Arc<Latch> {
         &self.latch
     }

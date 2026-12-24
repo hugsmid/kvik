@@ -1,31 +1,57 @@
 //! The losses the process found, met by the job (Q-1429, Q-2182, Q-13287): a discard answers those found before the
-//! facts of its next nodes are read, a checkpoint those above the K it starts from.
+//! facts of its next nodes are read, a checkpoint those above the K it starts from. A recorded loss counts while no
+//! batch of it was read whole (Q-13773); what the job itself reads may show that.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
 
 use super::{Job, State};
+use crate::durable::index::Stored;
 use crate::durable::read::view::View;
+use crate::durable::reader::DurableReader;
+
+/// The recorded losses the next nodes leave out ([`crate::durable::loss::Latch::left_out`]), and the latch's
+/// `held_cleared` before the cut their facts are read at.
+pub(super) struct Met {
+    left_out: Arc<[LostRange]>,
+    cleared: u64,
+}
+
+/// Tells the latch of the `rows` read from the log inside a recorded range: the start's scan or a reader may not have
+/// come to them yet. A compacted copy's rows say nothing of the log (Q-10445).
+pub(super) fn report(r: &DurableReader, v: &View, rows: &[Stored]) {
+    if v.lost_ranges().is_empty() {
+        return;
+    }
+    let log = rows
+        .iter()
+        .map(|s| s.position)
+        .filter(|&p| !v.chunks().compacted(p));
+    r.latch().read_rows(v.lost_ranges(), log);
+}
 
 impl Job {
-    /// Whether a loss this run found, that no lost range of the manifest held at the start and no discard has
-    /// answered for nodes of floor `floor`, begins at or below `k`.
+    /// Whether a loss this run found, that no lost range of the manifest holds and no discard has answered for nodes
+    /// of floor `floor`, begins at or below `k`.
     pub(super) fn lost_below(&self, k: LogPos, floor: u64) -> bool {
         self.latch
             .unanswered_below(&self.latch.recorded(), k, floor)
     }
 
     /// Discards the tree if its nodes may hold facts of a loss at or below its K, as recorded at the cut of `v` or as
-    /// found; `found` are the latch's ranges from before that cut was taken. True when nothing read before this call
-    /// may enter the next root.
+    /// found; `found` and `cleared` are the latch's from before that cut was taken. True when nothing read before this
+    /// call may enter the next root.
     pub(super) fn meet_losses(
         &self,
         st: &mut State,
         v: &View,
-        found: Vec<(LogPos, LogPos)>,
+        (found, cleared): (Vec<(LogPos, LogPos)>, u64),
         now: Duration,
     ) -> Result<bool, String> {
+        let left_out = self.latch.left_out(v.lost_ranges());
         let files = st.files.as_mut().expect("started");
         let root = files.root();
         let k = root.checkpoint;
@@ -34,7 +60,7 @@ impl Job {
         let unrecorded = self.lost_below(k, root.floor);
         let wall = self.env.clock.wall().0;
         let discarded = files
-            .meet_losses(v.lost_ranges(), unrecorded, wall, now)
+            .meet_losses(&left_out, unrecorded, wall, now)
             .map_err(|e| e.to_string())?;
         let anew = discarded || (empty && unrecorded);
         if anew {
@@ -42,7 +68,22 @@ impl Job {
         } else {
             self.latch.answer_above(found, k);
         }
+        // Facts a walk in hand read before then may be of a region lost or read whole since.
+        if self.moved(st.met.as_ref(), v) || st.met.as_ref().is_some_and(|m| m.cleared != cleared) {
+            st.fill = None;
+        }
+        st.met = Some(Met { left_out, cleared });
         Ok(anew)
+    }
+
+    /// Whether what the nodes leave out is no longer what `met` says, at the cut of `v`: facts read since the losses
+    /// were met may enter no root, whose count would not be theirs.
+    pub(super) fn moved(&self, met: Option<&Met>, v: &View) -> bool {
+        met.is_some_and(|m| {
+            let now = self.latch.left_out(v.lost_ranges());
+            m.cleared != self.latch.held_cleared()
+                || !(Arc::ptr_eq(&now, &m.left_out) || now == m.left_out)
+        })
     }
 
     /// Discards the started tree because the log above K was released (A2.3 (e)).

@@ -3,6 +3,7 @@
 //! that finds them for `losses` and `health` (Q-927), and the [`Latch`] holds what every finder of the process found.
 
 mod finder;
+mod held;
 mod regions;
 mod reports;
 mod served;
@@ -45,6 +46,7 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    held: held::Held,
     standing: standing::Standing,
 }
 
@@ -85,6 +87,7 @@ impl Latch {
             if grew && f.closed.0 <= f.closed.1 {
                 s.closed.push(f.closed);
             }
+            s.lose_held(f.closed.0, f.closed.1);
             // A region at the tail is met again with a later last position.
             if grew || !s.found.iter().any(|f| f.kind == l.kind && covers(f, l)) {
                 s.standing.changed();
