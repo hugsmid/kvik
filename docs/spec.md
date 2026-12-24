@@ -365,8 +365,9 @@ A.10) is treated as a different boot. The rules apply in this order:
    with no sync between them, whose pages a power loss or a remount left unwritten while a later batch's reached the
    disk. Either way it may have been acknowledged and delivered, and it is handled as corruption. Later complete batches are kept and nothing is
    overwritten. The byte and position range, from the last valid batch (with none, from the last sealed segment's
-   end or, with no sealed segment of the current generation, its first position: 1 in generation 0, the restore
-   record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
+   end or, with no sealed segment of the current generation, one past the released prefix (§7) its residence records
+   name, or with none its first position: 1 in generation 0, the restore record's in a restored generation, Q-264,
+   Q-13290) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
    by step 4 below; neither makes the store read-only. In the log from before a restore (§8) the positions are of the
    segment's own generation and end, at the tail, at that segment's last position or the restored end, whichever is
    lower; that loss is reported and not recorded (Q-13338). Its positions are not reused. A lost range is a reset point

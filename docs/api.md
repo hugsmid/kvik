@@ -1064,7 +1064,9 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup: a verified copy of the file in the bucket may still replace it, and the
+// already lost returns the same report. A file whose range meets a loss already recorded joins it: the report is that
+// loss's, possibly under a lower identity, with the file's own in `absorbed` (Q-13290).
+// Backup: a verified copy of the file in the bucket may still replace it, and the
 // bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
 // unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only
 // once backup attach sets the copy's source (roadmap 8.1d). Each repair from a copy not yet named seen keeps the

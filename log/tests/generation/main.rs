@@ -7,7 +7,8 @@ use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::encode_block;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::manifest::{
-    LossCause, LostRange, RECORD_LOST_RANGE, RECORD_RESTORE, encode_record, read_manifest,
+    LossCause, LostRange, RECORD_LOST_RANGE, RECORD_RESIDENCE, RECORD_RESTORE, encode_record,
+    read_manifest, released_prefix,
 };
 use kvik_log::mark::ResetStamp;
 use kvik_log::name::SegmentName;
@@ -276,6 +277,59 @@ fn a_restored_generations_lowest_segment_damaged_zeroed_or_missing_is_a_recorded
             );
         }
     }
+}
+
+/// Appends a residence record releasing one segment of `generation`, its positions 1 to `last`.
+fn release_through(r: &Rig, generation: u32, last: u64) {
+    let g = generation.to_le_bytes();
+    let mut segment = vec![0; 80];
+    (segment[0], segment[2]) = (1, 1);
+    for at in [4, 16, 28] {
+        segment[at..at + 4].copy_from_slice(&g);
+    }
+    segment[8..16].copy_from_slice(&1u64.to_le_bytes());
+    segment[20..28].copy_from_slice(&1u64.to_le_bytes());
+    segment[32..40].copy_from_slice(&last.to_le_bytes());
+    let epoch = manifest_of(r).last_epoch() + 1;
+    let mut body = [epoch.to_le_bytes(), 1u64.to_le_bytes(), T0.to_le_bytes()].concat();
+    field(&mut body, 1, &segment);
+    field(&mut body, 2, &[1]);
+    let mut record = Vec::new();
+    encode_block(RECORD_RESIDENCE, 0, &body, &mut record).unwrap();
+    let path = dir().join("MANIFEST");
+    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    f.write_at(&record, f.len().unwrap()).unwrap();
+    f.sync_all().unwrap();
+    let released = released_prefix(&r.fs.read(&path).unwrap(), &manifest_of(r)).unwrap();
+    assert_eq!(released.through, Some(at(generation, last)));
+}
+
+fn lost_after_a_start(r: &mut Rig) -> Vec<((u32, u64), (u32, u64))> {
+    r.open();
+    let lost = r.lost_ranges();
+    lost.into_iter().map(|(_, l)| (l.first, l.last)).collect()
+}
+
+/// Q-13290: a release of an earlier generation does not move the restored one's log start.
+#[test]
+fn a_residence_record_of_an_earlier_generation_leaves_a_restored_generations_first_position() {
+    let mut r = unsealed_in_generation_1();
+    let last = damage_lowest(&mut r, 2);
+    release_through(&r, 0, 1_000);
+    assert_eq!(lost_after_a_start(&mut r), [((1, 1), (1, last))]);
+}
+
+/// Q-13290, with no batch left from which a gap could be read.
+#[test]
+fn a_lost_tail_with_no_segment_left_starts_above_the_released_prefix() {
+    let mut r = unsealed_in_generation_1();
+    let last = r.mark().last_sequence;
+    r.kill();
+    for (_, path) in r.segments().iter().filter(|(n, _)| n.generation == 1) {
+        r.fs.remove_file(path).unwrap();
+    }
+    release_through(&r, 1, 3);
+    assert_eq!(lost_after_a_start(&mut r), [((1, 4), (1, last))]);
 }
 
 /// A rule 2 region found in a restored generation is recorded in that generation, also beside a loss of generation 0
@@ -601,13 +655,14 @@ fn writing_until_four_open_segments(mut r: Rig) -> Rig {
 }
 
 /// A restore record (`0x25`) of generation 1 carrying `carried` as field 6, the nested lost-range field list.
+fn field(out: &mut Vec<u8>, id: u16, v: &[u8]) {
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&(v.len() as u16).to_le_bytes());
+    out.extend_from_slice(v);
+    out.resize(out.len().div_ceil(4) * 4, 0);
+}
+
 fn restore_record(epoch: u64, carried: &LostRange) -> Vec<u8> {
-    fn field(out: &mut Vec<u8>, id: u16, v: &[u8]) {
-        out.extend_from_slice(&id.to_le_bytes());
-        out.extend_from_slice(&(v.len() as u16).to_le_bytes());
-        out.extend_from_slice(v);
-        out.resize(out.len().div_ceil(4) * 4, 0);
-    }
     let pos = |(g, s): (u32, u64)| [&g.to_le_bytes()[..], &s.to_le_bytes()[..]].concat();
     let mut nested = Vec::new();
     field(&mut nested, 1, &pos(carried.identity));

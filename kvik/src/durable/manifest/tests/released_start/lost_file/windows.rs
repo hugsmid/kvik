@@ -33,7 +33,10 @@ fn open(r: &Rig) -> Arc<Writer> {
 
 /// A compacted run whose facts lie two weeks apart, the positions of one file inside the range of the other's, under
 /// a tree only the test steps; its segments, released and unlinked or kept.
-fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+pub(super) fn two_files(
+    name: &str,
+    released: bool,
+) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -76,7 +79,7 @@ fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }
 
-fn width(f: &FileDescription) -> u64 {
+pub(super) fn width(f: &FileDescription) -> u64 {
     f.range.map_or(0, |(a, b)| b.1 - a.1)
 }
 
@@ -136,8 +139,7 @@ fn lose_one(
     assert!(used > 0 && held.unwrap() == before);
     let f = live_compacted(w).into_iter().max_by_key(width).unwrap();
     damage(r, &f);
-    // Inside a range a start recorded, the call finds no report of its own to return (Q-13290).
-    let _ = w.record_file_lost(call(&f));
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     assert_eq!(lost_and_retired(w, &f), (true, true));
     let (got, want, _) = counts(&own, id);
     // Q-13289: a running reader then knows no series of a released prefix.

@@ -69,6 +69,11 @@ fn record_position(p: Position) -> RecordPosition {
     (p.generation, p.sequence)
 }
 
+/// Every identity `l` stands for, its own first.
+pub(crate) fn identities(l: &LossReport) -> impl Iterator<Item = Position> + '_ {
+    std::iter::once(l.identity).chain(l.absorbed.iter().copied())
+}
+
 impl Acks {
     pub(crate) fn of(c: &Catalogue) -> Self {
         let closings = c
