@@ -179,8 +179,9 @@ enum Op {
     Ranked(i64, u64, u8),
     /// Retires the spare series, which opens a floor on it (design A1.2); a second retirement changes nothing.
     Retire,
-    /// Commits with the clock standing still until the log's batch-sync budget is spent; not generated.
-    Spend,
+    /// Commits on a still clock until the log's batch-sync budget is spent, then retires the spare series, the clock
+    /// still until the log holds the retirement; not generated.
+    RetireSpent,
     /// Stops the store and opens it again on the same files.
     Restart,
     Checkpoint,
@@ -201,9 +202,8 @@ fn op() -> impl Strategy<Value = Op> {
 type Checkpointed = (Root, BTreeMap<Key, Seen>);
 
 /// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end; with the roots, the
-/// budget holds its retirements met.
+/// budget holds its [`Op::RetireSpent`] met.
 fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> (Vec<Checkpointed>, u64) {
-    let holds = |rig: &ChunkRig| rig.w.log().as_ref().unwrap().stats().sync_holds;
     let mut held = 0;
     let at = |ago: i64| -ago * MIN - 7 * S;
     rig.emit(&[(0, -S, 1.0), (spare, -S, 1.0)]);
@@ -232,16 +232,18 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> (Vec<Checkpoin
             }
             Op::Retire => {
                 let t_r = rig.clock.wall();
-                let before = holds(rig);
                 rig.moving(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
-                held += holds(rig) - before;
             }
-            Op::Spend => {
+            Op::RetireSpent => {
                 rig.clock.advance(Duration::from_secs(1));
                 for k in 0..SYNC_BURST {
                     let r = reading(rig, 0, at(70) - k as i64 * S, 1.0, None);
                     assert!(rig.emit_still(&[r]), "each spends one batch sync");
                 }
+                let t_r = rig.clock.wall();
+                let before = rig.sync_holds();
+                rig.moving_once_held(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
+                held += rig.sync_holds() - before;
             }
             Op::Restart => {
                 rig.w.shutdown().unwrap();
@@ -303,7 +305,7 @@ fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
 }
 
 /// One generated history: versions over its roots, then T3 against a rebuild from nothing. Returns the budget holds its
-/// retirements met.
+/// [`Op::RetireSpent`] met.
 fn history(ops: &[Op]) -> Result<u64, TestCaseError> {
     let _watchdog = Watchdog::arm(ops, Duration::from_secs(120));
     let mut rig = ChunkRig::new("versions", 1);
@@ -350,7 +352,7 @@ impl Drop for Watchdog {
 }
 
 /// Commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement after
-/// them blocks on its commit, so it runs while the clock moves.
+/// them blocks on its commit until the clock moves, which it does once the log holds the retirement.
 #[test]
 fn a_retirement_after_back_to_back_commits_returns() {
     let held = history(&[
@@ -360,8 +362,7 @@ fn a_retirement_after_back_to_back_commits_returns() {
         Op::Late(151, Some(127)),
         Op::Revise(161, 95),
         Op::Late(58, Some(185)),
-        Op::Spend,
-        Op::Retire,
+        Op::RetireSpent,
         Op::Revise(111, 56),
         Op::Late(104, Some(84)),
         Op::Checkpoint,

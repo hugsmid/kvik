@@ -65,11 +65,24 @@ fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
 /// needs this: the log's timers, its batch-sync budget among them, run on the manual clock, so a commit that finds the
 /// budget spent waits for a refill that a still clock never brings.
 pub(crate) fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
+    moving_once(clock, || true, f)
+}
+
+/// As [`moving`], with the clock still until `ready` holds.
+fn moving_once<T>(
+    clock: &ManualClock,
+    ready: impl Fn() -> bool + Sync,
+    f: impl FnOnce() -> T,
+) -> T {
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
+            let mut moves = false;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                clock.advance(Duration::from_millis(1));
+                moves = moves || ready();
+                if moves {
+                    clock.advance(Duration::from_millis(1));
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
@@ -180,6 +193,18 @@ impl ChunkRig {
     /// Runs `f`, a call that blocks until its entry commits, while the clock moves (see [`moving`]).
     pub(crate) fn moving<T>(&self, f: impl FnOnce() -> T) -> T {
         moving(&self.clock, f)
+    }
+
+    /// The times the log has held a queued call for a spent batch-sync budget.
+    pub(crate) fn sync_holds(&self) -> u64 {
+        self.w.log().as_ref().unwrap().stats().sync_holds
+    }
+
+    /// Runs `f`, a call that blocks until its entry commits, with the clock still until the log holds the entry for a
+    /// spent batch-sync budget. If the budget is not spent, `f` returns with no hold counted.
+    pub(crate) fn moving_once_held<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = self.sync_holds();
+        moving_once(&self.clock, || self.sync_holds() > before, f)
     }
 
     /// Opens the store again on the same files and configuration, after a shutdown.
