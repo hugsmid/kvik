@@ -340,3 +340,33 @@ fn the_last_arrival_is_found_over_runs_whose_parts_of_a_series_overlap() {
     let got = chunks.last_arrival(ids[0].0, crate::durable::derived::END);
     assert_eq!(got, Some(want.received_at.0));
 }
+
+/// The residence record did not survive (`released_start`'s `..._with_the_residence_record_lost`); the start sees the
+/// release by the segments that are gone.
+#[test]
+fn an_earlier_builds_directory_over_a_release_whose_record_is_gone_is_passed_over_once() {
+    let (r, w, ids) = three_sealed(
+        "heal-unrecorded",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        Timing::Observed,
+        &[(false, &|q| vec![real(q, 0, 70.0)], NONE)],
+    );
+    let gone = compact_and_release(&r, &w, 2, false);
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    unseeded_start(&r);
+    let id = ids[0];
+    let whole = entry(&r, id).unwrap();
+    as_an_earlier_build(&r, &[id]);
+    assert!(!start_and_stop(&r));
+    assert_eq!(entry(&r, id), Some(whole));
+    assert!(newest(&r).1.complete);
+    assert!(start_and_stop(&r), "once");
+    assert_eq!(
+        triggers(&r, id, Condition::above(50.0), SOON),
+        [ConditionState::True]
+    );
+}
