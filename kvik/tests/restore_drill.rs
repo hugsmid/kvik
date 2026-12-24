@@ -256,10 +256,10 @@ fn a_store_made_backup_restores_end_to_end() {
     assert_eq!(got, end);
     let claimed = refused + 1;
     let c = r.open("c");
-    let st = c.stats().restore;
+    let report = c.stats().restore.report.unwrap();
     assert_eq!(
-        (st.generation, st.restored_end, st.drill),
-        (claimed, Some(end), false)
+        (report.generation, report.restored_end, report.drill),
+        (claimed, end, false)
     );
     assert_same(
         &Reads::of(&c.reader(), &ids, p, cut.0),
@@ -473,9 +473,9 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
 }
 
 fn assert_drill(s: &Store, id: SeriesId, end: Position) {
-    let st = s.stats().restore;
-    assert!(st.drill, "{st:?}");
-    assert_eq!(st.restored_end, Some(end));
+    let report = s.stats().restore.report.unwrap();
+    assert!(report.drill, "{report:?}");
+    assert_eq!(report.restored_end, end);
     let e = block_on(s.emit(&[num(id, 9_000, 1.0)]));
     assert!(matches!(e, Err(EmitError::ReadOnly(Fault::Drill))), "{e:?}");
     let e = block_on(s.define_series(gauge("site/z/power")));
@@ -709,7 +709,8 @@ fn a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call() {
     let (_, refused) = r.restored("c", &sink, RestoreMode::Full);
     assert!(refused > 0);
     let c = r.open("c");
-    assert_eq!(c.stats().restore.generation, refused + 1);
+    let report = c.stats().restore.report.unwrap();
+    assert_eq!(report.generation, refused + 1);
     assert_eq!(read(&c.reader(), id, View::History).unwrap().len(), 1);
     block_on(c.shutdown()).unwrap();
     block_on(a.shutdown()).unwrap();

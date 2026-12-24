@@ -373,7 +373,7 @@ impl Run {
         cover.calls += 1;
         let v = self.view();
         let (a, b) = d.span(f).unwrap();
-        let damaged = Damaged::of(
+        let damaged = Damaged::local(
             v.quarantined.iter().copied().chain([pair(&self.m, f)]),
             &v.c,
         );

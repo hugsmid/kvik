@@ -1172,14 +1172,17 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
-//               uploaded_bytes, retries, check: BucketCheckStats }
+//               uploaded_bytes, retries, check: BucketCheckStats }; backed_up_through passes a released segment whose
+//               object was judged lost while uploaded compacted files hold its positions; a restore installs log
+//               segments only, so it still records those positions lost (Q-13558)
 // BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
-//               the latest pass found listed */, lookups, lost, corrupted /* copies judged so in this process */, sampled,
-//               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
+//               the latest pass found listed */, lookups, lost, corrupted /* copies this check judged so in
+//               this process; not one an upload found under the key of a file judged lost, Q-12777 */, sampled, sampled_bytes,
+//               superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
 //               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
 //               step failed; it never counts as a stalled backup */ }
-// RestoreStats { drill, generation, restored_end: Option<Position>,
-//               report: Option<RestoreReport> /* as Store::restore returned it, Q-13038 */ }
+// RestoreStats { report: Option<RestoreReport> /* as Store::restore returned it, with drill, generation and
+//               restored_end; None in a store no restore made, Q-13038, Q-13559 */ }
 // queued_files and queued_bytes count every file with no copy: those the manifest lists and the sealed log segments it
 // does not list yet, a damaged one included, also while the sink fails (Q-13029, Q-13230). BackupStalled gives the same
 // count. queued_records is as of the last upload step
@@ -1308,10 +1311,10 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   count per funnel (Q-13232). A condition's last skipped transition is counted once the consumer has re-attached
   without being sent its state, so none is counted both delivered and skipped, and one still held back is not counted.
   Not built, so not in the interface (the structs and enums are non-exhaustive, so each can be added): the count of
-  orphaned facts, per funnel the evaluations skipped during a restore
-  for lack of local detail (spec §6 Conditions), and restore progress (files and bytes remaining), which is not a health
-  condition (spec §8 Restore). Health reasons to come with their roadmap items: a tzdata change with both versions and
-  the days rebuilt, and reasons for a consumer.
+  orphaned facts, per funnel the evaluations skipped during a restore for lack of local detail (spec §6 Conditions),
+  and restore progress (files and bytes remaining; what a caller sees of a restore in this version is under Backup and
+  restore), which is not a health condition (spec §8 Restore). Health reasons to come with their roadmap items: a
+  tzdata change with both versions and the days rebuilt, and reasons for a consumer.
 
 ## Backup and restore
 ```rust
@@ -1335,9 +1338,11 @@ let report = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new
 pub struct RestoreOptions { pub mode: RestoreMode, pub store_id: Option<[u8; 16]> }   // non-exhaustive; new(mode), From<RestoreMode>
 pub enum RestoreMode { Full /* default */, Drill }   // not Copy
 pub struct RestoreReport { pub store_id: [u8; 16], pub drill: bool, pub generation: u32, pub source_generation: u32, pub restored_end: Position,
-    pub last_commit: Option<Timestamp>, pub claims_passed_over: u32, pub marker_fallback: Option<MarkerFallback>, pub unnamed_files: u64 }   // non-exhaustive
+    pub last_commit: Option<Timestamp>, pub claims_passed_over: u32, pub marker_fallback: Option<MarkerFallback>, pub unnamed_files: u64,
+    pub lost: Vec<RestoreLoss> }   // non-exhaustive
+pub struct RestoreLoss { pub file_id: u64, pub first: Position, pub last: Position }   // non-exhaustive
 pub struct MarkerFallback { pub generation: u32, pub used: u64, pub passed_over: u64 }   // non-exhaustive
-pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
+pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, InService { generation: u32 }, InsideStore { store: PathBuf }, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
 let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest; empty on the model backend
@@ -1392,17 +1397,28 @@ only, boxed `Send` futures):
   key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, and
   `Object { key, source }` for one larger than the sink reads, reported as
   `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
-  lost. A full restore probes the bucket before it claims and refuses one without conditional writes or checksum checks
-  as `Refused` (`NoConditionalWrites`, `NoChecksums`; Q-214); a drill does not probe. A source generation that begins
-  with a restore record this version does not read also fails it before it claims (`Record`; Q-13541). An unfinished
-  restore is resumed by calling `Store::restore` again (Q-164 (c)). `Store::restore` creates the directory when absent
-  and holds its `LOCK` for the whole call (a second restore of it fails `Locked`, an open of it `OpenError::Locked`);
-  `LOCK` alone does not make the directory `NotEmpty`. It returns once every file of the record's fetch set is installed
-  or recorded lost and the generation's first mark is written, in every mode; a call cut short before the mark is
-  finished by calling again. A transient sink fault is retried for as long as it lasts. A directory holding a restore of
-  the other mode is `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is
-  fetched. `NotEmpty`: the directory holds files and no restore record. `Superseded`: another restore claimed a higher
-  generation. `Drill`: the call is refused in a drill's store.
+  lost. A full restore probes the bucket before it claims and refuses one without conditional writes or checksum
+  checks as `Refused` (`NoConditionalWrites`, `NoChecksums`; Q-214); a drill does not probe. A source generation that
+  begins with a restore record this version does not read also fails it before it claims (`Record`; Q-13541). An
+  unfinished restore is resumed by calling `Store::restore` again (Q-164 (c)). `Store::restore` creates the directory
+  when absent and holds its `LOCK` for the whole call (a second restore of it fails `Locked`, an open of it
+  `OpenError::Locked`); `LOCK` alone does not make the directory `NotEmpty`. It returns once every file of the
+  record's fetch set is installed or recorded lost and the generation's first mark is written, in every mode; a call
+  cut short before the mark is finished by calling again, and a restore that is complete answers the same again. For a
+  full restore both hold until its store is first opened for writing; from then on the call fails `InService`, sends
+  no request and changes nothing, as the directory holds facts of its own: restore into a new one. A drill's store
+  takes no writes, so a drill can always be run again. A transient sink fault is retried for as long as it lasts. A
+  directory holding a restore of the other mode is `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175).
+  `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore record; it leaves
+  no `LOCK` there. `InsideStore`: a directory above the one given, by its path as written, holds a `STORE` file;
+  nothing is created (Q-13560). `Superseded`: another restore claimed a higher generation. `Drill`: the call is
+  refused in a drill's store.
+- **A restore's progress** cannot be seen through this interface. `Store::restore` returns only when it has ended, and
+  an open of the directory meanwhile is `OpenError::Locked`. Once the restore record is written, an open after a call
+  that was cut short gives `OpenError::RestoreUnfinished { files_left }`, the files neither installed nor recorded lost;
+  calling `Store::restore` again resumes (Q-12990). Before that, as after a `WrongKey`, the directory is
+  `OpenError::NotAStore`, and an open with `create_if_missing` makes a new, empty store there, into which the restore is
+  then refused as `NotEmpty`: call `Store::restore` again first.
 - **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
   same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
   drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
@@ -1411,11 +1427,13 @@ only, boxed `Send` futures):
   (Q-13171). `claims_passed_over` counts the generations between the two that are taken and hold no
   records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
   checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
-  left out (Q-613). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
+  left out (Q-613). `lost` holds one range for each log segment the bucket no longer holds, or holds damaged, in log
+  order: their facts are not in the restored store. It is what this restore lost: a loss the source had recorded, or one
+  the restored store records later, is in `losses()` and not here (Q-13549). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
   nothing in the bucket to tell, so compare `last_commit` with the time expected (`SECURITY.md`).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
-  go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
-  `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
+  go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore.report`
+  has `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
   and `try_emit` with `EmitError::ReadOnly(Fault::Drill)`; `tick` and the acknowledgements with
   `WriteError::ReadOnly(Fault::Drill)`; the series calls with `DefineError::Write`, `consumer` with
   `ConsumerError::Write` and `record_file_lost` with `RecordLostError::Write` of that error; `attach_backup` and
@@ -1466,6 +1484,8 @@ only, boxed `Send` futures):
   object under a claim's key that is none fails each step with `UploadError::ForeignClaim { generation, key }`: health
   is `BackupStalled` at once with the key in its error, the store goes on taking ingest, and the uploads go on once the
   object is gone. The engine never removes it; a store restored by an earlier build put its claim unsealed (Q-13172).
+  A record in the bucket that does not open or decode, or is larger than the sink reads, fails each step that meets it
+  with `UploadError::Object { key, reason }`, and health has the key in the same way (Q-13168).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back

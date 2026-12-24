@@ -7492,7 +7492,8 @@ first merges the lowest-`seq` run of at most 64 of them, without roll-ups, into 
 enough to stay overlaid (Q-3145); the next pass takes the next run, and once 64 or fewer are left they merge whole
 with roll-ups as before, to the same visible state. A run never splits parts of one `seq`; a tie of more than 64
 parts merges whole, uncapped: a checkpoint's parts of one `seq` are a part a day, so late data over more than 64 days
-of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. 64 leaves room
+of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. A batch that
+would write the period's largest part for less than its own bytes leaves it out (Q-12768). 64 leaves room
 for outputs and the store's other files under 256; 1,000 partial parts take 16 passes. Alternative not taken: merge
 settled periods before the backfill ends.
 Tests: `tree/src/write/merge_tests.rs`
@@ -9867,7 +9868,14 @@ item; no hold on step 3.
 ## Q-4580 — A quarantined file under a due merge
 Lead, durability. Decided.
 **Provisional default (recommended).** The merge planner skips any period group holding a marked or quarantined
-file; the repair is offered whenever no run or merge starts.
+file; the repair is offered whenever no run or merge starts. A file whose only open findings are about its copy in the
+bucket is no such file: its local bytes are whole, no repair is ever offered, and it would keep its period from merging
+until a new copy is recorded, for ever where the key holds other content. For the same reason it holds its positions
+when another file over them is recorded lost (`Damaged::local`, `kvik_files::lost`). Release, retirement and moves
+still take any finding as damage. Tests: `a_file_whose_bucket_copy_is_judged_lost_still_merges`
+(`kvik/src/durable/compact/job/tests/merges/repair.rs`),
+`a_file_of_another_run_with_only_a_bucket_finding_holds_the_range_too`
+(`kvik/src/durable/manifest/tests/released_start/lost_file/model_twin.rs`).
 **Settle by.** Chunks step 4 fix round (done).
 
 ## Q-4581 — The lost-range check and retired inputs on disk
@@ -15662,8 +15670,18 @@ parts beside the batch's large output are under an eighth of it: nothing more is
 **Decision (provisional).** A batch leaves at least `OVERLAID_MOST + 1` out, so the count alone merges the period again.
 From 65 to 96 parts the first batch is then 32 to 63 parts instead of 60 to 64, and a tie in `seq` that fills it merges
 the period whole, above the cap by at most 32 inputs (Q-3135 has this already for a tie of more than 64).
+**The base in a batch.** 40 late days in one checkpoint over a period at rest with 32 small parts are 73 parts. The
+lowest-`seq` batch holds the base, so the base was written twice, once for a few small parts. Where the batch holds the
+base and less than the base's bytes besides, it is taken instead from the lowest `seq` up on one side of the base, the
+side with more parts, still at most `len − 33`. No `seq` is split at either edge: parts of the base's own `seq` stay
+out. Where a tie fills that batch too, the period merges whole, as falling back to the first batch would write the base
+for a part or two. Parts of about one size, as a backfill leaves, are taken as before. Of equal largest parts the one of
+the lowest id is the base.
 Tests: `tree/tests/plan/overlaid.rs`
-`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`, and Q-3145's.
+`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`,
+`a_burst_of_late_days_over_a_period_at_rest_writes_the_base_once`,
+`a_capped_batch_never_takes_the_base_with_less_than_its_bytes_and_splits_no_seq`, `tree/src/write/merge_tests.rs`
+`late_parts_over_a_large_part_merge_first_without_it_to_the_uncapped_result`, and Q-3145's.
 **Settle by.** With Q-3135.
 
 ## Q-12769 — Partial parts of a settled period under an eighth of the largest (lead)
@@ -15698,8 +15716,9 @@ queued again would fail every upload step and stop the backup of everything afte
 so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
 is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
 removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
-4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
-the check run on until a pass records it. With no local copy the
+4 too, where other content appears under the key of an object judged lost: the upload that meets it records it, by the
+`stat` it makes before its `put`, so that later files go up at the next step and not after the next pass. A file
+with no such finding still fails its upload there, and the check's next pass judges it. With no local copy the
 positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
 rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
 a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
@@ -15726,7 +15745,10 @@ older binary start its pass over, and a store with no backup would carry fields 
 when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified, or
 once the record of its finding is appended, so a stop before that repeats it rather than leave a damaged object
 unrecorded. The first pass starts only once a copy is recorded, so an empty bucket does not put the first real check
-off by a period.
+off by a period. A clock behind the last pass's start starts none until it has been behind for an hour on the monotonic
+clock, as for the local check (Q-10389), so a start before the clock is set, and its correction, cost no pass; the hour
+is held in memory, and a pass under way goes on. The hour counts from the end of a pass that ends with the clock
+behind, so one that took longer is not followed at once by another. Pinned in `backup/tests/bucket_check_clock.rs`.
 **Settle by.** The format freeze.
 
 ## Q-12780 — A bucket that answers and has lost many objects at once (lead)
@@ -15763,8 +15785,11 @@ run cover the same range with different series.
 that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
 file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
 hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
-the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
-is evicted before the cold tier, so only hand-built catalogues reach this.
+the finding alone. So when an evicted file is lost and a live sibling of its run covers the same range, no range is
+recorded: one scoped to the log would name positions the sibling holds and a reader still gets. Positions a recorded
+loss names are left out unless a closing record restored them in full. No file is evicted before the cold tier, so only
+hand-built catalogues reach this. Test: `files/tests/bucket_finding.rs`
+`a_file_of_the_same_run_still_holds_the_positions_of_a_lost_file`.
 **Settle by.** The first step that evicts a compacted file.
 
 ## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
@@ -16702,6 +16727,7 @@ stopped at the driver.
 from the directory holds the same in `Stats.restore.report`, and `kvik restore` prints it: the end, the commit time of
 the last fact, both generations, the claimed generations without records between them, an earlier marker checked and the
 count of unnamed files. Pinned in `kvik/src/durable/restore_report_tests.rs` and `cli/tests/restore.rs`.
+`Stats.restore` holds none of it a second time (Q-13559).
 
 ## Q-13039 — Which object a restore could not read, and which store it restores
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
@@ -17953,20 +17979,65 @@ Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verif
 
 ## Q-13549 — What `kvik restore` says of files the backup lost (lead)
 API. A restore records what the bucket no longer holds as lost ranges and completes (spec §8 Restore, Failures and
-end), and `Store::restore` returns its end alone. The tool printed `done` and exited 0 over a hole in the log.
-**Provisional default (recommended).** The tool reads the lost ranges the restore recorded from the new manifest, prints
-each and exits 1, for a drill and a full restore, and again when run again. Losses the source had recorded itself are
-carried and not reported: they say nothing against the backup. A report of the losses in what `Store::restore` returns
-would let every caller do this.
-Test: `cli/tests/restore_binary.rs`
+end), and what `Store::restore` returned did not name them. The tool printed `done` and exited 0 over a hole in the log.
+**Decided.** They are returned to every caller: `RestoreReport::lost`, a range for each segment the restore recorded lost,
+for a drill and a full restore, again when run again, and the same in `Stats.restore.report`. The tool prints each and
+exits 1. Losses the source had recorded itself are carried and not reported: they say nothing against the backup. Nor are
+those the restored store records later, of its own files or its own backup.
+Tests: `kvik/src/durable/restore_report_tests.rs` `a_restore_returns_the_ranges_the_backup_lost`,
+`kvik/src/durable/restore_loss_tests.rs`, `cli/tests/restore_binary.rs`
 `a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when_run_again`.
-**Settle by.** The interface freeze before 1.0.
 
 ## Q-13550 — A sampled verdict no longer owed when its record is due (lead)
 Durability. A sample counts as made once the record of its finding is appended (Q-12779). Between the third bad download
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
+API. Segment 5 is released, so it is on no disk, and its object is judged lost. Nothing can upload it again, and
+`BackupStats::backed_up_through` stopped before it for good. Its facts are in the bucket all the same, in the compacted
+files it was released for. But a restore installs log segments only (Q-11440), so a restore from this bucket still
+records segment 5's positions as lost.
+**Provisional default (recommended).** The figure passes the segment when every live compacted file whose range meets it
+is verified in deep, is not recorded lost, and has its records uploaded, and together their ranges cover the segment.
+Every one of them is needed, since files of one run cover the same range with different series (Q-12783). The finding,
+its alert and health still tell of the lost object. The figure steps back when a merge replaces a verified file over
+such a segment, until the merge's output is uploaded and verified. A segment that is not released still stops the
+figure. Alternative: the figure stops, and says exactly what a restore of today brings back.
+Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13559 — Where `Stats.restore` says what was restored (lead)
+API. `RestoreStats` held `drill`, `generation` and `restored_end`, and its `report` held the three again. In a store no
+restore made the first two read `false` and 0, which also describe a real restore's fields before it is known.
+**Ruled (lead).** The report alone holds them, as it is what `Store::restore` returns; `None` in a store no restore
+made. The progress, `restoring`, `files_left` and `bytes_left`, is out, as neither backend ever set it (Q-13234): a store
+whose restore is unfinished does not open. `RestoreStats` stays, as `report` is left.
+Test: `kvik/src/durable/restore_report_tests.rs` `the_report_after_an_open_is_the_one_the_restore_returned`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13560 — A restore into a directory inside a store (lead)
+API. `--store /srv/store/restored` while `/srv/store` is a store in service: the restore made its own store among the
+other's files.
+**Provisional default (recommended).** Refused as `BackupError::InsideStore`, whether or not a writer runs there, with
+nothing created and no request sent. A directory above counts when it holds a `STORE` file. Only the path as given is
+followed upwards: symbolic links are not resolved, and for a relative path nothing above the working directory is looked
+at. The path is read from its end: a `.` changes nothing, a `..` cancels the next name before it that no other `..` has
+cancelled, and every other name stands. What is left of the path counts as a directory above only when no `..` is
+waiting for its name and at least one name stands. So the directory itself, however written, is never taken for one
+above it, and a restore into `.` can be resumed and run again; `../restores/today` is not inside the working directory.
+The `STORE` file is looked for under the path as written and under the same path with each `name/..` taken out, because
+the restore creates a name that is missing: `new/../../live/restored` lies in `live` whether or not `new` exists. Where
+such a name is a symbolic link the second path may name another directory, and a store there refuses the restore too.
+Alternative: resolve the path first, which needs a call the file system interface does not have.
+Tests: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`,
+`a_store_directory_does_not_lie_inside_itself_however_its_path_is_written`,
+`every_path_of_dots_and_names_finds_the_store_above_it_and_no_other`,
+`every_path_through_missing_names_finds_the_store_above_it_and_no_other`; `cli/tests/restore_binary.rs`
+`a_restore_into_the_working_directory_can_be_run_again`,
+`a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it`.
+**Settle by.** The interface freeze before 1.0.
 
 ## Q-13683 — Whether a tree root carries the staleness limit it was folded under (lead)
 Lead, format. A build from before 1.0 drops the expected interval of a parameter change it does not know. It then folds

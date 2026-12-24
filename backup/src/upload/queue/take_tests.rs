@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use kvik_files::desc::FileClass;
+use kvik_files::quarantine::CopyTried;
+use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_files::restore::RestoredFile;
 use kvik_files::tier::DeepCopy;
 use kvik_log::mark::ResetStamp;
@@ -143,4 +145,53 @@ fn a_judged_copy_counts_as_neither_copied_nor_seen_until_a_later_copy_record() {
     let mut c = cursor();
     let judged = take(&mut c, records.to_vec(), &snap);
     assert_eq!((judged, c.copied_at.get(&f)), (BTreeSet::new(), Some(&4)));
+}
+
+#[test]
+fn a_released_segment_judged_lost_waits_for_its_own_record_though_its_holder_is_uploaded() {
+    let holder = FileDescription {
+        kind: kind::COMPACTED,
+        class: FileClass::Current,
+        file_id: 2,
+        inputs: vec![segment().file_ref()],
+        ..segment()
+    };
+    let publish = kvik_files::record::Publish {
+        left_out: Vec::new(),
+        layouts: Vec::new(),
+        published: vec![holder.clone()],
+        retired: Vec::new(),
+    };
+    let copy = CopyVerified {
+        file: holder,
+        tier: Tier::Deep,
+        copy: DeepCopy {
+            restatement: 0,
+            size: 100,
+            sha256: [4; 32],
+        },
+    };
+    let released = Residence {
+        segments: vec![segment()],
+        residence: RELEASED_DEEP,
+    };
+    let finding = Quarantine {
+        file: segment(),
+        reason: Reason::LostInBucket,
+        copy_tried: CopyTried::Deep,
+    };
+    let records = [
+        record(1, None, Body::Publish(publish)),
+        record(2, None, copy.to_body()),
+        record(3, None, Body::Sealed(vec![segment()])),
+        record(4, None, released.to_body()),
+        record(5, None, finding.to_body()),
+    ];
+    let snap = snapshot(&records, false);
+    let mut c = cursor();
+    take(&mut c, records.to_vec(), &snap);
+    for (uploaded, through) in [(1, None), (2, None), (3, Some((0, 9))), (5, Some((0, 9)))] {
+        c.uploaded = uploaded;
+        assert_eq!(backed_up_through(&c, &snap), through, "{uploaded}");
+    }
 }

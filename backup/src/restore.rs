@@ -23,6 +23,7 @@ mod source;
 mod store;
 
 pub use driver::{Restorer, local_restore};
+pub use local::foreign_files;
 
 /// A restore record found in a store directory (`local_restore`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,9 @@ pub struct LocalRestore {
     pub findings: RestoreFindings,
     /// Files of its fetch set neither installed nor named by a lost-range record.
     pub unfinished: Vec<FileRef>,
+    /// The ranges the restore recorded lost, one a file of its fetch set; losses the store recorded later are not
+    /// among them (Q-13549).
+    pub lost: Vec<LostRange>,
     /// Above every log segment id its `MANIFEST` lists: the restored generation's first file id (Q-8961, Q-11441).
     pub next_file_id: u64,
 }
@@ -43,8 +47,8 @@ pub struct LocalRestore {
 pub trait RestoreDriver: Send {
     /// Finds the store id, checks the key (`WrongKey` before any file is judged), fetches `STORE`, probes the bucket
     /// (Full; format A.17 Probe, Q-214), finds the first generation not taken by `stat` (Q-163), claims it (Full), reads the source records, plans, syncs the record in `MANIFEST`, uploads it
-    /// and reads the claims again (Full). A directory with a restore record resumes; files and no record:
-    /// [`RestoreError::NotEmpty`].
+    /// and reads the claims again (Full). A directory with a restore record resumes, unless its store has been in
+    /// service ([`RestoreError::InService`]); files and no record: [`RestoreError::NotEmpty`].
     fn prepare<'a>(&'a mut self, wall: i64) -> DriverFuture<'a, Result<Prepared, RestoreError>>;
     /// Fetches, verifies and installs one file.
     fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, RestoreStep>;
@@ -154,6 +158,14 @@ pub enum RestoreError {
     /// The directory holds files and no restore record.
     #[error("the directory is not empty")]
     NotEmpty,
+    /// The directory holds a full restore whose store has been opened for writing since; nothing was changed.
+    #[error(
+        "the directory holds a restored store, generation {generation}, that has been in service since"
+    )]
+    InService {
+        /// The generation the restore started.
+        generation: u32,
+    },
     /// The bucket holds no store.
     #[error("the bucket holds no store")]
     NoStore,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -291,6 +291,211 @@ fn a_second_restore_of_a_directory_under_restore_is_locked() {
     assert!(matches!(e, BackupError::Locked), "{e:?}");
 }
 
+fn put_file(fs: &MemFs, path: &str) {
+    let path = Path::new(path);
+    fs.create_dir_all(path.parent().unwrap()).unwrap();
+    let f = fs.open(path, OpenMode::CreateNew).unwrap();
+    f.write_at(b"kept", 0).unwrap();
+}
+
+#[test]
+fn a_restore_refused_as_not_empty_leaves_no_lock() {
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let r = rig();
+        put_file(&r.fs, &format!("{DIR}/notes"));
+        let before = r.fs.paths();
+        let sink = Arc::new(mem_with(&objects(1)));
+        let e = go(sink.clone(), &r, mode).unwrap_err();
+        assert!(matches!(e, BackupError::NotEmpty), "{e:?}");
+        assert_eq!((r.fs.paths(), sink.ops()), (before, 0));
+    }
+}
+
+/// A live store's directory is not judged under its writer, whose files may be half made.
+#[test]
+fn a_restore_into_a_live_store_is_still_locked() {
+    let r = rig();
+    let config = StoreConfig::new(DIR, "Etc/UTC")
+        .create_if_missing(true)
+        .env(r.env.clone());
+    let s = block_on(crate::Store::open(config)).unwrap();
+    let e = go(mem_with(&objects(1)), &r, PlanMode::Full).unwrap_err();
+    assert!(matches!(e, BackupError::Locked), "{e:?}");
+    drop(s);
+}
+
+/// Q-13560.
+#[test]
+fn a_restore_inside_a_store_directory_is_refused_and_creates_nothing() {
+    for (store, dir) in [
+        ("live", "live/restored"),
+        ("live", "live/data/restored"),
+        ("/srv/live", "/srv/live/a/b"),
+        ("", "restored"),
+    ] {
+        let r = rig();
+        put_file(&r.fs, Path::new(store).join(STORE).to_str().unwrap());
+        let before = r.fs.paths();
+        let sink = Arc::new(mem_with(&objects(1)));
+        let e = block_on(restore_with(
+            driver(sink.clone(), &r, PlanMode::Full),
+            dir.into(),
+            &r.env,
+            &ClockPause(r.clock.clone()),
+        ))
+        .unwrap_err();
+        let shown = Path::new(if store.is_empty() { "." } else { store });
+        assert!(
+            matches!(&e, BackupError::InsideStore { store: s } if s == shown),
+            "{dir}: {e:?}"
+        );
+        assert_eq!((r.fs.paths(), sink.ops()), (before, 0), "{dir}");
+    }
+}
+
+#[test]
+fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
+    for (store, dir, above) in [
+        ("", ".", None),
+        ("", "a/..", None),
+        ("", "..", None),
+        ("", "../a", None),
+        ("", "/srv/a", None),
+        ("", "./a", Some(".")),
+        ("", "a/../b", Some(".")),
+        ("", "a/../b/c", Some(".")),
+        ("", "../y/z", None),
+        ("", "x/../../y/z", None),
+        ("", "../restores/today", None),
+        ("live", "live/.", None),
+        ("live", "live/a/..", None),
+        ("live", "live/../other", None),
+        ("live", "live/a/../b", Some("live")),
+        ("live", "live/a/../b/c", Some("live")),
+        ("live", "live/../other/drill", None),
+        ("live", "live/../y/z/w", None),
+        ("live", "new/../live/a", Some("live")),
+        ("live", "new/../live", None),
+        ("live", "new/../other/a", None),
+        ("../live", "new/../../live/a", Some("../live")),
+        (
+            "live/../b/../live",
+            "live/../b/../live/a",
+            Some("live/../b/../live"),
+        ),
+        ("/srv/live", "/srv/live/a/../../other", None),
+        ("/srv/live", "/srv/live/./a", Some("/srv/live")),
+        ("/", "/srv", Some("/")),
+    ] {
+        let r = rig();
+        put_file(&r.fs, Path::new(store).join(STORE).to_str().unwrap());
+        assert_eq!(
+            store_above(&r.fs, Path::new(dir)),
+            above.map(PathBuf::from),
+            "{store:?} {dir}"
+        );
+    }
+}
+
+/// Where `path` leads from the working directory `/v/w/x/y/z/q`, which no path of five parts leaves.
+fn led_to(path: &Path) -> Vec<String> {
+    let path = path.to_str().unwrap();
+    let mut at: Vec<String> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        ["v", "w", "x", "y", "z", "q"].map(String::from).to_vec()
+    };
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                at.pop();
+            }
+            name => at.push(name.into()),
+        }
+    }
+    at
+}
+
+/// The shortest path to a directory [`led_to`] gave.
+fn shortest(root: &str, to: &[String]) -> PathBuf {
+    if root == "/" {
+        return Path::new("/").join(to.join("/"));
+    }
+    let from = led_to(Path::new(""));
+    let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let ups = from[shared..].iter().map(|_| "..");
+    ups.chain(to[shared..].iter().map(String::as_str)).collect()
+}
+
+/// Every path of up to five parts from `.`, `..` and two names.
+fn paths_of_dots_and_names() -> Vec<Vec<&'static str>> {
+    let mut paths = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..5 {
+        let to = paths.len();
+        for i in from..to {
+            for part in [".", "..", "a", "b"] {
+                let mut longer: Vec<&'static str> = paths[i].clone();
+                longer.push(part);
+                paths.push(longer);
+            }
+        }
+        from = to;
+    }
+    assert_eq!(paths.len(), 1 + 4 + 16 + 64 + 256 + 1_024);
+    paths
+}
+
+#[test]
+fn every_path_of_dots_and_names_finds_the_store_above_it_and_no_other() {
+    let paths = paths_of_dots_and_names();
+    let mut found = 0;
+    for (root, parts) in paths.iter().flat_map(|p| [("", p), ("/", p)]) {
+        let written = |n: usize| PathBuf::from(format!("{root}{}", parts[..n].join("/")));
+        let dir = written(parts.len());
+        let target = led_to(&dir);
+        // `MemFs` does not resolve `..`, so a store has its file under each way the path spells its directory.
+        let mut stores: BTreeMap<Vec<String>, BTreeSet<PathBuf>> = BTreeMap::new();
+        for spelt in (0..=parts.len()).map(written) {
+            stores.entry(led_to(&spelt)).or_default().insert(spelt);
+        }
+        for (store, spellings) in stores {
+            let fs = MemFs::new();
+            for s in &spellings {
+                put_file(&fs, s.join(STORE).to_str().unwrap());
+            }
+            let above = target.len() > store.len() && target.starts_with(&store);
+            let got = store_above(&fs, &dir).map(|p| led_to(&p));
+            assert_eq!(got, above.then_some(store), "{dir:?} {spellings:?}");
+            found += usize::from(above);
+        }
+    }
+    assert!(found > 1_000, "{found}");
+}
+
+/// Q-13560: `new/..` opens nothing while `new` is missing, and the restore would create it.
+#[test]
+fn every_path_through_missing_names_finds_the_store_above_it_and_no_other() {
+    let paths = paths_of_dots_and_names();
+    let mut found = 0;
+    for (root, parts) in paths.iter().flat_map(|p| [("", p), ("/", p)]) {
+        let written = |n: usize| PathBuf::from(format!("{root}{}", parts[..n].join("/")));
+        let dir = written(parts.len());
+        let target = led_to(&dir);
+        let stores: BTreeSet<_> = (0..=parts.len()).map(|n| led_to(&written(n))).collect();
+        for store in stores {
+            let fs = MemFs::new();
+            put_file(&fs, shortest(root, &store).join(STORE).to_str().unwrap());
+            let above = target.len() > store.len() && target.starts_with(&store);
+            let got = store_above(&fs, &dir).map(|p| led_to(&p));
+            assert_eq!(got, above.then_some(store), "{dir:?}");
+            found += usize::from(above);
+        }
+    }
+    assert!(found > 1_000, "{found}");
+}
+
 /// Tries a `Store::open` of the directory at its first step.
 struct OpensMidway {
     inner: Box<dyn RestoreDriver>,
@@ -427,6 +632,10 @@ fn restore_errors_map_as_the_api_table_says() {
     let m = |e| format!("{:?}", mapped(e, dir));
     assert_eq!(m(RestoreError::WrongKey), "WrongKey");
     assert_eq!(m(RestoreError::NotEmpty), "NotEmpty");
+    assert_eq!(
+        m(RestoreError::InService { generation: 3 }),
+        "InService { generation: 3 }"
+    );
     assert_eq!(m(RestoreError::NoStore), "NoStore");
     assert_eq!(m(RestoreError::Plan(PlanError::NoRecords)), "NoStore");
     assert_eq!(

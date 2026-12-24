@@ -442,7 +442,8 @@ pub struct SetAsideReport {
 pub struct BackupStats {
     /// A sink is attached.
     pub attached: bool,
-    /// The last position whose files and records are all uploaded.
+    /// The last position whose files and records are all uploaded; a released segment judged lost in the bucket
+    /// counts while uploaded compacted files hold its positions, though a restore still records them lost (Q-13558).
     pub backed_up_through: Option<Position>,
     /// Files queued: every file with no copy, sealed log segments no manifest record lists yet included, counted while
     /// the sink fails too.
@@ -494,14 +495,8 @@ pub struct BucketCheckStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RestoreStats {
-    /// The store is a drill's.
-    pub drill: bool,
-    /// The generation of the latest restore record.
-    pub generation: u32,
-    /// The end it restored.
-    pub restored_end: Option<Position>,
     /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
-    /// of the directory at the open.
+    /// of the directory at the open. `None` in a store no restore made.
     pub report: Option<crate::RestoreReport>,
 }
 

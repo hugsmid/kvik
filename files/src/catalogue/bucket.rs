@@ -60,6 +60,12 @@ impl Catalogue {
         self.latest_finding(f, in_bucket)
     }
 
+    /// The latest uncleared finding about a copy of `f` that is not in the bucket (reasons 1 and 2), with its identity
+    /// epoch.
+    pub fn local_finding(&self, f: FileRef) -> Option<(u64, Reason)> {
+        self.latest_finding(f, |r| !in_bucket(r))
+    }
+
     /// The latest uncleared finding that says `f`'s hot file is damaged (reason 1), by identity epoch.
     pub fn hot_finding(&self, f: FileRef) -> Option<u64> {
         self.latest_finding(f, |r| r == Reason::DamagedOnHot)

@@ -178,7 +178,9 @@ pub enum UploadError {
 /// Where the uploads stand; "stalled" is the caller's rule over `failing_since`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
-    /// The last position whose file, sealed-segment and copy-verified records are all uploaded.
+    /// The last position whose file, sealed-segment and copy-verified records are all uploaded; a released segment
+    /// judged lost counts while uploaded compacted files hold its positions, though a restore still records them
+    /// lost (Q-13558).
     pub backed_up_through: Option<RecordPosition>,
     /// The epoch of the latest marker followed by a read that found no higher claim: what a restore with default
     /// options reads at least (backup design A1.4). 0 until this run has read the bucket.

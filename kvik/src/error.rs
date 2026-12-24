@@ -592,6 +592,20 @@ pub enum BackupError {
     /// The restore directory holds files and no restore record.
     #[error("the restore directory is not empty")]
     NotEmpty,
+    /// The directory holds a full restore whose store has been opened for writing since; nothing was changed.
+    #[error(
+        "the directory holds a restored store (generation {generation}) that has been in service since; nothing was changed"
+    )]
+    InService {
+        /// The generation the restore started.
+        generation: u32,
+    },
+    /// The restore directory lies inside another store's; nothing was created (Q-13560).
+    #[error("the restore directory lies inside the store in {}", .store.display())]
+    InsideStore {
+        /// The directory of that store.
+        store: PathBuf,
+    },
     /// The bucket holds no store.
     #[error("the bucket holds no store")]
     NoStore,

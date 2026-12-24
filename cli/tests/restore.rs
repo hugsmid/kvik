@@ -139,7 +139,7 @@ fn a_drill_exits_0_and_its_directory_serves_the_source_series() {
     assert!(got.contains("site/meter/power"), "{got}");
     let config = kvik::StoreConfig::new(DST, "Etc/UTC").env(f.env.clone());
     let s = block_on(kvik::Store::open(config)).unwrap();
-    assert!(s.stats().restore.drill);
+    assert!(s.stats().restore.report.unwrap().drill);
 }
 
 #[test]
@@ -154,7 +154,8 @@ fn a_full_restore_exits_0_and_opens_as_a_writer() {
     assert!(out.starts_with("restore of restored done"), "{out}");
     let config = kvik::StoreConfig::new(DST, "Etc/UTC").env(f.env.clone());
     let s = block_on(kvik::Store::open(config)).unwrap();
-    assert!(!s.stats().restore.drill && s.stats().restore.generation >= 1);
+    let report = s.stats().restore.report.unwrap();
+    assert!(!report.drill && report.generation >= 1);
 }
 
 /// The lines `args` prints before `next:`, and the report of the store it leaves in `dir`.
@@ -327,6 +328,12 @@ fn a_restore_of_an_open_drill_exits_75_locked() {
         "{e}"
     );
     assert_eq!(e.exit_code(), kvik_cli::EXIT_TEMPFAIL);
+    let text = e.to_string();
+    assert!(text.contains("if it is another restore, wait"), "{text}");
+    assert!(
+        text.contains("a store in use, leave it and give --store another directory"),
+        "{text}"
+    );
     drop(open);
 }
 
@@ -478,7 +485,7 @@ fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
     let (f, env, dir) = restore_on_system_fs("drill", kvik::RestoreMode::Drill);
     let config = kvik::StoreConfig::new(&dir, "Etc/UTC").env(env.clone());
     let s = block_on(kvik::Store::open(config)).unwrap();
-    assert!(s.stats().restore.drill);
+    assert!(s.stats().restore.report.unwrap().drill);
     s.reader().snapshot().unwrap();
     let got = f
         .run_in(&format!("series --store {}", dir.display()), env)
@@ -495,7 +502,7 @@ fn a_full_restore_on_the_system_file_system_opens_and_serves_readers() {
     let (f, env, dir) = restore_on_system_fs("full", kvik::RestoreMode::Full);
     let config = kvik::StoreConfig::new(&dir, "Etc/UTC").env(env.clone());
     let s = block_on(kvik::Store::open(config)).unwrap();
-    assert!(!s.stats().restore.drill);
+    assert!(!s.stats().restore.report.unwrap().drill);
     s.reader().snapshot().unwrap();
     kvik::Reader::open(kvik::ReaderConfig::new(&dir).env(env.clone())).unwrap();
     let slots = std::fs::read_dir(dir.join("leases")).unwrap();
@@ -591,7 +598,7 @@ fn a_full_restore_stopped_before_its_store_file_is_unfinished_not_a_new_store() 
         kvik::StoreConfig::new(&dir, "Etc/UTC").env(env),
     ))
     .unwrap();
-    assert!(s.stats().restore.generation >= 1);
+    assert!(s.stats().restore.report.unwrap().generation >= 1);
     s.reader().snapshot().unwrap();
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();

@@ -9,9 +9,6 @@ use kvik::{
     BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, RestoreOptions, RestoreReport,
     SinkError, Store,
 };
-use kvik_files::record::Body;
-use kvik_log::header::FileHeader;
-use kvik_log::manifest::LostRange;
 
 use crate::show::{Clock, position};
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
@@ -48,24 +45,18 @@ pub fn run<S: BackupSink + 'static>(
         env.clone(),
     ))
     .map_err(Error::Restore)?;
-    let lost = lost(&*env.fs, &a.store).map_err(Error::Restore)?;
-    let wrote = say(&a.store, &report, &lost, out);
+    let wrote = say(&a.store, &report, out);
     // Before a failed write, which ends as success for an output nobody reads.
-    if !lost.is_empty() {
-        return Err(Error::RestoredWithLosses(lost.len()));
+    if !report.lost.is_empty() {
+        return Err(Error::RestoredWithLosses(report.lost.len()));
     }
     wrote
 }
 
-/// What `r` restored, a line each; the last few only when they have something to say (Q-13038).
-fn say(
-    dir: &Path,
-    r: &RestoreReport,
-    lost: &[LostRange],
-    out: &mut dyn Write,
-) -> Result<(), Error> {
+/// What `r` restored, a line each; the last three before the losses only when they have something to say (Q-13038).
+fn say(dir: &Path, r: &RestoreReport, out: &mut dyn Write) -> Result<(), Error> {
     let what = if r.drill { "drill" } else { "restore" };
-    let with = match lost.len() {
+    let with = match r.lost.len() {
         0 => String::new(),
         1 => " with 1 range lost".into(),
         n => format!(" with {n} ranges lost"),
@@ -114,36 +105,15 @@ fn say(
             r.unnamed_files
         )?;
     }
-    for l in lost {
+    for l in &r.lost {
         writeln!(
             out,
             "lost {}:{}..{}:{}",
-            l.first.0, l.first.1, l.last.0, l.last.1
+            l.first.generation, l.first.sequence, l.last.generation, l.last.sequence
         )?;
     }
     writeln!(out, "next: kvik verify --store {}", dir.display())?;
     Ok(())
-}
-
-/// The lost ranges the restore in `dir` recorded, in this run or an earlier one. Those its source had recorded are
-/// carried inside the restore record (`docs/format.md` A.14), so they are not among them.
-fn lost(fs: &dyn Fs, dir: &Path) -> Result<Vec<LostRange>, BackupError> {
-    let path = dir.join(kvik_files::MANIFEST);
-    let bytes = kvik_log::manifest::read_path(fs, &path).map_err(|e| BackupError::Io {
-        op: "read",
-        path,
-        kind: e.kind(),
-    })?;
-    let unreadable = |reason: String| BackupError::RestoreFailed { file_id: 0, reason };
-    let header = FileHeader::decode(&bytes)
-        .ok_or_else(|| unreadable("the restored manifest has no valid header".into()))?;
-    let image = kvik_files::image::read(&bytes, &header.store_id)
-        .map_err(|e| unreadable(format!("the restored manifest: {e}")))?;
-    let of = image.records().filter_map(|r| match &r.body {
-        Body::LostRange(l) => Some(l.clone()),
-        _ => None,
-    });
-    Ok(of.collect())
 }
 
 /// The exit status of a failed restore: 75 where running it again may succeed (`Locked`, a transient or busy sink),
@@ -166,6 +136,8 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
             "check --key-file: it must hold the key the store was backed up with"
         }
         BackupError::NotEmpty => "give --store a new or empty directory",
+        BackupError::InService { .. } => "to restore again give --store a new or empty directory",
+        BackupError::InsideStore { .. } => "give --store a directory outside it",
         BackupError::SeveralStores { .. } => {
             "check --bucket, or say which of these stores to restore with --store-id <id>"
         }
@@ -182,7 +154,8 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
              empty --store directory"
         }
         BackupError::Locked => {
-            "another process holds the directory: stop it, then run the same command again"
+            "another process holds the directory: if it is another restore, wait for it or stop it, then run the \
+             same command again; if it is a store in use, leave it and give --store another directory"
         }
         BackupError::RestoreFailed { reason, .. } if reason.contains("other mode") => {
             "give --store an empty directory: a drill and a full restore cannot share one"
@@ -306,7 +279,13 @@ mod tests {
             BackupError::Superseded { generation: 2 },
             "empty --store directory",
         );
-        says(BackupError::Locked, "another process");
+        says(
+            BackupError::InService { generation: 1 },
+            "new or empty directory",
+        );
+        let store = "store".into();
+        says(BackupError::InsideStore { store }, "outside it");
+        says(BackupError::Locked, "a store in use, leave it");
         let other = BackupError::RestoreFailed {
             file_id: 0,
             reason: "the directory holds a restore of the other mode".into(),

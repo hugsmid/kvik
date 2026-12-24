@@ -15,8 +15,10 @@ use kvik_files::{MANIFEST, MANIFEST_NEW};
 use kvik_log::fs::OpenMode;
 use kvik_log::header::{FileHeader, kind};
 use kvik_log::manifest::LostRange;
+use kvik_log::mark::{self, read_mark};
 use kvik_log::name::SegmentName;
-use kvik_log::store::{LOCK, LOG_DIR, STORE};
+use kvik_log::store::{LOCK, LOG_DIR, MARK, STORE};
+use kvik_log::writer::is_first_mark;
 
 use super::RestoreError;
 use crate::LocalStore;
@@ -109,6 +111,38 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
         },
         None => Found::NotEmpty,
     })
+}
+
+/// Whether the directory holds files a restore refuses ([`RestoreError::NotEmpty`]) and no `LOCK`. It writes nothing;
+/// with a `LOCK` there, only its holder may judge the rest.
+pub fn foreign_files(local: &LocalStore) -> Result<bool, RestoreError> {
+    // `LOCK` last: it is never removed, so without one nobody held the directory while it was judged.
+    Ok(matches!(inspect(local)?, Found::NotEmpty) && !names(local, &local.dir)?.contains(LOCK))
+}
+
+/// Whether a writer has run in the generation `record` starts: it left a segment there, or a mark other than the
+/// first, which the restore writes itself (Q-260).
+pub(crate) fn in_service(
+    local: &LocalStore,
+    store_id: &[u8; 16],
+    record: &RestoreRecord,
+) -> Result<bool, RestoreError> {
+    let g = record.generation;
+    if names(local, &local.dir.join(LOG_DIR))?
+        .iter()
+        .any(|n| SegmentName::parse(n).is_some_and(|n| n.generation >= g))
+    {
+        return Ok(true);
+    }
+    let bytes = match mark::read_file(&*local.fs, &local.dir.join(LOG_DIR).join(MARK)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mark = read_mark(&bytes, store_id).map_err(|e| invalid(format!("the mark: {e}")))?;
+    Ok(mark.is_some_and(|(_, m)| {
+        m.generation > g || (m.generation == g && !is_first_mark(&record.generation_start(), &m))
+    }))
 }
 
 pub(crate) fn clear_leftovers(local: &LocalStore) -> io::Result<()> {

@@ -196,6 +196,56 @@ fn the_rig_records_the_gone_segment_lost_in_the_restore() {
     assert!(has_torn_tail(&s));
 }
 
+/// Q-13549: what `MID` recorded later has no part in what its restore lost, nor in what `Stats` says of it.
+#[test]
+fn a_stores_own_later_losses_are_not_in_the_report_of_its_restore() {
+    let l = lossy();
+    let s = l.r.open(MID).unwrap();
+    assert!(has_torn_tail(&s) && recorded(&s).len() > 1);
+    let lost = s.stats().restore.report.unwrap().lost;
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].first <= l.gone[0] && lost[0].last >= *l.gone.last().unwrap());
+    shut(s);
+    // As the check of the bucket records a restored file lost: the restore's cause, no stamp.
+    let fs: Arc<dyn Fs> = Arc::new(l.r.fs.clone());
+    let local = LocalStore {
+        fs: fs.clone(),
+        dir: MID.into(),
+    };
+    let found = local_restore(&local).unwrap().unwrap();
+    let mut kept = found.record.files.iter().map(|f| &f.description);
+    let kept = kept.rfind(|d| d.file_id != lost[0].file_id);
+    let (first, last) = kept.unwrap().range.unwrap();
+    let later = kvik_log::manifest::LostRange {
+        identity: first,
+        first,
+        last,
+        file_id: kept.unwrap().file_id,
+        stamp: None,
+        ..found.lost[0].clone()
+    };
+    let id = store_id(&l.r, MID);
+    let Opened::Ready(mut app) = Appender::open(&*fs, Path::new(MID), id, 0).unwrap() else {
+        panic!("the manifest does not open");
+    };
+    app.append(kvik_files::record::Body::LostRange(later), 0)
+        .unwrap();
+    drop(app);
+    let (_, report) = opening(&fs, Path::new(MID)).unwrap().unwrap();
+    assert_eq!(report.lost, lost);
+}
+
+/// Q-13549: they say nothing against the backup.
+#[test]
+fn a_loss_the_source_recorded_is_not_reported_as_the_restores() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    shut(mid);
+    assert!(!recorded(&dst).is_empty());
+    assert_eq!(dst.stats().restore.report.unwrap().lost, []);
+    shut(dst);
+}
+
 fn has_torn_tail(s: &Store) -> bool {
     s.losses().iter().any(|l| {
         l.recorded

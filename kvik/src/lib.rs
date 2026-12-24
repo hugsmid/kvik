@@ -181,8 +181,8 @@ pub fn pass_rereads() -> u64 {
 #[cfg(feature = "unstable")]
 pub use backup::RestoreScope;
 pub use backup::{
-    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreMode, RestoreOptions,
-    RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
+    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreLoss, RestoreMode,
+    RestoreOptions, RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
