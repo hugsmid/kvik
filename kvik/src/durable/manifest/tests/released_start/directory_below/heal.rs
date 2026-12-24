@@ -3,7 +3,9 @@
 
 use kvik_log::directory::Frame;
 
+use super::super::executor_loss::compact;
 use super::*;
+use crate::durable::keys::chunks::ChunkFacts;
 
 const T: i64 = NOW - 1_000 * HOUR_NS;
 
@@ -293,4 +295,48 @@ fn the_last_arrival_is_that_of_the_last_released_fact_by_position_that_was_not_o
         });
         w.shutdown().unwrap();
     }
+}
+
+/// The first segment's part spans the third's in one week, and the last fact is in a part of another.
+#[test]
+fn the_last_arrival_is_found_over_runs_whose_parts_of_a_series_overlap() {
+    let (r, w, ids) = three_sealed(
+        "heal-runs",
+        Kind::Text,
+        Timing::Observed,
+        &[(
+            false,
+            &|q| vec![text(q, T, "V"), text(q, T + 100, "V")],
+            &|q| {
+                vec![
+                    text(q, T + 50, "V"),
+                    text(q, T - 20 * 7 * 24 * HOUR_NS, "V"),
+                ]
+            },
+        )],
+    );
+    let segs: Vec<_> = sealed_names(&r)
+        .iter()
+        .map(|n| describe(&r, w.store_id, n))
+        .collect();
+    let latch = w.latch.clone();
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    a.append(Body::Sealed(segs.clone()), 10).unwrap();
+    for (seg, n) in segs.iter().zip(0..) {
+        compact(&r, &mut a, seg, n);
+    }
+    drop(a);
+    let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
+    let want = reader(&r)
+        .facts(ids[0], all, View::History)
+        .unwrap()
+        .map(Result::unwrap)
+        .max_by_key(|f| f.position)
+        .unwrap();
+    assert_eq!(want.t, Timestamp(T - 20 * 7 * 24 * HOUR_NS));
+    let chunks = ChunkFacts::new(r.config.env.fs.clone(), r.dir.clone(), store_id(&r), latch);
+    let got = chunks.last_arrival(ids[0].0, crate::durable::derived::END);
+    assert_eq!(got, Some(want.received_at.0));
 }
