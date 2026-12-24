@@ -13,7 +13,7 @@ use kvik_log::writer::Position as LogPos;
 use super::{Found, LocalFacts};
 use crate::durable::history::Key;
 use crate::durable::loss::Latch;
-use crate::durable::read::chunk_source::{Carried, ChunkSource};
+use crate::durable::read::chunk_source::{Carried, ChunkSource, parts_of};
 use crate::durable::read::chunks::{Chunks, linear};
 use crate::durable::read::source::{Pass, Read, Source};
 
@@ -150,6 +150,43 @@ impl ChunkFacts {
             .collect();
         facts.sort_by_key(|f| f.position);
         Some(facts)
+    }
+
+    /// The receive time of the last fact of `series` at or below `through` that no earlier fact of its key outranks
+    /// (`spec.md` §4 Outranked facts); `None` with none, or when a file that may hold it cannot be read.
+    pub(crate) fn last_arrival(&self, series: u32, through: LogPos) -> Option<i64> {
+        let chunks = self.chunks()?;
+        let mut parts = parts_of(
+            &*self.fs,
+            &self.dir,
+            self.store_id,
+            &chunks,
+            series,
+            through,
+        )
+        .ok()?;
+        parts.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
+        let mut found: Option<(LogPos, i64)> = None;
+        for (last, (from, to)) in parts {
+            if found.is_some_and(|(p, _)| p >= last) {
+                break;
+            }
+            // Every fact of a key has its `t`, so the rows of the span rank each other whole.
+            let mut rows = self.read(&chunks, series, from, to)?;
+            rows.sort_by_key(|f| f.position);
+            let mut highest: BTreeMap<i64, u64> = BTreeMap::new();
+            for f in rows.iter().take_while(|f| f.position <= through) {
+                let c = f.row.changed_at;
+                let before = highest.get(&f.row.t).copied();
+                if !c.zip(before).is_some_and(|(c, b)| b > c) {
+                    found = found.max(Some((f.position, f.received_at)));
+                }
+                if let Some(c) = c {
+                    highest.insert(f.row.t, before.map_or(c, |b| b.max(c)));
+                }
+            }
+        }
+        found.map(|(_, received_at)| received_at)
     }
 
     /// [`LocalFacts::at`] without a mutable borrow.

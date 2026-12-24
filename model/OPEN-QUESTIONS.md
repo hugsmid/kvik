@@ -15176,6 +15176,16 @@ the compacted files give the whole state, provided the record holds the loss fro
 and every reader's open reads the whole kept log until the segment with the loss is released too.
 **Settle by.** Roadmap 8.5, with self-repair, as Q-13621.
 
+## Q-13823 — the last arrival of a released fact that was, or may have been, outranked (lead)
+A versioned series with only released facts. A seeded start read its last arrival from the log alone and found none, and
+so did a start from the log when the last fact was outranked. A stale-for condition then resumed as not stale and
+counted its silence from the start (spec §6 Restart and resume): the alarm came late, and never with starts more
+often than its limit.
+**Decision (applied).** The arrival is looked for in the compacted files when the log gives none, once a series and only
+when a stale-for condition resumes on it: the series' parts from the highest position down, until none left can hold a
+later fact than the one found. A file that cannot be read leaves the arrival unknown, as before.
+**Settle by.** Roadmap 8.4.
+
 ## Q-13824 — a series marked unsure for good after a start from the log over a released prefix (lead)
 A scheduled series with a released fact ahead of the clock and kept facts later still: the start does not read the
 released one and marks the entry as having facts ahead it does not name. The mark is carried over every later seeded

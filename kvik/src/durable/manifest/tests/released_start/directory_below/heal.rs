@@ -119,6 +119,27 @@ fn an_earlier_builds_directory_is_continued_while_the_log_has_released_nothing()
     assert!(start_and_stop(&r));
 }
 
+/// The records a rebuild keeps do not say what was released before it.
+#[test]
+fn an_earlier_builds_directory_beside_a_rebuilt_manifest_is_passed_over() {
+    let (r, w, _) = three_sealed("heal-rebuilt", Kind::Text, Timing::Observed, &[]);
+    w.shutdown().unwrap();
+    drop(w);
+    unseeded_start(&r);
+    let mut a = appender(&r);
+    a.append(Body::Empty, 6).unwrap();
+    a.append(Body::Empty, 7).unwrap();
+    drop(a);
+    let bytes = manifest_bytes(&r.fs, &r.dir);
+    let records = read_manifest(&bytes, &store_id(&r)).unwrap().records;
+    let middle = records[records.len() - 2].offset as usize;
+    r.fs.poke(&r.dir.join(MANIFEST), middle + 20, b"\xff\xff");
+    assert!(start_and_stop(&r), "a complete one is continued");
+    as_an_earlier_build(&r, &[]);
+    assert!(!start_and_stop(&r));
+    assert!(start_and_stop(&r), "once");
+}
+
 /// Of the directories that a power loss or an earlier build leaves, the one that stands may end below the release.
 #[test]
 fn a_complete_directory_that_ends_below_the_released_log_is_not_continued() {
@@ -225,4 +246,46 @@ fn a_stale_for_condition_on_a_released_series_resumes_as_stale_after_any_start()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Q-13823. The rows of each series lie weeks apart, so in parts of their own.
+#[test]
+fn the_last_arrival_is_that_of_the_last_released_fact_by_position_that_was_not_outranked() {
+    let row = |q, weeks: i64, c: u64| text(q, T - weeks * 7 * 24 * HOUR_NS, "V").changed_at(c);
+    let early: Rows<'_> = &|q| vec![row(q, 0, 9), row(q, 20, 5), row(q, 0, 7), row(q, 0, 8)];
+    let late: Rows<'_> = &|q| vec![row(q, 20, 9), row(q, 0, 5), row(q, 20, 7), row(q, 20, 8)];
+    let first: Rows<'_> = &|q| vec![row(q, 0, 9), row(q, 0, 7), row(q, 0, 8)];
+    let quiet = [(true, early, NONE), (true, late, NONE), (true, first, NONE)];
+    let (r, ids) = released("heal-last-arrival", &quiet);
+    let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
+    let want: Vec<_> = ids
+        .iter()
+        .zip([1, 1, 0])
+        .map(|(id, k)| {
+            let facts = reader(&r).facts(*id, all.clone(), View::History).unwrap();
+            let mut at: Vec<_> = facts
+                .map(|f| f.map(|f| (f.position, f.received_at.0)).unwrap())
+                .collect();
+            at.sort_unstable();
+            Some(at[k].1)
+        })
+        .collect();
+    for seeded in [false, true] {
+        if !seeded {
+            drop_directory(&r);
+        }
+        let w = Writer::open(&r.config).unwrap();
+        assert_eq!(lock(&w.counters).start_seeded, seeded);
+        let hub = w.hub.as_ref().unwrap();
+        let got: Vec<_> = hub.run_quiet(|d, ctx| {
+            let of = |id: &SeriesId| d.last_arrival_of(id.0, ctx);
+            ids.iter().map(of).collect()
+        });
+        assert_eq!(got, want, "seeded: {seeded}");
+        until("the start's directory", || {
+            r.clock.advance(Duration::from_millis(100));
+            directories(&r) > 0
+        });
+        w.shutdown().unwrap();
+    }
 }

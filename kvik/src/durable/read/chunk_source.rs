@@ -582,6 +582,32 @@ pub(crate) fn latest_by_series(
     Ok(out)
 }
 
+/// A chunk's last position and its bounds on `t`.
+pub(crate) type Part = (LogPos, (i64, i64));
+
+/// The parts of `series` in the live files of `chunks` that begin at or below `through`; an unreadable file fails them all.
+pub(crate) fn parts_of(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+    series: u32,
+    through: LogPos,
+) -> Result<Vec<Part>, FileError> {
+    let mut out = Vec::new();
+    for f in chunks.files().iter().filter(|f| f.range.0 <= through) {
+        let (_, cf) = open_live(fs, dir, store_id, f).map_err(|(_, e)| e)?;
+        let index = cf?.index()?;
+        out.extend(
+            index
+                .into_iter()
+                .filter(|e| e.series_id == series && !e.set_aside() && lp(e.first) <= through)
+                .map(|e| (lp(e.last), (e.min_t, e.max_t))),
+        );
+    }
+    Ok(out)
+}
+
 /// The registry entries of the readable live files, and each damaged file skipped with its last position and error.
 pub(crate) type EntryRows = (Vec<EntryRow>, Vec<((u32, u64), LogPos, String)>);
 
