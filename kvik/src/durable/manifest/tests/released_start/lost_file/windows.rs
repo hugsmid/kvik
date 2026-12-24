@@ -353,8 +353,11 @@ fn rebuilt_after_a_loss(name: &str, from_directory: bool) {
         // The next start writes a directory only over a sealed segment of the kept log.
         let sealed = || w.log().as_ref().unwrap().stats().sealed_segments;
         let before = sealed();
+        put(&w, id, WEEK);
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        put(&w, id, WEEK + 1);
         until("a segment sealed", || {
-            r.clock.advance(SEAL);
+            r.clock.advance(Duration::from_millis(100));
             sealed() > before
         });
     }
