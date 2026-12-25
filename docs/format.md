@@ -1565,20 +1565,27 @@ and a manifest rebuild, which renumbers records, the root alone; a group file wh
 root names is not that root's. A part not used is read from the segments by a reader and rebuilt by the writer.
 
 **Series directory body** (48 bytes, then the entries): 0 `through` (12); 12 `lost` `u32`, the positions of `through`'s
-generation at or below it that the root's lost ranges (the manifest's, merged by identity) covered when it was
-written, saturating at `u32::MAX`; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
+generation at or below it that the lost ranges of the manifest its entries were judged without, merged by identity,
+cover, saturating at `u32::MAX`: those of the writer's start and the files recorded lost since in the run (Q-13718),
+which may be more than the root lists; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
 time the candidates and pending facts are judged at (the later of the write time and every `received_at` the entries
 cover); 40 count `u32`; 44 `record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
 and hold the series' state as of `through` (`spec.md` §7 Derived files). A file is a function of the kept log only
 while no position at or below `through` has been lost since (more covered now than `lost`, a loss extended under its
-identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
+identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. An entry judged after a file that
+may have held facts of its series is recorded lost keeps its latest `t`, lateness reference and counts as upper bounds,
+with bit 3 set, no candidate, no start counts, and bit 5 in place of any pending fact, until a later good fact makes its
+candidate sure again; it is never left out, since a series with no entry has no fact (Q-13847). A loss whose series are
+not judged is not counted. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its
 deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
 
 **Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
 vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only
-after the removals and a sync of `derived/`. While the marker exists neither a start nor a new reader continues a
-series directory (Q-2900), and the writer's start retries the removal and then removes the marker.
+after the removals and a sync of `derived/`. It makes the same marker durable before it records a file lost whose first
+position is already lost, since `lost` then may not grow and a directory with the file's facts would stay valid; the
+directories are removed before the next one is written, and the run writes on (Q-13846). While the marker
+exists neither a start nor a new reader continues a series directory (Q-2900), and the writer's start retries the removal and then removes the marker.
 
 | Offset | Size | Entry field (96 bytes) |
 |---:|---:|---|
@@ -1644,7 +1651,8 @@ largest of the last 16 seals, would pass 32 MiB, once 262,144 positions, or 16 f
 more, follow the last one's `through`, sealed or not (Q-12706, Q-12896), and otherwise at least every 15 minutes, and at
 a clean shutdown, after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the
 last one's `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is
-near the head, `spec.md` §3 Order of a start); so between writes they stay at most 32 MiB, and while a due write waits
+near the head, `spec.md` §3 Order of a start), and at once, at the last one's `through` too, when the entries were judged
+again after a file is recorded lost (Q-13718); so between writes they stay at most 32 MiB, and while a due write waits
 for the mark sync (or for the deliverer to take the batches) at most 32 MiB plus the seals since. A start whose reset
 gave the mark a new stamp copies the series directory it kept under that stamp before the open returns, the write time
 (`created_at`) and the entries unchanged (Q-12707): a reader takes only a directory of the mark's stamp. None is copied

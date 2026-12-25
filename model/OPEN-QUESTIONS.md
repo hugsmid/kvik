@@ -18017,14 +18017,13 @@ series directory, no new reader reads anything, the losses included.
 What a user meets: every read of a reader opened then, `losses` included, in another process or from the command line,
 fails with `Io`, "a compacted file could not be read over a released prefix", and the file's path; its `attention`, read
 from the manifest, still answers. The writer and the readers already open go on. It lasts until `record_file_lost` for
-the damaged file or the writer's next start, not until the next series directory as written above: none that the same
-run writes serves a new reader (Q-13718).
-`a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whatever_it_writes`.
+the damaged file or the next series directory, which the loss makes due at once and which serves a new reader
+(Q-13718). `a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_the_run`.
 **Provisional default (recommended).** No change; the matrix allows that refusal, naming a file it damaged, and no
 other. Reading on without the file needs its definitions, which the registry file holds where it covers the file
 (Q-7855), and the newest value of each series it held, which nothing else holds: `live` would answer an older value or
 none, and a reader has no health to say so (Q-7750). A reader could go on if `live` of each such series answered
-`Corrupt` until the log gives it a newer value. Settling Q-13718 ends most of the refusals first.
+`Corrupt` until the log gives it a newer value. Q-13718, now settled, ended most of the refusals.
 **Settle by.** The next review of a reader's start.
 
 ## Q-13115 — The repair turn and a loss whose finding is already seen (lead)
@@ -18076,15 +18075,54 @@ names the file for the process run, no alert is raised, and a restart forgets it
 **Settle by.** Before self-repair is announced.
 
 ## Q-13718 — The lost positions a series directory counts (lead)
-Lead, durability. The writer reads the manifest's lost ranges for its derived files once, at its start, and nothing
-asks it to read them again. A file is recorded lost while the store runs: every series directory written after that in
-the same run counts too few lost positions, so no new reader takes it (`format.md` A.18 Validation). New readers read
-the kept log from its start until the store is opened again: slower, refused beside a damaged file (Q-13114), and refused
-as `DirectoryUnavailable` once more than the reader's allowance of sealed segments is kept.
-**Provisional default (recommended).** As built. Counting the losses of the run at each write is not enough by itself:
-the directory's entries come from the writer's memory, which may still hold the newest value of a series from the lost
-file, and a counted loss says that they do not. So the entries of the series the lost file held are judged again from
-what is left, or left out of the directory, before the loss is counted.
+Lead, durability. The writer read the manifest's lost ranges for its derived files once, at its start. A file was
+recorded lost while the store ran: every series directory written after that in the same run counted too few lost
+positions, so no new reader took it (`format.md` A.18 Validation). New readers read the kept log from its start until the
+store was opened again: slower, refused beside a damaged file (Q-13114), and refused as `DirectoryUnavailable` once more
+than the reader's allowance of sealed segments was kept. Counting the losses of the run at each write is not enough by
+itself: the entries come from the writer's memory, which may still hold the newest value of a series from the lost file.
+**Decided.** The call holds the fold back, records the loss, judges the entries of the series the file may have held
+(its index says which, else the names of its layout, else every series), and only then lets a directory be written, which
+counts exactly the losses its entries were judged without. That directory is due at once. A judged entry names no
+candidate and says that it may not tell, so a reader searches what is left; it is never left out, which would read as a
+series with no fact. The cost is one read of the lost file's index and the entries of its series; without
+its index, one pass over the fold's.
+`a_directory_counts_the_losses_its_entries_were_judged_without_and_no_other`,
+`live_of_a_series_whose_newest_value_was_in_a_lost_file_is_the_newest_left`,
+`a_fold_judged_after_a_loss_never_names_a_lost_position_and_a_sure_candidate_is_the_live_fact`.
+**Settle by.** Settled.
+
+## Q-13846 — A file recorded lost inside positions already lost (lead)
+Lead, durability. `lost` counts positions, not files, and two files of one run cover the same positions with different
+series. One of them is recorded lost, and then the other, whose range lies inside the first's. The count does not grow, so
+a directory written between the two stays valid for a new reader and for the next start, with facts of the second file.
+The state existed before Q-13718 too, with both losses recorded across a restart.
+**Provisional default (recommended).** The void marker (`format.md` A.18) is made durable before a loss is recorded whose
+first position is already lost; the writer then removes the directories and writes one judged without both files. A marker
+that cannot be made refuses the call as a failed write, with nothing recorded. An append that fails after the marker
+voids the directories for the rest of the run, since the record may be there all the same. Alternative: a count of the
+lost files beside the positions, which is a format change.
+`a_second_file_lost_under_the_same_positions_leaves_no_directory_with_its_entries`,
+`a_crash_at_any_step_after_a_judged_loss_leaves_no_directory_counting_an_unjudged_one`.
+**Settle by.** The format freeze before 1.0.
+
+## Q-13847 — The counts of a series after one of its files is lost (lead)
+Lead, API. An entry's fact count and orphan count, and the start counts, are what the writer folded. A lost file's rows
+cannot be taken off them: the file's index cannot always be read, and after a start from the kept log alone the fold may
+never have held them (Q-13299).
+**Provisional default (recommended).** The fact and orphan counts, the latest `t` and the lateness reference stay as they
+were, upper bounds of what is left, and the entry carries no start counts. So no writer continues the directory: the next
+start after a loss reads the whole kept log, as before Q-13718.
+`the_next_start_after_a_loss_in_a_run_is_not_seeded_from_its_directory`.
+**Settle by.** The next review of a seeded start.
+
+## Q-13849 — A log segment's loss and the series directories of the run (lead)
+Lead. Only a compacted file's loss judges the entries again (Q-13718). Damage found in a log segment while the store runs
+still ends the series directories of the run: the fold takes no more, those on disk are removed, and new readers read the
+kept log until the next start.
+**Provisional default (recommended).** As built. The segment is one the log still keeps, so the next start reads around
+the loss, and which series the lost records held is not always known. Alternative: judge every series again, as for a file
+whose index cannot be read.
 **Settle by.** Before self-repair is announced.
 
 ## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
