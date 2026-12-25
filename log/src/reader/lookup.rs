@@ -876,14 +876,22 @@ impl LogReader {
             file_id: query.mark_file,
             last_sequence: query.last_sequence,
         };
-        let mut lost_end = None;
+        let mut lost_ends = [None; 2];
         if let Some(Reached::Unsealed(tail)) = read
             && until.is_past(n)
         {
             // Kept whatever the answer: the next lookup asks again.
             map.end = Some(tail);
-            match self.tail_lost(n, tail, &until, map.to_mark) {
-                Ok(lost) => lost_end = lost,
+            match self.tail_lost(n, Some(tail), &until, map.to_mark) {
+                Ok(lost) => lost_ends[0] = lost,
+                Err(_) => read = None,
+            }
+        }
+        // A pass may give a loss at the head of `n` at the end of an earlier segment, which this lookup may have taken
+        // from what it kept of it.
+        if map.regions.iter().any(|r| r.0 == HEADER_LEN as u64) {
+            match self.tail_lost(n, None, &until, None) {
+                Ok(lost) => lost_ends[1] = lost,
                 Err(_) => read = None,
             }
         }
@@ -891,7 +899,10 @@ impl LogReader {
             map.ended = Some(key);
         }
         let whole = read.is_some()
-            && lost_end.is_none_or(|(f, a, z)| (query.lost)(f, a, z) || (query.lost)(f, a, TAIL))
+            && lost_ends
+                .iter()
+                .flatten()
+                .all(|&(f, a, z)| (query.lost)(f, a, z) || (query.lost)(f, a, TAIL))
             && map.regions.iter().all(|&(a, z)| {
                 (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
             });

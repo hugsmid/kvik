@@ -285,12 +285,14 @@ impl LogReader {
         Ok(None)
     }
 
-    /// The span a pass reports as lost where a lookup found `tail` at the end of segment `n`, with its segment: that
-    /// of the nearest segment before `n` that reads, where nothing of `n` does.
+    /// The span a pass reports as lost where a lookup found `tail` at the end of segment `n`, with its segment; with no
+    /// `tail`, for the head of `n`. A run of segments whose first positions do not read is lost at the end of the
+    /// earliest with no seal that reads, of them or the segment before them ([`LogReader::open_end`] passes over the
+    /// rest), whatever trailers read between.
     pub(super) fn tail_lost(
         &self,
-        mut n: SegmentName,
-        mut tail: Unsealed,
+        n: SegmentName,
+        tail: Option<Unsealed>,
         until: &Until,
         to_mark: Option<ToMark>,
     ) -> Result<Option<(u64, u64, u64)>, ReaderError> {
@@ -303,19 +305,25 @@ impl LogReader {
             self.fill(&mut names, &mark)?;
             Some(names)
         };
+        let mut at = n;
+        let mut lost_in = tail.map(|t| (n, t));
         let held = loop {
-            if let Some(held) = tail.held {
+            if let Some(held) = lost_in.filter(|l| l.0 == at).and_then(|l| l.1.held) {
                 break held;
             }
-            let Some((prev, f)) = self.segment_before(n, names.as_deref(), until)? else {
+            let Some((prev, f)) = self.segment_before(at, names.as_deref(), until)? else {
                 break if names.is_none() {
                     self.released_through(g)
                 } else {
                     0
                 };
             };
+            at = prev;
             if let Some(last) = self.trailer_last(prev)? {
-                break last;
+                if self.first_sequence(prev, &*f)?.is_some() {
+                    break last;
+                }
+                continue;
             }
             // Read afresh: the lookup may have taken `prev` from what it kept of it.
             let end = self.scan_whole(prev, &*f, |s| {
@@ -328,18 +336,21 @@ impl LogReader {
                 // Its seal reads after all: sealed since. Lost until the next lookup judges it again.
                 break 0;
             };
-            (n, tail) = (prev, end);
+            lost_in = Some((prev, end));
         };
-        let last = held.max(tail.reported(n, to_mark));
+        let Some((of, tail)) = lost_in else {
+            return Ok(None);
+        };
+        let last = held.max(tail.reported(of, to_mark));
         let lost = match &names {
-            Some(names) => tail.loses(last, &self.tail_end(n, names, last)?),
+            Some(names) => tail.loses(last, &self.tail_end(of, names, last)?),
             None => {
                 let served = self.served.get(&g).copied();
-                let end = self.open_end(n, last, until, served)?;
+                let end = self.open_end(of, last, until, served)?;
                 end.is_some_and(|e| e.lost.is_some())
             }
         };
-        Ok(lost.then_some((n.file_id, tail.region.start, tail.region.end)))
+        Ok(lost.then_some((of.file_id, tail.region.start, tail.region.end)))
     }
 
     /// Reports what a pass that found `tail` at the end of segment `n` lost there, and moves the floor to that end, so
