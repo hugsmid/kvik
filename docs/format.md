@@ -1419,7 +1419,8 @@ carries them (Q-1116).
 
 Checks: a known value kind and a quality up to 2 when the candidate is present (0 for kind 0), a decimal scale at most 18, a state
 index that fits `u16`, a boolean 0 or 1. Bit 3 means the candidate may not be the live fact (it was corrected to bad,
-or a fact ahead that the entry does not name may have fallen due): a reader finds the fact in force instead (§2.3
+or a fact ahead that the entry does not name may have fallen due; with no candidate and a `latest_t`, facts the
+writer's fold did not read may lie up to that `t`, Q-13609): a reader finds the fact in force instead (§2.3
 `at`), counted. Bit 5 means facts ahead may exist that the entry does not name: once the named one falls due, a
 reader finds the next. Fields whose flag is clear are zero.
 

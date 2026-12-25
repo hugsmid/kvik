@@ -15807,7 +15807,12 @@ series in one lookup at the first need. A file whose index cannot be read stands
 period, so `live` of a series that may lie there is an error, never none or an older fact; the round itself does not
 fail. A series with a later candidate opens no compacted file, and with no such range no index is read. Alternative:
 the round reads the facts themselves, which costs every reader what only some calls need.
-**Pinned by.** `released_start/live_released.rs` and `released_start/live_released/histories.rs`
+A state that a loss broke (Q-1006) trusts no part of its fold, so every compacted file bounds it; what it looks up is
+kept until its series has a new fact, a bound changes or a further loss is found or recorded.
+The ranges of a file listed again count for as long as the manifest holds the loss, also for a reader that continued a
+directory made after the listing and so needs none of them: it reads those files' indexes in its first round and looks
+their quiet series up once.
+**Pinned by.** `released_start/live_released.rs`, `released_start/live_released/broken.rs` and `released_start/live_released/histories.rs`
 `live_over_any_release_equals_live_before_it`.
 **Settle by.** The first release that can release log segments.
 
@@ -15828,6 +15833,10 @@ Lead, API. A reader that folded the kept log alone knows the greatest `t` of a s
 indexes (Q-13608), but not which of them count for the lateness reference, nor how many there are.
 **Provisional default (applied).** `latest_t` counts them; the lateness reference stays the kept log's. Alternative: read
 the facts for both.
+**Open beside it.** The `late` flag (§2.2) differs by the start. A run that started from the log takes `latest_t` as an
+upper bound of a released reference; one that then continues its series directory takes the entry's absent reference as
+exact, so a fact older than a released reference fact by more than 2 × S is not flagged. The flag is never changed
+later. A seeded start could read a marked entry (Q-13609) as the bound it is.
 **Settle by.** The API freeze.
 
 ## Q-13611 — A fact resent while its file was recorded lost (lead)
