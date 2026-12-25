@@ -181,67 +181,73 @@ fn check(entries: &[SeriesEntry], index: &Index, written_at: i64) -> usize {
             if defined { 0 } else { facts },
             "series {id}"
         );
-        let versioned = id == 3;
-        if !e.candidate_unsure {
-            sure += 1;
-            let expected = index
-                .current_between(
-                    id,
-                    versioned,
-                    Bound::Unbounded,
-                    Bound::Included(written_at),
-                    true,
-                )
-                .find(|s| !bad(s))
-                .map(|s| (s.row.t, s.position));
-            assert_eq!(
-                e.candidate.map(|c| (c.t, c.position)),
-                expected,
-                "series {id}"
-            );
-            // Value and quality as the fact holds them, unless the entry says to read them at the position.
-            if let Some(c) = e
-                .candidate
-                .filter(|c| c.value != CandidateValue::AtPosition)
-            {
-                let f = index
-                    .series_facts(id)
-                    .find(|s| s.position == c.position)
-                    .unwrap();
-                let expected = match &f.row.value {
-                    Value::F64(b) => CandidateValue::F64(*b),
-                    Value::Decimal { units, scale } => CandidateValue::Decimal {
-                        units: *units,
-                        scale: *scale,
-                    },
-                    Value::State(x) => CandidateValue::State(*x),
-                    Value::Bool(x) => CandidateValue::Bool(*x),
-                    Value::Text(_) => CandidateValue::Text,
-                    Value::Absent { .. } => unreachable!("a candidate has a value"),
-                };
-                assert_eq!(c.value, expected, "series {id}");
-                assert_eq!(c.quality, f.row.quality, "series {id}");
-            }
-        }
-        if !e.pending_more {
-            let expected = index
-                .current_between(
-                    id,
-                    versioned,
-                    Bound::Excluded(written_at),
-                    Bound::Unbounded,
-                    false,
-                )
-                .find(|s| !bad(s))
-                .map(|s| (s.row.t, s.position));
-            assert_eq!(
-                e.pending.map(|p| (p.t, p.position)),
-                expected,
-                "series {id}"
-            );
-        }
+        sure += usize::from(check_live(e, index, written_at));
     }
     sure
+}
+
+/// Checks the live candidate and the next pending fact of `e` where it says them; whether the candidate was sure.
+fn check_live(e: &SeriesEntry, index: &Index, written_at: i64) -> bool {
+    let id = e.series_id;
+    let versioned = id == 3;
+    if !e.candidate_unsure {
+        let expected = index
+            .current_between(
+                id,
+                versioned,
+                Bound::Unbounded,
+                Bound::Included(written_at),
+                true,
+            )
+            .find(|s| !bad(s))
+            .map(|s| (s.row.t, s.position));
+        assert_eq!(
+            e.candidate.map(|c| (c.t, c.position)),
+            expected,
+            "series {id}"
+        );
+        // Value and quality as the fact holds them, unless the entry says to read them at the position.
+        if let Some(c) = e
+            .candidate
+            .filter(|c| c.value != CandidateValue::AtPosition)
+        {
+            let f = index
+                .series_facts(id)
+                .find(|s| s.position == c.position)
+                .unwrap();
+            let expected = match &f.row.value {
+                Value::F64(b) => CandidateValue::F64(*b),
+                Value::Decimal { units, scale } => CandidateValue::Decimal {
+                    units: *units,
+                    scale: *scale,
+                },
+                Value::State(x) => CandidateValue::State(*x),
+                Value::Bool(x) => CandidateValue::Bool(*x),
+                Value::Text(_) => CandidateValue::Text,
+                Value::Absent { .. } => unreachable!("a candidate has a value"),
+            };
+            assert_eq!(c.value, expected, "series {id}");
+            assert_eq!(c.quality, f.row.quality, "series {id}");
+        }
+    }
+    if !e.pending_more {
+        let expected = index
+            .current_between(
+                id,
+                versioned,
+                Bound::Excluded(written_at),
+                Bound::Unbounded,
+                false,
+            )
+            .find(|s| !bad(s))
+            .map(|s| (s.row.t, s.position));
+        assert_eq!(
+            e.pending.map(|p| (p.t, p.position)),
+            expected,
+            "series {id}"
+        );
+    }
+    !e.candidate_unsure
 }
 
 fn histories() -> impl Strategy<Value = Vec<Vec<Gen>>> {
@@ -741,3 +747,5 @@ fn a_recorded_range_of_an_older_generation_found_again_is_passed_over() {
         assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
     }
 }
+
+mod lost;

@@ -313,6 +313,25 @@ impl State {
         }
     }
 
+    /// Judges the state without a file that held facts of the series: `latest_t`, the reference and the counts stay as
+    /// upper bounds, and nothing else the state named is left to be the live fact or one ahead (Q-13847). The
+    /// candidate goes wherever it lies, since the file may have held the correction that ranked it first.
+    pub(crate) fn judge_lost(&mut self, horizon: i64, versioned: bool) {
+        self.promote(horizon, versioned);
+        self.candidate = None;
+        // No fact is later, so the next good one above it is the live fact.
+        self.unsure_until = Some(self.latest_t.unwrap_or(i64::MIN));
+        if self.pending.is_some() || self.last_ahead.is_some() || self.pending_more {
+            self.pending = None;
+            self.last_ahead = None;
+            self.pending_more = true;
+            self.ahead_lost = true;
+        }
+        self.bad.clear();
+        self.bad_unknown = self.latest_t;
+        self.counts_unknown = true;
+    }
+
     /// The state an entry describes, written at `written_at`, to continue the fold from (A.18 Crash and rebuild).
     pub(crate) fn of_entry(e: &SeriesEntry, written_at: i64) -> Self {
         let kept = |t, position: LogPos, quality, value| Kept {
