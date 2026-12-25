@@ -373,6 +373,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13253 | §4 Overflow; `api.md` Live sessions | What live consumers and sessions do at a hole below the head (lead's default, open) |
 | Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (lead's default, open) |
 | Q-13255 | §7 Readers; Q-12937, Q-13248 | A segment recorded released that a reader cannot let go (lead's default, open) |
+| Q-13841 | §8 Corrupt block; `format.md` A.14 `0x22`; Q-221 | The range of a damaged segment described as it stands (lead's default, open) |
+| Q-13842 | §11 Health; Q-221 | `SegmentDamaged` once a damaged segment is listed as it stands (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -1365,8 +1367,10 @@ its next file operation (a read is at most 1 MiB), so neither a start nor a shut
 the read under way; one not described when the writer stops is found again at the next start (the owner's ruling at
 the review of roadmap 6.3b; scenario: a stop in the first minutes of a run, with every sealed segment still queued,
 waited for a whole segment's read). (c) No description
-(`DescribeError`): the segment stays unnamed, nothing is written and no fault is set; a damaged file's hash is never
-taken as the hash at seal. A failure to open or read it (`DescribeError::Io`: a sharing violation, a descriptor limit,
+(`DescribeError`): the writer leaves the segment unnamed, writes nothing and sets no fault; a damaged file's hash is
+taken for its description only by the examination of a segment that holds back the listing, after its losses are
+recorded, and then says "these bytes, damaged as recorded" (Q-13841; before, such a segment was never listed, and with
+it none above). A failure to open or read it (`DescribeError::Io`: a sharing violation, a descriptor limit,
 a permission, an I/O error that may clear) is retried within the run, 10 s after the first failure and then twice as
 long each time up to 10 minutes (`DESCRIBE_RETRY_INTERVAL`, `DESCRIBE_RETRY_MAX`), at the writer's timer, so never
 in a busy loop: a retry time counts for the writer's next turn only while it could be handed out (none in flight, no
@@ -1374,7 +1378,7 @@ seal ready or running), and what closes that gate wakes the writer when it ends 
 roadmap 6.3b: a retry due while another description was reading spun the writer loop); the segment stays unlisted meanwhile, and health names it once the wait reaches its cap (Q-640). Only a failed check
 (`NotSealed`, `Invalid`: header, trailer, end marker, `file_crc32c`) is damage: health is degraded by
 `Reason::SegmentDamaged { file_id }` (`api.md` Health; `spec.md` §8 Corrupt block, §11) while the writer runs, and
-raised again at each start until a description succeeds: a damaged unlisted segment is damaged data, held degraded
+raised again at each start until a record lists the segment: a damaged unlisted segment is damaged data, held degraded
 like a `data_lost` (Q-124 (a)) but ended by repair, not by an acknowledgement (the owner's rulings on (c), at the
 review of roadmap 6.3b; scenario for the retry: an open refused for a sharing error was reported as a damaged segment
 for the rest of the run, while the same error on a seal is `SealBlocked` and retried, A.13). `log/tests/seal_hash.rs`:
@@ -1402,7 +1406,7 @@ otherwise be dropped silently). `kvik/src/durable/mod.rs`
 `a_log_reason_the_mapping_does_not_name_stays_in_health_with_its_name`, through the `kvik-log` feature
 `unmapped-reason`, which only `kvik`'s tests enable.
 **Needed.** The damaged case handed to §8 Corrupt block (scrub, copy from deep, quarantine), with backup. Its lost
-positions are recorded since Q-13018.
+positions are recorded since Q-13018, and it is listed as it stands since Q-13841.
 
 ## Q-243 — `repair_done` under manual acknowledgement, across a restart
 Recorded by roadmap 8.5a.
@@ -15509,7 +15513,7 @@ first note in this run without one; then the `resync` of Q-13016.
 Lead, durability. A sealed segment that no manifest record names is gone, or lacks positions (Q-221 (c), Q-951).
 **Provisional default (recommended).** Yes, once two looks at least 10 s apart agree, for a sealed segment that is not the
 mark's and has no seal or description on its way (Q-13246). This ends the silence of Q-951, and gives the damaged
-unlisted segment of Q-221 (c) its lost range; it stays unlisted.
+unlisted segment of Q-221 (c) its lost range; where the store lists its segments it is then described (Q-13841).
 **Settle by.** Review.
 
 ## Q-13019 — The fields of the lost range of a file that is gone (lead)
@@ -15712,3 +15716,21 @@ of this reader is incomplete where a new reader's is whole and says the release.
 a whole answer would leave the release unsaid.
 **Settle by.** The next change to how a reader forgets segments that are gone.
 
+## Q-13841 — The range of a damaged segment described as it stands (lead)
+Lead, durability. A damaged segment that no record lists is described after its losses (`spec.md` §8 Corrupt block).
+Its range may come from its neighbours alone, or from its own blocks where they read. Scenario: a recovery entry left out
+the positions between two segments, which are a possible loss with no lost range; the range by the neighbours would
+record them as `data_lost` of the damaged segment.
+**Provisional default (recommended).** Its own header's first position and its trailer's last; where the header does not
+read, the trailer's first, else the end described below it plus one, or 1 in generation 0; where the trailer does not
+read, the position before what follows: the next readable header above, or the first verified batch of a segment whose
+header does not read. With no batch above, the lower segment takes every position up to the next header and the upper
+one has no range. Positions that live undamaged compacted files serve are not recorded lost. Where nothing says the
+first position (a restored generation with nothing described below, no header, trailer or batch), it stays unlisted.
+**Settle by.** Review.
+
+## Q-13842 — `SegmentDamaged` once a damaged segment is listed as it stands (lead)
+Lead, API. The log writer raises the reason when its description fails and never looks again.
+**Provisional default (recommended).** It stays until the writer stops: the segment is damaged still. The next start
+describes no listed segment, so it is not raised again; the recorded loss speaks for the positions that are gone.
+**Settle by.** The rebuild of a damaged segment from its verified batches.

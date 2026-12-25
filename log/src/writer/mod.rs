@@ -1065,8 +1065,9 @@ impl LogWriter {
     /// The result of describing a segment [`LogWriter::take_unlisted`] handed out (Q-221 (c)). A failure to open or
     /// read it is tried again after [`DESCRIBE_RETRY_INTERVAL`], doubled at each further failure up to
     /// [`DESCRIBE_RETRY_MAX`]; once the wait reaches that cap health is degraded as [`Reason::SegmentUnreadable`]
-    /// until a read succeeds (Q-640). A segment that fails its checks stays unlisted, sets no fault and degrades
-    /// health as [`Reason::SegmentDamaged`] until the writer stops; the next start tries it again.
+    /// until a read succeeds (Q-640). A segment that fails its checks gets no description here, sets no fault and
+    /// degrades health as [`Reason::SegmentDamaged`] until the writer stops, also if it is listed as it stands
+    /// meanwhile (Q-13842); the next start tries it again if no record lists it.
     pub fn unlisted_done(&mut self, result: Result<SealedFile, DescribeError>, now: Duration) {
         let Some((id, waited)) = self.describing.take() else {
             return;

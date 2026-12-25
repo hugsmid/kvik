@@ -1159,8 +1159,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   to"); they differ only while flagged batches wait for their sync (spec §3 Commit). A recovery entry written while
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
-  and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired; the positions no batch of it and no other file holds are a `DataLost` beside it, once
+  and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs, also once the segment is listed
+  as it stands (spec §8 Corrupt block; Q-13842), and is raised again at each start until then; the positions no batch of it and no other file holds are a `DataLost` beside it, once
   recorded (Q-13018). A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps

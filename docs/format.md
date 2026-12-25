@@ -516,8 +516,8 @@ header to end marker. The trailer has no room for it (4 reserved bytes), so the 
 computes `file_crc32c`, off the commit thread, once per seal (a blocked seal's retry reuses it). After a start the
 writer computes it, one segment at a time and only while no seal is ready or running, for every sealed segment that
 no record names by generation and `file_id` (its header was checked against its name at the start, A.12), after checking the trailer, the end marker
-and `file_crc32c`; a segment that fails a check is left unnamed, degrades health (`SegmentDamaged`, `api.md` Health)
-and is tried again at the next start, and one that cannot be opened or read whole is tried again in the run, after a
+and `file_crc32c`; a segment that fails a check is left unnamed until it is described as it stands (A.14 `0x22`),
+degrades health (`SegmentDamaged`, `api.md` Health) and is tried again at the next start if still unnamed, and one that cannot be opened or read whole is tried again in the run, after a
 wait that doubles from 10 s to 10 minutes, and degrades health (`SegmentUnreadable`) from the try that sets the
 10-minute wait until a read succeeds (Q-220, Q-221, Q-640).
 
@@ -896,7 +896,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   after the start that preceded the seal has synced every lost-range record it wrote (steps 4 and 6); a start that
   cannot write one is read-only and hands out none. So no sealed-segment record has an epoch below a lost-range record
   of the start that preceded its seal (Q-290). A reader does not check a listed segment's SHA-256 when it reads the
-  segment; the first comparison is the scrub or a copy (Q-3640).
+  segment; the first comparison is the scrub or a copy (Q-3640). A segment that no record lists and that fails its
+  checks is described as it stands, after the lost-range record of each of its lost positions: the hash is that of the
+  damaged bytes, and it has no range where no position is left to it (`spec.md` §8 Corrupt block; Q-221, Q-13841).
 - Restore (`0x25`, `spec.md` §8 Generations, Restore step 1): 1 generation `u32`, the one the restore claimed, at
   least 1; 2 reset stamp, 16 bytes: sequence `u64`, always 1 (the generation's first position), then nonce `u64`,
   never zero; 3 source generation `u32`, whose records it read, below field 1; 4 restored end (position), in a
