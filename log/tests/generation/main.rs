@@ -23,6 +23,7 @@ use kvik_log::writer::{
 mod first_start;
 mod lost_tail;
 mod missing_end;
+mod older_damage;
 mod regions;
 mod rig;
 mod start_from;
