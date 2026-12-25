@@ -190,6 +190,7 @@ pub fn reason_name(id: u16) -> String {
         reason::MANIFEST_LONG => "manifest_long".into(),
         reason::RESTORE_LIMIT_NEAR => "restore_limit_near".into(),
         reason::STRAY_FILE => "stray_file".into(),
+        reason::CURSOR_WRITE_SLOW => "cursor_write_slow".into(),
         reason::OTHER => "other".into(),
         other => format!("reason_{other}"),
     }
@@ -250,7 +251,12 @@ mod tests {
             (18, "backup_refused"),
             (19, "listing_blocked"),
             (20, "manifest_held"),
-            (21, "reason_21"),
+            (21, "files_refused"),
+            (22, "manifest_long"),
+            (23, "restore_limit_near"),
+            (24, "stray_file"),
+            (25, "cursor_write_slow"),
+            (26, "reason_26"),
             (0xffff, "other"),
         ];
         for (code, name) in named {

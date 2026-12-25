@@ -141,6 +141,11 @@ fn rows_after_a_vanished_file(end: &str) -> (String, Option<String>, bool) {
         let file = Fs::open(&f.fs, path, kvik::env::OpenMode::CreateNew).unwrap();
         file.write_at(&kept, 0).unwrap();
     }
+    // The writer may have written a newer one before it shut.
+    let left = f.fs.paths().into_iter();
+    for other in left.filter(|p| p != path && p.to_string_lossy().ends_with(end)) {
+        Fs::remove_file(&f.fs, &other).unwrap();
+    }
     let gone = Swap {
         gone: path.clone(),
         put: None,
