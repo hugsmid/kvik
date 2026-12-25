@@ -1,0 +1,610 @@
+//! A sealed segment of an earlier generation damaged to its end: what lies between the last batch read and the
+//! segment's known end is lost, in its own generation, once (`spec.md` §3 Recovery rule 2, Q-13337 (b)).
+
+use std::sync::{Arc, OnceLock};
+
+use kvik_log::batch::SegmentIdentity;
+use kvik_log::fs::{FaultOp, Fs, MemFs, OpenMode};
+use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record, read_manifest};
+use kvik_log::name::SegmentName;
+use kvik_log::reader::{LogReader, ReadEvent, ReaderError, TAIL, Wanted};
+use kvik_log::scan::{ScanLimit, scan};
+use kvik_log::setaside::{RestoredEnd, SetAside};
+
+use super::rig::*;
+
+/// What a reader says, in order, with the byte span of each region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Seen {
+    Read(u32, u64, u64),
+    /// (generation, first, last): `last` is `None` where the event gives no end.
+    Lost(u32, u64, Option<u64>),
+    Hole(u32, u64, u64),
+}
+pub(super) use Seen::{Hole, Lost, Read};
+
+/// The byte span of a region, with its segment.
+pub(super) type Span = (u64, u64, u64);
+
+pub(super) fn seen(events: &[ReadEvent]) -> (Vec<Seen>, Vec<Span>) {
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    // The last position read or known lost.
+    let mut known = (0, 0);
+    for e in events {
+        match e {
+            ReadEvent::Batch(b) => {
+                let g = b.first.generation;
+                out.push(Read(g, b.first.sequence, b.last.sequence));
+                known = known.max((g, b.last.sequence));
+            }
+            ReadEvent::Corruption {
+                file_id,
+                generation: g,
+                region,
+                through,
+                ..
+            } => {
+                let before =
+                    region
+                        .last_sequence_before
+                        .unwrap_or(if known.0 == *g { known.1 } else { 0 });
+                let next = region.first_sequence_after.map(|s| s - 1);
+                let last = next.into_iter().chain(*through).min();
+                out.push(Lost(*g, before + 1, last));
+                spans.push((*file_id, region.start, region.end));
+                known = known.max((*g, last.unwrap_or(before)));
+            }
+            ReadEvent::Hole { first, last, .. } => {
+                out.push(Hole(first.generation, first.sequence, last.sequence));
+            }
+            ReadEvent::Void { .. } => panic!("{e:?}"),
+        }
+    }
+    (out, spans)
+}
+
+/// The losses and holes among `seen`.
+pub(super) fn missing(seen: &[Seen]) -> Vec<Seen> {
+    let is_read = |s: &&Seen| matches!(s, Read(..));
+    seen.iter().filter(|s| !is_read(s)).copied().collect()
+}
+
+/// A log of a restored store, with the ends it was restored to.
+#[derive(Clone, Debug)]
+pub(super) struct Log {
+    pub(super) fs: MemFs,
+    pub(super) set_aside: SetAside,
+}
+
+impl Log {
+    pub(super) fn of((r, set_aside): (Rig, SetAside)) -> Self {
+        let fs = r.fs.snapshot();
+        Self { fs, set_aside }
+    }
+
+    pub(super) fn copy(&self) -> Self {
+        Self {
+            fs: self.fs.snapshot(),
+            set_aside: self.set_aside.clone(),
+        }
+    }
+
+    pub(super) fn reader(&self) -> LogReader {
+        reader(Arc::new(self.fs.clone()), &self.set_aside, 1)
+    }
+
+    pub(super) fn read(&self) -> (Vec<Seen>, Vec<Span>) {
+        seen(&self.reader().refresh().unwrap().events)
+    }
+
+    pub(super) fn missing(&self) -> Vec<Seen> {
+        missing(&self.read().0)
+    }
+
+    pub(super) fn segments(&self, generation: u32) -> Vec<SegmentName> {
+        let mut v: Vec<SegmentName> = self
+            .fs
+            .paths()
+            .iter()
+            .filter_map(|p| SegmentName::parse(p.file_name()?.to_str()?))
+            .filter(|n| n.sealed && n.generation == generation)
+            .collect();
+        v.sort_by_key(|n| n.file_id);
+        v
+    }
+
+    pub(super) fn bytes(&self, n: SegmentName) -> Vec<u8> {
+        self.fs.read(&log_path(&n.to_string())).unwrap()
+    }
+
+    pub(super) fn layout(&self, n: SegmentName) -> Layout {
+        let bytes = self.bytes(n);
+        let id = SegmentIdentity {
+            store_id: STORE_ID,
+            file_id: n.file_id,
+            generation: n.generation,
+        };
+        let rep = scan(&bytes, &id, ScanLimit::End).unwrap();
+        Layout {
+            batches: rep
+                .batches
+                .iter()
+                .map(|b| (b.commit.first_sequence, b.commit.last_sequence, b.offset))
+                .collect(),
+            seal: rep.seal.unwrap().start,
+        }
+    }
+
+    /// Damages `n` from byte `from` to its end.
+    pub(super) fn damage(&self, n: SegmentName, from: u64, fill: Fill) {
+        let path = log_path(&n.to_string());
+        let left = self.bytes(n).len() - from as usize;
+        match fill {
+            Fill::Ones => self.fs.poke(&path, from as usize, &vec![0xff; left]),
+            Fill::Zeros => self.fs.poke(&path, from as usize, &vec![0; left]),
+            Fill::Cut => {
+                let f = self.fs.open(&path, OpenMode::ReadWrite).unwrap();
+                f.set_len(from).unwrap();
+                f.sync_all().unwrap();
+            }
+        }
+    }
+
+    /// Damages `n` from its batch `k`; returns the last sequence before it, and `n`'s last.
+    pub(super) fn damage_from(&self, n: SegmentName, k: usize, fill: Fill) -> (u64, u64) {
+        let l = self.layout(n);
+        self.damage(n, l.batches[k].2, fill);
+        (l.batches[k].0 - 1, l.last())
+    }
+
+    pub(super) fn remove(&self, n: SegmentName) {
+        self.fs.remove_file(&log_path(&n.to_string())).unwrap();
+    }
+
+    pub(super) fn spoil_header(&self, n: SegmentName) {
+        self.fs.poke(&log_path(&n.to_string()), 0, &[0xff; 64]);
+    }
+
+    /// Records the positions `first..=last` of generation 0 as lost with segment `file_id`.
+    pub(super) fn record_lost(&self, file_id: u64, first: u64, last: u64) {
+        let path = dir().join("MANIFEST");
+        let bytes = self.fs.read(&path).unwrap();
+        let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
+        let lost = LostRange {
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            file_id,
+            offset: 0,
+            length: 0,
+            cause: LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: None,
+        };
+        let f = self.fs.open(&path, OpenMode::ReadWrite).unwrap();
+        let record = encode_record(RECORD_LOST_RANGE, epoch, 1, T0, Some(&lost));
+        f.write_at(&record, bytes.len() as u64).unwrap();
+        f.sync_all().unwrap();
+    }
+
+    /// Whether a lookup of every fact, by `r` or a new reader, is complete with `lost` taken as lost.
+    pub(super) fn looks_whole(&self, r: &mut LogReader, lost: &[Span]) -> bool {
+        let every = Wanted {
+            series_id: 5,
+            from: i64::MIN,
+            to: i64::MAX,
+        };
+        let taken = |f, a, z| {
+            let holds = |l: &Span| l.0 == f && l.1 <= a && z <= l.2;
+            z != TAIL && lost.iter().any(holds)
+        };
+        r.lookup(&[every], &taken).unwrap().complete == [true]
+    }
+}
+
+pub(super) struct Layout {
+    /// Each batch's first and last sequence and its offset.
+    pub(super) batches: Vec<(u64, u64, u64)>,
+    seal: u64,
+}
+
+impl Layout {
+    pub(super) fn first(&self) -> u64 {
+        self.batches[0].0
+    }
+
+    pub(super) fn last(&self) -> u64 {
+        self.batches.last().unwrap().1
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Fill {
+    Ones,
+    Zeros,
+    Cut,
+}
+
+pub(super) const FILLS: [Fill; 3] = [Fill::Ones, Fill::Zeros, Fill::Cut];
+
+/// Generation 0 restored up to `aside` positions before its end, and generation 1 after it.
+pub(super) fn log(aside: u64) -> Log {
+    Log::of(restored_log(aside))
+}
+
+/// Five segments of generation 0 and three of generation 1, both older, and generation 2.
+pub(super) fn twice_restored() -> Log {
+    static LOG: OnceLock<Log> = OnceLock::new();
+    let made = LOG.get_or_init(|| {
+        let (first, set_aside) = restored_log(0);
+        let files = sealed_files(&first);
+        let one = Log::of((first, set_aside.clone()));
+        let end = one.layout(*one.segments(1).last().unwrap()).last();
+        let mut start = generation_start(0);
+        start.generation = 2;
+        let mut ends = set_aside.ends().to_vec();
+        ends.push(RestoredEnd {
+            generation: 2,
+            end: (1, end),
+        });
+        start.set_aside = SetAside::new(ends);
+        let set_aside = start.set_aside.clone();
+        let mut r = restored_from(&files, start, cfg());
+        r.open();
+        fill(&mut r, 2);
+        r.submit(vec![fact(5, 9_000)]);
+        r.drain();
+        Log::of((r, set_aside))
+    });
+    made.copy()
+}
+
+#[test]
+fn a_damaged_end_of_the_last_segment_of_an_older_generation_is_reported_to_its_restored_end() {
+    for aside in [0, 3] {
+        for fill in FILLS {
+            for k in [0, 2] {
+                let log = log(aside);
+                let n = log.segments(0)[4];
+                let (held, last) = log.damage_from(n, k, fill);
+                let want = [Lost(0, held + 1, Some(last - aside))];
+                assert_eq!(log.missing(), want, "aside {aside}, {fill:?} from {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_end_of_an_inner_segment_of_an_older_generation_is_reported_to_the_next_segments_base_and_as_no_hole()
+ {
+    for (aside, fill) in [
+        (0, Fill::Ones),
+        (0, Fill::Zeros),
+        (0, Fill::Cut),
+        (3, Fill::Ones),
+    ] {
+        for (s, k) in [(0, 1), (2, 0), (2, 3), (3, 5)] {
+            let log = log(aside);
+            let old = log.segments(0);
+            let next = log.layout(old[s + 1]).first();
+            let (held, last) = log.damage_from(old[s], k, fill);
+            assert_eq!(last, next - 1);
+            let want = [Lost(0, held + 1, Some(last))];
+            assert_eq!(log.missing(), want, "{fill:?} from {k} of {s}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_end_past_the_restored_end_is_no_loss_and_no_hole() {
+    // The restored end lies in the segment before the damaged one, or below the damage in the same one.
+    for (aside, s, k) in [(15, 4, 2), (15, 3, 5), (9, 4, 4)] {
+        let log = log(aside);
+        let n = log.segments(0)[s];
+        assert!(log.layout(n).batches[k].0 > log.set_aside.through_of(0).unwrap());
+        log.damage_from(n, k, Fill::Ones);
+        assert_eq!(log.missing(), [], "aside {aside}, segment {s}");
+    }
+}
+
+#[test]
+fn the_damaged_end_of_a_segment_is_reported_in_its_own_generation_with_several_restores() {
+    let clean = twice_restored();
+    assert_eq!(clean.missing(), []);
+    let mut want = Vec::new();
+    for (g, s) in [(0, 1), (0, 4), (1, 0), (1, 2)] {
+        let log = clean.copy();
+        let (held, last) = log.damage_from(log.segments(g)[s], 2, Fill::Ones);
+        assert_eq!(log.missing(), [Lost(g, held + 1, Some(last))]);
+        want.push(Lost(g, held + 1, Some(last)));
+    }
+    let log = clean.copy();
+    for (g, s) in [(0, 1), (0, 4), (1, 0), (1, 2)] {
+        log.damage_from(log.segments(g)[s], 2, Fill::Ones);
+    }
+    assert_eq!(log.missing(), want);
+}
+
+#[test]
+fn a_damaged_end_is_reported_once_whatever_the_part_size_and_over_repeated_refreshes() {
+    for s in [1, 4] {
+        let log = log(0);
+        let (held, last) = log.damage_from(log.segments(0)[s], 2, Fill::Ones);
+        let whole = log.read().0;
+        assert_eq!(missing(&whole), [Lost(0, held + 1, Some(last))]);
+        let mut r = log.reader();
+        r.refresh().unwrap();
+        for _ in 0..2 {
+            assert_eq!(r.refresh().unwrap().events, []);
+        }
+        for part in [1, 2, 5] {
+            for bounded in [false, true] {
+                let mut r = log.reader();
+                let upto = r.state().durable;
+                let mut events = Vec::new();
+                for _ in 0..2 {
+                    loop {
+                        let (u, more) = if bounded {
+                            r.refresh_upto(part, upto).unwrap()
+                        } else {
+                            r.refresh_some(part).unwrap()
+                        };
+                        events.extend(u.events);
+                        if !more {
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(seen(&events).0, whole, "parts of {part}, {bounded}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_end_in_a_restored_store_with_nothing_written_since_is_reported_once() {
+    let (r, set_aside) = restored_log(0);
+    let start = generation_start(set_aside.through_of(0).unwrap());
+    let mut files = sealed_files(&r);
+    files.retain(|(n, _)| n.generation == 0);
+    let log = Log::of((restored_from(&files, start, cfg()), set_aside));
+    let (held, last) = log.damage_from(log.segments(0)[4], 2, Fill::Ones);
+    let mut r = log.reader();
+    let events = r.refresh().unwrap().events;
+    assert_eq!(missing(&seen(&events).0), [Lost(0, held + 1, Some(last))]);
+    assert_eq!(r.refresh().unwrap().events, []);
+}
+
+#[test]
+fn a_damaged_end_before_a_segment_with_a_damaged_header_ends_at_its_first_batch() {
+    let log = log(0);
+    let old = log.segments(0);
+    let (held, _) = log.damage_from(old[1], 2, Fill::Ones);
+    log.spoil_header(old[2]);
+    let next = log.layout(old[2]);
+    assert_eq!(log.missing(), [Lost(0, held + 1, Some(next.first() - 1))]);
+    // Its first batch damaged too: nothing tells the two losses apart.
+    let at = next.batches[0].2 as usize;
+    let path = log_path(&old[2].to_string());
+    log.fs.poke(&path, at + 40, &[0xff; 8]);
+    let through = next.batches[1].0 - 1;
+    let (all, _) = log.read();
+    assert_eq!(missing(&all)[0], Lost(0, held + 1, Some(through)));
+    assert_eq!(missing(&all)[1..], [Lost(0, through + 1, Some(through))]);
+}
+
+#[test]
+fn a_damaged_end_before_a_segment_damaged_whole_covers_it_once() {
+    let clean = log(0);
+    let old = clean.segments(0);
+    let last = clean.layout(old[2]).last();
+    for header in [true, false] {
+        let log = clean.copy();
+        let (held, inner) = log.damage_from(old[1], 2, Fill::Ones);
+        log.damage(old[2], if header { 0 } else { 64 }, Fill::Ones);
+        let want = if header {
+            vec![Lost(0, held + 1, Some(last))]
+        } else {
+            vec![
+                Lost(0, held + 1, Some(inner)),
+                Lost(0, inner + 1, Some(last)),
+            ]
+        };
+        let (all, spans) = log.read();
+        assert_eq!(missing(&all), want);
+        assert!(!log.looks_whole(&mut log.reader(), &[]));
+        assert!(log.looks_whole(&mut log.reader(), &spans));
+    }
+}
+
+#[test]
+fn a_damaged_trailer_alone_loses_no_position() {
+    for aside in [0, 3] {
+        for s in [1, 4] {
+            for fill in FILLS {
+                let log = log(aside);
+                let clean = log.read();
+                let n = log.segments(0)[s];
+                let len = log.bytes(n).len() as u64;
+                for from in [len - 8, log.layout(n).seal] {
+                    let log = log.copy();
+                    log.damage(n, from, fill);
+                    assert_eq!(log.read(), clean, "{fill:?} from {from} of {len}");
+                    assert!(log.looks_whole(&mut log.reader(), &[]));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_segment_missing_after_a_damaged_end_is_still_missing() {
+    let (r, set_aside) = restored_log(0);
+    let old = segments(&r, 0);
+    list_sealed(&r, old[2]);
+    remove(&r, old[2]);
+    let log = Log::of((r, set_aside));
+    let is_missing = |log: &Log| match log.reader().refresh() {
+        Err(ReaderError::SegmentMissing { file_id }) => assert_eq!(file_id, old[2].file_id),
+        got => panic!("{got:?}"),
+    };
+    is_missing(&log);
+    log.damage_from(old[1], 2, Fill::Ones);
+    is_missing(&log);
+}
+
+/// Q-13628.
+#[test]
+fn a_damaged_end_below_a_recorded_range_of_a_later_file_stops_below_it() {
+    let clean = log(0);
+    let old = clean.segments(0);
+    for (s, gone) in [(3, 4), (1, 2)] {
+        let log = clean.copy();
+        let lost = log.layout(old[gone]);
+        log.remove(old[gone]);
+        log.record_lost(old[gone].file_id, lost.first(), lost.last());
+        assert_eq!(log.missing(), []);
+        let (held, _) = log.damage_from(old[s], 2, Fill::Ones);
+        let want = [Lost(0, held + 1, Some(lost.first() - 1))];
+        assert_eq!(log.missing(), want, "before {gone}");
+    }
+}
+
+/// Q-13337 (a).
+#[test]
+fn a_damaged_end_with_no_known_end_is_reported_open_ended() {
+    for fill in FILLS {
+        let mut log = log(0);
+        log.set_aside = SetAside::default();
+        let (held, _) = log.damage_from(log.segments(0)[4], 2, fill);
+        assert_eq!(log.missing(), [Lost(0, held + 1, None)], "{fill:?}");
+    }
+}
+
+/// Q-13337 (a).
+#[test]
+fn a_reader_that_read_the_trailer_before_the_damage_gives_the_range_a_new_reader_does() {
+    let mut log = log(0);
+    log.set_aside = SetAside::default();
+    let mut r = log.reader();
+    assert!(log.looks_whole(&mut r, &[]));
+    let (held, _) = log.damage_from(log.segments(0)[4], 2, Fill::Ones);
+    let (all, spans) = seen(&r.refresh().unwrap().events);
+    assert_eq!(missing(&all), [Lost(0, held + 1, None)]);
+    assert_eq!((all, spans), log.read());
+}
+
+/// Q-13629.
+#[test]
+fn seal_blocks_with_no_trailer_and_no_known_end_are_no_loss() {
+    let mut log = log(0);
+    log.set_aside = SetAside::default();
+    let n = log.segments(0)[4];
+    let clean = log.read();
+    log.damage(n, log.bytes(n).len() as u64 - 8, Fill::Ones);
+    assert_eq!(log.read(), clean);
+    assert!(log.looks_whole(&mut log.reader(), &[]));
+}
+
+#[test]
+fn a_lookup_over_a_damaged_end_is_incomplete_until_its_region_is_taken_as_lost() {
+    for (s, aside) in [(1, 0), (4, 0), (4, 3)] {
+        for fill in FILLS {
+            let log = log(aside);
+            assert!(log.looks_whole(&mut log.reader(), &[]));
+            log.damage_from(log.segments(0)[s], 2, fill);
+            let mut r = log.reader();
+            for _ in 0..2 {
+                assert!(!log.looks_whole(&mut r, &[]), "{fill:?} in {s}");
+            }
+            let (_, spans) = log.read();
+            assert_eq!(spans.len(), 1);
+            for _ in 0..2 {
+                assert!(log.looks_whole(&mut r, &spans), "{fill:?} in {s}");
+            }
+            assert!(!log.looks_whole(&mut r, &[]));
+        }
+    }
+}
+
+#[test]
+fn a_lookup_that_cannot_tell_where_a_damaged_end_ends_is_incomplete() {
+    let log = log(0);
+    let old = log.segments(0);
+    // Event times of the second segment alone (`fill`), so that the lookup needs nothing of the third.
+    let within = |series_id| Wanted {
+        series_id,
+        from: T0 + 100,
+        to: T0 + 149,
+    };
+    let every = |_, _, _| true;
+    let mut r = log.reader();
+    // Reads every segment's index and header, and no batch of a sealed one.
+    assert_eq!(r.lookup(&[within(6)], &every).unwrap().complete, [true]);
+    log.damage_from(old[1], 2, Fill::Ones);
+    log.fs.fail_reads(Some(&old[2].to_string()));
+    for _ in 0..2 {
+        assert_eq!(r.lookup(&[within(5)], &every).unwrap().complete, [false]);
+    }
+    log.fs.fail_reads(None);
+    assert_eq!(r.lookup(&[within(5)], &every).unwrap().complete, [true]);
+}
+
+/// Segments 0 and 2 read nothing. Passing over segment 1 for the failed read would ask for the loss of 0 alone.
+#[test]
+fn a_lookup_that_fails_to_read_the_segment_before_a_loss_does_not_take_an_earlier_loss_for_it() {
+    let log = log(0);
+    let old = log.segments(0);
+    log.damage(old[0], 0, Fill::Ones);
+    log.damage(old[2], 0, Fill::Ones);
+    let (_, spans) = log.read();
+    assert_eq!(
+        spans.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [old[0].file_id, old[2].file_id]
+    );
+    assert!(log.looks_whole(&mut log.reader(), &spans));
+    // More reads of segment 1 than a lookup makes.
+    for skip in 0..64 {
+        let log = log.copy();
+        let mut r = log.reader();
+        let failed = std::io::ErrorKind::Other;
+        log.fs
+            .fail_nth(FaultOp::Read, &old[1].to_string(), skip, failed);
+        assert!(!log.looks_whole(&mut r, &spans[..1]), "read {skip}");
+    }
+}
+
+#[test]
+fn in_the_current_generation_only_the_marks_segment_has_a_torn_tail() {
+    let log = log(0);
+    let new = log.segments(1);
+    for fill in FILLS {
+        let log = log.copy();
+        let (held, last) = log.damage_from(new[1], 2, fill);
+        let (all, spans) = log.read();
+        assert_eq!(missing(&all), [Lost(1, held + 1, Some(last))], "{fill:?}");
+        assert_eq!(spans.len(), 1);
+        assert!(!log.looks_whole(&mut log.reader(), &[]));
+        assert!(log.looks_whole(&mut log.reader(), &spans));
+    }
+    let open = log
+        .fs
+        .paths()
+        .into_iter()
+        .find_map(|p| {
+            SegmentName::parse(p.file_name()?.to_str()?)
+                .filter(|n| !n.sealed && n.file_id == new[2].file_id + 1)
+        })
+        .unwrap();
+    let last = log.layout(new[2]).last();
+    log.fs
+        .poke(&log_path(&open.to_string()), 64 + 40, &[0xff; 8]);
+    let (all, _) = log.read();
+    assert_eq!(missing(&all), [Lost(1, last + 1, None)]);
+}

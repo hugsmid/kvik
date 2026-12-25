@@ -386,6 +386,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13298 | `api.md` Handles and life cycle; §4 At-least-once | A confirmation that meets a shutdown already begun (provisional) |
 | Q-13299 | §2.3, §6; Q-13286, Q-13289 | The live value of a series whose newest facts are released, after a start with no series directory (provisional) |
 
+
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
 committed. Read literally, "since its last commit of a fact that is not bad quality" makes the series fresh again,
@@ -9446,6 +9447,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-16 | Which commits refresh live staleness, when a fact falls due, and across a restart | §5.4 (ruled by the lead, 11 December 2026, under the owner's delegation): the last commit of a recorded, not outranked, not bad-quality fact that is not `future`, on the monotonic clock; after a restart, `now` less the commit time of the live-state fact's batch, not below zero (`kvik/tests/staleness.rs`) |
 | Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the commit time of the live-state fact's batch (`kvik/tests/staleness.rs`) |
 
+
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
 window evaluation over its span, edge stretches included, in the site zone or a named IANA zone; stored day and month
@@ -9598,6 +9600,7 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | Replaying the log after a checkpoint | §8 Restore step 1: "replay them into the tree" | A minute for which the checkpoint holds a node and the replay (or new ingest) brings a fact, while the minute's earlier detail is not local, is recomputed from the local facts and flagged `summary_stale` until the detail is back (row 29); an engine that folds facts in `t` order into the checkpoint's node would hold it exact | `tests/rules.rs` `s8_replayed_minute_without_its_detail_is_stale` |
 | Lost ranges and the restored end | §8 Restore step 1: a recorded lost range is not a gap | Every missing position is a gap: lost-range records stay in the local manifest and the bucket does not carry them, so a restore sets aside the positions after a lost range | — |
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
+
 
 ## Q-4250 — A merge runs whole in one step
 Lead, compaction. Settled: built.
@@ -17688,19 +17691,41 @@ compacted files hold it. A consumer above the released part gets every kept fact
 **Settle by.** The gate of delivery (roadmap 5.6).
 
 ## Q-13337 — Damage at the end of a segment from before a restore whose last position is not known (lead)
-Lead, durability. Open, given a default. A region with no batch after it, in a segment of a generation before the
-mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is lower
-(`spec.md` §3 Recovery rule 2).
+Lead, durability. (a) Open, given a default; (b) ruled. A region with no batch after it, in a segment of a generation
+before the mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is
+lower (`spec.md` §3 Recovery rule 2).
 **Scenario.** (a) The trailer reads for the scan and not when it is asked for, and no restore record bounds the
-generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader takes what
-follows the last batch of such a segment for a torn tail and reports no region, so the loss is not reported. A segment
-of the same generation after it shows the gap as a hole; after the generation's last segment nothing does.
-**Provisional default (recommended).** (a) The loss is reported and ends before the next batch of that generation, or
-is the region's first position alone when none follows. Pinned as
+generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader took what
+follows the last batch of such a segment for a torn tail and reported no region. After the generation's last segment
+nothing showed the gap. Before a later segment of the same generation the reader gave a hole, which every user of its
+events passes over, so that loss was silent too.
+**Provisional default (recommended) for (a).** The loss is reported and ends before the next batch of that generation,
+or is the region's first position alone when none follows. Pinned as
 `an_open_ended_region_of_an_older_generation_with_no_known_end_is_closed_at_the_next_batch_of_it` and
-`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. (b) As it is. The
-restored end gives the generation's last position, so a reader could report the positions from the last batch it read
-to there.
+`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. The region says
+itself that its generation is before the mark's, so a part of a read that ends in that generation judges it alike:
+`a_part_of_a_read_that_ends_in_the_older_generation_reports_an_open_ended_region_as_one_of_an_older_generation`.
+A trailer read before it was damaged gives no end, so that every reader reports one range:
+`a_reader_that_read_the_trailer_before_the_damage_gives_the_range_a_new_reader_does`.
+**Ruling for (b).** A loss is never silent. A sealed segment of an earlier generation has no torn tail: what lies
+between the last batch read and the segment's known end is one region, from there to the file's end, reported once, in
+its own generation, and no hole is given over the same positions. The known end is the lowest of the position before
+the next segment of the generation, the one before a recorded loss of a later file (Q-13628) and the restored end. If
+the next segment's header does not read, its first valid batch gives its first position, and a later segment does if
+it has none: a loss at its head is then part of the one before it. Where no end is known, (a) holds, but for Q-13629.
+A lookup over such a segment is incomplete until the region is taken as lost. In the mark's generation the same holds
+for every segment before the mark's, sealed or awaiting its seal: only the mark's own can have a torn tail. Its end is
+the position before the next segment that reads, found by file id with no listing; with none, nothing is reported there,
+as the region in the mark's segment covers the positions. What the manifest records as lost is not reported again. A
+region a live reader reported up to the mark, while the mark was in the segment, is not reported a second time once the
+mark has left it. Pinned in `log/tests/lost_end.rs`, over damage and cuts in any segment by
+`every_way_to_read_a_damaged_log_names_the_same_lost_positions`. For the log from before a restore, pinned in `log/tests/generation/lost_tail.rs`, over any damage to the end by
+`every_position_of_a_damaged_older_segment_is_read_or_reported_never_both`. A start, a reader process, a consumer
+behind it and health take it from there, pinned in `kvik/src/durable/restore_tail_tests.rs`. A process that had read
+the segment before the damage meets it at a query or a consumer's read, as any damage (Q-928, Q-929). `kvik verify`
+states the lost positions on the row of the damaged segment and does not fail the next segment's row for the same gap,
+nor for a gap that starts past the restored end, all of it set aside; where that next segment is missing or its header does not read, the
+manifest's entry gives its first position. Pinned in `cli/tests/verify_restored_tail.rs`.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13338 — A loss in the log from before a restore is never recorded (lead)
@@ -17723,7 +17748,7 @@ distance. Each now starts in the segment that holds its first position, and stil
 chunks of 4,096 positions, 18 reads took 26.6 MB before and 5.5 MB after, each about two and a half segments.
 **Provisional default (recommended).** Accept it. The alternatives are a reader kept open from chunk to chunk, whose
 lease would hold back a release while the consumer is behind, and an offset taken from the segment's index. Pinned as
-`a_day_behind_reads_each_chunk_from_its_own_segment`.
+`a_consumer_segments_behind_reads_each_chunk_from_its_own_segment`.
 **Settle by.** The gate of delivery (roadmap 5.6).
 
 ## Q-13340 — The log from before a restore is never released (lead)
@@ -17732,7 +17757,9 @@ Lead, storage. Open, given a default.
 store those of earlier generations stay in the local log for good, compacted or not.
 **Provisional default (recommended).** Leave it: it costs space and loses nothing. Releasing them must keep the log's
 highest sealed segment, as within a generation: with nothing written since the restore that is one of the old
-generation, which the store's own reader has read into, and the reader finds it missing at the next fact.
+generation, which the store's own reader has read into, and the reader finds it missing at the next fact. It must
+also have `Deliverer::facts_between` decide `placed` under a lease, or again after its read: a segment released between
+the two would let the read enter the next generation without telling the consumer it is behind the log.
 **Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13341 — A read in parts that enters the released start of a generation (lead)
@@ -18000,6 +18027,184 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13588 — An open segment that ends before the mark, on the same boot (lead)
+Lead, durability. The mark names offset 728 of an open segment whose file now ends at 500: cut by hand or by a file-system
+repair, put back shorter, or copied while the store ran, and opened in the same boot. The writer never leaves such a file,
+since a segment is filled to its length and synced before use. A start could extend the file with zeros and go on at 728;
+close the segment and leave the mark on it until the next commit; or move the mark at once.
+**Provisional default.** Move it at once: the start is a reset point of rule 1 (`spec.md` §3 Recovery), as for a mark whose
+segment is gone (Q-13592). Its recovery entry, with an empty tail, goes to the next segment, and the short one is sealed
+after its last kept batch, or left as it is with none. With the mark left behind, it named bytes the file
+does not hold until the next commit, and `kvik verify` failed the closed store. The cost is one
+entry, a new reset stamp and a new segment for each such start, and a start that stays read-only when that segment
+cannot be made. A reader whose point in the segment, at the old mark, lies past the sealed end has read all of it and goes
+on to the next segment. The reference model has no file lengths, so it does not change.
+Pinned in `log/tests/short_segment.rs`, `kvik/tests/short_segment.rs` and, for `verify`,
+`verify_is_clean_after_a_start_over_a_segment_cut_below_the_mark_and_after_the_next_commit`.
+**Settle by.** The release of 1.0.
+
+## Q-13589 — The bytes of a lost range that the file ends inside (lead)
+Lead, format. With the last kept batch's end at 488, the mark at 728 and the file's end at 500, the lost range's byte
+length is 240 or 12.
+**Provisional default.** 240: from the last kept batch to the mark's offset, which counts bytes the file does not hold.
+Rule 2 defines the range by the mark, a start on another boot records the same, and the length does not then depend on
+how much was cut.
+**Settle by.** The release of 1.0.
+
+## Q-13590 — Seal bytes past the kept batches after the mark's segment is lost (lead)
+Lead, durability. Segment 1 awaits its seal and segment 2 holds the mark; segment 2 is lost, or cut inside its header, after
+the seal of segment 1 wrote its seal blocks and before it cut the file. A start on the same boot puts its entry in a new
+segment (Q-13593) and seals segment 1 again, so it reports only the `data_lost`. A start on another boot takes segment 1
+as the open segment under rule 3 and the seal blocks as its torn tail.
+**Provisional default.** Leave it: no reading is lost and none is wrong, but that start on another boot also reports a
+`possible_loss` of the seal blocks' length, once. To tell them from a torn batch would need the rule of `format.md`
+A.4, that a seal in the last segment in use is read as tail bytes, turned round for this case. Pinned as
+`seal_bytes_left_beside_a_lost_mark_segment_are_a_possible_loss_on_a_new_boot_only`.
+**Settle by.** After 1.0.
+
+## Q-13591 — A reader between a cut and the next start returns a batch that lost only zero bytes (lead)
+Lead, readers. Ruled. The file ends inside the last 4 bytes of the last batch's commit block, its `flags`, which are zero. A
+reader took what the file ends before as zeros up to the mark, so it found the batch complete and returned it. The next
+start finds the batch incomplete, records its positions as lost and moves the mark (Q-13588), and no reader returns it from
+then on.
+**Ruling.** A reader takes no byte the file does not hold for part of a batch, so it reports the loss the next start
+records, over the same bytes: up to the mark's offset (Q-13589). The padding after a batch's last block, which no
+checksum covers, may be absent, as for a start. Pinned as
+`a_file_that_ends_inside_the_zero_bytes_of_its_last_batch_is_lost_to_a_reader_before_the_start` and
+`a_lookup_and_a_pass_over_a_file_shorter_than_the_mark_give_the_region_to_the_marks_offset`.
+
+## Q-13592 — A mark whose segment is gone, on the same boot (lead)
+Lead, durability. The mark's segment is cut inside its header, or its file is gone. A same-boot start that deletes what is
+left, records the loss and writes nothing else leaves the mark on a missing segment until the first commit. A reader
+refuses such a mark, the store's own included, so the store would not open until the machine had started again.
+**Provisional default.** The start treats it as a reset point of rule 1: one recovery entry in a segment that is there, and
+the mark moved to it, as on another boot. Its tail is empty, so only the `data_lost` is reported, with the range it had.
+The reference model damages batches of the open segment, never its header or its file, so it does not change.
+Pinned as `a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut`,
+`a_segment_cut_inside_its_header_or_to_nothing_is_reported_lost_up_to_the_mark` and, on the whole store,
+`a_store_opens_without_its_open_segment_on_the_same_and_a_new_boot` with the tests of every length beside it.
+**Settle by.** The release of 1.0.
+
+## Q-13593 — Where the entry goes when an earlier segment is still in use (lead)
+Lead, durability. The mark's segment 2 is gone, and segment 1 is still in use, awaiting its seal. The recovery entry of
+Q-13592 could go into segment 1, after its last batch, or into a new segment.
+**Provisional default.** A new segment. Segment 1 lies before the mark's, so a start that wrote the entry there and stopped
+before it moved the mark would leave an entry that the next start does not see beyond the mark: it is not adopted, and a
+second one is written after it. Segment 1 is then sealed as usual. The cost: with no segment created ahead and a full
+disk, that start stays read-only (`spec.md` §3 Order of a start, step 5). Pinned as
+`a_start_over_a_lost_mark_segment_beside_an_earlier_one_cut_at_every_operation_leaves_one_entry`.
+**Settle by.** The release of 1.0.
+
+## Q-13594 — A series defined in a batch that lost only zero bytes (lead)
+Lead, durability. The case of Q-13591, on the same boot, where the batch cut inside its last 4 bytes holds the definition of a
+series. A reader that took the missing bytes as zeros would still return the batch the start had recorded as lost, and
+`define_series` would return the old id and write nothing. The first commit would then void the batch, and
+every reading emitted under that id would be acknowledged and never found by a query, with no loss reported.
+**Provisional default.** No reader returns the batch (Q-13591), and the start moves the mark before the store reads
+(Q-13588), so the definition is written again. The tests of every length in `kvik/tests/short_segment.rs` read the store back at
+those 4 lengths too.
+**Settle by.** The release of 1.0, with Q-13588.
+
+## Q-13628 — The end of a damaged segment before a file a restore could not fetch (lead)
+Lead, durability. Open, given a default.
+**Scenario.** A restore could not fetch the last segment of the old generation and recorded its positions as lost. The
+segment before it is later damaged to its end, trailer included. No segment of the generation follows it, and the
+restored end lies past the recorded range: up to there the recorded positions would be reported a second time.
+**Provisional default (recommended).** The damaged segment ends below the lowest recorded lost range of its generation
+that names a later file and starts above the last batch read. Pinned as
+`a_damaged_end_below_a_recorded_range_of_a_later_file_stops_below_it`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13629 — A damaged trailer with no known end behind whole seal blocks (lead)
+Lead, durability. Open, given a default.
+**Scenario.** The trailer of the last segment of an earlier generation is damaged alone and no restore record bounds
+the generation. The segment index before the trailer still reads. Nothing gives the segment's last position, so (a) of
+Q-13337 would report the position after the last batch as lost.
+**Provisional default (recommended).** What follows the last batch begins with a valid seal block, and a seal is
+written only after the last batch: nothing is lost and nothing is reported. If the first of those blocks is damaged
+too, the loss is reported as (a) has it. Pinned as `seal_blocks_with_no_trailer_and_no_known_end_are_no_loss` and
+`a_damaged_end_with_no_known_end_is_reported_open_ended`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13638 — A segment missing after one that awaits its seal (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Segment 1 awaits its seal, segment 2 is gone and the manifest does not name it, segment 3 holds the mark.
+Nothing tells a segment 1 whose last batches are gone from a whole one before a missing file: in both, positions are
+missing between its last batch and the first of segment 3. After a sealed segment, whose trailer gives its last
+position, a pass reports the same gap as a hole, which the store's readers pass over.
+**Provisional default (recommended).** They are reported as lost at the end of segment 1, so that the loss is not silent
+and a lookup is incomplete until it is taken as lost. The next start records the same positions. Pinned as
+`a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`.
+**Cost.** A segment that ends with no seal that reads is judged again at every lookup. In the mark's generation that is a
+probe of the next segment and a read of its header for each segment awaiting its seal, and a read of the manifest where
+positions are missing before that one, also once a record names them. A segment with a region at its head costs each
+lookup that reads it a walk back over the segments before it: their trailers and first positions, and an earlier segment
+whole where no seal reads. In a generation before a restore either one also costs a read of the mark, a listing of
+`log/` and a probe of the ids it lacks, and still does once the loss is recorded. This is accepted, as it falls only on
+damaged segments and those awaiting a seal; it is not measured.
+**Settle by.** The release of 1.0.
+
+## Q-13639 — The last segments of an earlier generation gone whole (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Generation 0 was restored up to position 40. Segments 1 to 4 end at 32; segment 5, the last, is gone, and no
+record names it. No segment follows it in its generation, so no first position shows the gap, and no start, reader,
+lookup or verify said anything.
+**Provisional default (recommended).** Positions 33 to 40 are lost, by the rule of Q-13337 (b): reported once, when a read
+leaves the generation, up to the restored end or, with none known, below the last recorded loss of a later file. Recorded
+losses inside split the range. Released positions, and those compacted files hold, are not lost. The region is empty and
+names the id after the last segment before it, never a healthy segment, which a device read would find whole and so
+withdraw the loss. A lookup is incomplete until the region is taken as lost. `kvik verify` states the positions on the row
+of the last segment present, and none while a later segment is there that it cannot read, whose own row fails. For a reader
+a damaged end of the last segment present runs to the same end and covers both; `kvik verify` states what the manifest or a
+recorded loss places after that end apart. Pinned in
+`log/tests/generation/missing_end.rs`, in `kvik/src/durable/restore_tail_tests.rs` and in
+`cli/tests/verify_restored_tail.rs`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13640 — A listed last segment of an earlier generation that is absent (lead)
+Lead, durability. Open, given a default.
+**Scenario.** As Q-13639, but the manifest lists segment 5, as a restore record lists every file it fetched. The positions
+could be reported as lost, and the rest served; or the segment is missing, as one between two others is.
+**Provisional default (recommended).** `SegmentMissing`, as for an inner one: the file may come back, and a store whose
+restore record lists a file that is gone does not open in any case (`RestoreUnfinished`). A reader process of such a store
+answers `NotAvailable`, where it answered without the facts before. One a recorded loss or a release names is not
+missing. Where the segment before it is damaged to its end, that region covers it and the read goes on. Pinned as
+`a_listed_last_segment_that_is_absent_is_missing` and
+`a_missing_last_segment_from_before_a_restore_is_reported_once_or_refused_as_missing`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13641 — An earlier generation with no segment left (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Every segment of generation 1 is gone, and a later restore gives its end. Either all of it was released, or
+all of it is lost.
+**Provisional default (recommended).** The rule of Q-13639 from position 1, unless the manifest records the release, or
+lists segments of the generation: absent segments below every one present are taken for a released prefix (Q-7092). So a
+generation whose listed segments all went without a release is reported by no reader. `kvik verify` states it on the
+manifest's row. Pinned as `a_generation_with_no_segment_left_is_lost_from_its_first_position` and
+`a_released_last_segment_is_no_loss`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13642 — An earlier generation whose end nothing gives (lead)
+Lead, durability. Open, given a default.
+**Scenario.** As Q-13639, but no restore record gives the end of generation 0 and no recorded loss lies past segment 4: the
+restore record was lost. The next generation starts at its own first position, whatever the one before it held.
+**Provisional default (recommended).** Nothing is reported, and `spec.md` §3 Recovery rule 2 says so: the segments present
+are whole, and any end would be a guess. Pinned as `a_missing_last_segment_with_no_known_end_is_not_reported`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13643 — A segment missing after one that keeps only its seal, before a restore (lead)
+Lead, durability. Open, given a default.
+**Scenario.** In a generation before a restore, segment 1 is damaged to its end, segment 2 keeps its seal and no batch,
+segment 3 is gone and named by no record, segment 4 is whole. A pass reports every position from the damage to the first
+of segment 4, or to the restored end, as lost at the end of segment 1, and so no hole. A lookup judges the gap between the seal of
+segment 2 and the start of segment 4 by itself: it is incomplete, and stays so when every region the pass reported is
+taken as lost. The same where the whole generation is set aside and segment 2 is its first: the pass reports no position.
+**Provisional default (recommended).** It stays: no fact is missing from the answer, and three damaged or absent segments
+in a row are needed, or a generation with nothing in force. The property over damaged older segments
+(`log/tests/generation/older_damage.rs`) draws no segment missing after such a one. The other choice is a lookup that
+passes over a gap which the regions taken as lost, or the restored end, already explain.
+**Settle by.** The gate of restore (roadmap 8.4).
 
 ## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
 API. Segment 5 is released, so it is on no disk, and its object is judged lost. Nothing can upload it again, and

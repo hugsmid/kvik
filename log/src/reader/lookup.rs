@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use super::files::read_at_full;
+use super::lost_tail::{ToMark, Unsealed, Until};
 use super::{LogReader, ReaderError};
 use crate::batch::{BatchRead, Refusal, SegmentIdentity, read_batch_in, read_batch_in_unjudged};
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
@@ -182,7 +183,7 @@ fn buffer(len: usize) -> Vec<u8> {
 }
 
 /// A buffer of `len` bytes, zeroed lazily by the allocator, holding the segment's header and the bytes from `from` to
-/// `to` at their file offsets, as the scanner reads them; only those bytes are touched.
+/// `to` at their file offsets, as the scanner reads them, or up to the file's end; only those bytes are touched.
 fn part(f: &dyn crate::fs::FsFile, len: u64, from: u64, to: u64) -> Option<Vec<u8>> {
     let mut buf = buffer(usize::try_from(len).ok()?);
     let head = buf.len().min(HEADER_LEN);
@@ -190,7 +191,7 @@ fn part(f: &dyn crate::fs::FsFile, len: u64, from: u64, to: u64) -> Option<Vec<u
     let (a, z) = (usize::try_from(from).ok()?, usize::try_from(to).ok()?);
     if a < z {
         let got = read_at_full(f, buf.get_mut(a..z)?, from).ok()?;
-        buf[a + got..z].fill(0);
+        buf.truncate(a + got);
     }
     Some(buf)
 }
@@ -400,10 +401,10 @@ impl LogReader {
         }
         let key = (len, query.generation, query.mark_file);
         let settled = matches!(limit, ScanLimit::End) && file_id < query.mark_file;
-        let read = if settled && map.ended == Some(key) {
-            Some(true)
+        let mut read = if settled && map.ended == Some(key) {
+            Some(map.end.take().map_or(Reached::Limit, Reached::Unsealed))
         } else {
-            map.ended = None;
+            (map.ended, map.end) = (None, None);
             scan_new(
                 &*f,
                 &id,
@@ -416,10 +417,38 @@ impl LogReader {
                 facts,
             )
         };
-        if settled && read == Some(true) {
+        let until = Until {
+            generation: query.generation,
+            file_id: query.mark_file,
+            last_sequence: query.last_sequence,
+        };
+        let mut lost_ends = [None; 2];
+        if let Some(Reached::Unsealed(tail)) = read
+            && until.is_past(n)
+        {
+            // Kept whatever the answer: the next lookup asks again.
+            map.end = Some(tail);
+            match self.tail_lost(n, Some(tail), &until, map.to_mark) {
+                Ok(lost) => lost_ends[0] = lost,
+                Err(_) => read = None,
+            }
+        }
+        // A pass may give a loss at the head of `n` at the end of an earlier segment, which this lookup may have taken
+        // from what it kept of it.
+        if map.regions.iter().any(|r| r.0 == HEADER_LEN as u64) {
+            match self.tail_lost(n, None, &until, None) {
+                Ok(lost) => lost_ends[1] = lost,
+                Err(_) => read = None,
+            }
+        }
+        if settled && matches!(read, Some(Reached::Limit | Reached::Unsealed(_))) {
             map.ended = Some(key);
         }
         let whole = read.is_some()
+            && lost_ends
+                .iter()
+                .flatten()
+                .all(|&(f, a, z)| (query.lost)(f, a, z) || (query.lost)(f, a, TAIL))
             && map.regions.iter().all(|&(a, z)| {
                 (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
             });
@@ -438,7 +467,7 @@ mod plan;
 mod seal;
 mod slots;
 mod wanted;
-use append::{scan_new, void_above};
+use append::{Reached, scan_new, void_above};
 pub(super) use caches::Caches;
 use caches::{Cached, SegmentMap, Span};
 use estimate::note;

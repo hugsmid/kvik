@@ -205,3 +205,36 @@ fn verify_fails_an_open_segments_damage_below_the_mark_that_no_start_recorded() 
         "{bad:#?}"
     );
 }
+
+#[test]
+fn verify_is_clean_after_a_start_over_a_segment_cut_below_the_mark_and_after_the_next_commit() {
+    let mut f = common::Fixture::new();
+    let (a, t) = (f.ids[0], f.at(-5));
+    f.emit(&[Reading::new(a, t, Value::F64(433.0))]);
+    f.shut();
+    let id = f.store_id();
+    let mark = f.fs.read(&f.dir.join("log/MARK")).unwrap();
+    let mark = kvik_log::mark::read_mark(&mark, &id).unwrap().unwrap().1;
+    let open = f
+        .dir
+        .join(format!("log/00000000-{:016x}.open", mark.file_id));
+    let file = f.fs.open(&open, kvik::env::OpenMode::ReadWrite).unwrap();
+    file.set_len(mark.offset - 40).unwrap();
+    f.reopen();
+    f.shut();
+    let (bad, ok) = verify_rows(&f);
+    assert!(bad.is_empty() && ok, "{bad:#?}");
+
+    f.reopen();
+    let t = f.at(-4);
+    f.emit(&[Reading::new(a, t, Value::F64(434.0))]);
+    let sealed = open.with_extension("kvl");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f.fs.read(&sealed).is_none() {
+        assert!(Instant::now() < deadline, "the cut segment is not sealed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    f.shut();
+    let (bad, ok) = verify_rows(&f);
+    assert!(bad.is_empty() && ok, "{bad:#?}");
+}

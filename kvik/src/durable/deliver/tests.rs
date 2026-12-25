@@ -292,6 +292,7 @@ mod bounded {
         let region = || ReadEvent::Corruption {
             file_id: 1,
             generation: 0,
+            earlier: false,
             through: None,
             region: InvalidRegion {
                 start: 64,

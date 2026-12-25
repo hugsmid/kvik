@@ -185,16 +185,17 @@ fn a_pass_past_the_end_of_an_unrecorded_shorter_segment_reports_the_hole() {
     assert_eq!(s.taken, read_all(&s.fs, 7));
 }
 
-/// Only a sealed segment is sealed again over a loss: one still open that ends early lost bytes the mark holds.
+/// A segment still open that ends below the point read to: its lost end is given up to the file's end (Q-13337 (b)).
 #[test]
-fn a_pass_past_the_end_of_an_open_segment_cut_short_is_refused() {
+fn a_pass_past_the_end_of_an_open_segment_cut_short_reports_its_end_once() {
     let mut rig = Rig::new(false);
     let mut follower = reader(&rig.fs, 9);
     rig.commit_into(2, 2, 1);
     for _ in 0..4 {
         assert_eq!(rig.commit(2, 1).file_id, 2);
     }
-    drain(&mut follower);
+    let mut taken = Facts::new();
+    apply(&mut taken, &drain(&mut follower));
     let end = batches(&rig.fs, 2).last().unwrap().end;
     rig.commit(2, 1);
     damage(&rig.fs, 2, &batches(&rig.fs, 2)[5..]);
@@ -210,19 +211,31 @@ fn a_pass_past_the_end_of_an_open_segment_cut_short_is_refused() {
         .open(&segment(2, false), OpenMode::ReadWrite)
         .unwrap();
     f.set_len(end).unwrap();
-    for _ in 0..2 {
-        let got = follower.refresh();
-        assert!(
-            matches!(
-                got,
-                Err(ReaderError::Unsupported {
-                    error: FormatError::ScanPoint { offset },
-                    ..
-                }) if offset == reached.offset
-            ),
-            "{got:?}"
-        );
-    }
+    let events = drain(&mut follower);
+    apply(&mut taken, &events);
+    assert_eq!(taken, read_all(&rig.fs, 8));
+    let next = batches(&rig.fs, 3)[0].first;
+    let [
+        ReadEvent::Corruption {
+            file_id: 2,
+            region,
+            through,
+            ..
+        },
+        rest @ ..,
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        (region.start, region.end, *through),
+        (reached.offset, reached.offset, Some(next - 1))
+    );
+    assert!(
+        rest.iter().all(|e| matches!(e, ReadEvent::Batch(_))),
+        "{rest:?}"
+    );
+    assert!(drain(&mut follower).is_empty());
 }
 
 /// A store whose segments below the mark's, 4, are sealed, and its facts.

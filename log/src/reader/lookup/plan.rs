@@ -7,6 +7,7 @@ use super::seal::Sealed;
 use super::slots::{Seen, Step};
 use super::*;
 use crate::mark::MarkSlot;
+use crate::reader::missing_end::Held;
 use crate::reader::named::Met;
 
 /// A lookup while it is planned.
@@ -18,6 +19,8 @@ pub(super) struct Plan<'a> {
     pub(super) budget: Budget,
     pub(super) out: Lookup,
     pub(super) jobs: Vec<Listed>,
+    /// Made without the summary.
+    pub(super) walked: bool,
 }
 
 /// Whether a segment with the index `s` may hold a fact `w` wants.
@@ -65,6 +68,7 @@ impl LogReader {
                     vanished: 0,
                 },
                 jobs: Vec::new(),
+                walked: false,
             };
             if within.expect > 0 && !wanted.is_empty() {
                 let record = std::mem::size_of::<FoundFact>() as u64;
@@ -314,11 +318,17 @@ impl LogReader {
     }
 
     /// RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole between
-    /// two segments no recorded loss covers leaves every range incomplete.
+    /// two segments no recorded loss covers leaves every range incomplete, and so does the end of an earlier generation
+    /// in no segment (Q-13639). `all`: the segments listed, or those past the summary.
     fn judge_range(&mut self, all: &[SegmentName], p: &mut Plan<'_>) -> Result<(), ReaderError> {
-        match self.range_hole(all, p.lost) {
-            Ok(None) => {}
-            Ok(Some(_)) => p.out.complete.fill(false),
+        let spans = self.caches.spans().filter(|_| !p.walked);
+        let missed = match self.range_hole(all, p.lost) {
+            Ok(None) => self.ends_missing(&Held { spans, all }, &p.mark, p.lost),
+            hole => hole.map(|h| h.is_some()),
+        };
+        match missed {
+            Ok(false) => {}
+            Ok(true) => p.out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {
                 if let e @ ReaderError::Released { .. } =
                     self.missing_or_released(file_id, p.mark.generation)
@@ -334,6 +344,7 @@ impl LogReader {
 
     /// Lists the segments and walks every index: the plan without a summary, and the oracle of the one with it.
     fn plan_by_walk(&mut self, p: &mut Plan<'_>) -> Result<(), ReaderError> {
+        p.walked = true;
         let mark = p.mark;
         let mut names = self.listing_to(&mark)?;
         match self.fill_to_mark(&mut names, &mark) {

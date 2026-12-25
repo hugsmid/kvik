@@ -352,7 +352,13 @@ A.10) is treated as a different boot. The rules apply in this order:
    its mark (its `after` is K, it starts where the kept batches end and nothing after it shows a later write, as for
    Adoption under rule 3), it is adopted and written again in place, and no second entry is written. Accepted limit:
    an acknowledged unflagged batch can be truncated this way; it is reported and consumers and readers forget above
-   K. A store on media that may be remounted within a boot avoids it by syncing the mark at every commit (`api.md`
+   K. A mark whose segment is neither in use nor sealed (for example its file is gone or cut inside its header, or its
+   header and every batch are damaged; Q-13592), or is in use and ends before the mark's offset (Q-13588), is a reset point
+   too, with an empty tail and so no `possible_loss` of its own: the entry moves the mark to a segment that holds it,
+   and rule 2 reports what the mark's segment lost. When no segment in use lies after the mark's, the entry goes to a new
+   segment, never into the mark's or an earlier one, where the next start would not find it beyond the mark (Q-13593).
+   A store on media that may be remounted within a boot avoids the truncation of an acknowledged batch by
+   syncing the mark at every commit (`api.md`
    `log.mark_sync`). That does not cover flagged batches not yet synced, which a remount removes from the page cache
    and may leave nowhere on disk (open, Q-250).
 2. **Corruption:** an invalid region that lies below a valid mark (a valid slot, `format.md` A.10) of any boot, or that is
@@ -365,8 +371,25 @@ A.10) is treated as a different boot. The rules apply in this order:
    record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
    by step 4 below; neither makes the store read-only. In the log from before a restore (§8) the positions are of the
    segment's own generation and end, at the tail, at that segment's last position or the restored end, whichever is
-   lower; that loss is reported and not recorded (Q-13338). Its positions are not reused. A lost range is a reset point
-   for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
+   lower; that loss is reported and not recorded (Q-13338). Only the mark's segment can have a torn tail. In any
+   segment before it, sealed or awaiting its seal, whose trailer does not read, what lies between the last batch read
+   and the segment's known end is lost in the same way, once, unless a recorded loss covers it. The
+   end is then the position before the first of the next segment of its generation (its header's or, if that does not
+   read, its first valid batch's; a segment that reads neither is passed over), before a recorded loss of a later file
+   (Q-13628), or the restored end, whichever is
+   lowest (Q-13337; with none known, Q-13629; in the mark's generation the region in the mark's segment then begins after the
+   last batch read). A trailer damaged alone loses no position. Where the last segments of a generation before a
+   restore are gone whole, what lies between its last segment present and the restored end, or a recorded loss of a later
+   file where no restored end is known, is lost in the same way, once, unless it is released or a recorded loss covers it
+   (Q-13639); a gone segment that the manifest lists is missing, as one between two others is (Q-13640). Where neither gives
+   the end, nothing can tell that a last segment is gone and nothing is reported: a later generation starts at its own
+   first position, so its start says nothing of the last one before it (Q-13642).
+   Its positions are not reused. A file
+   that ends before the mark's offset is a loss up to the mark's last position in the same way: a start neither extends
+   the file nor writes at that offset, and its recovery entry goes to a new segment (rule 1 or 3, `format.md` A.4, Q-13588).
+   A byte the file does not hold is not read as zero: a batch that lost only zero bytes is lost, to a reader as to a
+   start (Q-13591). A lost range
+   is a reset point for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
    rule of the scan bound (`format.md` A, common rules), which damage does not reach: in a crafted file, the rest of
    an 8 MiB window can be passed as damaged and lost. A region below the mark is also found while
    the store is open, by a read of the writer's process or of a reader process that has not read those bytes before, or that reads them again because
@@ -450,14 +473,15 @@ A.10) is treated as a different boot. The rules apply in this order:
    Recovery rule 1, sync those segments and the directory, write the mark again in place as read and sync it, then
    update it past the last kept batch (current boot id, reset stamp unchanged) and sync it; from here "the mark" is
    that update, and a stop before it leaves the same batches for the next start. Then truncate after the mark,
-   unless a complete batch or any non-zero byte lies beyond it (a reset point); sync every segment holding a lost range
+   unless a complete batch or any non-zero byte lies beyond it, or its segment is gone or ends before it (a reset
+   point, Recovery rule 1); sync every segment holding a lost range
    found (rule 2) and the directory, with step 3's rule for a failed sync; unless step 6 writes the mark, write the
    mark's slot again in place, as read, and sync the mark file (its update may not be on stable storage, and one whose
    sync failed may no longer be dirty, `format.md` A.10 Update); go to step 4. At a reset point the bytes beyond the
    mark are left in place here: step 5 writes the recovery entry over them, or adopts the entry an earlier start wrote
    there (written again in place first, as in step 3), and only then zeroes the rest, so a start that stops before
    the entry is on disk leaves those bytes for the next start to find. When the entry does not fit after the mark, it
-   goes to a new segment, and the bytes, in the mark's segment, are zeroed after it. A start that stopped between the
+   goes to a new segment (as does the entry for a mark whose segment is gone or ends before it, when no later one is in use), and the bytes, in the mark's segment, are zeroed after it. A start that stopped between the
    two leaves a recovery entry, first in a later segment, whose `after` is below the batches kept before it: those
    batches are dropped, zeroed once the entry is adopted, and the entry stands (the stale mark this shows makes it
    rule 3, with Adoption). The mark's segment is truncated, though not the last in use, when it holds a complete
@@ -483,12 +507,12 @@ A.10) is treated as a different boot. The rules apply in this order:
    loss's **identity** is the first position of its range when it was first reported (a `possible_loss` has its
    recovery entry's position as identity; identities are unique within a kind), so a loss reported before any record
    holds it can be acknowledged at once, and the record, when written, carries that identity. Sync the manifest.
-5. Rule 3, or rule 1 with a complete batch or any non-zero byte beyond the mark: write or adopt the recovery entry (in the open segment,
-   or first in a new segment when it does not fit, its header written after it) and sync; zero the rest of the torn
+5. Rule 3, or rule 1 at a reset point (step 2): write or adopt the recovery entry (in the open segment,
+   or first in a new segment when it does not fit or rule 1 says so, its header written after it) and sync; zero the rest of the torn
    tail, or the bytes after the mark in whichever segment holds them, and batches a stopped reset's entry dropped
    (step 2), and sync. If the new segment cannot be created for lack of space, the start stays read-only and reports
    it, and the next start retries: a full disk after a power loss needs space freed and a restart (Q-116 (k)).
-6. Rule 3, or rule 1 with a complete batch or any non-zero byte beyond the mark: write the mark (current boot id, last position F, highest
+6. Rule 3, or rule 1 at a reset point (step 2): write the mark (current boot id, last position F, highest
    series id assigned, the entry's reset stamp) and sync the
    mark file and the directory. An existing mark file is first written again in place, as read, and synced, then updated in place,
    whatever its content (except a slot of unknown version, `format.md` A.10 Update); a new file is created only when none exists. Then record the entry's gap, if any, as in step 4.

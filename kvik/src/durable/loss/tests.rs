@@ -63,6 +63,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
         generation: 0,
+        earlier: false,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -359,6 +360,7 @@ fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_close
     let tail = ReadEvent::Corruption {
         file_id: 2,
         generation: 0,
+        earlier: false,
         region: InvalidRegion {
             start: 300,
             end: 364,

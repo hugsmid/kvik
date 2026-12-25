@@ -1,97 +1,19 @@
 //! `kvik restore` on an in-memory bucket (Q-10262): its outcomes and exit statuses.
 
+#[path = "common/bucket.rs"]
+mod bucket_support;
 mod common;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use common::{Fixture, Refusing, block_on, listed};
-use kvik::env::{Fs, OpenMode};
+use bucket_support::{KEY, bucket, write};
+use common::{Fixture, Refusing, block_on};
 use kvik::{BackupError, SinkError};
-use kvik_backup::LocalStore;
-use kvik_backup::envelope::ChunkedXChaCha;
-use kvik_backup::fake::{DirectPort, MemSink};
+use kvik_backup::fake::MemSink;
 use kvik_backup::keys::Keys;
-use kvik_backup::upload::{BackupDriver, Step, UploadConfig, Uploader};
-use kvik_files::appender::{Appender, Opened};
 
-const KEY: [u8; 32] = [7; 32];
 const DST: &str = "restored";
-
-/// A shut fixture store with a log of two sealed segments, and a bucket holding them and every record but the last.
-fn bucket() -> (Fixture, Arc<MemSink>) {
-    let mut f = Fixture::new();
-    f.shut();
-    // With compaction on the store lists its sealed segments, which is what a backup uploads.
-    let mut env = f.env.clone();
-    env.fs = Refusing::compacted_files(env.fs);
-    let mut config = kvik::StoreConfig::new(&f.dir, "Etc/UTC")
-        .compaction(kvik::CompactionConfig::default().enabled(true))
-        .env(env);
-    config.log.seal_interval = Duration::from_millis(20);
-    f.store = Some(block_on(kvik::Store::open(config)).unwrap());
-    let await_listed = |f: &Fixture, n: usize| {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while listed(&f.fs, &f.dir) < n {
-            assert!(Instant::now() < deadline, "segment {n} was not listed");
-            f.clock.advance(Duration::from_secs(1));
-            f.store.as_ref().unwrap().tick().unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    await_listed(&f, 1);
-    let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
-    f.emit(&[r]);
-    await_listed(&f, 2);
-    f.shut();
-    let id = f.store_id();
-    let sink = Arc::new(MemSink::new());
-    let fs: Arc<dyn Fs> = Arc::new(f.fs.clone());
-    let Opened::Ready(app) = Appender::open(&*fs, &f.dir, id, 0).unwrap() else {
-        panic!("the manifest does not open");
-    };
-    let local = LocalStore {
-        fs,
-        dir: f.dir.clone(),
-    };
-    let wall = f.clock.wall().0;
-    let mut d = Uploader::new(
-        sink.clone(),
-        ChunkedXChaCha::new(KEY, id),
-        Keys::new(id),
-        local.clone(),
-        DirectPort::new(*app, local, id, wall),
-        UploadConfig {
-            max_object: 1 << 30,
-            retry_first: Duration::from_secs(1),
-            retry_max: Duration::from_secs(60),
-        },
-    );
-    let mut nonce = 0;
-    block_on(d.probe(&mut || {
-        nonce += 1;
-        nonce
-    }))
-    .unwrap();
-    for _ in 0..10_000 {
-        match block_on(d.step(Duration::from_secs(1))) {
-            Step::Progress => {}
-            Step::Idle => {
-                write(&f, "key", &KEY);
-                return (f, sink);
-            }
-            s => panic!("{s:?}"),
-        }
-    }
-    panic!("the upload does not end");
-}
-
-fn write(f: &Fixture, name: &str, bytes: &[u8]) {
-    let file = f.fs.open(Path::new(name), OpenMode::CreateNew).unwrap();
-    file.write_at(bytes, 0).unwrap();
-    file.sync_all().unwrap();
-}
 
 fn restore(f: &Fixture, args: &str, sink: Arc<MemSink>) -> Result<String, kvik_cli::Error> {
     let v: Vec<String> = args.split_whitespace().map(String::from).collect();

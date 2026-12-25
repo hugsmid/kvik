@@ -27,11 +27,17 @@ pub(super) struct SegmentMap {
     /// mark's, reached the end. The writer does not write such a segment while the mark stays in the same generation
     /// and segment, so a lookup that finds all three unchanged has nothing new to scan.
     pub(super) ended: Option<(u64, u32, u64)>,
+    /// What follows its last batch where no seal reads. Whether positions are lost there is asked at every lookup:
+    /// damage to the next segment may add some, and a start of another process may record them.
+    pub(super) end: Option<Unsealed>,
+    /// The last region that ran to a mark.
+    pub(super) to_mark: Option<ToMark>,
 }
 
 impl SegmentMap {
     fn bytes(&self) -> usize {
-        64 + self.batches.len() * std::mem::size_of::<Span>()
+        std::mem::size_of::<Self>()
+            + self.batches.len() * std::mem::size_of::<Span>()
             + self.regions.len() * 16
             + self.recoveries.len() * std::mem::size_of::<(usize, Position)>()
             + self.tally.len() * std::mem::size_of::<IndexRecord>()

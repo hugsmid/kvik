@@ -51,6 +51,7 @@ cli-verify-loss cli   verify_loss
 cuts            model cuts
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs
+log-generation  log   generation
 log-batches     log   batches
 log-batch-assembly log batch_assembly
 log-model       log   model_differential
@@ -63,6 +64,8 @@ log-reader-swap log   reader_swap
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
+log-short-segment log short_segment
+log-lost-end    log   lost_end
 log-pacing      log   pacing
 log-directories log   directories
 log-reread      log   directories_reread
@@ -163,6 +166,7 @@ kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
 kvik-fold       kvik  lib         durable::derived::tests::
+kvik-restored-tail kvik lib     durable::restore::open_tests::damage_tests::tail_tests::every_position_of_
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
@@ -240,7 +244,8 @@ matrix)
             { echo "model/tests/$file.rs has no deep shard" >&2; exit 1; }
     done
     for name in $(rows | awk '$3 != "lib" { print $1 }'); do
-        [[ -f "$(crate_of "$name")/tests/$(file_of "$name").rs" ]] ||
+        test="$(crate_of "$name")/tests/$(file_of "$name")"
+        [[ -f $test.rs || -f $test/main.rs ]] ||
             { echo "shard $name names a missing test file" >&2; exit 1; }
     done
     rows | awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 } END { print "]" }'

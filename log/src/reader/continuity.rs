@@ -163,13 +163,19 @@ pub(super) enum Judged {
     },
 }
 
+/// The `base_sequence` in `head`, a segment's first bytes; `None` for a header that is invalid or not yet in use.
+pub(super) fn base_in(head: &[u8]) -> Option<u64> {
+    let header = head.get(..HEADER_LEN).and_then(FileHeader::decode)?;
+    Some(header.base_sequence).filter(|&s| s >= 1)
+}
+
 /// The first position a pass needs next in `generation`: after the last taken or the seed's floor, or 1 before anything
 /// in generation 0 or in a generation a restore record claimed (its reset stamp is always 1, `format.md` Restore);
 /// `None` where the reader cannot tell (Q-7004).
 pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Option<u64> {
     let at = view.taken.max(view.floor);
     if at.generation == generation && at.sequence > 0 {
-        Some(at.sequence + 1)
+        Some(at.sequence.saturating_add(1))
     } else if generation == 0 {
         (at == Position::default()).then_some(1)
     } else {
@@ -178,20 +184,23 @@ pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Opt
     }
 }
 
-/// Whether the ranges of generation `g` cover `first..=last` between them.
-fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
-    let mut ranges: Vec<(u64, u64)> = lost
-        .iter()
-        .filter(|r| r.first.0 <= g && r.last.0 >= g)
-        .map(|r| {
+/// The parts of `lost` in generation `g`: first and last sequence, and file id.
+pub(super) fn clipped(lost: &[LostRange], g: u32) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+    lost.iter()
+        .filter(move |r| r.first.0 <= g && r.last.0 >= g)
+        .map(move |r| {
             let a = if r.first.0 < g { 0 } else { r.first.1 };
             let z = if r.last.0 > g { u64::MAX } else { r.last.1 };
-            (a, z)
+            (a, z, r.file_id)
         })
-        .collect();
+}
+
+/// Whether the ranges of generation `g` cover `first..=last` between them.
+fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
+    let mut ranges: Vec<_> = clipped(lost, g).collect();
     ranges.sort_unstable();
     let mut next = first;
-    for (a, z) in ranges {
+    for (a, z, _) in ranges {
         if a > next {
             break;
         }
@@ -323,10 +332,15 @@ impl LogReader {
 
     /// A sealed segment's last sequence, from its trailer once ([`LogReader::read_trailer`] keeps it). A segment whose
     /// header does not decode still gives its trailer's, not kept, so that a hole after it is seen (Q-12818).
-    fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
+    pub(super) fn sealed_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         if let Some(last) = self.verified.last((n.generation, n.file_id)) {
             return Ok(Some(last));
         }
+        self.trailer_last(n)
+    }
+
+    /// [`LogReader::sealed_last`] from the file as it is now.
+    pub(super) fn trailer_last(&self, n: SegmentName) -> Result<Option<u64>, ReaderError> {
         match self.read_trailer(n) {
             Ok((_, t, _)) => Ok(Some(t.last_sequence)),
             Err(Refused::Error(e)) => Err(e),

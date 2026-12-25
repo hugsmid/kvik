@@ -70,13 +70,14 @@ fn damage(r: &Rig, batches: &[Held]) {
 }
 
 /// A closed source store of two series with three long segments: the seal timer, which the shared `source` runs
-/// at 20 ms, rarely fires between the seals asked for.
-fn long_segments(r: &Rig) -> [SeriesId; 2] {
+/// at 20 ms, rarely fires between the seals asked for. `define` runs before the first fact.
+fn long_segments(r: &Rig, define: impl FnOnce(&Store, [SeriesId; 2])) -> [SeriesId; 2] {
     let mut config = r.config(SRC);
     config.log.seal_interval = Duration::from_millis(900);
     let s = block_on(Store::open(config)).unwrap();
     let ids =
         ["site/a/power", "site/b/power"].map(|n| block_on(s.define_series(gauge(n))).unwrap());
+    define(&s, ids);
     for i in 0..30 {
         ids.iter().for_each(|&id| emit(&s, id, i, i as f64));
         if (i + 1) % 10 == 0 {
@@ -90,7 +91,16 @@ fn long_segments(r: &Rig) -> [SeriesId; 2] {
 /// `DST` restored from a source of two series over several segments, with `new` facts of the first series written
 /// since: the two series and the end the restore restored.
 fn restored(r: &Rig, new: i64) -> ([SeriesId; 2], Position) {
-    let [a, b] = long_segments(r);
+    restored_with(r, new, |_, _| {})
+}
+
+/// [`restored`] from a source `define` ran in.
+fn restored_with(
+    r: &Rig,
+    new: i64,
+    define: impl FnOnce(&Store, [SeriesId; 2]),
+) -> ([SeriesId; 2], Position) {
+    let [a, b] = long_segments(r, define);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
     let end = r.restore(DST, sink).unwrap();
@@ -502,3 +512,5 @@ fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_bef
     checked(&s, "the start after it");
     shut(s);
 }
+#[path = "restore_tail_tests.rs"]
+mod tail_tests;

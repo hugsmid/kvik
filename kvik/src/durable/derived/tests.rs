@@ -500,6 +500,7 @@ fn found(h: &[ReadBatch], lost: usize, start: u64) -> Vec<crate::durable::loss::
     let region = ReadEvent::Corruption {
         file_id: 1,
         generation: h[lost].first.generation,
+        earlier: false,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -658,6 +659,7 @@ fn found_before_the_restore(h: &[ReadBatch]) -> Vec<crate::durable::loss::Find> 
     let region = ReadEvent::Corruption {
         file_id: 1,
         generation: 0,
+        earlier: true,
         region: InvalidRegion {
             start: 200,
             end: 264,

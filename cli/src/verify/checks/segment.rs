@@ -18,6 +18,7 @@ pub(super) fn verify_log_segment(
         Ok(b) => b,
         Err(e) => {
             row.fail(ResultKind::Error, "A.1", format!("cannot read {rel}: {e}"));
+            summary.unread_segments.push((generation, file_id));
             return;
         }
     };
@@ -39,6 +40,7 @@ pub(super) fn verify_log_segment(
         Ok(h) => h,
         Err((clause, detail)) => {
             row.fail(ResultKind::Error, clause, detail);
+            summary.unread_segments.push((generation, file_id));
             return;
         }
     };
@@ -53,6 +55,7 @@ pub(super) fn verify_log_segment(
         Err(e) => {
             let (clause, detail) = map_format_error(e, "A.2");
             row.fail(ResultKind::Error, clause, detail);
+            summary.unread_segments.push((generation, file_id));
             return;
         }
     };
