@@ -1573,9 +1573,10 @@ cover); 40 count `u32`; 44 `record_size` `u16` (96 in v1, 120 with the start cou
 and hold the series' state as of `through` (`spec.md` §7 Derived files). A file is a function of the kept log only
 while no position at or below `through` has been lost since (more covered now than `lost`, a loss extended under its
 identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. An entry judged after a file that
-may have held facts of its series is recorded lost keeps its latest `t`, lateness reference and counts as upper bounds,
-with bit 3 set, no candidate, no start counts, and bit 5 in place of any pending fact, until a later good fact makes its
-candidate sure again; it is never left out, since a series with no entry has no fact (Q-13847). A loss whose series are
+may have held facts of its series is recorded lost has the latest `t` and lateness reference of the facts left, or, where
+those cannot all be read, the ones it had (Q-13850), and keeps its counts as upper bounds, with bit 3 set, no candidate,
+no start counts, and bit 5 in place of any pending fact, until a later good fact makes its candidate sure again; it is
+never left out, since a series with no entry has no fact (Q-13847). A loss whose series are
 not judged is not counted. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its
 deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.

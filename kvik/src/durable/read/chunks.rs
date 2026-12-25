@@ -189,7 +189,6 @@ impl Chunks {
     }
 
     /// The same catalogue with `files` live instead.
-    #[cfg(test)]
     pub(crate) fn with_files(&self, files: Vec<LiveFile>) -> Self {
         Chunks {
             files: files.into_iter().collect(),

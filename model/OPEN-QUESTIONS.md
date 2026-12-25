@@ -18085,8 +18085,9 @@ itself: the entries come from the writer's memory, which may still hold the newe
 (its index says which, else the names of its layout, else every series), and only then lets a directory be written, which
 counts exactly the losses its entries were judged without. That directory is due at once. A judged entry names no
 candidate and says that it may not tell, so a reader searches what is left; it is never left out, which would read as a
-series with no fact. The cost is one read of the lost file's index and the entries of its series; without
-its index, one pass over the fold's.
+series with no fact. The judging costs one read of the lost file's index and the entries of its series; without its
+index, one pass over the fold's. The times of the facts left are Q-13850.
+`a_reader_in_another_process_reads_from_the_directory_written_after_a_loss`,
 `a_directory_counts_the_losses_its_entries_were_judged_without_and_no_other`,
 `live_of_a_series_whose_newest_value_was_in_a_lost_file_is_the_newest_left`,
 `a_fold_judged_after_a_loss_never_names_a_lost_position_and_a_sure_candidate_is_the_live_fact`.
@@ -18110,20 +18111,47 @@ lost files beside the positions, which is a format change.
 Lead, API. An entry's fact count and orphan count, and the start counts, are what the writer folded. A lost file's rows
 cannot be taken off them: the file's index cannot always be read, and after a start from the kept log alone the fold may
 never have held them (Q-13299).
-**Provisional default (recommended).** The fact and orphan counts, the latest `t` and the lateness reference stay as they
-were, upper bounds of what is left, and the entry carries no start counts. So no writer continues the directory: the next
-start after a loss reads the whole kept log, as before Q-13718.
+**Provisional default (recommended).** The fact and orphan counts stay as they were, upper bounds of what is left, and the
+entry carries no start counts. So no writer continues the directory: the next start after a loss reads the whole kept log, as before Q-13718.
 `the_next_start_after_a_loss_in_a_run_is_not_seeded_from_its_directory`.
 **Settle by.** The next review of a seeded start.
 
+## Q-13848 — A reader already open when a file is recorded lost (lead)
+Lead, reads. The loss lies below what the reader folded, so its state breaks and it answers `live` and `series` from its
+fact index, read from the kept log (Q-1006). The next series directory does not help it: it takes none until it is
+opened again. The writer's own reader is one of these. A series defined below the kept log, as every series of the lost
+file is, is refused with `UnknownSeries` (Q-13289), also where its newest fact is in a file still whole; one defined in
+the kept log has all its facts there and is answered in full. No older value is given.
+**Provisional default (recommended).** As built: refused, not wrong; a reader opened again reads from the directory.
+Alternative: a reader whose state a recorded loss broke starts again from the next directory, as a new one does.
+`a_reader_open_at_the_loss_refuses_the_series_defined_below_the_kept_log_and_answers_the_others`.
+**Settle by.** Before a release that offers `record_file_lost` on a store with released segments, with Q-13289.
+
 ## Q-13849 — A log segment's loss and the series directories of the run (lead)
-Lead. Only a compacted file's loss judges the entries again (Q-13718). Damage found in a log segment while the store runs
-still ends the series directories of the run: the fold takes no more, those on disk are removed, and new readers read the
-kept log until the next start.
+Lead. Only a compacted file's loss judges the entries again (Q-13718). Damage found in a log segment while the store runs,
+in positions the fold has taken, still ends the series directories of the run: the fold gives no more, those on disk are
+removed, and new readers read the kept log until the next start.
 **Provisional default (recommended).** As built. The segment is one the log still keeps, so the next start reads around
 the loss, and which series the lost records held is not always known. Alternative: judge every series again, as for a file
 whose index cannot be read.
 **Settle by.** Before self-repair is announced.
+
+## Q-13850 — The latest `t` and the lateness reference of a series after one of its files is lost (lead)
+Lead, durability. Both may be a lost fact's. Finding those of the facts left takes reads of other files and of the kept
+log, which may fail or be long.
+**Provisional default (recommended).** The call reads them before it lets the next directory be written, with the manifest
+slot and the job's lock given back: back from the times known before, in spans that double, the kept log and the files
+whose period and names may hold the series. No file met damaged is marked. Where a place that may hold a fact in the span
+cannot be read, or the call has made 1,024 rounds of at most 64 series each, the series keeps the times it had, an upper
+bound, until the store starts again from the whole kept log; the loss is recorded and the directory written all the
+same. So `latest_t` is never below that of the facts the writer held and has left (Q-13299), and is theirs where they can be read. The search costs, for
+each series of the lost file, the spans back to its newest fact left; for one with none, the index of every live file
+once. Until it ends no directory is written, and a second call waits. Alternative: keep the bound always, which costs
+nothing and leaves a `latest_t` that no fact has.
+`latest_t_and_the_reference_of_a_series_of_a_lost_file_are_those_of_the_facts_left`,
+`a_series_whose_other_file_cannot_be_read_keeps_its_bound_and_the_directory_is_written`,
+`facts_folded_while_a_loss_is_judged_are_not_forgotten`, `the_work_of_a_recorded_loss_follows_the_series_of_the_file`.
+**Settle by.** The next review of a seeded start.
 
 ## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
 API. Segment 5 is released, so it is on no disk, and its object is judged lost. Nothing can upload it again, and

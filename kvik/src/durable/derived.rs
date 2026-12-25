@@ -57,7 +57,8 @@ struct Fold {
     /// The lost ranges the states were judged without, those of files lost in this run among them: what a directory made
     /// from them counts (Q-13718).
     counted: Vec<LostRange>,
-    /// A file is being recorded lost: no directory is made until its series are judged.
+    /// A file is being recorded lost: no directory is made until its series are judged. Between the judging and the
+    /// release the states of those series lack the times of their earlier facts.
     held: bool,
     /// Series were judged since the hook was last asked ([`SealHook::series_judged`]).
     judged: bool,
@@ -120,6 +121,8 @@ pub(crate) struct SeriesFold {
     latch: OnceLock<Arc<Latch>>,
     /// Wakes `kvik-maint` for the directory a judged loss asks for.
     wake: OnceLock<MaintWake>,
+    /// Held over a whole call that records a file lost, which holds the fold back past the manifest slot.
+    losing: Mutex<()>,
 }
 
 impl std::fmt::Debug for SeriesFold {
@@ -140,6 +143,7 @@ impl SeriesFold {
             synced: OnceLock::new(),
             latch: OnceLock::new(),
             wake: OnceLock::new(),
+            losing: Mutex::new(()),
         }
     }
 

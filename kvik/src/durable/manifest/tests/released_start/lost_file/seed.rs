@@ -1,7 +1,7 @@
 //! The series directory written after a file is recorded lost while the store runs, and who starts from it (`format.md`
 //! A.18, Q-13718).
 
-use super::windows::{WEEK, files_of, open, reader, width};
+use super::windows::{WEEK, files_of, open, put, reader, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
@@ -9,6 +9,9 @@ use crate::read::Live;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{self, Family};
 use kvik_log::writer::{lost_below, lost_entries};
+
+mod left;
+mod process;
 
 const ONE: &str = "a/b/one";
 const TWO: &str = "a/b/two";

@@ -81,7 +81,7 @@ pub(super) fn files_of(
     (r, w, ids, segments)
 }
 
-fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
+pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     let x = Reading::new(id, Timestamp(t), Value::F64(1.0));
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }

@@ -26,6 +26,13 @@ impl Kept {
     }
 }
 
+/// The latest `t` and the lateness reference of some facts of a series (spec §2.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Times {
+    pub(crate) latest: Option<i64>,
+    pub(crate) reference: Option<i64>,
+}
+
 /// One series' bounded state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {
@@ -313,9 +320,9 @@ impl State {
         }
     }
 
-    /// Judges the state without a file that held facts of the series: `latest_t`, the reference and the counts stay as
-    /// upper bounds, and nothing else the state named is left to be the live fact or one ahead (Q-13847). The
-    /// candidate goes wherever it lies, since the file may have held the correction that ranked it first.
+    /// Judges the state without a file that held facts of the series: `latest_t` and the reference stay until those of
+    /// the facts left are known (Q-13850), the counts as upper bounds (Q-13847), and nothing else the state named is left
+    /// to be the live fact or one ahead. The candidate goes wherever it lies, since the file may have held the correction that ranked it first.
     pub(crate) fn judge_lost(&mut self, horizon: i64, versioned: bool) {
         self.promote(horizon, versioned);
         self.candidate = None;
@@ -330,6 +337,20 @@ impl State {
         self.bad.clear();
         self.bad_unknown = self.latest_t;
         self.counts_unknown = true;
+    }
+
+    /// The latest `t` and the lateness reference, taken out: from now on the state holds those of later facts alone.
+    pub(super) fn take_times(&mut self) -> Times {
+        Times {
+            latest: self.latest_t.take(),
+            reference: self.reference.take(),
+        }
+    }
+
+    /// Gives the state `times`, those of the facts before [`State::take_times`].
+    pub(super) fn join_times(&mut self, times: Times) {
+        self.latest_t = self.latest_t.max(times.latest);
+        self.reference = self.reference.max(times.reference);
     }
 
     /// The state an entry describes, written at `written_at`, to continue the fold from (A.18 Crash and rebuild).

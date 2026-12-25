@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::super::lost::LostSeries;
 use super::*;
-use crate::durable::derived::state::State;
+use crate::durable::derived::state::{State, Times};
 use crate::health::LossKind;
 
 fn gen_of(series: u32, dt: i64, quality: u8, changed_at: u64) -> Gen {
@@ -185,6 +185,49 @@ fn a_held_fold_gives_no_entries() {
     fold.hold().unrecorded();
     assert_eq!(lost(), 2);
     assert!(fold.take_judged());
+}
+
+/// Between the judging and the release the fold takes batches and gives no entries. The times found join those of the
+/// facts taken meanwhile; without any found, the bounds do.
+#[test]
+fn facts_folded_while_a_loss_is_judged_are_not_forgotten() {
+    let gens: Vec<_> = [9, 0, 2].map(|dt| vec![gen_of(1, dt, 3, 0)]).into();
+    let h = history(&gens);
+    let last = h[3].last;
+    let t = |k: usize| {
+        let Item::Fact(f) = &h[k].content.items[0] else {
+            panic!("a fact");
+        };
+        Some(f.t)
+    };
+    assert!(t(2) < t(3) && t(3) < t(1));
+    let times = |of| Times {
+        latest: of,
+        reference: of,
+    };
+    for (found, now) in [
+        (Some(times(t(2))), t(3)),
+        (Some(times(None)), t(3)),
+        (Some(times(t(1))), t(1)),
+        (None, t(1)),
+    ] {
+        let fold = SeriesFold::new(last);
+        h[..3].iter().for_each(|b| fold.batch(b));
+        let mut judged = fold
+            .hold()
+            .judge(&these(&[1]), &recorded(h[1].first, h[1].last));
+        assert_eq!(judged.bounds()[&1], times(t(1)));
+        fold.batch(&h[3]);
+        assert_eq!(fold.entries(last, T0), None);
+        if let Some(found) = found {
+            judged.found(1, found);
+        }
+        drop(judged);
+        let e = entry(&fold, 1, &h);
+        assert_eq!((e.latest_t, e.lateness_reference), (now, now));
+        assert_eq!((e.fact_count, e.candidate_unsure), (3, true));
+        assert!(fold.take_judged());
+    }
 }
 
 #[test]

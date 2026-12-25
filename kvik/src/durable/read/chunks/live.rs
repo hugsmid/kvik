@@ -61,7 +61,6 @@ impl<'a> IntoIterator for &'a LiveFiles {
     }
 }
 
-#[cfg(test)]
 impl FromIterator<LiveFile> for LiveFiles {
     fn from_iter<T: IntoIterator<Item = LiveFile>>(files: T) -> Self {
         let mut out = LiveFiles::default();

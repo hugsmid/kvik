@@ -16,9 +16,11 @@ use kvik_log::store::LOG_DIR;
 use super::acks::identities;
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
-use super::derived::lost::LostSeries;
+use super::derived::lost::left::Left;
+use super::derived::lost::{Judged as JudgedFold, LostSeries};
 use super::manifest::{DriveError, StoreManifest};
-use super::read::chunk_source::series_in;
+use super::read::chunk_source::times_in;
+use super::read::chunks::Chunks;
 use super::release::DeviceReadBack;
 use super::tree::Relisted;
 use super::*;
@@ -52,6 +54,8 @@ impl Writer {
         call: RecordLost,
     ) -> Result<RecordedLoss, RecordLostError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
+        // Outlives the fold's hold, which a call keeps after it gives the manifest slot back.
+        let _one = self.made.fold.losing();
         let (report, abandoned) = self.lost_step(
             call.file,
             Some(call.accept_unreadable),
@@ -179,13 +183,40 @@ impl Writer {
             stamp: None,
             positions: Some(positions),
         };
-        self.append_loss(&mut d, &judged.desc, lost, wall)?;
-        retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
-        self.latch.mark_lost((judged.desc.generation, f.file_id));
-        let ids = naming(d.appender().catalogue(), f);
+        let fold = self.append_loss(&mut d, &judged.desc, lost, wall)?;
+        let retired = retire(&mut d, f, wall);
+        if retired.is_ok() {
+            self.latch.mark_lost((judged.desc.generation, f.file_id));
+        }
+        let c = d.appender().catalogue();
+        let ids = naming(c, f);
+        let left = Chunks::of(c, c.last_epoch());
         drop(d);
         drop(job);
+        if let Ok(chunks) = left {
+            self.times_left(fold, chunks);
+        }
+        retired.map_err(|_| self.append_failed())?;
         self.report_of(&ids).map(|r| (Some(r), abandoned))
+    }
+
+    /// Gives the series of `fold` the times of the facts left in `chunks` and the kept log, then lets the next series
+    /// directory be written. Without the manifest slot and the job's lock, as it may read much.
+    fn times_left(&self, mut fold: JudgedFold<'_>, chunks: Chunks) {
+        let split = chunks.files().iter().any(|f| f.layout.name_range.is_some());
+        let names = split.then(|| {
+            let d = lock(&self.decider);
+            let judged = d.registry.iter().filter(|x| fold.holds(x.def.id));
+            judged.map(|x| (x.def.id, x.def.name.clone())).collect()
+        });
+        fold.times_left(&Left {
+            env: &self.env,
+            dir: &self.dir,
+            store_id: self.store_id,
+            latch: &self.latch,
+            chunks,
+            names: names.unwrap_or_default(),
+        });
     }
 
     /// W2, and the series directory's fold judged without the file before the loss counts in one (`format.md` A.18,
@@ -196,7 +227,7 @@ impl Writer {
         desc: &FileDescription,
         lost: LostRange,
         wall: i64,
-    ) -> Result<(), RecordLostError> {
+    ) -> Result<JudgedFold<'_>, RecordLostError> {
         let series = self.series_lost(d.appender().catalogue(), desc);
         let held = self.made.fold.hold();
         let first = lost.first;
@@ -216,15 +247,14 @@ impl Writer {
             }
             return Err(self.append_failed());
         }
-        held.judge(&series, &lost);
-        Ok(())
+        Ok(held.judge(&series, &lost))
     }
 
     /// The series the file may have held: those of its index, else those whose names its layout does not leave out.
     fn series_lost(&self, c: &Catalogue, desc: &FileDescription) -> LostSeries {
         let key = (desc.generation, desc.file_id);
-        if let Some(s) = series_in(&*self.env.fs, &self.dir, self.store_id, key) {
-            return LostSeries::These(s);
+        if let Some(s) = times_in(&*self.env.fs, &self.dir, self.store_id, key) {
+            return LostSeries::These(s.into_keys().collect());
         }
         let names = Relisted::of(c, desc.file_ref(), 0);
         // Not waited for under the manifest slot; without the names every series is judged.

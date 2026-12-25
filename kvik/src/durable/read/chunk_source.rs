@@ -3,7 +3,7 @@
 //! directory records, each read with the file reader's checks (`format-compacted.md` B.1). A file that fails a check
 //! is marked damaged (C2b2) and every read over it is an error naming it, never fewer rows (V-4).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -462,13 +462,14 @@ fn open_live(
     Ok((path, CompactedFile::open(At(file, len), &id, None)))
 }
 
-/// The series the index of compacted file `file_id` lists; `None` where the file or its index cannot be read.
-pub(crate) fn series_in(
+/// The least and greatest `t` of each series the index of compacted file `file_id` lists; `None` where the file or its
+/// index cannot be read.
+pub(crate) fn times_in(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     (generation, file_id): (u32, u64),
-) -> Option<BTreeSet<u32>> {
+) -> Option<BTreeMap<u32, (i64, i64)>> {
     let file = fs
         .open(&final_path(dir, generation, file_id), OpenMode::Read)
         .ok()?;
@@ -479,7 +480,12 @@ pub(crate) fn series_in(
         file_id,
     };
     let index = CompactedFile::open(At(file, len), &id, None).and_then(|f| f.index());
-    Some(index.ok()?.iter().map(|e| e.series_id).collect())
+    let mut out = BTreeMap::new();
+    for e in index.ok()? {
+        let (a, z) = out.entry(e.series_id).or_insert((e.min_t, e.max_t));
+        (*a, *z) = ((*a).min(e.min_t), (*z).max(e.max_t));
+    }
+    Some(out)
 }
 
 pub(crate) type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
