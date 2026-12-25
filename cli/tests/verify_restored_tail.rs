@@ -285,10 +285,14 @@ fn verify_ends_a_lost_end_before_a_later_segment_that_cannot_be_read() {
         }
         let rows = verify(&fs, "");
         let row = rows.iter().find(|r| r.0 == inner.row()).unwrap();
-        assert!(
-            row.3.ends_with(&stated(inner, first, inner.last())),
-            "gone {gone}: {row:?}"
-        );
+        let mut want = stated(inner, first, inner.last());
+        if gone {
+            // What the segment gone held is stated apart (Q-13639).
+            let (from, to) = (last.batches[0].1, last.last());
+            want +=
+                &format!("; positions {from}-{to} of generation 0 are lost: no segment holds them");
+        }
+        assert!(row.3.ends_with(&want), "gone {gone}: {row:?}");
     }
 }
 
@@ -447,13 +451,49 @@ fn verify_states_the_positions_of_a_missing_last_segment_of_an_older_generation_
         }
     }
 
-    // The damaged end of the segment before it covers both.
-    let (offset, first, _) = inner.batches[1];
+    // The end of the segment before it is damaged too: each position is stated once.
+    let end = inner.last();
+    let (offset, from, _) = inner.batches[1];
     overwrite(&fs, inner.name, offset);
     let rows = stating(&fs);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].3.matches("are lost").count(), 1, "{rows:?}");
-    assert!(rows[0].3.contains(&format!("positions {first}-")));
+    assert_eq!((rows.len(), &rows[0].0), (1, &inner.row()));
+    let own = format!("positions {from}-{end} of generation 0 are lost");
+    let both = format!("{own}; {}", says(first, last.last()));
+    assert!(rows[0].3.ends_with(&both), "{rows:?}");
+}
+
+#[test]
+fn verify_states_no_position_of_a_last_segment_whose_header_does_not_read() {
+    let r = restored();
+    let [_, last] = &r.old;
+    let clean = verify(&r.fs, "");
+    let fs = r.fs.snapshot();
+    fs.poke(&path(last.name), 0, &[0xff; 64]);
+    let rows = new_rows(&fs, &clean);
+    assert!(rows.iter().any(|r| r.0 == last.row()), "{rows:?}");
+    assert!(rows.iter().all(|r| !r.3.contains("are lost")), "{rows:?}");
+}
+
+#[test]
+fn verify_states_what_is_missing_past_a_recorded_loss_that_ends_a_damaged_end() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let fs = r.fs.snapshot();
+    fs.remove_file(&path(last.name)).unwrap();
+    let (first, to) = (last.batches[0].1, last.batches[0].2);
+    record_lost(&fs, last, first, to);
+    let (offset, from, _) = inner.batches[1];
+    overwrite(&fs, inner.name, offset);
+    let rows = verify(&fs, "");
+    let row = rows.iter().find(|r| r.0 == inner.row()).unwrap();
+    let own = format!("positions {from}-{} of generation 0 are lost", first - 1);
+    let past = format!(
+        "positions {}-{} of generation 0 are lost",
+        to + 1,
+        last.last()
+    );
+    assert_eq!(row.3.matches(&own).count(), 1, "{row:?}");
+    assert_eq!(row.3.matches(&past).count(), 1, "{row:?}");
 }
 
 #[test]

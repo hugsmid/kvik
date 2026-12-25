@@ -183,6 +183,8 @@ pub(crate) struct StoreSummary {
     pub store_id: Option<[u8; 16]>,
     pub mark: Option<MarkSlot>,
     pub log_segments: Vec<LogSegmentInfo>,
+    /// Generation and file id of each segment present, no copy, that is not in `log_segments`.
+    pub unread_segments: Vec<(u32, u64)>,
     pub manifest: Option<ManifestInfo>,
     pub cursors: Vec<CursorInfo>,
     pub registries: Vec<RegistryInfo>,

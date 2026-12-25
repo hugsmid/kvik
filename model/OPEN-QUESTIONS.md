@@ -16248,7 +16248,9 @@ leaves the generation, up to the restored end or, with none known, below the las
 losses inside split the range. Released positions, and those compacted files hold, are not lost. The region is empty and
 names the id after the last segment before it, never a healthy segment, which a device read would find whole and so
 withdraw the loss. A lookup is incomplete until the region is taken as lost. `kvik verify` states the positions on the row
-of the last segment present. A damaged end of that segment already runs to the same end and covers both. Pinned in
+of the last segment present, and none while a later segment is there that it cannot read, whose own row fails. For a reader
+a damaged end of the last segment present runs to the same end and covers both; `kvik verify` states what the manifest or a
+recorded loss places after that end apart. Pinned in
 `log/tests/generation/missing_end.rs`, in `kvik/src/durable/restore_tail_tests.rs` and in
 `cli/tests/verify_restored_tail.rs`.
 **Settle by.** The gate of restore (roadmap 8.4).

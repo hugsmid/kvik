@@ -366,7 +366,8 @@ other. A sealed segment of a generation before a restore whose seal does not rea
 its row names the positions lost at its end, up to its known end (`spec.md` §3 Recovery rule 2), and whether recorded
 losses cover them (Q-13337). Where the last segments of such a generation are gone whole, the row of its last segment
 present, or the manifest's with none, names the positions lost with them, once: an error for those no recorded loss
-covers, a note where recorded losses cover all (Q-13639). A gap that starts past the restored end of its generation is
+covers, a note where recorded losses cover all; while a later segment of it is there but cannot be read, that
+segment's row is the error and no positions are named (Q-13639). A gap that starts past the restored end of its generation is
 explained: what lies there is set aside (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
 
 ### A.5 Facts block body

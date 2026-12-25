@@ -123,7 +123,8 @@ pub(crate) fn lost_end(seg: &LogSegmentInfo, summary: &StoreSummary) -> Option<(
 
 /// States the positions each generation before a restore lost with its last segments, gone whole, on the row of its last
 /// segment present, or the manifest's with none: up to the restored end or, with none known, a recorded loss of a later
-/// file, less those compacted files hold (`spec.md` §3 Recovery rule 2, Q-13639).
+/// file, less those compacted files hold (`spec.md` §3 Recovery rule 2, Q-13639). Nothing where a later segment is
+/// present that cannot be read: its own row fails, and a reader may still read batches of it.
 pub(crate) fn state_missing_ends(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
     let Some(catalogue) = summary.manifest.as_ref().map(|m| &m.catalogue) else {
         return;
@@ -149,15 +150,20 @@ pub(crate) fn state_missing_ends(rows: &mut BTreeMap<String, VerifyRow>, summary
         let last = segments()
             .filter(|s| s.generation == g)
             .max_by_key(|s| s.file_id);
-        // Its own lost end runs to the end of the generation.
-        if last.is_some_and(|s| lost_end(s, summary).is_some()) {
+        let file = last.map_or(0, |s| s.file_id);
+        if summary
+            .unread_segments
+            .iter()
+            .any(|&(of, id)| of == g && id > file)
+        {
             continue;
         }
         let held = last.map_or(0, |s| {
-            s.last_sequence.unwrap_or(s.base_sequence.saturating_sub(1))
+            let read = s.last_sequence.unwrap_or(s.base_sequence.saturating_sub(1));
+            // Its own lost end is stated already.
+            lost_end(s, summary).map_or(read, |(_, to)| to)
         });
         let above = held.max(compacted_through(summary, g).unwrap_or(0));
-        let file = last.map_or(0, |s| s.file_id);
         let Some(end) = restored_end(summary, g).or_else(|| recorded(g, file)) else {
             continue;
         };
