@@ -88,7 +88,7 @@ fn a_renamed_file_whose_seal_alone_is_damaged_since_is_its_own_source() {
     assert!(taken(&s));
 }
 
-/// Steps until idle, with a limit in place of [`super::super::segment::tests::run`]'s panic.
+/// Steps until idle, up to a limit.
 fn steps(e: &mut Examine) -> usize {
     let mut n = 0;
     while e.next() != Next::Idle && n < 100 {
@@ -124,9 +124,13 @@ fn a_record_that_is_due_hands_the_checks_entry_over() {
     assert!(n < 10, "{n} steps");
     assert_eq!(s.r.drops() - before, 1);
     assert_eq!(state(&s).restated, 0);
-    drop(e);
 
-    // Nothing in the way: the one read is enough, and the finding was no transient one.
+    // Nothing in the way: the one read is enough, and the entry was no transient one.
+    let s = store(Row::Batch, "entry-due");
+    let mut e = turn(&s);
+    fail_the_record(&s, &mut e);
+    drop(e);
+    s.r.fs.restart();
     let s = s.reopen();
     s.held_by_check();
     let before = s.r.drops();
