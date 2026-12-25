@@ -814,6 +814,10 @@ pub enum Admission { Shared, Local }
   too, a read can so be refused by its estimate before it reads anything. Other heavy calls are not bounded by it yet
   (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
   true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
+- A reader open across a restore into its directory takes the restored store at its next call: it knows what a reader
+  opened then knows and serves no fact the restore set aside. Its snapshots, cursors and streams from before end with
+  `CutExpired`, and a live session's queries are told as of a new generation: `Reset` to the origin, then `Lagged`
+  for the facts not sent again (Q-13891).
 - A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
   longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
   `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and

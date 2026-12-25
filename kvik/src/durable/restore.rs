@@ -427,7 +427,12 @@ fn restored(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> Result<Restored, O
     })
 }
 
-fn mark_generation(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Result<Option<u32>, OpenError> {
+/// The generation of the mark in `dir`; `None` without a mark or with neither slot valid.
+pub(crate) fn mark_generation(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+) -> Result<Option<u32>, OpenError> {
     let path = dir.join(LOG_DIR).join(MARK);
     let bytes = match kvik_log::mark::read_file(fs, &path) {
         Ok(b) => b,

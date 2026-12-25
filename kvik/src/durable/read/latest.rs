@@ -61,7 +61,7 @@ pub(crate) struct Latest {
     registry: Registry,
     /// Registry entries with the receive time of their batch.
     entries: PMap<LogPos, (i64, Entry)>,
-    /// Entries at or below this came from the registry file.
+    /// Entries at or below this came from the registry file; those a void dropped are read from the log again.
     file_through: LogPos,
     finder: Finder,
     series: PMap<u32, Arc<Held>>,
@@ -244,6 +244,7 @@ impl Latest {
         if above < self.folded {
             self.broken = true;
         }
+        self.file_through = self.file_through.min(above);
         let taken = self.entries.len();
         self.entries.retain(|p, _| *p <= above);
         if self.entries.len() != taken {

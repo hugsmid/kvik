@@ -104,6 +104,17 @@ impl Latch {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Forgets everything found: the store was replaced by a restored one. Only for the latch of a reader process, whose
+    /// finders and closed-range counts start again with it.
+    pub(crate) fn clear(&self) {
+        let mut s = self.lock();
+        *s = State {
+            bell: s.bell.take(),
+            clock: s.clock.take(),
+            ..State::default()
+        };
+    }
+
     /// Notes losses found by a read, by any reader of the process, the kept log included (Q-928).
     pub(crate) fn note(&self, found: &[Find]) {
         let mut s = self.lock();

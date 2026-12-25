@@ -21,6 +21,8 @@ pub(crate) struct Cuts {
     dropped: Mutex<Vec<u64>>,
     /// How many times the lease was found gone or changed, which ends every cut taken before (spec §7 Readers).
     lost: AtomicU64,
+    /// How many times the log reader was replaced: a new one gives cut ids again.
+    logs: AtomicU64,
 }
 
 impl Cuts {
@@ -32,6 +34,19 @@ impl Cuts {
     /// The lease was found gone or changed: every view taken before ends.
     pub(crate) fn lose_all(&self) {
         self.lost.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The log reader was replaced: every view taken before ends, and its cut is not the new one's to release.
+    pub(crate) fn replace_log(&self) {
+        let mut dropped = self.dropped.lock().unwrap_or_else(PoisonError::into_inner);
+        dropped.clear();
+        self.logs.fetch_add(1, Ordering::SeqCst);
+        self.lose_all();
+    }
+
+    /// Whether `v` was taken from the log reader now held.
+    pub(crate) fn current(&self, v: &View) -> bool {
+        self.logs.load(Ordering::SeqCst) == v.log
     }
 }
 
@@ -52,6 +67,8 @@ pub(crate) struct View {
     current_at: Duration,
     /// [`Cuts::lost`] when the cut was taken.
     lost_seen: u64,
+    /// [`Cuts::logs`] when the cut was taken.
+    log: u64,
     /// The process's closed lost ranges its round had taken.
     pub(crate) closed_taken: usize,
     /// The log may have released a segment, ever, by the manifest at the refresh.
@@ -61,11 +78,14 @@ pub(crate) struct View {
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.cuts
+        let mut dropped = self
+            .cuts
             .dropped
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(self.cut.id);
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.cuts.current(self) {
+            dropped.push(self.cut.id);
+        }
     }
 }
 
@@ -80,6 +100,7 @@ impl View {
         cuts: Arc<Cuts>,
     ) -> Self {
         let lost_seen = cuts.lost.load(Ordering::SeqCst);
+        let log = cuts.logs.load(Ordering::SeqCst);
         View {
             latest,
             facts,
@@ -90,6 +111,7 @@ impl View {
             round,
             current_at,
             lost_seen,
+            log,
             closed_taken: 0,
             log_released: true,
             cuts,

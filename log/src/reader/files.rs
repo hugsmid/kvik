@@ -25,7 +25,23 @@ pub(super) struct HeldSegment {
 impl LogReader {
     /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
+        self.of_generation(self.read_mark_any()?)
+    }
+
+    /// [`LogReader::read_mark`] whatever the mark's generation.
+    pub(super) fn read_mark_any(&self) -> Result<MarkSlot, ReaderError> {
         self.not_older(|| self.read_mark_tries(MARK_RETRIES + 1))
+    }
+
+    /// `m`, unless it is of another generation than the reader's restored ends were read for.
+    fn of_generation(&self, m: MarkSlot) -> Result<MarkSlot, ReaderError> {
+        match self.cfg.generation {
+            Some(held) if held != m.generation => Err(ReaderError::OtherGeneration {
+                held,
+                found: m.generation,
+            }),
+            _ => Ok(m),
+        }
     }
 
     /// [`LogReader::read_mark`] with at most `tries` reads (`format.md` A.10: 8 more after the first).
@@ -54,6 +70,11 @@ impl LogReader {
     /// design's section 3.1; the mark is written in place, `format.md` A.10); by path when there is none or it does
     /// not give a valid mark. A full refresh opens it by path again, so a replaced file is followed within one.
     pub(super) fn read_mark_held(&self) -> Result<MarkSlot, ReaderError> {
+        self.of_generation(self.read_mark_held_any()?)
+    }
+
+    /// [`LogReader::read_mark_held`] whatever the mark's generation.
+    pub(super) fn read_mark_held_any(&self) -> Result<MarkSlot, ReaderError> {
         self.not_older(|| {
             let bytes = {
                 let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());

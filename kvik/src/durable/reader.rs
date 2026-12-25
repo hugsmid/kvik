@@ -5,6 +5,7 @@
 //! lock under the view's cut (Q-902, Q-903, [`cut`], [`view`](super::read::view)). The refresh notes the losses it
 //! finds in the process's latch and takes every range the latch took since the last one (Q-938).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,7 +39,9 @@ use crate::read::ReaderState;
 use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
+use adopt::Aside;
 pub(crate) use errors::{copy, open_error, query_error, query_error_at};
+use seed::Ended;
 use take::{lost_entries, record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
@@ -114,6 +117,8 @@ impl NewestTimes {
 pub(crate) struct DurableReader {
     pub(crate) dir: PathBuf,
     env: Env,
+    /// What a restore set aside; read again when the log is in another generation ([`adopt`]).
+    aside: Mutex<Aside>,
     /// For the loss states it reports (`ReaderConfig::repair`).
     repair: crate::config::RepairConfig,
     /// Locked by the refresh that leads a round, and by the check of a call as old as half `lease_refresh`; never
@@ -243,11 +248,17 @@ impl std::fmt::Debug for AfterLookup {
 pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published);
 
 /// A log reader configuration on the store in `dir` with this process's boot id and a fresh reader id.
-fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
+fn log_config(
+    dir: &Path,
+    env: &Env,
+    clock: Arc<dyn kvik_log::writer::Clock>,
+    aside: &Aside,
+) -> LogReaderConfig {
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
     let mut cfg = LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id);
-    cfg.set_aside = (*env.set_aside).clone();
+    cfg.set_aside = (*aside.ends).clone();
+    cfg.generation = aside.generation;
     cfg
 }
 
@@ -280,32 +291,32 @@ impl DurableReader {
         latch: Arc<Latch>,
         local: Option<Local>,
     ) -> Result<Self, OpenError> {
-        // A reader apart from a writer reads the restore record itself, once, and refuses one it cannot read.
-        let own;
-        let env = if local.is_none() {
-            let mut e = env.clone();
-            e.set_aside = Arc::new(
-                super::restore::state(&env.fs, dir)?
-                    .map(|r| r.start.set_aside)
-                    .unwrap_or_default(),
-            );
-            own = e;
-            &own
+        // A reader apart from a writer reads the restore record itself, and refuses one it cannot read.
+        let aside = if local.is_none() {
+            Aside::read(&env.fs, dir)?
         } else {
-            env
+            Aside {
+                generation: None,
+                ends: env.set_aside.clone(),
+            }
         };
         let (writer, published) = local.unzip();
-        let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
+        let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())), &aside);
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
         cfg.writer = writer.clone();
         cfg.published = published.clone();
         let log = LogReader::open(cfg).map_err(|e| open_error(dir, e))?;
+        // A mark that came back since: its ends were read without it.
+        if writer.is_none() && aside.generation.is_none() {
+            return Err(OpenError::MarkUnreadable);
+        }
         let descriptor = kvik_log::store::read_descriptor(&*env.fs, dir)
             .map_err(|e| super::store_error(dir, e))?;
         let (lease_refresh, cut_max_age) = log.ages();
         Ok(DurableReader {
             dir: dir.to_path_buf(),
             env: env.clone(),
+            aside: Mutex::new(aside),
             repair: crate::config::RepairConfig::default(),
             work: Mutex::new(Work {
                 log: Some(log),
@@ -417,10 +428,12 @@ impl DurableReader {
         if self.no_tree.load(Ordering::Relaxed) {
             return None;
         }
+        let mut env = self.env.clone();
+        env.set_aside = self.aside().ends;
         super::tree::read::at_cut(
             &self.tree,
             &self.dir,
-            &self.env,
+            &env,
             self.store_id,
             v.cut(),
             (v.lost_ranges(), v.log_released),
@@ -613,28 +626,14 @@ impl DurableReader {
         true
     }
 
-    /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
-    /// session's catch-up.
-    pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
-        let mut cfg = log_config(
-            &self.dir,
-            &self.env,
-            Arc::new(ReaderClock(self.env.clock.clone())),
-        );
-        (cfg.lease_refresh, cfg.cut_max_age) = (self.lease_refresh, self.cut_max_age);
-        cfg.writer = self.writer.clone();
-        cfg.published = self.published.clone();
-        LogReader::open(cfg)
-    }
-
     /// One refresh, which the call leading a round runs: releases the cuts of dropped views, reads what was appended
     /// since the last round, brings the fact index to the same position when there is one or a call asked for it,
     /// and publishes the next view, holding its own cut.
-    pub(super) fn round_once(
+    fn round_once(
         &self,
         current: Option<Arc<View>>,
         quick: bool,
-        terminal: &mut bool,
+        ended: &Cell<Ended>,
     ) -> Result<Arc<View>, Arc<QueryError>> {
         let began = self.monotonic();
         let mut w = self.lock();
@@ -645,6 +644,9 @@ impl DurableReader {
         let failed = |e: ReaderError| {
             if let ReaderError::SegmentMissing { file_id } = e {
                 self.note_missing(Some(file_id));
+            }
+            if let ReaderError::OtherGeneration { .. } = e {
+                ended.set(Ended::OtherGeneration);
             }
             Arc::new(query_error(&self.dir, e))
         };
@@ -710,7 +712,7 @@ impl DurableReader {
                     w.latest = None;
                 }
                 Err(ReaderError::Released { .. }) => {
-                    *terminal = true;
+                    ended.set(Ended::Final);
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
                 }
                 Err(ReaderError::SegmentMissing { file_id })
@@ -891,7 +893,10 @@ impl DurableReader {
         .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
         let read = NewestTimes { by_series, unread };
         let latest = read.of(id);
-        *kept = Some((epoch, read));
+        // Epochs start again in a restored store.
+        if self.cuts.current(v) {
+            *kept = Some((epoch, read));
+        }
         Ok(latest)
     }
 
@@ -1105,6 +1110,7 @@ pub(crate) fn losses_of(v: &View) -> Vec<LossReport> {
     out
 }
 
+mod adopt;
 mod at_cut;
 mod catalogue;
 mod errors;

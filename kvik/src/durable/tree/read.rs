@@ -400,6 +400,15 @@ impl Cache {
         }
     }
 
+    /// Holds nothing, with the same limits.
+    pub(crate) fn clear(&mut self) {
+        let cap = lock(&self.parts).blocks.cap();
+        *self = Cache {
+            list_every: self.list_every,
+            ..Cache::new(cap)
+        };
+    }
+
     /// Lists the directory at the next cut, whatever the held root.
     pub(crate) fn forget_listing(&mut self) {
         self.listed_at = None;

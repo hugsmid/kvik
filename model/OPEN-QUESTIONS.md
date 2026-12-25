@@ -18249,3 +18249,15 @@ generation, was never held by one. With no gap to say so, that reader still answ
 Nothing in the engine puts a segment back yet; what first does must have running readers build their summaries again, or name
 the segment to them.
 **Settle by.** The repair of a segment from its copy.
+
+## Q-13891 — What a live session is told when its reader takes a restored store (lead)
+API. A reader process is open with a live session while its store's directory is emptied and a restore is made into it. The
+reader takes the restored generation (`spec.md` §7 Readers, §8 Restore step 1). What the session was sent may hold facts
+the restore set aside, and positions of the old generation past the restored end no longer stand for anything.
+**Provisional default (recommended).** As for any change of generation the log reader itself meets: everything is void, so a
+`Tail` gets `Reset` to the origin, then `Lagged` for the facts of the restored store that are not sent again, and the other
+queries are sent afresh. A `Tail` still catching up from a start is `Reset` to the origin and takes the restored log whole,
+or, when it was sent nothing yet, begins again from its start. Alternatives: `Reset` to the restored end alone, which needs
+the end told apart per session and a session that knows it was sent nothing above it; or an error that ends the session.
+Tests: `kvik/src/durable/reader/tests/restores.rs`.
+**Settle by.** The interface freeze before 1.0.
