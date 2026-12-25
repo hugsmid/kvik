@@ -15,7 +15,17 @@ use crate::durable::tree::tests::a_find;
 fn read_without(st: &Store, region: &Region) {
     let job = st.w.tree.clone().unwrap();
     // Each step's budget holds one unit.
-    job.unit_cost(Some(Duration::from_secs(1)));
+    job.unit_cost(Some(Duration::from_millis(30)));
+    // The lookups then know the segment, so that only a read of the region's own hours meets it.
+    let r = st.w.reader().unwrap();
+    let v = r.snapshot().unwrap();
+    let wanted = kvik_log::reader::Wanted {
+        series_id: st.id.0,
+        from: i64::MIN,
+        to: i64::MAX,
+    };
+    assert!(!r.lookup(&v, &[wanted]).unwrap().is_empty());
+    r.end(v).unwrap();
     let cleared = st.w.latch.held_cleared();
     region.lost(&st.fs, &st.dir);
     let met = (0..500).any(|_| {
@@ -46,6 +56,12 @@ fn a_backfill_that_read_a_held_region_lost_publishes_nothing_once_it_reads_whole
         if due {
             step(&st, 2 * INTERVAL);
         }
+        let published = (0..500).any(|_| {
+            step(&st, Duration::from_secs(1));
+            !root(&st).covered.is_empty()
+        });
+        assert!(published, "before the next checkpoint is due");
+        assert_day(&st, false, "published");
         st.w.tree.as_ref().unwrap().unit_cost(None);
         checkpoints(&st);
         assert_eq!(assert_day(&st, true, &name), before);
