@@ -3,7 +3,9 @@
 
 use std::sync::atomic::AtomicU32;
 
-use super::lost_back::{facts, give_up, on, open_reader, positions, records, state_of};
+use super::lost_back::{
+    facts, give_up, on, open_reader, positions, records, restored_closings, state_of,
+};
 use super::*;
 use crate::durable::compact::job::GRACE;
 use crate::durable::repair_copy::remove_kept;
@@ -193,4 +195,126 @@ fn a_kill_anywhere_in_the_repair_of_a_live_file_is_finished_after_the_next_attac
 #[test]
 fn a_kill_anywhere_in_the_repair_of_a_lost_file_is_finished_after_the_next_attach() {
     sweep("sweep-lost", true);
+}
+
+/// The second round, of a file restored from its copy and damaged again: lost again, then fetched back, with a kill at
+/// every operation from the loss to the sweep of the kept files.
+#[test]
+fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the_next_attach() {
+    let (r, f, plain) = copy_store_with("sweep-again", false);
+    let key = (f.generation, f.file_id);
+    let source = Fake::new(plain.clone());
+    source.set(Answer::Unreachable);
+    let w = open_with(&r, &source);
+    w.latch.mark_damaged(key, "a read failed".into());
+    give_up(&r, &w, &f);
+    source.set(Answer::Copy);
+    assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
+    let identity = |w: &Writer| {
+        let of = w.losses();
+        let l = of.iter().find(|l| l.file_id == Some(f.file_id));
+        l.expect("listed").identity
+    };
+    let first = identity(&w);
+    w.shutdown().unwrap();
+    let whole = facts(&open_reader(&r)).unwrap();
+    damage(&r, &f);
+    let damaged = r.fs.read(&n_path(&r, &f)).unwrap();
+    let clean = r.fs.snapshot();
+    let before = clean.read(&r.dir.join(MANIFEST)).unwrap().len();
+    let n = positions(&records(&r), &f);
+    let restored = Some(LossState::Closed(Closed::Restored { positions: n }));
+    let (mut at, mut quiet) = (0, 0);
+    let mut lengths = std::collections::BTreeSet::new();
+    let mut states = std::collections::BTreeSet::new();
+    while quiet < SPENT {
+        let kill = match at {
+            0..4 => Kill::Sink(at as u32),
+            n => Kill::File(n - 4),
+        };
+        let run = on(&r, clean.snapshot());
+        let source = Fake::new(plain.clone());
+        source.set(Answer::Unreachable);
+        let w = Writer::open(&run.config).unwrap();
+        let bucket = Kills {
+            source: source.clone(),
+            fs: run.fs.clone(),
+            left: AtomicU32::new(match kill {
+                Kill::Sink(n) => n,
+                Kill::File(_) => u32::MAX,
+            }),
+        };
+        w.set_copy_source(Arc::new(bucket), COPY_WAIT);
+        if let Kill::File(n) = kill {
+            run.fs.crash_after(n);
+        }
+        w.latch.mark_damaged(key, "a read failed".into());
+        let _ = step(&w);
+        run.clock.advance(COPY_WAIT);
+        let _ = w.record_file_lost(call(&f));
+        source.set(Answer::Copy);
+        for _ in 0..3 {
+            let _ = step(&w);
+        }
+        seen_and_swept(&run, &w);
+        quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
+        drop(w);
+        if at % 2 == 0 {
+            run.fs.power_loss();
+        } else {
+            run.fs.power_loss_partial(at as u64);
+        }
+        let now = run.fs.read(&n_path(&run, &f)).unwrap();
+        assert!(
+            now == damaged || now == plain,
+            "{kill:?}: the file is neither"
+        );
+        lengths.insert(manifest_bytes(&run.fs, &run.dir).len());
+
+        let w = Writer::open(&run.config).unwrap_or_else(|e| panic!("{kill:?}: {e}"));
+        let c = records(&run);
+        // The second loss voids the first's closing record.
+        let again = c.is_lost_file(f.file_ref()) || c.closings().any(|(_, k)| c.closing_void(k));
+        states.insert((now == plain, quarantine_epoch(&w, &f).is_some(), again));
+        if !again {
+            let got = w.record_file_lost(call(&f));
+            assert!(
+                matches!(got, Err(RecordLostError::Refused(LostRefusal::Backup))),
+                "{kill:?}: {got:?}"
+            );
+        }
+        w.set_copy_source(source, COPY_WAIT);
+        let _ = swap(&w);
+        w.drive_repair();
+        assert_eq!(
+            run.fs.read(&n_path(&run, &f)).as_ref(),
+            Some(&plain),
+            "{kill:?}"
+        );
+        assert_eq!(run.fs.read(&tmp(&run, &f)), None, "{kill:?}");
+        assert_eq!(quarantine_epoch(&w, &f), None, "{kill:?}");
+        assert_eq!(w.latch.damage(key), None, "{kill:?}");
+        assert_eq!(facts(&open_reader(&run)).unwrap(), whole, "{kill:?}");
+        assert_eq!(state_of(&w.losses(), &f), restored, "{kill:?}");
+        assert_eq!(identity(&w), first, "{kill:?}");
+        let closings: &[_] = if again {
+            &[(Some(n), true), (Some(n), false)]
+        } else {
+            &[(Some(n), false)]
+        };
+        assert_eq!(restored_closings(&records(&run)), closings, "{kill:?}");
+        assert!(seen_and_swept(&run, &w), "{kill:?}");
+        w.shutdown().unwrap();
+        at += 1;
+    }
+    // A kill after each manifest append: the records of the loss and of the repair, eight ends in all.
+    assert!(lengths.len() >= 8, "from {before}: {lengths:?}");
+    for s in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        assert!(states.contains(&s), "{s:?}: {states:?}");
+    }
 }

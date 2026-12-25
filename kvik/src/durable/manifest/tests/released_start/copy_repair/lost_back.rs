@@ -110,7 +110,7 @@ pub(super) fn state_of(losses: &[LossReport], f: &FileDescription) -> Option<Los
 }
 
 /// The valid closing records of outcome 1, as `(positions, void)` in the manifest's order.
-fn restored_closings(c: &Catalogue) -> Vec<(Option<u64>, bool)> {
+pub(super) fn restored_closings(c: &Catalogue) -> Vec<(Option<u64>, bool)> {
     let mut v: Vec<_> = c
         .closings()
         .filter(|(_, k)| k.outcome == OUTCOME_RESTORED)
