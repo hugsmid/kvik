@@ -1,7 +1,7 @@
 //! The series directory written after a file is recorded lost while the store runs, and who starts from it (`format.md`
 //! A.18, Q-13718).
 
-use super::windows::{WEEK, directory_written, files_of, open, reader, width};
+use super::windows::{WEEK, files_of, open, reader, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
@@ -100,6 +100,20 @@ fn taken(r: &Rig, store_id: &[u8; 16]) -> Option<SeriesDirectory> {
         .map(|(_, d)| d)
 }
 
+/// Whether the directory a start or a reader would take reaches the last synced position.
+fn is_whole(r: &Rig, w: &Writer) -> bool {
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    taken(r, &w.store_id).is_some_and(|d| d.through == synced)
+}
+
+/// Waits for a directory of every fact: an earlier one, of some of them, may be valid until the next falls due.
+fn directory_written(r: &Rig, w: &Writer) {
+    until("a series directory", || {
+        r.clock.advance(Duration::from_secs(10));
+        is_whole(r, w)
+    });
+}
+
 fn candidate(d: &SeriesDirectory, id: SeriesId) -> Option<i64> {
     let e = d.entries.iter().find(|e| e.series_id == id.0);
     e.expect("every series keeps an entry")
@@ -122,10 +136,10 @@ fn live_of_a_series_whose_newest_value_was_in_a_lost_file_is_the_newest_left() {
     ];
     for (what, facts, left) in [("log", in_the_log, 7), ("file", in_a_file, 13)] {
         let (r, w, ids, _) = files_of(&format!("seed-left-{what}"), true, &[ONE], &facts);
-        directory_written(&r);
+        directory_written(&r, &w);
         assert_eq!(new_reader(&r, &ids), (vec![Some(2 * WEEK + 1)], true));
         lose(&r, &w, &widest_first(&w)[0]);
-        directory_written(&r);
+        directory_written(&r, &w);
         assert_eq!(new_reader(&r, &ids), (vec![Some(left)], true), "{what}");
         assert_eq!(
             live(&w.reader().unwrap(), ids[0], r.clock.wall().0),
@@ -142,7 +156,7 @@ fn live_of_a_series_whose_newest_value_was_in_a_lost_file_is_the_newest_left() {
 #[test]
 fn a_loss_refused_over_a_kept_prefix_leaves_the_directories_as_they_were() {
     let (r, w, ids, _) = files_of("seed-kept", false, &[ONE, TWO], &NESTED);
-    directory_written(&r);
+    directory_written(&r, &w);
     let before = taken(&r, &w.store_id).unwrap();
     let f = widest_first(&w).remove(0);
     damage(&r, &f);
@@ -171,7 +185,7 @@ fn a_second_file_lost_under_the_same_positions_leaves_no_directory_with_its_entr
     let id = w.store_id;
     let files = widest_first(&w);
     lose(&r, &w, &files[0]);
-    directory_written(&r);
+    directory_written(&r, &w);
     assert_eq!(new_reader(&r, &ids), (vec![None, Some(13)], true));
     assert_eq!(candidate(&taken(&r, &id).unwrap(), ids[1]), Some(13));
     damage_rows(&r, &w, &files[1]);
@@ -214,10 +228,10 @@ fn a_file_lost_after_another_in_the_same_run_under_its_positions_is_judged_too()
     let (r, w, ids, _) = files_of("seed-nested-run", true, &[ONE, TWO], &NESTED);
     let files = widest_first(&w);
     lose(&r, &w, &files[0]);
-    directory_written(&r);
+    directory_written(&r, &w);
     let before = taken(&r, &w.store_id).unwrap();
     lose(&r, &w, &files[1]);
-    directory_written(&r);
+    directory_written(&r, &w);
     assert_eq!(new_reader(&r, &ids), (vec![None, Some(4)], true));
     let after = taken(&r, &w.store_id).unwrap();
     assert_eq!((after.through, after.lost), (before.through, before.lost));
@@ -237,7 +251,7 @@ fn a_failed_retire_leaves_the_entries_judged() {
     for skip in 0..8 {
         let name = format!("seed-retire-{skip}");
         let (r, w, ids, _) = files_of(&name, true, &[ONE, TWO], &NESTED);
-        directory_written(&r);
+        directory_written(&r, &w);
         let f = widest_first(&w).remove(0);
         damage_rows(&r, &w, &f);
         let kind = std::io::ErrorKind::Other;
@@ -248,7 +262,7 @@ fn a_failed_retire_leaves_the_entries_judged() {
         }
         assert!(called.is_err());
         failed += 1;
-        directory_written(&r);
+        directory_written(&r, &w);
         let d = taken(&r, &w.store_id).unwrap();
         assert_eq!(
             (candidate(&d, ids[0]), candidate(&d, ids[1])),
@@ -263,11 +277,12 @@ fn a_failed_retire_leaves_the_entries_judged() {
 #[test]
 fn an_idle_store_writes_a_directory_after_a_loss() {
     let (r, w, ids, _) = files_of("seed-idle", true, &[ONE, TWO], &NESTED);
-    directory_written(&r);
+    directory_written(&r, &w);
     let at = r.clock.wall();
     lose(&r, &w, &widest_first(&w)[0]);
     // The clock stands still: the loss wakes the thread that writes.
-    until("a directory", || new_reader(&r, &ids).1);
+    until("a directory", || is_whole(&r, &w));
+    assert_eq!(new_reader(&r, &ids), (vec![None, Some(13)], true));
     assert_eq!(r.clock.wall(), at);
     w.shutdown().unwrap();
 }
@@ -276,14 +291,14 @@ fn an_idle_store_writes_a_directory_after_a_loss() {
 #[test]
 fn the_next_start_after_a_loss_in_a_run_is_not_seeded_from_its_directory() {
     let (r, w, ids, _) = files_of("seed-next-start", true, &[ONE, TWO], &NESTED);
-    directory_written(&r);
+    directory_written(&r, &w);
     w.shutdown().unwrap();
     drop(w);
     let w = open(&r);
     assert!(w.stats().ingest.start_seeded);
-    directory_written(&r);
+    directory_written(&r, &w);
     lose(&r, &w, &widest_first(&w)[0]);
-    directory_written(&r);
+    directory_written(&r, &w);
     let counts = |d: &SeriesDirectory| -> Vec<bool> {
         d.entries.iter().map(|e| e.counts.is_some()).collect()
     };
@@ -309,11 +324,11 @@ fn a_lost_file_that_cannot_be_read_judges_every_series_its_layout_may_hold() {
             l.name_range = names.map(|(a, z)| (a.into(), z.into()));
         });
         unlink(&r, &gone);
-        directory_written(&r);
+        directory_written(&r, &w);
         let f = widest_first(&w).remove(0);
         damage(&r, &f);
         w.record_file_lost(call(&f)).unwrap();
-        directory_written(&r);
+        directory_written(&r, &w);
         let d = taken(&r, &w.store_id).unwrap();
         assert_eq!(candidate(&d, id), None);
         assert_eq!(candidate(&d, two).is_some(), two_left);

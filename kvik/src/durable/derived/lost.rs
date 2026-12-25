@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use kvik_log::manifest::LostRange;
 use kvik_log::writer::lost_entries;
 
+use super::state::State;
 use super::{LogPos, SeriesFold, lock};
 
 /// The series a lost file may have held facts of.
@@ -15,15 +16,6 @@ pub(crate) enum LostSeries {
     These(BTreeSet<u32>),
     /// Any but these: the names its layout gives leave them out.
     Not(BTreeSet<u32>),
-}
-
-impl LostSeries {
-    fn holds(&self, id: u32) -> bool {
-        match self {
-            LostSeries::These(s) => s.contains(&id),
-            LostSeries::Not(s) => !s.contains(&id),
-        }
-    }
 }
 
 /// The fold gives no entries while this lives: a directory made between the loss's record and the judging would hold
@@ -72,9 +64,22 @@ impl Held<'_> {
                 return;
             }
             let f = &mut *f;
-            for (id, s) in f.series.iter_mut().filter(|(id, _)| series.holds(**id)) {
+            let judge = |id: &u32, s: &mut State| {
                 let versioned = f.defined.get(id).copied().unwrap_or(false);
                 s.judge_lost(f.horizon, versioned);
+            };
+            match series {
+                LostSeries::These(ids) => {
+                    for id in ids {
+                        if let Some(s) = f.series.get_mut(id) {
+                            judge(id, s);
+                        }
+                    }
+                }
+                LostSeries::Not(ids) => {
+                    let held = f.series.iter_mut().filter(|(id, _)| !ids.contains(id));
+                    held.for_each(|(id, s)| judge(id, s));
+                }
             }
             f.counted.push(record.clone());
             f.held = false;

@@ -95,7 +95,7 @@ pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
 }
 
 /// Waits until this run's series directory is on disk, so that a reader opened next continues it.
-pub(super) fn directory_written(r: &Rig) {
+fn directory_written(r: &Rig) {
     until("a series directory", || {
         r.clock.advance(Duration::from_millis(100));
         let next = reader(r);
