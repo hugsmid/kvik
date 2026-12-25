@@ -160,6 +160,7 @@ kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
+kvik-live-released kvik lib      durable::manifest::tests::released_start::live_released::histories::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
 kvik-live-charts kvik lib        durable::read::live::charts_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_ durable::fast::tests::after::a_lag_never_points_past_
