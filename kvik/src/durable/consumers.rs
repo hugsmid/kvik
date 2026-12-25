@@ -132,7 +132,7 @@ impl Writer {
             held: false,
         };
         self.commit_prepared(|| {
-            hub.run(|dl, c| {
+            hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 // Decided again after another entry or a wait for room.
                 if std::mem::take(&mut taking.held) {
@@ -189,7 +189,7 @@ impl Writer {
         let hub = self.hub()?.clone();
         self.writable()?;
         let id = self.commit_prepared(|| {
-            hub.run(|dl, c| {
+            hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(name) {
                     return Err(Error::Closed);
@@ -228,7 +228,7 @@ impl Writer {
         let hub = self.hub()?.clone();
         self.writable()?;
         self.commit_prepared(|| {
-            hub.run(|dl, c| {
+            hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(name) {
                     return Err(Error::Closed);

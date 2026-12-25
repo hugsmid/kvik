@@ -8,7 +8,8 @@ pub(super) enum Decided<T> {
     Entry(Entry, T),
 }
 
-/// The entry in progress (`Decider::entry`), from its queueing on; however it ends, the calls waiting then decide.
+/// The entry in progress (`Decider::entry`), from its queueing on, or from before its decision if an earlier one of the
+/// call was lost to another entry; however it ends, the calls waiting then decide.
 struct InProgress<'a>(&'a Writer);
 
 impl Drop for InProgress<'_> {
@@ -64,7 +65,7 @@ impl Writer {
                 Decided::Done(out) => return Ok(out),
                 Decided::Entry(entry, out) => (entry, out),
             };
-            if self.commit_decided(d, entry, &mut call)? {
+            if self.commit_decided(d, entry, &mut None, &mut call)? {
                 return Ok(out);
             }
         }
@@ -72,33 +73,82 @@ impl Writer {
 
     /// As [`Writer::commit_change`], for a decision that needs the deliverer: `prepare` makes it with the decision
     /// lock free, as the deliverer's holder may be reading the log, and it stands unless an entry was applied since.
-    /// Otherwise, and after a wait for room, it is made again.
+    /// Otherwise, and after a wait for room, it is made again; once one was lost, with [`Decider::entry`] raised from
+    /// before it, so that no other entry is applied in between (Q-13316). `prepare` runs the deliverer quietly: a
+    /// consumer woken may make a call that waits for the entry.
     pub(super) fn commit_prepared<T>(
         &self,
         mut prepare: impl FnMut() -> Result<Decided<T>, Error>,
     ) -> Result<T, Error> {
+        let mut raised = false;
+        let r = self.prepare_and_commit(&mut prepare, &mut raised);
+        if raised {
+            self.wake_consumers();
+        }
+        r
+    }
+
+    /// [`Writer::commit_prepared`]; `raised`: the flag was, so that consumers are left to be woken.
+    fn prepare_and_commit<T>(
+        &self,
+        prepare: &mut impl FnMut() -> Result<Decided<T>, Error>,
+        raised: &mut bool,
+    ) -> Result<T, Error> {
         let mut call = self.waiting.call();
+        let mut turn: Option<InProgress<'_>> = None;
         loop {
-            let applied = self.decision(&mut call).applied;
-            let (entry, out) = match prepare()? {
+            let applied = self.decision_in(turn.as_ref(), &mut call).applied;
+            let prepared = prepare();
+            if turn.is_none() {
+                self.wake_consumers();
+            }
+            let (entry, out) = match prepared? {
                 Decided::Done(out) => return Ok(out),
                 Decided::Entry(entry, out) => (entry, out),
             };
             #[cfg(test)]
             pause::at(&self.dir, pause::Point::EntryPrepared);
-            let d = self.decision(&mut call);
-            if d.applied == applied && self.commit_decided(d, entry, &mut call)? {
-                return Ok(out);
+            let mut d = self.decision_in(turn.as_ref(), &mut call);
+            if d.applied == applied {
+                if self.commit_decided(d, entry, &mut turn, &mut call)? {
+                    return Ok(out);
+                }
+            } else {
+                // In this hold of the lock: another entry could take the next one.
+                d.entry = true;
+                drop(d);
+                turn = Some(InProgress(self));
+                *raised = true;
             }
         }
     }
 
-    /// Queues the entry decided under `d` and waits for its acknowledgement; `false` when the queue was full: there is
-    /// room now, and the entry has to be decided again.
-    fn commit_decided(
+    /// The decision lock for a call that holds the flag as its `turn`, or as [`Writer::decision`].
+    fn decision_in(
         &self,
+        turn: Option<&InProgress<'_>>,
+        call: &mut waiting::Call<'_>,
+    ) -> MutexGuard<'_, Decider> {
+        match turn {
+            Some(_) => lock(&self.decider),
+            None => self.decision(call),
+        }
+    }
+
+    fn wake_consumers(&self) {
+        if let Some(h) = &self.hub {
+            h.wake();
+        }
+    }
+
+    /// Queues the entry decided under `d` and waits for its acknowledgement; `false` when the queue was full: there is
+    /// room now, and the entry has to be decided again. `turn` is the entry's flag if it is raised already; it is given
+    /// up for the wait for room.
+    fn commit_decided<'a>(
+        &'a self,
         mut d: MutexGuard<'_, Decider>,
         entry: Entry,
+        turn: &mut Option<InProgress<'a>>,
         call: &mut waiting::Call<'_>,
     ) -> Result<bool, Error> {
         self.writable()?;
@@ -124,6 +174,7 @@ impl Writer {
             Ok(p) => p,
             Err(SubmitError::Busy(LogWait::QueueFull)) => {
                 drop(d);
+                *turn = None;
                 self.wait_room(1, call).map_err(|e| self.submit_error(e))?;
                 return Ok(false);
             }
@@ -132,7 +183,7 @@ impl Writer {
         d.entry = true;
         // Free before the guard exists, which locks it again.
         drop(d);
-        let in_progress = InProgress(self);
+        let in_progress = turn.take().unwrap_or_else(|| InProgress(self));
         #[cfg(test)]
         pause::at(&self.dir, pause::Point::EntryQueued);
         let mut done = self.entry_acknowledged(&entry, pending, rebuild);
@@ -282,7 +333,7 @@ impl Writer {
             }
             // An alias that would close a routing cycle is refused (`spec.md` §4 Routing).
             if let Some(h) = &self.hub
-                && let Some(c) = h.run(|dl, c| {
+                && let Some(c) = h.run_quiet(|dl, c| {
                     dl.pump(c);
                     dl.view().cycle_with(None, Some((id.0, name)))
                 })

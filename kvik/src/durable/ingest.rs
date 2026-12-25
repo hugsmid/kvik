@@ -103,8 +103,8 @@ pub(crate) struct Decider {
     pub(crate) history: History,
     /// Ranges found lost while the store is open, merged where they overlap or touch (Q-923).
     lost: Vec<(LogPos, LogPos)>,
-    /// An entry is queued and not yet durable, applied and, for a routing change, in the registry file: nothing is
-    /// decided until it is (Q-202). Read through `Writer::decision` and `Writer::try_decision`.
+    /// An entry is queued and not yet durable, applied and, for a routing change, in the registry file, or is decided
+    /// again after another passed it (Q-13316): nothing else is decided until it is (Q-202). Read through `Writer::decision` and `Writer::try_decision`.
     pub(crate) entry: bool,
     /// Entries applied since the start: a decision made with the lock free stands only while it has not moved
     /// (`Writer::commit_prepared`).

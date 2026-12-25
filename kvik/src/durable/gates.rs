@@ -398,7 +398,7 @@ impl Writer {
             ));
         }
         let id = self.commit_prepared(|| {
-            hub.run(|dl, c| {
+            hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(consumer) {
                     return Err(Error::Closed);
@@ -446,7 +446,7 @@ impl Writer {
         let hub = self.hub()?.clone();
         self.writable()?;
         self.commit_prepared(|| {
-            hub.run(|dl, c| {
+            hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(consumer) {
                     return Err(Error::Closed);

@@ -15264,7 +15264,8 @@ Pinned in `kvik/src/durable/gates/overflow_tests.rs`.
 ## Q-13310 — A start point is read twice by a take that changes `emits` (lead)
 Lead, API. A take checks its slot and its start point before its routing change is committed, so that a refused take
 changes nothing. It then reads the start point again when the consumer is set up, since the last position has moved
-past the change. Both reads are made with no call's decision waiting for them (Q-13316). For `start: time` that is a second read of the log or of the compacted files, which can fail where
+past the change. Both reads are made with no call's decision waiting for them, unless another entry passed the
+change (Q-13316). For `start: time` that is a second read of the log or of the compacted files, which can fail where
 the first did not: the take is then refused with its change committed.
 **Provisional default (recommended).** Accept it: it needs a file to turn unreadable between two reads, and the
 name then known starts with a resync at its next take, which loses nothing.
@@ -15290,7 +15291,12 @@ last four read a copy made at the end of every turn, before the lock is given up
 and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
 `confirm`, the routing calls, `series` and `series_stats` may still wait for the lock. A routing change, a take's
 change of `emits` and an alias need the deliverer to be decided, so they are decided before the lock an emit's decision
-takes, and again if another entry was applied meanwhile.
+takes, and again if another entry was applied meanwhile. The second decision counts as an entry in progress from
+before it is made (Q-13307): `try_emit` answers `Busy(EntryInProgress)`, and `emit` and every other entry wait for it,
+so no other entry passes it and it stands: a change is decided at most twice, and so again after a wait for room.
+Otherwise one made beside a thread that defines series in a loop was decided again hundreds of times. What is left is
+the wait for an entry in progress itself, which keeps no order (Q-13324). The price is that an emit then waits for what that decision reads, for a take
+with `start: time` a read of the log. A change that meets a full queue lets others decide while it waits for room.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 
 ## Q-13317 — An emit notes the timers due instead of running them (lead)
@@ -15369,4 +15375,15 @@ an idle store for ever. Under a high commit rate every batch woke it to read aga
 **Provisional default (recommended).** A waiting `next` reads again once a second has passed, woken by the
 `kvik-deliver` thread's next pass, at most a second later; whatever else wakes it meanwhile does not make it read.
 `try_next` reads at every call, since its caller sets the pace.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13324 — Whether calls that wait for an entry in progress go in turn (lead)
+Lead, API. A call that finds an entry in progress is woken at its end, but a thread that commits entries in a loop has
+often queued the next one before the woken call runs, and the call waits again. A routing change begun while a
+definition commits, beside one thread that defines series in a loop, saw 5 to 176 definitions pass (10 to 260 ms, 12
+runs) when changes were decided under the decision lock, and 63 to 245 (93 to 390 ms, 12 runs) now that it may wait so
+twice (Q-13316). Beside four such threads it is 2 to 16 and 2 to 19. An `emit` waits in the same way.
+**Provisional default (recommended).** No order, as since the lock is free while an entry commits (Q-202). It costs time
+at a first start only, when many series are defined one call at a time. A turn by arrival would bound it, at the price of
+a sleeping thread to wake between any two entries while calls wait.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.

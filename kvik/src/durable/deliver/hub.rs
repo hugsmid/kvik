@@ -121,7 +121,7 @@ impl Hub {
     }
 
     /// Wakes the consumers waiting that something changed for since the last call, or all of them once closed.
-    pub(super) fn wake(&self) {
+    pub(crate) fn wake(&self) {
         let closed = self.closed.load(Ordering::SeqCst);
         let wakers = lock(&self.deliverer).take_wakers(closed);
         for w in wakers {

@@ -385,8 +385,9 @@ store.emit_with(&readings, Intent::Revise).await?;
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
   call's decision, which may read the log for a key's earlier facts. It never waits for delivery, nor do
   `consumer.try_emit`, `health()`, `stats()` and `consumer_stats`: these four read what the last call or pass of
-  delivery left (Q-13316), and a routing change, an alias or the take of a consumer reads the log before it holds up
-  any decision.
+  delivery left (Q-13316). A routing change, an alias or the take of a consumer reads the log before it holds up any
+  decision, unless another entry was committed meanwhile: it is then decided once more, and counts as being committed
+  from before that.
 - `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
   waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
