@@ -224,7 +224,7 @@ fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the
     let before = clean.read(&r.dir.join(MANIFEST)).unwrap().len();
     let n = positions(&records(&r), &f);
     let restored = Some(LossState::Closed(Closed::Restored { positions: n }));
-    let (mut at, mut quiet) = (0, 0);
+    let (mut at, mut quiet, mut turn) = (0, 0, 0);
     let mut lengths = std::collections::BTreeSet::new();
     let mut states = std::collections::BTreeSet::new();
     while quiet < SPENT {
@@ -259,7 +259,7 @@ fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the
         seen_and_swept(&run, &w);
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         drop(w);
-        if at % 2 == 0 {
+        if (at + turn) % 2 == 0 {
             run.fs.power_loss();
         } else {
             run.fs.power_loss_partial(at as u64);
@@ -306,6 +306,10 @@ fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the
         assert!(seen_and_swept(&run, &w), "{kill:?}");
         w.shutdown().unwrap();
         at += 1;
+        // Other threads' operations count too, so a kill can miss the one place between two appends.
+        if quiet == SPENT && turn < 2 && lengths.len() < 8 {
+            (at, quiet, turn) = (0, 0, turn + 1);
+        }
     }
     // A kill after each manifest append: the records of the loss and of the repair, eight ends in all.
     assert!(lengths.len() >= 8, "from {before}: {lengths:?}");
