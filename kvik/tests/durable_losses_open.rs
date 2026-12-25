@@ -19,7 +19,7 @@ enum Place {
     /// A batch of the kept log, damaged after a restart: the store's own reader, at its first query (Q-928).
     Kept,
     /// Any batch, each the last of a sealed segment: the store's own reader at its first query, or the loss watch at
-    /// `losses()`. A loss's `last` is left out: the bound of a damaged last batch differs by reader (Q-937).
+    /// `losses()`. The loss ends before the next batch read, whichever reader finds it (Q-937).
     Sealed { query: bool },
 }
 
@@ -102,10 +102,7 @@ fn run(name: &str, n: usize, at: usize, place: Place, meets: Meets, small: bool)
     let losses = s
         .losses()
         .iter()
-        .map(|l| {
-            let last = if sealed { None } else { l.last };
-            format!("{:?} {:?} {:?} {:?}", l.kind, l.identity, l.first, last)
-        })
+        .map(|l| format!("{:?} {:?} {:?} {:?}", l.kind, l.identity, l.first, l.last))
         .collect();
     let info = s.series(id).unwrap();
     let series = format!("{:?} {:?}", info.latest_t, info.lateness_reference);
@@ -142,8 +139,7 @@ fn compare(n: usize, at: usize, place: Place, small: bool) -> Result<(), TestCas
 }
 
 /// Three stores per case, compared on outcomes and flags (positions left out), on `losses()` apart from `recorded`
-/// (and `last` with sealed segments, Q-937) and on `series()`: one finds the loss while open, one finds it and
-/// restarts, one restarts without finding it.
+/// and on `series()`: one finds the loss while open, one finds it and restarts, one restarts without finding it.
 #[test]
 fn a_loss_found_while_open_decides_as_a_restart_over_it_does() {
     let cases = (ProptestConfig::default().cases / 8).max(8);
