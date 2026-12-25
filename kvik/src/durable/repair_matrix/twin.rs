@@ -205,7 +205,7 @@ impl Twin {
         self.files.iter().position(|x| x.twin == f).unwrap()
     }
 
-    /// A start asks the bucket for every file again (Q-10422).
+    /// The tries of a copy are kept in memory alone, so a start asks the bucket for every file again.
     pub(super) fn forget_the_run(&mut self) {
         self.answered.clear();
         self.done.clear();
@@ -246,7 +246,7 @@ impl Twin {
 
     /// As on a store with no backup (Q-13127).
     pub(super) fn record_file_lost(&mut self, call: RecordLost) {
-        // A note ends with the loss it ended (Q-12005), and stays past an operator's close.
+        // The store drops a note of `repair_done` with its own closing record, and keeps it past an operator's close.
         let losses = self.model.losses();
         let closed = |l: &&Loss| {
             use kvik_model::recovery::Outcome::{ResendEnded, Restored};

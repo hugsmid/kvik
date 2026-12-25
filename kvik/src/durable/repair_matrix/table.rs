@@ -52,14 +52,9 @@ impl Pair {
     }
 }
 
+/// Q-13130: the table refuses the call until a backup is attached and its copy wait has passed.
 #[test]
-fn row_20_record_file_lost_answers_as_the_table_says() {
-    let case = "no backup";
-    let mut p = Pair::new(Base::Released, quiet());
-    p.found_damaged();
-    p.accepted(case);
-
-    // A store with copies and no source in this run should refuse until one is attached (Q-13130).
+fn a_store_with_copies_and_no_source_of_them_records_a_file_lost_at_once() {
     for attached in [false, true] {
         let case = format!("copies recorded, no source set, attached {attached}");
         let mut p = Pair::with(Base::Copied, quiet(), None);
@@ -68,6 +63,15 @@ fn row_20_record_file_lost_answers_as_the_table_says() {
         p.found_damaged();
         p.accepted(&case);
     }
+}
+
+/// Every row but that of a store with copies and no source, where the store does otherwise (Q-13130).
+#[test]
+fn row_20_record_file_lost_answers_as_the_table_says() {
+    let case = "no backup";
+    let mut p = Pair::new(Base::Released, quiet());
+    p.found_damaged();
+    p.accepted(case);
 
     let case = "attached, the file never uploaded";
     let mut p = Pair::with(Base::Released, quiet(), Some(Bucket::default()));
