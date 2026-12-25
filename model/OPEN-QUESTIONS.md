@@ -17090,3 +17090,13 @@ set-aside segment that holds an entry other than a fact now stalls compaction (Q
 before. A file written before this holds its set-aside facts as served ones until its period is merged. Pinned by
 `a_restored_store_serves_no_set_aside_fact_after_compaction`.
 **Settle by.** The mark or rule for set-aside entries of Q-1413.
+
+## Q-13861 — A torn manifest tail beside a damaged segment (lead)
+Lead, durability. A sealed segment that no longer verifies stays in `log/`, its loss reported, and a restart opens. The
+start took it for a segment that is gone (Q-8510) when the manifest's last record was also torn, and refused every time.
+**Provisional default (recommended).** With only a torn tail, a segment whose file is in `log/` is not gone: the tail is
+dropped (`spec.md` §3 step 4) and the start is the one a kill just before that record gives. As there, a compacted file
+that only the torn record named is removed, also over an input that is damaged since. A segment with no file, and a corrupt
+record beside a damaged segment, are refused as before (`a_kill_at_each_manifest_append_beside_a_damaged_segment_starts_as_with_the_record_never_begun`,
+`a_torn_tail_beside_a_listed_segment_with_no_file_still_refuses`).
+**Settle by.** The next change to the start over a manifest that does not read whole.
