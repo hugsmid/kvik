@@ -112,7 +112,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
             next_file_id: listed
                 .files()
                 .filter(|f| f.description.kind == kind::LOG_SEGMENT)
-                .map(|f| f.description.file_id + 1)
+                .map(|f| f.description.file_id.saturating_add(1))
                 .max()
                 .unwrap_or(0),
         },

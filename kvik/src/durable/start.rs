@@ -99,7 +99,7 @@ pub(crate) fn log_reader_past(
         && reader.start_past(generation, file_id)?.is_none()
     {
         return Err(ReaderError::SegmentMissing {
-            file_id: file_id + 1,
+            file_id: file_id.saturating_add(1),
         });
     }
     Ok(reader)
@@ -128,7 +128,7 @@ pub(crate) fn read_origin(
             through = reader.start_past(generation, file_id)?;
             if through.is_none() {
                 return Err(ReaderError::SegmentMissing {
-                    file_id: file_id + 1,
+                    file_id: file_id.saturating_add(1),
                 });
             }
         }
