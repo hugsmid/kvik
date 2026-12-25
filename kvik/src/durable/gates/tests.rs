@@ -762,21 +762,29 @@ const DAY_SECS: i64 = 86_400;
 
 proptest::proptest! {
 
-    /// Q-2001: over histories spanning months, with backfills, future facts and bad facts, the bounded reads answer
+    /// Q-2001: over histories spanning months, with backfills, future facts, bad facts and revisions, the bounded reads answer
     /// as the whole series does.
     #[test]
     fn bounded_history_reads_answer_as_the_whole_series_does(
         facts in proptest::collection::vec(
-            (0i64..4, -40i64..2, 0u8..4, 0u8..3),
+            (0i64..4, -40i64..2, 0u8..4, 0u8..3, 0u64..4),
             1..24,
         ),
         look_back in 0i64..2,
+        versioned in proptest::bool::ANY,
     ) {
         let (w, _config, clock) = open_clocked("gates-bounded-history");
-        let s = gauge(&w, "hall/air/humidity");
+        let s = if versioned {
+            let kind = Kind::Gauge { value: ValueType::F64 };
+            let spec = SeriesSpec::new("hall/air/humidity", kind, "%")
+                .versioned(crate::series::ChangedAtKind::Version);
+            w.define(&spec).unwrap()
+        } else {
+            gauge(&w, "hall/air/humidity")
+        };
         w.take_consumer("c", Start::Now, &Select::None).unwrap();
         let mut last_t = clock.wall().0;
-        for (advance, t_days, v, q) in facts {
+        for (advance, t_days, v, q, version) in facts {
             clock.advance(Duration::from_secs((advance * 7 * DAY_SECS) as u64 + 1));
             // Mostly now; else a replacement at the last fact's `t`, backfilled up to 40 days, or a day ahead.
             let t = match t_days {
@@ -787,11 +795,12 @@ proptest::proptest! {
             };
             last_t = t;
             let quality = if q == 0 { crate::types::Quality::Bad } else { crate::types::Quality::Good };
-            emit_all(
-                &w,
-                &[crate::types::Reading::new(s, crate::time::Timestamp(t), Value::F64(f64::from(v)))
-                    .with_quality(quality)],
-            );
+            let mut r = crate::types::Reading::new(s, crate::time::Timestamp(t), Value::F64(f64::from(v)))
+                .with_quality(quality);
+            if versioned {
+                r = r.changed_at(version);
+            }
+            emit_all(&w, &[r]);
         }
         let now = clock.wall().0;
         let from = now - [240, DAY_SECS + 5][look_back as usize] * 1_000_000_000;
