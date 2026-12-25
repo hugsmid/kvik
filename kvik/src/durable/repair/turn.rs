@@ -80,6 +80,12 @@ impl Turn {
         lock(&r.acks).due(&r.repair, now, |id| r.driver.noted(id))
     }
 
+    /// Whether the last step met the manifest held.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&self) -> bool {
+        self.busy
+    }
+
     fn mono(&self) -> u64 {
         self.reports.get().map_or(0, |r| r.env.clock.monotonic().0)
     }
