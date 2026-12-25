@@ -29,15 +29,12 @@ pub(crate) struct StorePort {
     store_id: [u8; 16],
     /// The last synced record read, by its epoch and offset in the file: where the next read starts (Q-10345).
     held: Cell<Option<(u64, u64)>>,
-    /// Bytes of the manifest read so far.
-    manifest_bytes: Cell<u64>,
 }
 
 impl std::fmt::Debug for StorePort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorePort")
             .field("dir", &self.dir)
-            .field("manifest_bytes", &self.manifest_bytes.get())
             .finish_non_exhaustive()
     }
 }
@@ -58,7 +55,6 @@ impl StorePort {
             dir: writer.dir.clone(),
             store_id: writer.store_id,
             held: Cell::new(None),
-            manifest_bytes: Cell::new(0),
         }
     }
 
@@ -67,11 +63,6 @@ impl StorePort {
     pub(crate) fn reading(mut self, fs: Arc<dyn Fs>) -> Self {
         self.fs = fs;
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn manifest_bytes(&self) -> u64 {
-        self.manifest_bytes.get()
     }
 
     fn take(&self) -> Result<Driver, PortError> {
@@ -89,9 +80,9 @@ impl StorePort {
         self.clock.wall().0
     }
 
-    /// The manifest from `offset` to its end with the last synced epoch, read under the slot so no append is half
-    /// written; `None` where the file does not reach past `offset`.
-    fn read_from(&self, offset: u64) -> Result<Option<(Vec<u8>, u64)>, PortError> {
+    /// The manifest from `offset` to its end, read under the slot so no append is half written; `None` where the file
+    /// does not reach past `offset`.
+    fn read_from(&self, offset: u64) -> Result<Option<Vec<u8>>, PortError> {
         let d = self.take()?;
         let f = self.fs.open(&self.dir.join(MANIFEST), OpenMode::Read)?;
         let Some(len) = f.len()?.checked_sub(offset).filter(|n| *n > 0) else {
@@ -105,15 +96,15 @@ impl StorePort {
                 n => done += n,
             }
         }
-        self.manifest_bytes
-            .set(self.manifest_bytes.get().saturating_add(len));
-        Ok(Some((bytes, d.appender().catalogue().last_epoch())))
+        drop(d);
+        Ok(Some(bytes))
     }
 
-    /// Holds the last of `records`, read from `offset`, that the driver can ask after: it ignores one above the last
-    /// synced epoch, as one whose sync failed.
-    fn hold(&self, records: &[Placed], offset: u64, synced: u64) {
-        if let Some(p) = records.iter().rfind(|p| p.record.epoch <= synced) {
+    /// Holds the last of `records`, read from `offset`, that the driver can ask after next. `last` is the last synced
+    /// epoch before the wait for the slot: the driver takes none above it, be it one whose sync failed or one
+    /// appended during the wait.
+    fn hold(&self, records: &[Placed], offset: u64, last: u64) {
+        if let Some(p) = records.iter().rfind(|p| p.record.epoch <= last) {
             self.held.set(Some((p.record.epoch, offset + p.offset)));
         }
     }
@@ -121,11 +112,11 @@ impl StorePort {
     /// The records after `after`, read from the held record on; `None` where the whole file is to be read: another
     /// epoch is held, the held record is not at its offset (a rebuilt manifest took the file's place), or the bytes
     /// from it are not valid records to the end.
-    fn records_from_held(&self, after: u64) -> Result<Option<Vec<Record>>, PortError> {
+    fn records_from_held(&self, after: u64, last: u64) -> Result<Option<Vec<Record>>, PortError> {
         let Some((epoch, offset)) = self.held.get().filter(|(e, _)| *e == after) else {
             return Ok(None);
         };
-        let Some((bytes, synced)) = self.read_from(offset)? else {
+        let Some(bytes) = self.read_from(offset)? else {
             return Ok(None);
         };
         let Ok(Some(placed)) = image::read_tail_placed(&bytes, epoch.saturating_sub(1)) else {
@@ -134,7 +125,7 @@ impl StorePort {
         if placed.first().is_none_or(|p| p.record.epoch != epoch) {
             return Ok(None);
         }
-        self.hold(&placed, offset, synced);
+        self.hold(&placed, offset, last);
         Ok(Some(placed.into_iter().skip(1).map(|p| p.record).collect()))
     }
 }
@@ -181,10 +172,11 @@ impl ManifestPort for StorePort {
     }
 
     fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError> {
-        if let Some(records) = self.records_from_held(after)? {
+        let last = self.slot.last_epoch();
+        if let Some(records) = self.records_from_held(after, last)? {
             return Ok(records);
         }
-        let (bytes, synced) = self
+        let bytes = self
             .read_from(0)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         let img = image::read(&bytes, &self.store_id).map_err(io::Error::other)?;
@@ -198,7 +190,7 @@ impl ManifestPort for StorePort {
                 format!("a record after epoch {} cannot be read", c.after_epoch),
             )));
         }
-        self.hold(&img.records, 0, synced);
+        self.hold(&img.records, 0, last);
         Ok(img
             .records
             .into_iter()
