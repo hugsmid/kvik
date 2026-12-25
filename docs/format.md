@@ -744,8 +744,8 @@ while it exists; a new file is created only when none exists.
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
   the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
   store's files skips both (`kvik_log::fs::is_side_name`), and with them `<segment>.kvl.aside-<n>` (`n` decimal, from 0):
-  a file that lay under a segment's name when the segment was sealed, kept as it was and never removed by the store
-  (Q-13691). A start that can write removes every left `N.copy.tmp`, under
+  a file that lay under a segment's name when the segment was sealed, or when its unused `.open` was removed, kept as it
+  was and never removed by the store (Q-13691). A start that can write removes every left `N.copy.tmp`, under
   `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
   uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
@@ -791,13 +791,14 @@ while it exists; a new file is created only when none exists.
   the only one that holds them (Q-13688). A writer and a reader leave that copy out of the log and the file stays
   where it is; its `file_id` counts towards the next one only up to 65,536 above every other (Q-13837), and its
   generation refuses no start (Q-4162, Q-13688, Q-13689). So is any file, whatever its header, beside the `.open` of its
-  own name, unless its header agrees with that name: the segment is not sealed yet, and its seal keeps the file aside
-  (Q-13691). A restore drill refuses such a file. A start where another name, or the mark, gives a `file_id` above
+  own name, unless its header agrees with that name: the segment is not sealed yet, and its seal, or whatever removes
+  the `.open` unused, first keeps the file aside (Q-13691). A restore drill refuses such a file. A start where another name, or the mark, gives a `file_id` above
   2^64 − 1 − 2^32 fails and names it. A name recorded released is free for a copy, and nothing else under it is refused by name.
-  Health names such a copy as a stray file and `kvik verify` warns of it, with its original and whether that was
-  released. The writer never deletes it: it unlinks a released segment only while the header under the name is that
-  segment's. A released segment put back under its own name is that segment and no stray: the writer unlinks it again
-  at a next release (Q-13690). Files of the other kinds are found by record or by a header that agrees with the name,
+  Health names each such file, one kept aside included, as a stray file, and `kvik verify` warns of it, of a copy with
+  its original and whether that was released. The writer never deletes or replaces it: the seal of the segment whose
+  name it has moves it aside, and a released segment is unlinked only while the header under the name is that segment's.
+  A released segment put back under its own name is that segment and no stray: the writer unlinks it again at a next
+  release, which there is only while `log.release_after` is set, and otherwise it stays (Q-13690). Files of the other kinds are found by record or by a header that agrees with the name,
   so a copy of one refuses no open and is cleaned up as any file of its kind that nothing names (Q-13695).
   A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
   sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed
