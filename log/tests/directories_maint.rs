@@ -216,7 +216,8 @@ fn ingest_does_not_wait_while_the_directories_are_first_built() {
             r
         })
     };
-    while !watch.stopped() {
+    // Not `stopped()`: the shutdown asks the maintenance thread only after it, and a read granted between builds on.
+    while !watch.maint_stop_asked() {
         std::thread::yield_now();
     }
     while !done.load(Ordering::SeqCst) {
@@ -242,10 +243,10 @@ impl kvik_log::writer::SealHook for Dropper {
     ) -> Option<kvik_log::writer::SeriesEntries> {
         None
     }
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         drop(self.0.lock().unwrap().take());
         self.1.store(true, Ordering::SeqCst);
-        Some((0, false))
+        Some((0, false, Vec::new()))
     }
 }
 
@@ -295,7 +296,7 @@ impl kvik_log::writer::SealHook for Panics {
     ) -> Option<kvik_log::writer::SeriesEntries> {
         panic!("a hook that fails")
     }
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         panic!("a hook that fails")
     }
 }

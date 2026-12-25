@@ -27,14 +27,15 @@ impl Writer {
         let acks = lock(&self.acks).clone();
         let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
-        let named = || {
-            held.iter().filter(|l| {
+        let closed: Vec<_> = held
+            .iter()
+            .filter(|l| {
                 ids.contains(&l.identity)
                     && l.kind == LossKind::DataLost
                     && l.state != Some(LossState::Copying)
             })
-        };
-        let (losses, seen) = named().map(|l| acks.acknowledging(l)).fold(
+            .collect();
+        let (losses, seen) = closed.iter().map(|l| acks.acknowledging(l)).fold(
             (Vec::new(), Vec::new()),
             |(mut a, mut b), (x, y)| {
                 a.extend(x);
@@ -43,7 +44,10 @@ impl Writer {
             },
         );
         self.acknowledge(losses, seen)?;
-        named().for_each(|l| self.driver.forget(l));
+        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        for l in closed {
+            self.driver.forget(l);
+        }
         Ok(())
     }
 
@@ -56,11 +60,6 @@ impl Writer {
 
     fn close_step(&self) -> Result<usize, WriteError> {
         self.closing(|r, slot| r.close_step(|| slot.wait()))
-    }
-
-    /// The first part of the driver's step alone, after a swap.
-    pub(super) fn close_restored_losses(&self) -> Result<usize, WriteError> {
-        self.closing(|r, slot| r.close_restored(|| slot.wait()))
     }
 
     fn closing(
@@ -284,6 +283,7 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.longest_merge = r.longest_merge;
             m.repairs_failed = r.repairs_failed;
             m.repair_error = r.repair_error.clone();
             m.repairs_unavailable = r.repairs_unavailable;
@@ -340,10 +340,7 @@ impl Writer {
         self.restore
             .as_ref()
             .map(|r| crate::health::RestoreStats {
-                generation: r.report.generation,
-                restored_end: Some(r.report.restored_end),
                 report: Some(r.report.clone()),
-                ..Default::default()
             })
             .unwrap_or_default()
     }
@@ -374,6 +371,7 @@ pub(super) fn health_reason(r: LogReason) -> Reason {
         LogReason::IngestWaiting(w) => Reason::IngestWaiting(wait_out(w)),
         LogReason::DiskLow { free } => Reason::DiskLow { free },
         LogReason::DiskCritical { free } => Reason::DiskCritical { free },
+        LogReason::FilesRefused { free } => Reason::FilesRefused { free },
         LogReason::SealBlocked { file_id } => Reason::SealBlocked { file_id },
         LogReason::SegmentDamaged { file_id } => Reason::SegmentDamaged { file_id },
         LogReason::SegmentUnreadable { file_id } => Reason::SegmentUnreadable { file_id },

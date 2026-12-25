@@ -296,18 +296,23 @@ fn the_marks_own_segment_gone_is_segment_missing() {
 
 /// Q-13159.
 #[test]
-fn the_next_segment_present_is_looked_for_up_to_the_limit_of_names() {
+fn the_next_segment_present_is_found_past_the_limit_of_names() {
     let (fs, all, spans) = stopped();
     let at = spans[&all[1].file_id].0;
-    let (mut r, _) = stopped_at(&fs, 40, at);
+    let mut readers: Vec<_> = [2, 3]
+        .map(|limit| {
+            let (mut r, _) = stopped_at(&fs, 40, at);
+            r.probe_limit = limit;
+            r
+        })
+        .into();
     take_away(&fs, &all[1..4]);
     for gone in &all[1..4] {
         let (first, last) = spans[&gone.file_id];
         record_lost(&fs, gone.file_id, first, last);
     }
     // Two ids are absent before the next one present.
-    r.probe_limit = 2;
-    missing(&mut r, all[1].file_id, "past the limit");
-    r.probe_limit = 3;
-    assert_eq!(voids(&r.refresh().unwrap().events).len(), 1);
+    for r in &mut readers {
+        assert_eq!(voids(&r.refresh().unwrap().events).len(), 1);
+    }
 }

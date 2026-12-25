@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::*;
 use jiff::tz::TimeZone;
-use kvik_model::engine::{ConsumerId, Locality};
+use kvik_model::engine::{ConsumerId, FileId, Locality, ManifestOp};
 use kvik_model::oracle;
 use kvik_model::summary::{Body, Node, direct, merge};
 use kvik_model::tree::{LEVELS, SeriesTree, SlidingWindow};
-use kvik_model::types::{Exact, Kind, MINUTE, Nanos, QUARTER, SECOND, Value, floor_to};
+use kvik_model::types::{Exact, HOUR, Kind, MINUTE, Nanos, QUARTER, SECOND, Value, floor_to};
 use kvik_model::view;
 use proptest::prelude::*;
 
@@ -919,6 +919,125 @@ proptest! {
             prop_assert_eq!(after.get(p), Some(f));
         }
     }
+}
+
+fn counter_reading(t: Nanos, value: f64) -> Op {
+    Op::Emit {
+        series: 1,
+        t,
+        value: Value::Num(value),
+        bad: false,
+        revise: false,
+        changed_at: 0,
+    }
+}
+
+/// A merge whose diagnostic output is on a cold path that is away, so that
+/// the bucket gets its other output only.
+fn merge_uploaded_in_part() -> (kvik_model::engine::Model, Vec<kvik_model::types::SeriesId>) {
+    let (mut m, ids) = machine();
+    for op in [
+        counter_reading(T0 + 907 * SECOND, 10.0),
+        counter_reading(T0 + 2 * HOUR, 0.0),
+        Op::Retention {
+            series: 1,
+            diagnostic: true,
+        },
+        Op::Commit(None),
+        Op::Compact(None),
+        counter_reading(T0 + 907 * SECOND, 0.0),
+        Op::Commit(None),
+        Op::Seal,
+        Op::Compact(None),
+        Op::Upload,
+        Op::Merge(None),
+        Op::CopyCold,
+        Op::Advance(2 * HOUR),
+        Op::Housekeeping,
+        Op::ColdAway(true),
+        Op::Upload,
+    ] {
+        apply(&mut m, &ids, &op).unwrap();
+    }
+    (m, ids)
+}
+
+fn merge_records(m: &kvik_model::engine::Model) -> Vec<(BTreeSet<FileId>, BTreeSet<FileId>)> {
+    m.disk
+        .manifest
+        .iter()
+        .filter_map(|r| match &r.op {
+            ManifestOp::Publish { added, retired, .. } if !retired.is_empty() => Some((
+                added.iter().map(|a| a.file).collect(),
+                retired.iter().copied().collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn restored(m: &mut kvik_model::engine::Model) -> kvik_model::engine::Model {
+    let mut r = kvik_model::engine::Model::restore_from(
+        m.config.clone(),
+        consumers(),
+        &mut m.disk.bucket,
+        m.wall,
+        false,
+    )
+    .unwrap();
+    assert_eq!(inv14_overlap(&r), None);
+    r.restore_rest().unwrap();
+    assert_eq!(durable(&r), durable(m));
+    r
+}
+
+#[test]
+fn inv14_a_restore_takes_the_inputs_of_a_merge_the_bucket_holds_in_part() {
+    let (mut m, _) = merge_uploaded_in_part();
+    let (outputs, inputs) = merge_records(&m).remove(0);
+    let held = |m: &kvik_model::engine::Model| {
+        outputs
+            .iter()
+            .filter(|f| m.disk.bucket.objects.contains_key(f))
+            .count()
+    };
+    assert_eq!((outputs.len(), held(&m)), (2, 1));
+    let sources = restored(&mut m.clone()).disk.restore.unwrap().sources;
+    assert!(sources.is_superset(&inputs) && sources.is_disjoint(&outputs));
+
+    m.set_cold_away(false);
+    m.upload();
+    assert_eq!(held(&m), 2);
+    let sources = restored(&mut m).disk.restore.unwrap().sources;
+    assert!(sources.is_superset(&outputs) && sources.is_disjoint(&inputs));
+}
+
+#[test]
+fn inv14_a_restore_leaves_out_a_merge_of_an_output_the_bucket_does_not_name() {
+    let (mut m, ids) = merge_uploaded_in_part();
+    let (first, _) = merge_records(&m).remove(0);
+    for op in [
+        Op::Retention {
+            series: 1,
+            diagnostic: false,
+        },
+        counter_reading(T0 + 908 * SECOND, 3.0),
+        Op::Commit(None),
+        Op::Seal,
+        Op::Compact(None),
+        Op::Merge(None),
+        Op::Upload,
+    ] {
+        apply(&mut m, &ids, &op).unwrap();
+    }
+    let merges = merge_records(&m);
+    assert!(merges[1..].iter().any(|(outputs, inputs)| {
+        !inputs.is_disjoint(&first)
+            && outputs
+                .iter()
+                .all(|f| m.disk.bucket.objects.contains_key(f))
+    }));
+    restored(&mut m);
 }
 
 fn increase(n: &Node) -> Exact {

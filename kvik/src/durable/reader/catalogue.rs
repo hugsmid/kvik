@@ -8,7 +8,7 @@ use kvik_log::reader::LogReader;
 
 use super::{DurableReader, query_error};
 use crate::durable::open::released_prefix;
-use crate::durable::read::chunks::{Chunks, ChunksError};
+use crate::durable::read::chunks::{Chunks, ChunksError, HeldChunks};
 use crate::durable::read::cut::{self, Cut};
 use crate::error::QueryError;
 
@@ -16,13 +16,13 @@ use crate::error::QueryError;
 pub(crate) const SETTLE_TRIES: usize = 3;
 
 impl DurableReader {
-    /// The round's cut and the catalogue at its epoch from the same manifest bytes, kept in `cached` while the cut
-    /// names the same manifest. An unreadable manifest is the origin unless a prefix may have been released
+    /// The round's cut and the catalogue at its epoch from the same manifest, kept in `held` for the next cut to
+    /// extend. An unreadable manifest is the origin unless a prefix may have been released
     /// (Q-4532, Q-7097), then `Corrupt`; the cut taken is released on every error.
     pub(super) fn catalogue(
         &self,
         log: &mut LogReader,
-        cached: &mut Option<Arc<Chunks>>,
+        held: &mut Option<HeldChunks>,
     ) -> Result<(Cut, Arc<Chunks>), Arc<QueryError>> {
         for _ in 0..SETTLE_TRIES {
             let cut = cut::take(log);
@@ -31,17 +31,14 @@ impl DurableReader {
                 return Ok((cut, Arc::new(Chunks::origin(cut.epoch))));
             }
             let witness = log.witness();
-            if let Some(c) = cached
-                .as_ref()
-                .filter(|c| c.epoch() == cut.epoch && c.witness() == Some(&witness))
-            {
-                return Ok((cut, c.clone()));
-            }
             let fs = &*self.env.fs;
-            let c = match Chunks::at_cut(fs, &self.dir, &self.store_id, cut.epoch, &witness) {
+            let c = match HeldChunks::cut(held, fs, &self.dir, &self.store_id, cut.epoch, &witness)
+            {
                 Ok(c) => c,
                 Err(ChunksError::Unreadable) if !released_prefix(fs, &self.dir, &self.store_id) => {
-                    Chunks::origin(cut.epoch).under(&witness)
+                    let origin = Arc::new(Chunks::origin(cut.epoch).under(&witness));
+                    *held = Some(HeldChunks::of_view(origin.clone()));
+                    origin
                 }
                 Err(ChunksError::Unreadable) => {
                     log.release(cut.id);
@@ -56,8 +53,6 @@ impl DurableReader {
                     continue;
                 }
             };
-            let c = Arc::new(c);
-            *cached = Some(c.clone());
             return Ok((cut, c));
         }
         Err(Arc::new(QueryError::CutExpired))
@@ -69,13 +64,22 @@ impl DurableReader {
     /// One catalogue round on the reader's own log, and the witness the log holds after it.
     pub(crate) fn catalogue_round(
         &self,
-        cached: &mut Option<Arc<Chunks>>,
+        held: &mut Option<HeldChunks>,
     ) -> Result<(Arc<Chunks>, kvik_log::reader::ManifestWitness), Arc<QueryError>> {
         let mut w = self.lock();
         let log = w.log.as_mut().expect("an open log");
-        let (cut, c) = self.catalogue(log, cached)?;
+        let (cut, c) = self.catalogue(log, held)?;
         log.release(cut.id);
         Ok((c, log.witness()))
+    }
+
+    /// The epoch of a cut taken now, and the witness of the manifest it names.
+    pub(crate) fn cut_witness(&self) -> (u64, kvik_log::reader::ManifestWitness) {
+        let mut w = self.lock();
+        let log = w.log.as_mut().expect("an open log");
+        let cut = cut::take(log);
+        log.release(cut.id);
+        (cut.epoch, log.witness())
     }
 
     /// Takes the manifest as the files now hold it.

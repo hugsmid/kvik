@@ -15,7 +15,7 @@ use kvik_sink_api::BackupSink;
 use sha2::{Digest, Sha256};
 
 use super::local::{self, Found, invalid};
-use super::source::{Accept, SourceError, Sourced, source_records};
+use super::source::{Accept, SourceError, Sourced, refuse_newer_restore_record, source_records};
 use super::store::{check_key, fetch_store, find_store, list_all, object};
 use super::{
     LocalRestore, MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError,
@@ -164,12 +164,17 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
         })
         .map(|f| f.description.file_ref())
         .collect();
+    let recorded = fetch_set(&record)
+        .iter()
+        .filter_map(|f| loss_of(f, record.stamp).filter(|l| lost.contains(l)))
+        .collect();
     Ok(Some(LocalRestore {
         store_id,
         next_file_id,
         findings: RestoreFindings::of(&written.body),
         record: *record,
         unfinished,
+        lost: recorded,
     }))
 }
 
@@ -285,6 +290,12 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 lost,
                 ..
             } => {
+                // First, so that a store in service is refused with no request.
+                if !record.drill && local::in_service(&self.local, &store_id, &record)? {
+                    return Err(RestoreError::InService {
+                        generation: record.generation,
+                    });
+                }
                 if self.cfg.store_id.is_some_and(|id| id != store_id) {
                     return Err(invalid("the directory holds a restore of another store id"));
                 }
@@ -339,6 +350,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                         .checked_add(1)
                         .ok_or(PlanError::GenerationsExhausted)?
                 } else {
+                    refuse_newer_restore_record(&self.sink, &env, &keys, highest).await?;
                     let generation = claim::claim(&self.sink, &env, &keys, highest, nonce).await?;
                     self.claimed = Some(Claimed {
                         store_id,

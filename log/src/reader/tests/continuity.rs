@@ -18,6 +18,7 @@ use crate::writer::{Position, SystemClock};
 mod gone;
 mod released;
 mod segment_search;
+mod withdrawn;
 
 const STORE: [u8; 16] = [1; 16];
 
@@ -72,7 +73,7 @@ fn description(n: SegmentName) -> Vec<u8> {
 }
 
 /// `record_released` with each segment's description carrying its last sequence, so the record bounds the prefix.
-fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
+pub(super) fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
     let mut fields: Vec<_> = segs
         .iter()
         .map(|&(n, last)| {
@@ -745,13 +746,13 @@ fn the_segment_search_never_probes_the_first_segment_for_a_position_above_it() {
     let last = names(&fs).last().unwrap().file_id;
     let r = reader(&fs, 68);
     for n in &all[1..] {
-        let mut probed = std::collections::HashMap::new();
+        let mut probed = crate::reader::lookup_at::Probed::default();
         let got = r.segment_holding(spans[&n.file_id].0, 0, last, &mut probed);
         assert_eq!(got.unwrap(), Some(n.file_id));
         assert!(
-            !probed.contains_key(&1),
+            !probed.bases.contains_key(&1),
             "seed in {n} probed {:?}",
-            probed.keys()
+            probed.bases.keys()
         );
     }
 }

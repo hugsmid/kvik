@@ -8,8 +8,8 @@ use super::{DirectoryStart, Position};
 use crate::directory::logdir::LostEntry;
 use crate::directory::series::SeriesDirectory;
 use crate::directory::{self, DerivedError, Family, Frame, read_latest};
-use crate::fs::{Fs, read_file};
-use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
+use crate::fs::Fs;
+use crate::manifest::read_manifest;
 use crate::store::MANIFEST;
 
 /// The positions of `through`'s generation at or below it that lost ranges cover, saturating at `u32::MAX` (A.18
@@ -66,7 +66,7 @@ pub fn kept_series(
     if directory::series_voided(fs, dir) {
         return None;
     }
-    let lost = read_file(fs, &dir.join(MANIFEST), MAX_MANIFEST_FILE)
+    let lost = crate::manifest::read_path(fs, &dir.join(MANIFEST))
         .ok()
         .and_then(|b| read_manifest(&b, store_id).ok())
         .map(|m| lost_of(&m))

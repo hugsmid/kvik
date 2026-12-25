@@ -410,7 +410,7 @@ fn d2(ops: &[Op], name: &str) {
     r.shutdown_and_join(Duration::from_secs(5));
 }
 
-/// An eighth of `PROPTEST_CASES`, at most 1,000: the deep job's 30-minute limit. Set on an explicit runner, since the
+/// An eighth of `PROPTEST_CASES`, at most 1,000: the deep job's time limit. Set on an explicit runner, since the
 /// `proptest!` macro lets `PROPTEST_CASES` override its config (Q-3480).
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")

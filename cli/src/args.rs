@@ -303,11 +303,7 @@ impl Args {
                 quick: false,
                 no_lease: false,
             },
-            Some("record-lost") => Command::RecordLost(kvik::RecordLost {
-                file: NO_FILE,
-                accept_unreadable: false,
-                abandon_sources: false,
-            }),
+            Some("record-lost") => Command::RecordLost(kvik::RecordLost::new(NO_FILE)),
             Some("restore") => Command::Restore {
                 bucket: String::new(),
                 region: None,

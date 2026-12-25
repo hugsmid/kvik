@@ -216,7 +216,7 @@ struct Compare {
     /// The wall clock stepped back in the history: `received_at` differs (Q-141) and is cleared in facts.
     wall_back: bool,
     /// The live staleness of an observed series is replaced by its value at this `now` counted from the live fact's
-    /// `received_at`, as a reader process measures it (Q-140), so that the reader process's own is checked against it.
+    /// commit time, as a reader process measures it (Q-140), so that the reader process's own is checked against it.
     since_receipt: Option<Timestamp>,
 }
 
@@ -437,7 +437,7 @@ fn durable_results_equal_the_model_s() {
                 prop_assert_eq!(a, b);
             }
             // A reader process gives the same results; the live staleness of an observed series it counts from
-            // `received_at` (Q-140), checked against the model's live-state fact. Its window clock starts at its own
+            // the commit time (Q-140), checked against the model's live-state fact. Its window clock starts at its own
             // open, so it is compared only where the wall clock never stepped back (its `now` is then the wall clock).
             if !history.iter().any(|s| matches!(s, Step::WallBack(_))) {
                 let process = Reader::open(ReaderConfig::new(&dir).env(env.clone())).unwrap();
@@ -658,7 +658,7 @@ fn a_commit_nobody_awaits_refreshes_live_staleness() {
     )
     .unwrap();
     // Its acknowledgement is dropped unawaited; the commit still refreshes live staleness once the log acknowledges
-    // it. The wall clock then jumps 10 s: stale by `received_at`, fresh on the monotonic clock since the commit.
+    // it. The wall clock then jumps 10 s: stale by its commit time, fresh on the monotonic clock since the commit.
     drop(
         s.try_emit(&[Reading::new(g, at(-10), Value::F64(1.0))])
             .unwrap(),

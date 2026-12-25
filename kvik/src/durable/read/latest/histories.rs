@@ -30,6 +30,29 @@ pub(super) fn run(history: &[Step]) -> Result<[u64; 4], TestCaseError> {
     Ok([rig.seeded, rig.searches, rig.after_damage, rig.set_aside])
 }
 
+/// A latest fact of series `s` revised to bad and read: its live value is searched for in the log, unless `s` is
+/// versioned (3), whose live value is still kept (Q-777).
+fn revised_to_bad(s: usize) -> [Step; 3] {
+    [
+        Step::Emit(vec![(s, -30, 0, 0, 0), (s, -4, 1, 0, 0)], false),
+        Step::Emit(vec![(s, -4, 0, 3, 0)], true),
+        Step::Check,
+    ]
+}
+
+/// The directory is through the last definition and the first emit's batch lies just above it; an even draw aims the
+/// damage there, where the cycle would take the third batch above.
+fn damaged_just_above_a_directory() -> [Step; 5] {
+    let emit = |t| Step::Emit(vec![(0, t, 1, 0, 0), (1, t, 2, 0, 0)], false);
+    [
+        emit(-30),
+        Step::Directory(6),
+        emit(-4),
+        emit(-2),
+        Step::Damage(2, true),
+    ]
+}
+
 #[test]
 fn latest_values_equal_the_models_at_every_check() {
     // Each case opens two stores and several readers: a quarter of the configured cases.
@@ -40,15 +63,9 @@ fn latest_values_equal_the_models_at_every_check() {
         ..ProptestConfig::default()
     });
     let counts: [AtomicU64; 4] = Default::default();
-    // A quarter of the histories end with a latest fact revised to bad and read: the search for a live value that
-    // the reach below asserts is otherwise met by only a few histories in a hundred.
-    let aimed = prop::sample::select(vec![0usize, 1, 3, 4]).prop_map(|s| {
-        [
-            Step::Emit(vec![(s, -30, 0, 0, 0), (s, -4, 1, 0, 0)], false),
-            Step::Emit(vec![(s, -4, 0, 3, 0)], true),
-            Step::Check,
-        ]
-    });
+    // A quarter of the histories end with the search for a live value that the reach below asserts: it is otherwise
+    // met by only a few histories in a hundred.
+    let aimed = prop::sample::select(vec![0usize, 1, 3, 4]).prop_map(revised_to_bad);
     let histories = (steps(), prop::option::weighted(0.25, aimed)).prop_map(|(mut h, aimed)| {
         h.extend(aimed.into_iter().flatten());
         h
@@ -62,26 +79,26 @@ fn latest_values_equal_the_models_at_every_check() {
         })
         .unwrap();
     // The set-aside of Q-1071 is reached by about three histories in 256, too few to assert here: the history
-    // below pins it.
-    let [seeded, searches, damaged, _] = counts.map(AtomicU64::into_inner);
-    assert!(seeded > 0, "some reader continues a series directory");
-    assert!(searches > 0, "some live value is found in the log");
-    assert!(damaged > 0, "some history compares losses after damage");
+    // below pins it. Fewer than 64 histories miss the others by chance too (Q-12959): the two below pin them.
+    if cases >= 64 {
+        let [seeded, searches, damaged, _] = counts.map(AtomicU64::into_inner);
+        assert!(seeded > 0, "some reader continues a series directory");
+        assert!(searches > 0, "some live value is found in the log");
+        assert!(damaged > 0, "some history compares losses after damage");
+    }
+}
+
+#[test]
+fn a_latest_fact_revised_to_bad_is_searched_for_in_the_log() {
+    for s in [0, 1, 4] {
+        let [_, searches, ..] = run(&revised_to_bad(s)).unwrap();
+        assert!(searches > 0, "series {s}");
+    }
 }
 
 #[test]
 fn a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before() {
-    let emit = |t| Step::Emit(vec![(0, t, 1, 0, 0), (1, t, 2, 0, 0)], false);
-    // The directory is through the last definition and the first emit's batch lies just above it; an even draw
-    // aims there, where the cycle would take the third batch above.
-    let history = [
-        emit(-30),
-        Step::Directory(6),
-        emit(-4),
-        emit(-2),
-        Step::Damage(2, true),
-    ];
-    let [seeded, _, damaged, set_aside] = run(&history).unwrap();
+    let [seeded, _, damaged, set_aside] = run(&damaged_just_above_a_directory()).unwrap();
     assert!(seeded > 0 && damaged > 0);
     assert!(
         set_aside > 0,

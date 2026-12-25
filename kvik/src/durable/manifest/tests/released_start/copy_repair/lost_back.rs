@@ -1,10 +1,13 @@
 //! A file recorded lost while the bucket was silent, and restored from its copy once it answers (Q-12876 to
 //! Q-12879; `spec.md` §8 Self-repair).
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::Position;
 use crate::config::{ReaderConfig, RepairAcknowledge, RepairConfig};
 use crate::durable::acks::catalogue;
+use crate::durable::compact::run::DATA_DIR;
 use crate::health::{Closed, LossKind, LossReport, LossState};
 use crate::read::View;
 use crate::store::Reader;
@@ -13,14 +16,16 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::record::{Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_RESTORED, Publish};
 
 mod crash;
+mod directory;
 mod merged;
 mod model_twin;
 mod pair;
+mod running;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 
 /// Records `f` lost once the bucket has not answered for the copy wait.
-fn give_up(r: &Rig, w: &Writer, f: &FileDescription) {
+pub(super) fn give_up(r: &Rig, w: &Writer, f: &FileDescription) {
     assert!(matches!(step(w), CopyStep::Waiting { .. }));
     r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(f)).unwrap().report.recorded);
@@ -84,11 +89,11 @@ impl Lost {
 }
 
 /// The catalogue the manifest in the store's directory gives.
-fn records(r: &Rig) -> Catalogue {
+pub(super) fn records(r: &Rig) -> Catalogue {
     catalogue(&r.fs, &r.dir, &descriptor_id_of(r)).expect("a manifest")
 }
 
-fn positions(c: &Catalogue, f: &FileDescription) -> u64 {
+pub(super) fn positions(c: &Catalogue, f: &FileDescription) -> u64 {
     let l = c.layout(f.file_ref()).unwrap();
     l.positions.iter().map(|(_, n)| *n).sum()
 }
@@ -100,12 +105,12 @@ fn report(losses: &[LossReport], f: &FileDescription) -> Option<LossReport> {
         .cloned()
 }
 
-fn state_of(losses: &[LossReport], f: &FileDescription) -> Option<LossState> {
+pub(super) fn state_of(losses: &[LossReport], f: &FileDescription) -> Option<LossState> {
     report(losses, f).expect("listed").state
 }
 
 /// The valid closing records of outcome 1, as `(positions, void)` in the manifest's order.
-fn restored_closings(c: &Catalogue) -> Vec<(Option<u64>, bool)> {
+pub(super) fn restored_closings(c: &Catalogue) -> Vec<(Option<u64>, bool)> {
     let mut v: Vec<_> = c
         .closings()
         .filter(|(_, k)| k.outcome == OUTCOME_RESTORED)
@@ -142,12 +147,12 @@ fn back_records(f: &FileDescription, epoch: u64) -> [Body; 2] {
     [Body::Publish(relist), Body::Acknowledgement(cleared)]
 }
 
-fn open_reader(r: &Rig) -> Reader {
+pub(super) fn open_reader(r: &Rig) -> Reader {
     Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap()
 }
 
 /// Every fact of every known series.
-fn facts(reader: &Reader) -> Result<Vec<String>, String> {
+pub(super) fn facts(reader: &Reader) -> Result<Vec<String>, String> {
     let all = TimeRange {
         from: Timestamp(i64::MIN),
         to: Timestamp(i64::MAX),
@@ -168,7 +173,7 @@ fn facts(reader: &Reader) -> Result<Vec<String>, String> {
 }
 
 /// `r` over another image of its file system.
-fn on(r: &Rig, fs: MemFs) -> Rig {
+pub(super) fn on(r: &Rig, fs: MemFs) -> Rig {
     Rig {
         config: crate::durable::manifest::tests::config_on(&fs, &r.clock, &r.dir, true),
         fs,
@@ -403,16 +408,39 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
     l.source.set(Answer::Copy);
     let file = l.f.file_ref();
     assert_eq!(step(&l.w), CopyStep::Fetched { file });
-    let (damaged, len) = (l.n(), manifest_len(&l.r));
-    let paths = l.r.fs.paths().len();
+    // The background threads write leases, derived files, the summary tree and the log beside the step.
+    let held = || -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut paths = l.r.fs.paths();
+        paths.retain(|p| {
+            p.starts_with(l.r.dir.join(DATA_DIR))
+                || [MANIFEST, kvik_log::store::STORE]
+                    .iter()
+                    .any(|n| *p == l.r.dir.join(n))
+        });
+        let read = |p: PathBuf| (p.clone(), l.r.fs.read(&p).unwrap());
+        paths.into_iter().map(read).collect()
+    };
+    let series_directories = || {
+        let all = kvik_log::directory::list(&l.r.fs, &l.r.dir).unwrap();
+        let there = all
+            .iter()
+            .any(|(family, ..)| *family == kvik_log::directory::Family::Series);
+        there && !kvik_log::directory::series_voided(&l.r.fs, &l.r.dir)
+    };
+    assert!(series_directories());
+    assert!(!l.w.made.fold.broken());
+    let mut files = held();
     slot(&l.w).wait().unwrap().set_synced(Box::new(|| (0, 0)));
     let refused = step(&l.w);
     assert!(
         matches!(&refused, CopyStep::Refused { file: g, .. } if *g == file),
         "{refused:?}"
     );
-    assert_eq!((l.n(), manifest_len(&l.r)), (damaged, len));
-    assert_eq!(l.r.fs.paths().len(), paths - 1, "only the copy went");
+    assert!(files.remove(&tmp(&l.r, &l.f)).is_some());
+    assert!(held() == files, "only the copy went");
+    assert!(series_directories());
+    // Q-12881: the check that refuses stands before the series directories are voided.
+    assert!(!l.w.made.fold.broken());
     assert_eq!(l.r.fs.read(&tmp(&l.r, &l.f)), None);
     assert_eq!(step(&l.w), CopyStep::Idle, "handed back");
     assert!(matches!(l.state(), Some(LossState::AwaitingResend { .. })));

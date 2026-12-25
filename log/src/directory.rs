@@ -298,7 +298,7 @@ pub fn read_latest<T>(
     let found = generations(fs, store_dir, family);
     latest_of(fs, found, decode, false).map_err(|e| match e {
         CheckedRead::Format(e) => e,
-        CheckedRead::Unsettled => unreachable!("only a checked read is unsettled"),
+        _ => unreachable!("only a checked read fails"),
     })
 }
 
@@ -307,8 +307,25 @@ pub fn read_latest<T>(
 pub enum CheckedRead {
     /// A listing failed, or a listed file could not be read: read again.
     Unsettled,
+    /// This account may not read the file: read again, it answers the same.
+    Denied {
+        /// The file or directory.
+        path: PathBuf,
+        /// The error.
+        source: io::Error,
+    },
     /// A version refusal.
     Format(FormatError),
+}
+
+impl CheckedRead {
+    pub(crate) fn failed(path: &Path, source: io::Error) -> Self {
+        if source.kind() == io::ErrorKind::PermissionDenied {
+            let path = path.to_path_buf();
+            return CheckedRead::Denied { path, source };
+        }
+        CheckedRead::Unsettled
+    }
 }
 
 /// [`read_latest`] that tells an absent family from a failed listing or a listed file that vanished or failed to
@@ -320,7 +337,7 @@ pub fn read_latest_checked<T>(
     decode: impl Fn(&[u8]) -> Result<(Frame, T), DerivedError>,
 ) -> Result<Option<(Frame, T)>, CheckedRead> {
     let found = list(fs, store_dir)
-        .map_err(|_| CheckedRead::Unsettled)?
+        .map_err(|e| CheckedRead::failed(&store_dir.join(DERIVED_DIR), e))?
         .into_iter()
         .filter(|(f, _, _)| *f == family)
         .map(|(_, id, p)| (id, p))
@@ -337,7 +354,7 @@ fn latest_of<T>(
     for (id, path) in found {
         let bytes = match read_file(fs, &path, MAX_BLOCK_FILE) {
             Ok(b) => b,
-            Err(_) if checked => return Err(CheckedRead::Unsettled),
+            Err(e) if checked => return Err(CheckedRead::failed(&path, e)),
             Err(_) => continue,
         };
         match decode(&bytes) {
@@ -367,14 +384,12 @@ pub fn newer_version(fs: &dyn Fs, store_dir: &Path, family: Family) -> Option<u8
 }
 
 /// Whether the series void marker exists; `None` when that cannot be told (reader-cuts design 3.6).
-pub fn series_voided_checked(fs: &dyn Fs, store_dir: &Path) -> Option<bool> {
-    match fs.open(
-        &store_dir.join(DERIVED_DIR).join(SERIES_VOID),
-        OpenMode::Read,
-    ) {
-        Ok(_) => Some(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
+pub fn series_voided_checked(fs: &dyn Fs, store_dir: &Path) -> Result<bool, CheckedRead> {
+    let path = store_dir.join(DERIVED_DIR).join(SERIES_VOID);
+    match fs.open(&path, OpenMode::Read) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CheckedRead::failed(&path, e)),
     }
 }
 
@@ -462,22 +477,34 @@ pub fn series_voided(fs: &dyn Fs, store_dir: &Path) -> bool {
     }
 }
 
-/// Removes every series directory so that no failure or crash on the way lets one be trusted again (Q-2870): the
-/// marker is made durable first, the removals next, and only then is the marker removed.
-pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
+/// Makes [`SERIES_VOID`] durable and removes nothing: until [`void_series`] has run no series directory is trusted, at
+/// a start either.
+pub fn mark_series_void(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
     let dir = store_dir.join(DERIVED_DIR);
     let marker = dir.join(SERIES_VOID);
-    let file = match fs.open(&marker, OpenMode::Read) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs.create_dir_all(&dir)?;
-            fs.open(&marker, OpenMode::CreateNew)?
+    let mut tries = 3;
+    let file = loop {
+        match fs.open(&marker, OpenMode::Read) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs.create_dir_all(&dir)?,
+            f => break f?,
         }
-        Err(e) => return Err(e),
+        match fs.open(&marker, OpenMode::CreateNew) {
+            // Another thread voids them too.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries > 0 => tries -= 1,
+            f => break f?,
+        }
     };
     // A marker left by a failed sync is not durable either, so every call syncs it.
     file.sync_all()?;
-    fs.sync_dir(&dir)?;
+    fs.sync_dir(&dir)
+}
+
+/// Removes every series directory so that no failure or crash on the way lets one be trusted again (Q-2870): the
+/// marker is made durable first, the removals next, and only then is the marker removed.
+pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
+    mark_series_void(fs, store_dir)?;
+    let dir = store_dir.join(DERIVED_DIR);
+    let marker = dir.join(SERIES_VOID);
     for (family, _, path) in list(fs, store_dir)? {
         if family == Family::Series {
             fs.remove_file(&path)?;

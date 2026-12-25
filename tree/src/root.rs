@@ -19,6 +19,8 @@ use crate::part::Class;
 
 /// File kind of a tree root (`format.md` A.1).
 pub const KIND: u8 = 19;
+/// The header's `format_minor` from which a root was started from under the rule of T.12 Released log.
+pub const CHECKED_MINOR: u16 = 1;
 /// The root's one block type (T.12).
 pub const ROOT_BLOCK: u8 = 0x64;
 
@@ -113,6 +115,11 @@ pub struct Root {
 }
 
 impl Root {
+    /// Whether its writer's start met a release of the log above the root it continued (T.12 Released log).
+    pub fn checked(&self) -> bool {
+        self.header.format_minor >= CHECKED_MINOR
+    }
+
     /// The canonical bytes of this root (T.12); refuses whatever a reader would refuse.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         check_header_fields(&self.header, KIND)?;

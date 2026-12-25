@@ -211,3 +211,49 @@ fn only_the_commands_that_write_run_with_private_files() {
         assert_eq!(fs(c), "StdFs", "{c}");
     }
 }
+
+/// Q-13157: the tool's account is the writer's, and the readers' stay able to read.
+#[cfg(unix)]
+#[test]
+fn what_rebuild_writes_follows_the_mode_of_the_stores_descriptor() {
+    use std::os::unix::fs::PermissionsExt;
+    fn files(p: &std::path::Path, out: &mut Vec<(PathBuf, u32)>) {
+        for e in std::fs::read_dir(p).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::metadata(&p).unwrap();
+            if m.is_dir() {
+                files(&p, out);
+            }
+            out.push((p, m.permissions().mode() & 0o777));
+        }
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("rebuild-modes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fixture::new();
+    let c = kvik::StoreConfig::new(&dir, "Etc/UTC").create_if_missing(true);
+    let s = common::block_on(kvik::Store::open(c)).unwrap();
+    common::block_on(s.shutdown()).unwrap();
+    let mut before = Vec::new();
+    files(&dir, &mut before);
+    for (p, _) in &before {
+        let m = if p.is_dir() { 0o755 } else { 0o644 };
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    }
+    let args = format!("rebuild --store {}", dir.display());
+    let parsed: Vec<String> = args.split_whitespace().map(String::from).collect();
+    f.run_in(&args, kvik_cli::environment(&parsed, None))
+        .unwrap();
+    let mut after = Vec::new();
+    files(&dir, &mut after);
+    assert!(
+        after
+            .iter()
+            .any(|(p, _)| before.iter().all(|(b, _)| b != p))
+    );
+    for (p, m) in after {
+        let want = if p.is_dir() { 0o755 } else { 0o644 };
+        assert_eq!(m, want, "{} is {m:o}", p.display());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

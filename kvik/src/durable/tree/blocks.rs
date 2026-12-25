@@ -36,7 +36,6 @@ impl BlockCache {
     }
 
     /// Its cap.
-    #[cfg(test)]
     pub(crate) fn cap(&self) -> usize {
         self.cap
     }

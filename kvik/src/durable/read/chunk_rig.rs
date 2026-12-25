@@ -43,8 +43,8 @@ pub(crate) struct ChunkRig {
     pub(crate) set_aside: SetAside,
 }
 
-/// Whether the emit wrote a batch to the log; one of only duplicates writes none.
-fn wait(e: Emitted, clock: &ManualClock) -> bool {
+/// Whether the emit wrote a batch to the log; one of only duplicates writes none. `clock` moves by `step` a poll.
+fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
     let ack = match e {
         Emitted::Ready(ack) => ack,
         Emitted::Queued(mut q) => {
@@ -53,7 +53,7 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
                 if let Poll::Ready(r) = q.poll(&mut cx) {
                     break q.finish(r).unwrap();
                 }
-                clock.advance(Duration::from_millis(1));
+                clock.advance(step);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -65,11 +65,24 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
 /// needs this: the log's timers, its batch-sync budget among them, run on the manual clock, so a commit that finds the
 /// budget spent waits for a refill that a still clock never brings.
 pub(crate) fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
+    moving_once(clock, || true, f)
+}
+
+/// As [`moving`], with the clock still until `ready` holds.
+fn moving_once<T>(
+    clock: &ManualClock,
+    ready: impl Fn() -> bool + Sync,
+    f: impl FnOnce() -> T,
+) -> T {
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
+            let mut moves = false;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                clock.advance(Duration::from_millis(1));
+                moves = moves || ready();
+                if moves {
+                    clock.advance(Duration::from_millis(1));
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
@@ -163,7 +176,11 @@ impl ChunkRig {
             .iter()
             .map(|&(k, t, v)| Reading::new(self.ids[k], Timestamp(T0 + t), Value::F64(v)))
             .collect();
-        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
+        wait(
+            self.w.emit(&rs, Intent::Normal, true).unwrap(),
+            &self.clock,
+            Duration::from_millis(1),
+        )
     }
 
     /// Defines one more series while the clock moves, as [`ChunkRig::with_tree`] does; returns its index.
@@ -178,6 +195,18 @@ impl ChunkRig {
         moving(&self.clock, f)
     }
 
+    /// The times the log has held a queued call for a spent batch-sync budget.
+    pub(crate) fn sync_holds(&self) -> u64 {
+        self.w.log().as_ref().unwrap().stats().sync_holds
+    }
+
+    /// Runs `f`, a call that blocks until its entry commits, with the clock still until the log holds the entry for a
+    /// spent batch-sync budget. If the budget is not spent, `f` returns with no hold counted.
+    pub(crate) fn moving_once_held<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = self.sync_holds();
+        moving_once(&self.clock, || self.sync_holds() > before, f)
+    }
+
     /// Opens the store again on the same files and configuration, after a shutdown.
     pub(crate) fn reopen(&mut self) {
         crate::durable::manifest::listing::LISTS.set(false);
@@ -188,7 +217,17 @@ impl ChunkRig {
 
     /// One batch of whole readings under `intent`; whether any was recorded.
     pub(crate) fn emit_readings(&self, rs: &[Reading], intent: Intent) -> bool {
-        wait(self.w.emit(rs, intent, true).unwrap(), &self.clock)
+        wait(
+            self.w.emit(rs, intent, true).unwrap(),
+            &self.clock,
+            Duration::from_millis(1),
+        )
+    }
+
+    /// One batch while the clock stands still: returns only if the batch-sync budget holds a sync for it.
+    pub(crate) fn emit_still(&self, rs: &[Reading]) -> bool {
+        let e = self.w.emit(rs, Intent::Normal, true).unwrap();
+        wait(e, &self.clock, Duration::ZERO)
     }
 
     fn sealed_count(&self) -> u64 {

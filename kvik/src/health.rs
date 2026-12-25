@@ -65,6 +65,18 @@ pub enum Reason {
         /// Free bytes.
         free: u64,
     },
+    /// The disk refuses new files for lack of space that its free bytes do not show, such as free inodes or a quota:
+    /// ingest waits, and the creation is tried again every second (`spec.md` §3 Segments).
+    FilesRefused {
+        /// Free bytes.
+        free: u64,
+    },
+    /// The manifest, which every open reads whole and keeps every record of, has grown past 1 GiB: a longer
+    /// `log.seal_interval` slows its growth. Nothing is wrong yet.
+    ManifestLong {
+        /// Its length.
+        bytes: u64,
+    },
     /// A file system is filling: a notice is information, a warning needs attention; neither changes behaviour
     /// (design retention-local-cold §3).
     DiskFilling {
@@ -262,6 +274,8 @@ pub enum CompactionCause {
     OutOfSpace,
     /// The last run or its publish failed; it is planned again after a minute (Q-4110).
     Failed,
+    /// A step of the job panicked; it does no more work until the store is opened again (Q-4111).
+    Stopped,
 }
 
 impl fmt::Display for CompactionCause {
@@ -272,6 +286,7 @@ impl fmt::Display for CompactionCause {
             CompactionCause::Held => f.write_str("held by the manifest"),
             CompactionCause::OutOfSpace => f.write_str("out of space"),
             CompactionCause::Failed => f.write_str("the last run failed"),
+            CompactionCause::Stopped => f.write_str("stopped by a panic until the next open"),
         }
     }
 }
@@ -283,6 +298,11 @@ impl fmt::Display for Reason {
             Reason::IngestWaiting(w) => write!(f, "ingest waiting: {w}"),
             Reason::DiskLow { free } => write!(f, "free space low: {free} bytes"),
             Reason::DiskCritical { free } => write!(f, "free space critical: {free} bytes"),
+            Reason::FilesRefused { free } => write!(
+                f,
+                "the disk refuses new files, out of inodes or over a quota: {free} bytes free"
+            ),
+            Reason::ManifestLong { bytes } => write!(f, "manifest long: {bytes} bytes"),
             Reason::DiskFilling {
                 level,
                 used,
@@ -422,7 +442,8 @@ pub struct SetAsideReport {
 pub struct BackupStats {
     /// A sink is attached.
     pub attached: bool,
-    /// The last position whose files and records are all uploaded.
+    /// The last position whose files and records are all uploaded; a released segment judged lost in the bucket
+    /// counts while uploaded compacted files hold its positions, though a restore still records them lost (Q-13558).
     pub backed_up_through: Option<Position>,
     /// Files queued: every file with no copy, sealed log segments no manifest record lists yet included, counted while
     /// the sink fails too.
@@ -474,14 +495,8 @@ pub struct BucketCheckStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RestoreStats {
-    /// The store is a drill's.
-    pub drill: bool,
-    /// The generation of the latest restore record.
-    pub generation: u32,
-    /// The end it restored.
-    pub restored_end: Option<Position>,
     /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
-    /// of the directory at the open.
+    /// of the directory at the open. `None` in a store no restore made.
     pub report: Option<crate::RestoreReport>,
 }
 
@@ -819,6 +834,8 @@ pub struct MaintenanceStats {
     pub lag: Duration,
     /// The longest step.
     pub longest_step: Duration,
+    /// The longest merge, during which no run starts (Q-12872).
+    pub longest_merge: Duration,
     /// Segment creations ahead of use that waited for a maintenance step.
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.

@@ -37,7 +37,7 @@ fn stepped(inp: RunInput<'_>, cands: Vec<Candidate>, memory: u64) -> (Vec<Output
     (task.outcome().unwrap().unwrap(), peak)
 }
 
-fn file_bytes(outputs: &[Output]) -> Vec<(u64, Vec<u8>)> {
+pub(super) fn file_bytes(outputs: &[Output]) -> Vec<(u64, Vec<u8>)> {
     outputs
         .iter()
         .map(|o| (o.id.file_id, std::fs::read(&o.path).unwrap()))
@@ -162,7 +162,11 @@ fn each_step_declares_at_most_one_piece_of_device_work() {
 }
 
 /// Segments of about 3 MB at most, `n` batches in all of `per` facts each from `item(batch, k)`.
-fn shape(n: u64, per: u64, item: impl Fn(u64, u64) -> Item) -> Vec<(u32, Vec<TestBatch>)> {
+pub(super) fn shape(
+    n: u64,
+    per: u64,
+    item: impl Fn(u64, u64) -> Item,
+) -> Vec<(u32, Vec<TestBatch>)> {
     let batches: Vec<TestBatch> = (0..n)
         .map(|b| {
             batch(

@@ -634,7 +634,7 @@ impl Model {
         }
         // A loss whose copy is being brought back closes as restored in full
         // (Q-248).
-        let open: Vec<Loss> = self
+        let closed: Vec<Loss> = self
             .losses()
             .into_iter()
             .filter(|l| {
@@ -644,9 +644,8 @@ impl Model {
                     && identities.contains(&l.identity)
             })
             .collect();
-        let named: Vec<Position> = open.iter().flat_map(Loss::identities).collect();
-        let losses: Vec<Acknowledged> = open
-            .into_iter()
+        let losses: Vec<Acknowledged> = closed
+            .iter()
             .filter_map(|l| {
                 Some(Acknowledged {
                     identity: l.identity,
@@ -684,8 +683,9 @@ impl Model {
             at: self.wall,
             op: ManifestOp::Acknowledge { losses, seen },
         });
-        // Q-13714: the note of `repair_done` ends with an operator's close too.
-        self.vol_mut()?.resend_done.retain(|i| !named.contains(i));
+        for l in &closed {
+            self.forget_done(l);
+        }
         Ok(())
     }
 

@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use super::lookup::{Budget, BySeries, Query};
 use super::named::Met;
 use super::{LogReader, ReaderError};
+use crate::mark::MarkSlot;
+use crate::name::SegmentName;
 use crate::scan::ScanLimit;
 use crate::writer::Position;
 
@@ -21,6 +23,25 @@ pub struct CommitFind {
     pub durable: Position,
     /// The mark's reset stamp.
     pub stamp: crate::mark::ResetStamp,
+    /// The epoch of the record that released segments which may hold a later such position, or one if there is no
+    /// `position`, unless the caller serves them ([`LogReader::serve_through`]): a cut below it is to expire (Q-12938).
+    pub released: Option<u64>,
+}
+
+/// A time asked for, under the mark read for it.
+pub(super) struct AsOf<'a> {
+    pub(super) at: i64,
+    pub(super) mark: MarkSlot,
+    pub(super) lost: &'a dyn Fn(u64, u64, u64) -> bool,
+}
+
+/// What one segment says of a time.
+pub(super) enum Said {
+    /// Its last batch committed by then ends here.
+    Found(Position),
+    /// It holds none.
+    Later,
+    Unread,
 }
 
 impl LogReader {
@@ -33,7 +54,9 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<CommitFind, ReaderError> {
         let mark = self.read_mark()?;
-        let mut out = CommitFind {
+        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        let asked = AsOf { at, mark, lost };
+        let out = CommitFind {
             position: None,
             complete: true,
             durable: Position {
@@ -41,9 +64,24 @@ impl LogReader {
                 sequence: mark.last_sequence,
             },
             stamp: mark.stamp,
+            released: None,
         };
-        let mut names = self.segments()?;
-        names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
+        // It builds no summary: a first read as of a time is not to cost a read of every index (Q-12938).
+        if self.caches.spans().is_some()
+            && let Some(found) = self.position_by_slots(&asked, out)?
+        {
+            return Ok(found);
+        }
+        self.position_by_listing(&asked, out)
+    }
+
+    fn position_by_listing(
+        &mut self,
+        asked: &AsOf<'_>,
+        mut out: CommitFind,
+    ) -> Result<CommitFind, ReaderError> {
+        let mark = asked.mark;
+        let mut names = self.listing_to(&mark)?;
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
@@ -59,63 +97,92 @@ impl LogReader {
         }
         self.without_copies(&mut names, mark.file_id);
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
+        // A lookup forgets a released segment only once it would choose it.
         if self.caches.keep_listed(&listed) {
-            out.complete = false;
-            return Ok(out);
-        }
-        let none = Budget::new(0);
-        for mut name in names.into_iter().rev() {
-            let trailer = if name.sealed && name.file_id != mark.file_id {
-                self.meet(&mut name, mark.file_id, |n| self.read_trailer(n))?
-            } else {
-                Met::Unreadable
-            };
-            if matches!(trailer, Met::Copy) {
-                continue;
-            }
-            if let Met::Read((_, t, _)) = trailer {
-                if t.first_commit_time > at {
-                    continue;
-                }
-                if t.last_commit_time <= at {
-                    out.position = Some(Position {
-                        generation: name.generation,
-                        sequence: t.last_sequence,
-                    });
-                    return Ok(out);
-                }
-            }
-            let limit = if name.file_id == mark.file_id {
-                ScanLimit::Mark(mark.offset)
-            } else {
-                ScanLimit::End
-            };
-            let aside = self.cfg.set_aside.clone();
-            let query = Query {
-                by_series: BySeries::new(BTreeMap::new()),
-                ranges: Vec::new(),
-                generation: mark.generation,
-                last_sequence: mark.last_sequence,
-                mark_file: mark.file_id,
-                lost,
-                budget: &none,
-                above: None,
-                upto: None,
-                aside: &aside,
-            };
-            let read = self.lookup_segment(name, limit, &query, &mut Vec::new());
-            let found = self.caches.last_committed(name.file_id, at, &query);
-            self.caches.trim();
-            if !read {
-                self.released_under(name)?;
+            let gone = self.caches.stood_beside(&listed);
+            let gone = self.unrecorded(gone, mark.generation);
+            if !gone.is_empty() {
+                self.unreleased(gone, mark.generation);
                 out.complete = false;
                 return Ok(out);
             }
-            if let Some(p) = found {
-                out.position = Some(p);
-                return Ok(out);
+        }
+        let first = names.first().copied();
+        let held = |_: &LogReader, id| listed.contains(&id);
+        for name in names.into_iter().rev() {
+            match self.committed_in(name, asked)? {
+                Said::Found(p) => {
+                    out.position = Some(p);
+                    if name.generation < mark.generation {
+                        self.learn_released(first, mark.generation)?;
+                        out.released = self.released_past(name, None, &held);
+                    }
+                    return Ok(out);
+                }
+                Said::Later => {}
+                Said::Unread => {
+                    self.released_under(name)?;
+                    out.complete = false;
+                    return Ok(out);
+                }
             }
         }
+        self.learn_released(first, mark.generation)?;
+        out.released = self.released_of(first, None, &held);
         Ok(out)
+    }
+
+    /// What segment `name` says of the time asked for: its trailer if that decides it, otherwise its batches.
+    pub(super) fn committed_in(
+        &mut self,
+        mut name: SegmentName,
+        asked: &AsOf<'_>,
+    ) -> Result<Said, ReaderError> {
+        let (at, mark) = (asked.at, asked.mark);
+        let trailer = if name.sealed && name.file_id != mark.file_id {
+            self.meet(&mut name, mark.file_id, |n| self.read_trailer(n))?
+        } else {
+            Met::Unreadable
+        };
+        if matches!(trailer, Met::Copy) {
+            return Ok(Said::Later);
+        }
+        if let Met::Read((_, t, _)) = trailer {
+            if t.first_commit_time > at {
+                return Ok(Said::Later);
+            }
+            if t.last_commit_time <= at {
+                return Ok(Said::Found(Position {
+                    generation: name.generation,
+                    sequence: t.last_sequence,
+                }));
+            }
+        }
+        let limit = if name.file_id == mark.file_id {
+            ScanLimit::Mark(mark.offset)
+        } else {
+            ScanLimit::End
+        };
+        let aside = self.cfg.set_aside.clone();
+        let query = Query {
+            by_series: BySeries::new(BTreeMap::new()),
+            ranges: Vec::new(),
+            generation: mark.generation,
+            last_sequence: mark.last_sequence,
+            mark_file: mark.file_id,
+            lost: asked.lost,
+            budget: &Budget::new(0),
+            above: None,
+            upto: None,
+            aside: &aside,
+        };
+        let read = self.lookup_segment(name, limit, &query, &mut Vec::new());
+        let found = self.caches.last_committed(name.file_id, at, &query);
+        self.caches.trim();
+        Ok(match found {
+            _ if !read => Said::Unread,
+            Some(p) => Said::Found(p),
+            None => Said::Later,
+        })
     }
 }

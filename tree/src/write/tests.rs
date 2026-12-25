@@ -206,6 +206,7 @@ impl World {
                 now: self.now,
                 reset_after: None,
                 lost: &[],
+                released: false,
             },
             |_| false,
         )
@@ -499,6 +500,7 @@ fn a_root_of_another_reset_stamp_or_above_the_mark_is_not_continued() {
             now: Duration::ZERO,
             reset_after: None,
             lost: &[],
+            released: false,
         },
         |_| false,
     )
@@ -525,6 +527,7 @@ fn a_root_of_another_reset_stamp_or_above_the_mark_is_not_continued() {
             now: Duration::ZERO,
             reset_after: None,
             lost: &[],
+            released: false,
         },
         |_| false,
     )
@@ -550,6 +553,7 @@ fn a_loss_below_k_raises_the_global_floor_and_retires_every_part() {
             now: Duration::ZERO,
             reset_after: None,
             lost: &[],
+            released: false,
         },
         |k| k >= pos(1),
     )

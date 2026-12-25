@@ -41,7 +41,7 @@ fn poke_record(fs: &MemFs, dir: &Path, store_id: &[u8; 16], i: usize) {
 }
 
 /// Offsets are taken from the intact image: a corrupt record stops the image from reading.
-fn poke_records(fs: &MemFs, dir: &Path, store_id: &[u8; 16], idx: &[usize]) {
+pub(super) fn poke_records(fs: &MemFs, dir: &Path, store_id: &[u8; 16], idx: &[usize]) {
     let image = read_image(&manifest_bytes(fs, dir), store_id).unwrap();
     for &i in idx {
         fs.poke(
@@ -100,7 +100,7 @@ fn corrupt_and_check(
     }
 }
 
-fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
+pub(super) fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
     read_image(&manifest_bytes(&r.fs, &r.dir), store_id)
         .unwrap()
         .records
@@ -110,7 +110,7 @@ fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
 }
 
 /// [`corrupt_and_check`] over every record of `r` in turn; a refusal is allowed only where `refusable`.
-fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
+pub(super) fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
     let before = rows(&r.fs, r);
     assert!(!before.is_empty());
     for (i, body) in record_bodies(r, &store_id).iter().enumerate() {
@@ -129,7 +129,7 @@ fn pair_sweep(r: &Rig, store_id: [u8; 16], may_refuse: bool) {
     }
 }
 
-fn position_of(r: &Rig, store_id: &[u8; 16], f: fn(&RecordBody) -> bool) -> usize {
+pub(super) fn position_of(r: &Rig, store_id: &[u8; 16], f: fn(&RecordBody) -> bool) -> usize {
     record_bodies(r, store_id).iter().position(f).unwrap()
 }
 
@@ -467,4 +467,101 @@ fn each_record_corrupted_after_a_file_is_recorded_lost_over_a_released_prefix_re
         silent.is_empty(),
         "rows gone with no loss listed: {silent:?}"
     );
+}
+
+/// Every run holds its inputs' facts, as an operator's rebuild finds; a start's rebuild cannot say.
+struct Holds;
+
+impl Verifier for Holds {
+    fn verify(&self, _: &[&LocalFile], _: &[&LocalFile]) -> Verdict {
+        Verdict::Holds
+    }
+}
+
+/// A whole file recorded lost while its inputs are still local, its publish and retirement and then each record of the
+/// rebuilt manifest damaged: no start lists the file live again or closes its loss as restored.
+#[test]
+fn a_lost_file_stays_lost_when_the_manifest_is_rebuilt_twice() {
+    use super::super::released_start::lost_file::w1_w2;
+    use crate::health::{Closed, LossState};
+    use kvik_files::quarantine::Quarantine;
+    use kvik_files::record::Publish;
+    let (r, w, _) = sealed_store("lost-rebuilt-twice", 3);
+    compact_and_release(&r, &w, 2, false);
+    let store_id = w.store_id;
+    let f = {
+        let s = slot(&w);
+        let mut d = s.wait().unwrap();
+        let c = d.appender().catalogue();
+        let mut live = c.live().filter(|e| e.description.kind == kind::COMPACTED);
+        let f = live.next().unwrap().description.clone();
+        drop(live);
+        let records = w1_w2(c, &f);
+        for b in records {
+            d.append(b, 13).unwrap();
+        }
+        let retire = Publish {
+            retired: vec![f.clone()],
+            ..Publish::default()
+        };
+        d.append(Body::Publish(retire), 13).unwrap();
+        d.append(Body::Empty, 13).unwrap();
+        f
+    };
+    w.shutdown().unwrap();
+    drop(w);
+    let publishes =
+        |b: &RecordBody| matches!(b, RecordBody::Publish(p) if p.published.contains(&f));
+    let bodies = record_bodies(&r, &store_id);
+    let publish = bodies.iter().position(publishes).unwrap();
+    let finding = bodies
+        .iter()
+        .position(|b| Quarantine::from_body(b).is_some())
+        .unwrap();
+    let retired = bodies
+        .iter()
+        .position(|b| matches!(b, RecordBody::Publish(p) if p.published.is_empty()))
+        .unwrap();
+    // With its retirement kept, the rebuild has the file's description and restates no publish.
+    for first in [vec![publish, retired], vec![publish, finding, retired]] {
+        let fs = r.fs.snapshot();
+        poke_records(&fs, &r.dir, &store_id, &first);
+        let files = scan(&fs, &r.dir, store_id).unwrap();
+        let mark = fs.read(&r.dir.join(LOG_DIR).join(MARK)).unwrap();
+        let state = LocalState {
+            files: &files,
+            losses: &[],
+            lease_epoch: 0,
+            mark_file_id: read_mark(&mark, &store_id).unwrap().unwrap().1.file_id,
+        };
+        rebuild_manifest(&fs, &r.dir, store_id, state, &Holds, Finality::Final, 1).unwrap();
+        let bodies: Vec<RecordBody> = read_image(&manifest_bytes(&fs, &r.dir), &store_id)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|p| p.record.body)
+            .collect();
+        assert!(bodies.iter().any(publishes), "{first:?}: not restated");
+        for (i, body) in bodies.iter().enumerate().take(bodies.len() - 1) {
+            // Without the loss record nothing names the file lost.
+            if matches!(body, RecordBody::LostRange(_)) {
+                continue;
+            }
+            let what = format!("{first:?}, then {i}");
+            let fs = fs.snapshot();
+            poke_records(&fs, &r.dir, &store_id, &[i]);
+            let w = Writer::open(&config_on(&fs, &r.clock, &r.dir, true))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            w.drive_repair();
+            let c = crate::durable::acks::catalogue(&fs, &r.dir, &store_id).unwrap();
+            assert!(c.is_lost_file(f.file_ref()), "{what}: not lost");
+            let live = c.file(f.file_ref()).is_some_and(|e| e.is_live());
+            assert!(!live, "{what}: listed live");
+            let restored = |s: &Option<LossState>| {
+                matches!(s, Some(LossState::Closed(Closed::Restored { .. })))
+            };
+            assert!(!w.losses().iter().any(|l| restored(&l.state)), "{what}");
+            w.shutdown().unwrap();
+        }
+    }
 }

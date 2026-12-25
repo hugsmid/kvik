@@ -233,6 +233,10 @@ pub(super) fn verify_lease(
 ) {
     let bytes = match read_file(fs, &store.join(rel), MAX_BLOCK_FILE) {
         Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            row.gone = true;
+            return;
+        }
         Err(e) => {
             row.fail(ResultKind::Error, "A.15", format!("cannot read {rel}: {e}"));
             return;

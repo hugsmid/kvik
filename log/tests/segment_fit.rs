@@ -467,10 +467,29 @@ fn a_failed_removal_of_a_short_spare_makes_the_store_read_only() {
     );
 }
 
+/// The numbers of operations to crash after, from `from` to the end of `ops`: every one, but one in 16 among the
+/// alike writes of a zero-fill, past its first two and before its last two.
+fn crash_points(ops: &[OpRecord], from: usize) -> impl Iterator<Item = usize> {
+    let inner = |n: usize| {
+        n >= 2
+            && ops.get(n - 2..n + 3).is_some_and(|w| {
+                w.iter()
+                    .all(|o| o.op == MemOp::Write && o.path == w[0].path)
+            })
+    };
+    (from..ops.len()).filter(move |&n| n % 16 == 0 || !inner(n))
+}
+
 #[test]
 fn a_crash_at_each_step_of_replacing_a_short_spare_recovers_every_acknowledged_call() {
+    let mut whole = short_spare(8 * MIB);
+    whole.commit(long_call(2));
+    whole.fs.clear_ops();
+    whole.submit(long_call(3));
+    whole.drain();
+    let ops = whole.fs.ops();
     let mut steps = 0;
-    for n in 0.. {
+    for n in crash_points(&ops, 0).chain(ops.len()..) {
         let mut h = short_spare(8 * MIB);
         h.commit(long_call(2));
         h.fs.clear_ops();
@@ -493,12 +512,17 @@ fn a_crash_at_each_step_of_replacing_a_short_spare_recovers_every_acknowledged_c
             break;
         }
     }
-    assert!(steps > 5, "the path has its steps: {steps}");
+    assert_eq!(steps, ops.len() + 1, "the path has its steps");
 }
 
 #[test]
 fn a_crash_while_creating_a_short_spare_leaves_a_partial_file_the_next_start_deletes() {
-    for n in 3..=9 {
+    let mut whole = H::new(cfg());
+    whole.commit(rows(1, 10));
+    whole.fs.clear_ops();
+    whole.seal_by_time();
+    let ops = whole.fs.ops();
+    for n in crash_points(&ops, 3) {
         let mut h = H::new(cfg());
         h.commit(rows(1, 10));
         h.fs.crash_after(n);

@@ -5,7 +5,7 @@ use super::*;
 /// The rig's facts sit in the epoch's first week, long ended.
 const WEEK: i64 = 7 * 86_400_000_000_000;
 
-fn live_at(r: &Rig, id: &[u8; 16], level: Level) -> usize {
+pub(super) fn live_at(r: &Rig, id: &[u8; 16], level: Level) -> usize {
     let c = r.catalogue(id);
     c.live()
         .filter(|e| e.description.class == kvik_files::desc::FileClass::Current)
@@ -17,7 +17,7 @@ fn live_at(r: &Rig, id: &[u8; 16], level: Level) -> usize {
 }
 
 /// A store whose old week holds an hour file and a newer L0 file, with a side job; `upper` switches the week level.
-fn week_due(name: &str, upper: bool) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn week_due(name: &str, upper: bool) -> (Rig, Arc<Writer>, Compactor) {
     let r = week_base(name);
     let w = r.open(Job::ListOnly);
     let (r, w, mut job) = job_on(r, w);
@@ -124,7 +124,7 @@ fn a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits
     );
 }
 
-fn week_due_with(name: &str, last: &str) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn week_due_with(name: &str, last: &str) -> (Rig, Arc<Writer>, Compactor) {
     let r = week_base_with(name, last);
     let w = r.open(Job::ListOnly);
     let (r, w, mut job) = job_on(r, w);
@@ -133,7 +133,7 @@ fn week_due_with(name: &str, last: &str) -> (Rig, Arc<Writer>, Compactor) {
 }
 
 /// The name ranges of the live current week files, in order.
-fn week_ranges(r: &Rig, id: &[u8; 16]) -> Vec<Option<(String, String)>> {
+pub(super) fn week_ranges(r: &Rig, id: &[u8; 16]) -> Vec<Option<(String, String)>> {
     let c = r.catalogue(id);
     let mut v: Vec<_> = c
         .live()
@@ -146,7 +146,7 @@ fn week_ranges(r: &Rig, id: &[u8; 16]) -> Vec<Option<(String, String)>> {
     v
 }
 
-fn split_ranges() -> Vec<Option<(String, String)>> {
+pub(super) fn split_ranges() -> Vec<Option<(String, String)>> {
     ["a/b/note", "a/c/other"]
         .map(|n| Some((n.to_string(), n.to_string())))
         .to_vec()
@@ -239,7 +239,7 @@ fn with_release_on_the_week_waits_while_its_segments_are_in_the_local_log() {
     w.shutdown().unwrap();
 }
 
-fn lower_in_week(r: &Rig, id: &[u8; 16]) -> usize {
+pub(super) fn lower_in_week(r: &Rig, id: &[u8; 16]) -> usize {
     let c = r.catalogue(id);
     c.live()
         .filter(|e| e.description.kind == kind::COMPACTED)
@@ -535,7 +535,7 @@ fn listed_ticking(r: &Rig, id: &[u8; 16], before: usize) {
 
 /// `drive` a minute at a time until `done`: a step that finds the manifest driven by another thread waits a minute of
 /// the rig's clock, and a fixed count of minutes can pass within one such hold on a loaded machine (Q-8017).
-fn drive_until(r: &Rig, job: &mut Compactor, what: &str, done: impl Fn(&Rig) -> bool) {
+pub(super) fn drive_until(r: &Rig, job: &mut Compactor, what: &str, done: impl Fn(&Rig) -> bool) {
     r.until(what, || {
         drive(r, job, 1);
         std::thread::sleep(Duration::from_millis(2));

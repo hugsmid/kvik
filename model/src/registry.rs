@@ -537,7 +537,10 @@ impl Registry {
         let expected = options
             .expected_interval
             .or(default_expected_interval(kind, options.interval));
-        let staleness = staleness.or(expected.map(|e| 3 * e));
+        let staleness = match (staleness, expected) {
+            (None, Some(e)) => Some(e.checked_mul(3).ok_or(RegistryError::BadInterval)?),
+            (set, _) => set,
+        };
         if options.timing == Timing::Forecast && options.versioned != Some(ChangedAtKind::Time) {
             return Err(RegistryError::ForecastNotVersioned);
         }

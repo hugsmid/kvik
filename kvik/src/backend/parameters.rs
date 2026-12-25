@@ -2,21 +2,11 @@
 
 use kvik_model::registry::Parameters;
 
-use super::convert::{self, dur, msid};
+use super::convert::{self, dur, msid, positive, staleness_of};
 use super::{Error, Result, Slot};
 use crate::series::{ParameterChange, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::SeriesId;
-
-fn positive(d: std::time::Duration, field: &'static str) -> Result<i64> {
-    i64::try_from(d.as_nanos())
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| Error::Invalid {
-            field,
-            reason: "a positive time of at most 292 years".into(),
-        })
-}
 
 /// The values a change writes, checked against `stored`, the resolved definition in force. Refused as a whole.
 pub(crate) fn plan(
@@ -42,10 +32,7 @@ pub(crate) fn plan(
         new.expected_interval = Some(every);
         new.staleness = Some(match stored.staleness {
             Some(set) => positive(set, "staleness")?,
-            None => every.checked_mul(3).ok_or_else(|| Error::Invalid {
-                field: "expected_interval",
-                reason: "the staleness limit, 3 times it, is over 292 years".into(),
-            })?,
+            None => staleness_of(every, "expected_interval")?,
         });
         // Q-13266.
         if stored.staleness.is_none() && effective_from != Timestamp::MIN {

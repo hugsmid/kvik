@@ -116,6 +116,37 @@ fn a_store_directory_that_is_a_link_opens_writes_and_reopens() {
     assert_eq!(facts(&d.store(), id).len(), 2);
 }
 
+#[test]
+fn a_store_whose_sealed_segment_is_a_link_is_refused_by_the_links_name() {
+    let d = Dir::new("segment-link");
+    let mut c = config(&d.store());
+    c.log.seal_interval = Duration::from_millis(20);
+    let s = open(c).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut n = 0;
+    let sealed = loop {
+        assert!(Instant::now() < deadline, "no segment was sealed");
+        n += 1;
+        emit(&s, n);
+        std::thread::sleep(Duration::from_millis(10));
+        let mut log = std::fs::read_dir(d.store().join("log")).unwrap();
+        let first = log.find_map(|e| {
+            let p = e.unwrap().path();
+            p.extension().is_some_and(|x| x == "kvl").then_some(p)
+        });
+        if let Some(p) = first {
+            break p;
+        }
+    };
+    shut(s);
+    let _ = std::fs::remove_dir_all(d.store().join("derived"));
+    let elsewhere = d.0.join("elsewhere");
+    std::fs::rename(&sealed, &elsewhere).unwrap();
+    symlink(&elsewhere, &sealed).unwrap();
+    let name = sealed.file_name().unwrap().to_str().unwrap();
+    refused_as_irregular(name, open(config(&d.store())));
+}
+
 fn mode(p: &Path) -> u32 {
     std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -192,6 +223,47 @@ fn a_store_opened_with_shared_files_is_readable_as_the_umask_allows() {
     std::fs::write(&file, b"").unwrap();
     let got = modes_of_a_new_store(&d.store(), Env::system().shared_files());
     all_are(&got, mode(&dir), mode(&file));
+}
+
+fn set_mode(p: &Path, m: u32) {
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+}
+
+/// A store made before new files were private, by the modes of its files (Q-13157).
+#[test]
+fn new_files_of_an_existing_store_follow_the_mode_of_its_descriptor() {
+    for (dir, file) in [(0o755, 0o644), (0o770, 0o660), (0o700, 0o600)] {
+        let d = Dir::new(&format!("follows-{file:o}"));
+        filled(&d.store());
+        for p in modes(&d.store()).into_keys() {
+            set_mode(&p, if p.is_dir() { dir } else { file });
+        }
+        for made in ["derived", "tree"] {
+            let _ = std::fs::remove_dir_all(d.store().join(made));
+        }
+        all_are(&modes_of_a_new_store(&d.store(), Env::system()), dir, file);
+    }
+}
+
+#[test]
+fn shared_files_set_on_a_private_store_reach_the_files_made_from_then_on() {
+    let d = Dir::new("shared-later");
+    let control = d.0.join("control-file");
+    std::fs::write(&control, b"").unwrap();
+    filled(&d.store());
+    // A seal renames a segment's file, which keeps its mode.
+    let old: Vec<_> = modes(&d.store())
+        .into_keys()
+        .flat_map(|p| [p.with_extension("kvl"), p])
+        .collect();
+    let now = modes_of_a_new_store(&d.store(), Env::system().shared_files());
+    let new: Vec<_> = now
+        .iter()
+        .filter(|(p, _)| p.is_file() && !old.contains(p))
+        .collect();
+    assert!(!new.is_empty());
+    assert!(new.iter().all(|(_, m)| **m == mode(&control)), "{new:?}");
+    assert_eq!(mode(&d.store().join("STORE")), 0o600);
 }
 
 #[test]
@@ -283,8 +355,9 @@ fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     }
 }
 
+/// Q-13159: a gap of ids with its two neighbours present is a gap; a mark whose segment is not there is an error.
 #[test]
-fn a_reader_of_a_store_whose_mark_names_a_far_file_reports_damage() {
+fn a_store_with_a_far_gap_opens_and_reads_and_a_far_mark_with_no_segment_is_an_error() {
     let d = Dir::new("far-mark");
     let dir = d.store();
     let id = filled(&dir);
@@ -299,20 +372,43 @@ fn a_reader_of_a_store_whose_mark_names_a_far_file_reports_damage() {
     });
     let generation = slots.iter().flatten().next().unwrap().generation;
     std::fs::write(&path, encode_mark_file(slots)).unwrap();
-    std::fs::write(
-        dir.join(format!("log/{generation:08x}-{far:016x}.open")),
-        b"",
-    )
-    .unwrap();
-
     let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
     for _ in 0..2 {
         match r.facts(id, at(0)..at(9), View::History).map(drop) {
-            Err(QueryError::Corrupt { file }) => {
-                let said = file.display().to_string();
-                assert!(said.contains("are not listed"), "{said}");
+            Err(QueryError::NotAvailable { reason }) => {
+                assert_eq!(reason, format!("segment {far} is missing"));
             }
             got => panic!("{got:?}"),
         }
     }
+    drop(r);
+    let e = open(config(&dir)).map(shut).unwrap_err();
+    assert!(e.to_string().contains("missing"), "{e}");
+
+    std::fs::write(&path, mark).unwrap();
+    let ahead = dir.join(format!("log/{generation:08x}-{far:016x}.open"));
+    std::fs::write(ahead, b"").unwrap();
+    let above = format!("{generation:08x}-{far:016x}");
+    let sealed_above = || {
+        let names = std::fs::read_dir(dir.join("log")).unwrap();
+        names
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .any(|n| n > above && n.ends_with(".kvl"))
+    };
+    let mut c = config(&dir);
+    c.log.seal_interval = Duration::from_millis(20);
+    let s = open(c).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut n = 1;
+    while !sealed_above() {
+        assert!(Instant::now() < deadline, "no segment above the gap");
+        n += 1;
+        emit(&s, n);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let all = |r: &Reader| history(r, id).len() as i64;
+    assert_eq!(all(&s.reader()), n);
+    shut(s);
+    assert_eq!(all(&Reader::open(ReaderConfig::new(&dir)).unwrap()), n);
+    shut(open(config(&dir)).unwrap());
 }

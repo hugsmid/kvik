@@ -78,6 +78,7 @@ fn a_restore_reports_the_store_the_generations_the_end_and_its_last_commit() {
             claims_passed_over: 0,
             marker_fallback: None,
             unnamed_files: 0,
+            lost: Vec::new(),
         };
         assert_eq!(got, want);
     }
@@ -249,17 +250,69 @@ impl Pause for ClockPause {
     }
 }
 
-/// A drill into `DST` whose waits cost no time.
-fn drill(r: &Rig, sink: Arc<MemSink>) -> RestoreReport {
+/// A restore into `dir` whose waits cost no time.
+fn restore_paused(r: &Rig, dir: &str, sink: Arc<MemSink>, mode: RestoreMode) -> RestoreReport {
     block_on(restore(
-        DST.into(),
+        dir.into(),
         sink,
         &Encryption::Key(KEY),
-        &RestoreMode::Drill.into(),
+        &mode.into(),
         &r.env(),
         &ClockPause(r.clock.clone()),
     ))
     .unwrap()
+}
+
+/// A drill into `DST` whose waits cost no time.
+fn drill(r: &Rig, sink: Arc<MemSink>) -> RestoreReport {
+    restore_paused(r, DST, sink, RestoreMode::Drill)
+}
+
+/// Q-13549: the same from the call, from the call made again and from the store.
+#[test]
+fn a_restore_returns_the_ranges_the_backup_lost() {
+    let r = Rig::new();
+    let (_, sink, _) = uploaded(&r);
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let id = keys(&r).store_id();
+    let prefix = keys(&r).log_prefix(0);
+    let log: Vec<String> = sink
+        .objects()
+        .into_keys()
+        .filter(|k| k.starts_with(&prefix))
+        .collect();
+    let mut want = Vec::new();
+    for k in [&log[0], log.last().unwrap()] {
+        let name = k.strip_prefix(&prefix).unwrap();
+        let file_id = u64::from_str_radix(name.strip_suffix(".kvl").unwrap(), 16).unwrap();
+        let segment = kvik_log::batch::SegmentIdentity {
+            store_id: id,
+            file_id,
+            generation: 0,
+        };
+        let dir = Path::new(SRC).join(kvik_log::store::LOG_DIR);
+        let d = kvik_log::writer::describe_sealed(&*fs, &dir, &segment).unwrap();
+        let (first, last) = d.sequences.unwrap();
+        let at = |sequence| Position {
+            generation: 0,
+            sequence,
+        };
+        want.push(crate::RestoreLoss {
+            file_id,
+            first: at(first),
+            last: at(last),
+        });
+        sink.remove(k);
+    }
+    for mode in MODES {
+        let dir = format!("{mode:?}");
+        let got = restore_paused(&r, &dir, sink.clone(), mode.clone());
+        assert_eq!(got.lost, want, "{mode:?}");
+        assert_eq!(restore_paused(&r, &dir, sink.clone(), mode), got);
+        let s = r.open(&dir).unwrap();
+        assert_eq!(stats_report(&s), got);
+        shut(s);
+    }
 }
 
 #[test]

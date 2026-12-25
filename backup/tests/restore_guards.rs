@@ -3,15 +3,22 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 
+use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::plan::{PlanError, PlanInput, PlanMode, RestorePlan};
 use kvik_backup::restore::{Prepared, RestoreDriver, RestoreError, Restorer};
 use kvik_backup::upload::Refused;
-use kvik_files::record::{Body, Rebuild, Record};
-use kvik_log::fs::MemFs;
+use kvik_files::record::{Body, Rebuild, Record, RecordError, record_type};
+use kvik_log::Element;
+use kvik_log::block::encode_block;
+use kvik_log::fs::{Fs, MemFs, OpenMode};
+use kvik_log::mark::{MarkSlot, encode_mark_file};
+use kvik_log::name::SegmentName;
+use kvik_log::store::{LOG_DIR, MARK};
 use kvik_sink::fake::FakeBucket;
 use kvik_sink_api::SinkError;
 use support::*;
@@ -340,4 +347,272 @@ fn a_retry_past_its_claim_after_a_higher_claim_is_superseded_and_claims_nothing_
         [keys.claim(1), keys.claim(2)]
     );
     assert!(fs.paths().is_empty());
+}
+
+/// A bucket with one full restore, into generation 1.
+fn restored_once() -> Arc<FaultSink> {
+    let mut src = source(ID, 2, false);
+    let sink = Arc::new(FaultSink::new(mem_with(&bucket(&mut src))));
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
+    assert_eq!(p.record.generation, 1);
+    sink
+}
+
+/// A bucket with two full restores: generations 1 and 2 each begin with a restore record.
+fn restored_twice() -> Arc<FaultSink> {
+    let sink = restored_once();
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
+    assert_eq!((p.record.generation, p.record.source_generation), (2, 1));
+    sink
+}
+
+/// Gives the restore record that opens `generation` the field a part of a restore record holds (`format.md` A.14).
+fn split_restore_record(sink: &FaultSink, generation: u32) {
+    let key = Keys::new(ID).record(generation, 1);
+    let env = TestEnvelope::new(KEY);
+    let plain = env.open(&key, &sink.inner.objects()[&key]).unwrap();
+    let (previous, block) = plain.split_at(8);
+    let len = u32::from_le_bytes(block[4..8].try_into().unwrap()) as usize;
+    let mut body = block[16..16 + len].to_vec();
+    body.resize(len.next_multiple_of(4), 0);
+    body.extend_from_slice(&[19, 0, 8, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+    let mut out = previous.to_vec();
+    encode_block(block[0], 0, &body, &mut out).unwrap();
+    sink.inner.set(&key, &env.seal(&key, &out).unwrap());
+}
+
+fn assert_split_refused(sink: &Arc<FaultSink>, generation: u32, claimed: &[String]) {
+    let keys = Keys::new(ID);
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let before = sink.log().len();
+        let fs = MemFs::new();
+        let r = block_on(restorer(sink.clone(), &fs, mode.clone(), KEY).prepare(1));
+        match r {
+            Err(RestoreError::Record { key, source }) => {
+                assert_eq!(key, keys.record(generation, 1), "{mode:?}");
+                let refused = Element::Field {
+                    entry_type: record_type::RESTORE,
+                    field: 19,
+                };
+                assert_eq!(source, RecordError::Unsupported(refused), "{mode:?}");
+            }
+            other => panic!("{mode:?}: {other:?}"),
+        }
+        let log = sink.log();
+        let mut puts = log[before..].iter().filter(|(op, _)| *op == "put");
+        match mode {
+            PlanMode::Drill => assert_eq!(puts.next(), None),
+            _ => assert!(puts.all(|(_, k)| matches!(
+                keys.parse(k),
+                Some(ObjectName::Probe | ObjectName::ChecksumProbe(_))
+            ))),
+        }
+        assert_eq!(claims(&sink.inner.objects(), ID), claimed, "{mode:?}");
+        assert!(fs.paths().is_empty(), "{mode:?}");
+    }
+}
+
+/// Q-13541.
+#[test]
+fn a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim() {
+    let sink = restored_once();
+    split_restore_record(&sink, 1);
+    assert_split_refused(&sink, 1, &[Keys::new(ID).claim(1)]);
+}
+
+#[test]
+fn a_split_restore_record_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim() {
+    let sink = restored_twice();
+    split_restore_record(&sink, 2);
+    let keys = Keys::new(ID);
+    assert_split_refused(&sink, 2, &[keys.claim(1), keys.claim(2)]);
+}
+
+#[test]
+fn a_split_restore_record_below_the_generation_read_does_not_refuse_a_restore() {
+    let sink = restored_twice();
+    split_restore_record(&sink, 1);
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink, &fs, PlanMode::Full, KEY)).unwrap();
+    assert_eq!((p.record.generation, p.record.source_generation), (3, 2));
+}
+
+/// Q-13541: only a version refusal comes before the claim; the read after it judges the rest (Q-615).
+#[test]
+fn a_restore_record_that_does_not_open_or_decode_fails_the_restore_after_its_claim() {
+    let keys = Keys::new(ID);
+    let key = keys.record(1, 1);
+    let sealed_invalid = TestEnvelope::new(KEY).seal(&key, &[0; 24]).unwrap();
+    for (bytes, opens) in [(sealed_invalid, true), (vec![0; 24], false)] {
+        let sink = restored_once();
+        sink.inner.set(&key, &bytes);
+        let fs = MemFs::new();
+        let r = block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(1));
+        match r {
+            Err(RestoreError::Record {
+                key: k,
+                source: RecordError::Invalid(_),
+            }) if opens => assert_eq!(k, key),
+            Err(RestoreError::Envelope { key: k, .. }) if !opens => assert_eq!(k, key),
+            other => panic!("opens {opens}: {other:?}"),
+        }
+        assert_eq!(
+            claims(&sink.inner.objects(), ID),
+            [keys.claim(1), keys.claim(2)],
+            "opens {opens}"
+        );
+        assert!(fs.paths().is_empty(), "opens {opens}");
+    }
+}
+
+/// A restore that stopped after its claim leaves a generation with no record; the one below is the source.
+#[test]
+fn a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim() {
+    let sink = restored_once();
+    split_restore_record(&sink, 1);
+    let keys = Keys::new(ID);
+    sink.inner
+        .set(&keys.claim(2), &sealed_claim(ID, KEY, 2, 99));
+    assert_split_refused(&sink, 1, &[keys.claim(1), keys.claim(2)]);
+}
+
+#[test]
+fn a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores()
+ {
+    let sink = restored_once();
+    let keys = Keys::new(ID);
+    sink.set(&keys.record(1, 1), Some(Fault::Delay(1)));
+    let fs = MemFs::new();
+    let mut r = restorer(sink.clone(), &fs, PlanMode::Full, KEY);
+    let first = block_on(r.prepare(1));
+    assert!(matches!(first, Err(RestoreError::Sink(_))), "{first:?}");
+    assert_eq!(claims(&sink.inner.objects(), ID), [keys.claim(1)]);
+    assert!(fs.paths().is_empty());
+    let (p, _) = restore(&mut r).unwrap();
+    assert_eq!((p.record.generation, p.record.source_generation), (2, 1));
+    assert_eq!(
+        claims(&sink.inner.objects(), ID),
+        [keys.claim(1), keys.claim(2)]
+    );
+}
+
+/// The mark `init_generation` writes for `p`.
+fn first_mark(p: &Prepared) -> MarkSlot {
+    let start = p.record.generation_start();
+    MarkSlot {
+        generation: start.generation,
+        store_id: p.store_id,
+        boot_id: [0; 16],
+        counter: 1,
+        file_id: 0,
+        offset: 0,
+        last_sequence: start.stamp.sequence - 1,
+        max_series_id: 0,
+        stamp: start.stamp,
+    }
+}
+
+fn write_log(fs: &MemFs, name: &str, bytes: &[u8]) {
+    let path = Path::new(DIR).join(LOG_DIR).join(name);
+    let f = fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(bytes, 0).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// A finished restore, and the bucket it read.
+fn finished(mode: PlanMode) -> (MemFs, Arc<FaultSink>, Prepared) {
+    let sink = Arc::new(FaultSink::new(mem_with(&bucket(&mut source(ID, 2, false)))));
+    let fs = MemFs::new();
+    let (p, _) = restore(&mut restorer(sink.clone(), &fs, mode, KEY)).unwrap();
+    (fs, sink, p)
+}
+
+#[test]
+fn a_restore_over_a_restored_store_whose_writer_has_run_is_refused_with_no_request() {
+    let segment = |sealed| {
+        move |p: &Prepared| {
+            let name = SegmentName {
+                generation: p.record.generation,
+                file_id: 9,
+                sealed,
+            };
+            (name.to_string(), Vec::new())
+        }
+    };
+    let mark = |f: fn(&mut MarkSlot)| {
+        move |p: &Prepared| {
+            let mut m = first_mark(p);
+            f(&mut m);
+            (MARK.to_owned(), encode_mark_file([Some(m), None]).to_vec())
+        }
+    };
+    type Left = Box<dyn Fn(&Prepared) -> (String, Vec<u8>)>;
+    let rows: [(&str, Left); 5] = [
+        ("an open segment", Box::new(segment(false))),
+        ("a sealed segment", Box::new(segment(true))),
+        ("an advanced mark", Box::new(mark(|m| m.last_sequence += 1))),
+        (
+            "a mark with a boot id",
+            Box::new(mark(|m| m.boot_id[0] = 1)),
+        ),
+        ("a later generation", Box::new(mark(|m| m.generation += 1))),
+    ];
+    for (what, left) in rows {
+        let (fs, sink, p) = finished(PlanMode::Full);
+        let (name, bytes) = left(&p);
+        write_log(&fs, &name, &bytes);
+        // Before the store id, the mode and the key are judged.
+        for (mode, key) in [
+            (PlanMode::Full, KEY),
+            (PlanMode::Full, [0; 32]),
+            (PlanMode::Drill, KEY),
+        ] {
+            let (requests, paths) = (sink.log().len(), fs.paths());
+            let r = block_on(restorer(sink.clone(), &fs, mode, key).prepare(2));
+            assert!(
+                matches!(r, Err(RestoreError::InService { generation }) if generation == p.record.generation),
+                "{what}: {r:?}"
+            );
+            assert_eq!(sink.log().len(), requests, "{what}");
+            assert_eq!(fs.paths(), paths, "{what}");
+        }
+    }
+}
+
+/// A drill's store takes no writes, so nothing in its directory says that a writer has run.
+#[test]
+fn a_drill_is_resumed_whatever_mark_its_directory_holds() {
+    let (fs, sink, p) = finished(PlanMode::Drill);
+    let mut m = first_mark(&p);
+    m.last_sequence += 1;
+    write_log(&fs, MARK, &encode_mark_file([Some(m), None]));
+    let again = block_on(restorer(sink, &fs, PlanMode::Drill, KEY).prepare(2)).unwrap();
+    assert!(again.resumed);
+}
+
+#[test]
+fn a_finished_restore_not_yet_opened_is_resumed_again() {
+    for marked in [false, true] {
+        let (fs, sink, p) = finished(PlanMode::Full);
+        if marked {
+            write_log(&fs, MARK, &encode_mark_file([Some(first_mark(&p)), None]));
+        }
+        let (again, o) = restore(&mut restorer(sink, &fs, PlanMode::Full, KEY)).unwrap();
+        assert!(again.resumed && again.record == p.record, "{marked}");
+        assert!(o.installed.is_empty(), "{marked}: {o:?}");
+    }
+}
+
+#[test]
+fn a_torn_mark_alone_does_not_say_the_writer_has_run() {
+    let (fs, sink, p) = finished(PlanMode::Full);
+    let mut m = first_mark(&p);
+    m.last_sequence += 1;
+    let mut image = encode_mark_file([Some(m), None]);
+    image[20] ^= 0xff;
+    write_log(&fs, MARK, &image);
+    let again = block_on(restorer(sink, &fs, PlanMode::Full, KEY).prepare(2)).unwrap();
+    assert!(again.resumed);
 }

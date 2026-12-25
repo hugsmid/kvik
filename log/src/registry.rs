@@ -328,7 +328,7 @@ pub fn read_latest_where(
     let found = names(fs, &store_dir.join(REGISTRY_DIR)).unwrap_or_default();
     latest_of(fs, found, store_id, accept, false).map_err(|e| match e {
         Latest::Refused(r) => r,
-        Latest::Unsettled => unreachable!("only a checked read is unsettled"),
+        Latest::Failed(_) => unreachable!("only a checked read fails"),
     })
 }
 
@@ -340,15 +340,16 @@ pub fn read_latest_checked(
     store_id: &[u8; 16],
     accept: impl Fn(&RegistryFile) -> bool,
 ) -> Result<Option<(u64, RegistryFile)>, CheckedRead> {
-    let found = names(fs, &store_dir.join(REGISTRY_DIR)).map_err(|_| CheckedRead::Unsettled)?;
+    let dir = store_dir.join(REGISTRY_DIR);
+    let found = names(fs, &dir).map_err(|e| CheckedRead::failed(&dir, e))?;
     latest_of(fs, found, store_id, accept, true).map_err(|e| match e {
         Latest::Refused(r) => CheckedRead::Format(r.error),
-        Latest::Unsettled => CheckedRead::Unsettled,
+        Latest::Failed(e) => e,
     })
 }
 
 enum Latest {
-    Unsettled,
+    Failed(CheckedRead),
     Refused(crate::Refusal),
 }
 
@@ -363,7 +364,7 @@ fn latest_of(
     for (generation, id, path) in found {
         let bytes = match read_file(fs, &path, MAX_REGISTRY_FILE) {
             Ok(b) => b,
-            Err(_) if checked => return Err(Latest::Unsettled),
+            Err(e) if checked => return Err(Latest::Failed(CheckedRead::failed(&path, e))),
             Err(_) => continue,
         };
         match decode(&bytes, store_id) {

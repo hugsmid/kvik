@@ -33,7 +33,8 @@ impl Writer {
         let clock = ingest::Clock {
             wall: self.env.clock.wall().0,
             synced: self.env.clock.synchronised(),
-            future_tolerance: convert::dur_nanos(self.limits.future_tolerance).unwrap_or(i64::MAX),
+            future_tolerance: i64::try_from(self.limits.future_tolerance.as_nanos())
+                .unwrap_or(i64::MAX),
         };
         // Host-stamped readings wait until the clock is synchronised (spec §2.5).
         if !clock.synced && readings.iter().any(|r| r.source == TimeSource::Host) {

@@ -85,6 +85,9 @@ impl LogReader {
         let mut listing = None;
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
+        // Caught up, but past more ids than are looked for by name (Q-13159).
+        let far = first != 0 && first_generation >= mark.generation && self.far(first, mark)?;
+        let last = mark.file_id;
         'pass: loop {
             // Resumed in an earlier generation's segment (a restored store): the ids up to the mark's are not all the
             // mark's generation, so the listing names them.
@@ -95,6 +98,13 @@ impl LogReader {
                             .to_vec()
                             .into_iter()
                             .filter(move |n| n.file_id >= first),
+                    )
+                } else if far {
+                    Box::new(
+                        self.listed(&mut listing, mark)?
+                            .to_vec()
+                            .into_iter()
+                            .filter(move |n| (first..=last).contains(&n.file_id)),
                     )
                 } else {
                     // Caught up: the segments from the one followed to the mark's, by file id (Q-852).

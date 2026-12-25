@@ -19,6 +19,7 @@ use kvik_files::release::{
     release_check,
 };
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_model::engine::Held as ModelHeld;
 use kvik_model::engine::{FileClass as ModelClass, FileId, ManifestOp, ManifestRecord, Model};
@@ -271,6 +272,19 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                     .map(|f| description(m, *f, Vec::new()))
                     .collect(),
                 residence: RELEASED_NO_COPY,
+            }
+            .to_body(),
+            ManifestOp::Withdrawn { file } => SegmentWithdrawn {
+                file: description(m, *file, Vec::new()),
+                finding: d.manifest[..i].iter().rev().find_map(|q| match q.op {
+                    ManifestOp::Quarantine { file: f, .. } if f == *file => {
+                        Some(Corruption::File {
+                            file: pair(m, f),
+                            epoch: epoch(q),
+                        })
+                    }
+                    _ => None,
+                }),
             }
             .to_body(),
             ManifestOp::Acknowledge { losses, seen } if seen.is_empty() => {

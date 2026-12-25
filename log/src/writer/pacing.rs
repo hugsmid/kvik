@@ -8,7 +8,7 @@ pub(crate) const MULTIPLIER: u64 = 8;
 /// The estimate is the least of this many latest samples (Q-712).
 pub(crate) const WINDOW: usize = 8;
 /// The batch syncs the budget holds: how many may start back to back after a quiet period (Q-985).
-pub(crate) const BURST: u64 = 4;
+pub(crate) const BURST: u64 = 8;
 /// One batch sync of the budget, in the units the budget is counted in.
 const TOKEN: u128 = 1_000_000_000;
 

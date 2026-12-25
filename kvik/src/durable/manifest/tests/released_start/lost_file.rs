@@ -80,7 +80,10 @@ fn record_without_retire(a: &mut Appender, f: &FileDescription) {
 }
 
 /// The bodies of W1 and W2 for `f`.
-pub(super) fn w1_w2(c: &kvik_files::catalogue::Catalogue, f: &FileDescription) -> [Body; 2] {
+pub(in crate::durable::manifest::tests) fn w1_w2(
+    c: &kvik_files::catalogue::Catalogue,
+    f: &FileDescription,
+) -> [Body; 2] {
     let q = Quarantine {
         file: f.clone(),
         reason: Reason::DamagedOnHot,

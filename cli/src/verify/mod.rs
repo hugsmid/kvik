@@ -54,6 +54,8 @@ pub(crate) struct VerifyRow {
     pub result: ResultKind,
     pub clause: String,
     pub detail: String,
+    /// The file was removed between the listing and its read, as a running store may (Q-12958): no row.
+    pub gone: bool,
 }
 
 impl VerifyRow {
@@ -64,6 +66,7 @@ impl VerifyRow {
             result: ResultKind::Ok,
             clause: String::new(),
             detail: String::new(),
+            gone: false,
         }
     }
 
@@ -349,7 +352,9 @@ pub(crate) fn run(
             ),
             other => checks::verify_file(&*env.fs, &args.store, rel, other, quick, &mut summary),
         };
-        rows.insert(rel.clone(), row);
+        if !row.gone {
+            rows.insert(rel.clone(), row);
+        }
     }
 
     for mandatory in [("MANIFEST", "manifest"), ("log/MARK", "mark")] {

@@ -153,6 +153,11 @@ impl SeriesFold {
         f.broken
     }
 
+    /// Breaks the fold for the rest of the run: it lacks facts the store holds.
+    pub(crate) fn give_up(&self) {
+        lock(&self.fold).broken = true;
+    }
+
     fn take_losses(&self, f: &mut Fold) {
         let Some(latch) = self.latch.get() else {
             return;
@@ -404,10 +409,10 @@ impl SealHook for Hook {
         }
     }
 
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
         let (level, reasons) = p.health()?;
-        Some((level, ingest_pressure(&reasons)))
+        Some((level, ingest_pressure(&reasons), reasons))
     }
 
     fn status(&self) -> Option<StatusContent> {
@@ -508,7 +513,7 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
 /// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
 /// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
 pub(crate) fn passed_over(hook: &Hook) {
-    lock(&hook.fold.fold).broken = true;
+    hook.fold.give_up();
 }
 
 const END: LogPos = LogPos {

@@ -7,7 +7,7 @@ use kvik_log::fs::{Fs, OpenMode, StdFs};
 use kvik_log::manifest::encode_initial;
 use kvik_log::store::{LOG_DIR, MANIFEST};
 
-use super::super::plan::{Candidate, Plan, candidates, plan};
+use super::super::plan::{Candidate, Plan, candidates, next_run, plan};
 use super::super::{Cause, Stall};
 use super::{DAY, STORE, batch, put_segment, reading, segment_bytes, temp_dir};
 use kvik_log::facts::Value;
@@ -314,4 +314,112 @@ fn the_planner_reads_a_segments_range_from_the_fold_once_a_rebuild_restates_it()
     cs[0].fold(&c);
     assert_eq!(cs[0].range, Some((2, 5)));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Segment 1 compacted, segment 2 absent from `log/` with its whole range recorded lost, segment 3 present: the next
+/// run with a `0x2B` record of segment 2 or without it.
+fn next_run_past_an_absent_segment(tag: &str, withdrawn: bool) -> Plan {
+    use kvik_files::appender::{Appender, Opened};
+    use kvik_files::desc::{FileRef, kind};
+    use kvik_files::layout::CompactedLayout;
+    use kvik_files::record::Publish;
+    use kvik_files::withdrawn::SegmentWithdrawn;
+    use kvik_log::manifest::{LossCause, LostRange};
+    let dir = temp_dir(tag);
+    listed_three(&dir);
+    std::fs::remove_file(dir.join(LOG_DIR).join("00000000-0000000000000002.kvl")).unwrap();
+    let Opened::Ready(mut m) = Appender::open(&StdFs, &dir, STORE, 0).unwrap() else {
+        panic!("a whole manifest");
+    };
+    let two = m
+        .catalogue()
+        .file(FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: 2,
+        })
+        .unwrap()
+        .description
+        .clone();
+    let one = FileDescription {
+        kind: kind::COMPACTED,
+        class: FileClass::Current,
+        file_id: 9,
+        range: Some(((0, 1), (0, 1))),
+        inputs: vec![FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: 1,
+        }],
+        ..two.clone()
+    };
+    let layout = CompactedLayout {
+        file_id: one.file_id,
+        level: 0,
+        period_start: 0,
+        period_len: DAY,
+        run_id: one.file_id,
+        run_count: 1,
+        min_t: 5,
+        max_reach: 5,
+        first_commit_time: DAY,
+        last_commit_time: DAY,
+        fact_count: 1,
+        positions: vec![(0, 1)],
+        has_entries: false,
+        has_set_aside: false,
+        complete: true,
+        name_range: None,
+    };
+    m.append(
+        Body::Publish(Publish {
+            layouts: vec![layout],
+            published: vec![one],
+            ..Publish::default()
+        }),
+        0,
+    )
+    .unwrap();
+    let lost = LostRange {
+        identity: (0, 2),
+        first: (0, 2),
+        last: (0, 2),
+        file_id: 2,
+        offset: 64,
+        length: 8,
+        cause: LossCause::Corruption,
+        boot_id: [1; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    m.append(Body::LostRange(lost), 0).unwrap();
+    if withdrawn {
+        let w = SegmentWithdrawn {
+            file: two,
+            finding: None,
+        };
+        m.append(w.to_body(), 0).unwrap();
+    }
+    let p = next_run(&StdFs, &dir, &STORE, m.catalogue(), 1000).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    p
+}
+
+#[test]
+fn the_planner_passes_a_withdrawn_segment() {
+    assert_eq!(
+        ids(&next_run_past_an_absent_segment("withdrawn", true)),
+        vec![3]
+    );
+}
+
+#[test]
+fn the_planner_stalls_at_a_listed_absent_segment_recorded_lost_but_not_withdrawn() {
+    let p = next_run_past_an_absent_segment("not-withdrawn", false);
+    assert!(
+        matches!(p, Plan::Stalled(Stall { file_id: 2, .. })),
+        "{p:?}"
+    );
 }

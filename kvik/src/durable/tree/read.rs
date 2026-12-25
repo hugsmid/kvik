@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use kvik_log::fs::Fs;
 use kvik_log::manifest::LostRange;
+use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
 use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
@@ -340,7 +341,7 @@ struct Input<'a> {
     at: usize,
 }
 
-/// A reader's tree state across cuts.
+/// A reader's tree state across cuts, all of it read under the held root's reset stamp.
 #[derive(Debug)]
 pub(crate) struct Cache {
     /// The last root used, as on disk.
@@ -386,6 +387,17 @@ impl Cache {
     #[cfg(not(test))]
     fn pinned(&self) -> Option<Root> {
         None
+    }
+
+    /// Drops what was read under another reset stamp than `stamp`: a start republishes a root at the same K, and
+    /// positions, root numbers and part ids can be given again (Q-13698). A tree handed out keeps its own parts.
+    fn keep_under(&mut self, stamp: ResetStamp) {
+        if self.root.as_ref().is_some_and(|r| r.reset != stamp) {
+            self.root = None;
+            self.stretch = None;
+            let cap = lock(&self.parts).blocks.cap();
+            self.parts = Arc::new(Mutex::new(Parts::new(cap)));
+        }
     }
 
     /// Lists the directory at the next cut, whatever the held root.
@@ -444,14 +456,22 @@ fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u3
 }
 
 /// Whether `r` may serve `cut`, whose manifest records `lost` losses at or below a K: of its store, generation and
-/// reset stamp, with K at or below P (T7's precondition), and folded without the same losses at or below K (Q-13286).
-fn fits(r: &Root, store_id: [u8; 16], cut: &Cut, lost: impl FnOnce(LogPos) -> u32) -> bool {
+/// reset stamp, with K at or below P (T7's precondition), folded without the same losses at or below K (Q-13286), and
+/// checked if the log has ever `released` (T.12 Released log).
+fn fits(
+    r: &Root,
+    store_id: [u8; 16],
+    cut: &Cut,
+    released: bool,
+    lost: impl FnOnce(LogPos) -> u32,
+) -> bool {
     let p = cut.durable;
     r.header.generation == p.generation
         && r.header.store_id == store_id
         && r.reset == cut.stamp
         && r.checkpoint <= p
         && r.checkpoint.generation == p.generation
+        && (r.checked() || !released)
         && r.lost == lost(r.checkpoint)
 }
 
@@ -462,15 +482,20 @@ pub(crate) fn at_cut(
     env: &Env,
     store_id: [u8; 16],
     cut: &Cut,
-    lost: &Arc<[LostRange]>,
+    (lost, released): (&Arc<[LostRange]>, bool),
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
+    c.keep_under(cut.stamp);
     let root = match c.pinned() {
         Some(r) => r,
         None => {
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
-            let usable = |r: &Root| fits(r, store_id, cut, |k| count_lost(&c.counted, lost, k));
+            let usable = |r: &Root| {
+                fits(r, store_id, cut, released, |k| {
+                    count_lost(&c.counted, lost, k)
+                })
+            };
             match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
@@ -522,8 +547,6 @@ pub(crate) fn at_cut(
 
 #[cfg(test)]
 mod tests {
-    use kvik_log::mark::ResetStamp;
-
     use super::*;
 
     fn lost(sequence: u64) -> LostRange {
@@ -548,7 +571,7 @@ mod tests {
     #[test]
     fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
         let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
-            super::fits(r, id, cut, |k| lost_at(lost, k))
+            super::fits(r, id, cut, false, |k| lost_at(lost, k))
         };
         let at = |generation, sequence| LogPos {
             generation,

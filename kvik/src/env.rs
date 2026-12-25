@@ -172,7 +172,8 @@ impl Clock for ManualClock {
 // ----- file system -----
 
 pub use kvik_log::fs::{
-    DirEntry, FileIdentity, Fs, FsFile, MemFs, OpenMode, SharedFs, Space, StdFs,
+    DirEntry, FaultOp, FileIdentity, Fs, FsFile, MemFs, MemOp, OpenMode, SharedFs, Space, StdFs,
+    SyncHook,
 };
 
 // ----- boot identity -----
@@ -455,6 +456,14 @@ impl Env {
     /// writer and on every reader (Q-13041).
     pub fn shared_files(mut self) -> Self {
         self.fs = Arc::new(SharedFs);
+        self
+    }
+
+    /// This environment for the store in `dir`, whose new files follow those it has (`format.md` A.13).
+    pub(crate) fn of_store(mut self, dir: &std::path::Path) -> Self {
+        if let Some(fs) = self.fs.of_store(dir) {
+            self.fs = fs;
+        }
         self
     }
 

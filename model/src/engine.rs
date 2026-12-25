@@ -26,6 +26,7 @@ mod recovery;
 mod release;
 mod repair;
 mod start;
+mod withdraw;
 use crate::labels::{LabelBody, LabelError, LabelLimits};
 use crate::provisional::{Outcome as CallOutcome, Provisional, Withdrawal};
 use crate::registry::{
@@ -36,7 +37,7 @@ use crate::summary::{Aggregate, Node, Params};
 use crate::tree::{LEVELS, SeriesTree, TreeError};
 use crate::types::{
     Fact, Flags, HOUR, Kind, MAX_TEXT_BYTES, MINUTE, Nanos, Position, QUARTER, Quality, Reading,
-    SECOND, SeriesId, TSource, Value, ValueType, floor_to,
+    SECOND, SeriesId, TSource, Value, ValueType, floor_to, in_order_until, last_in, span_of,
 };
 use crate::view;
 pub use cuts::Cut;
@@ -47,6 +48,7 @@ pub use repair::{
     Alert, Corruption, CorruptionReport, QuarantineCause, RepairConfig, ResendRequest,
 };
 pub use start::Start;
+pub use withdraw::NotWithdrawn;
 
 /// Engine configuration. Defaults follow the spec where it gives one.
 #[derive(Clone, Debug)]
@@ -546,6 +548,12 @@ pub enum ManifestOp {
         /// The segments, in ascending order.
         files: Vec<FileId>,
     },
+    /// A segment-withdrawn record (`format.md` A.14 `0x2B`): recorded lost
+    /// ranges hold the whole segment, which leaves the listed files.
+    Withdrawn {
+        /// The segment.
+        file: FileId,
+    },
 }
 
 /// A tree checkpoint (§5.1, §8 Continuous backup): the stored nodes of every
@@ -658,8 +666,22 @@ pub struct Bucket {
     /// this set stands in for what they say, so that a restore does not
     /// restore a file and the file that replaced it.
     pub retired: BTreeSet<FileId>,
+    /// Files added by a record that retires files and that the bucket cannot
+    /// hold yet: a file it adds is missing, or it retires a file no record in
+    /// the bucket names. A restore leaves them out and takes the files they
+    /// were to replace.
+    pub unnamed: BTreeSet<FileId>,
     /// The store header, written when the store is created.
     pub header: Option<StoreHeader>,
+}
+
+impl Bucket {
+    fn named_objects(&self) -> impl Iterator<Item = (FileId, &StoredFile)> {
+        self.objects
+            .iter()
+            .filter(|(f, _)| !self.unnamed.contains(f))
+            .map(|(f, (_, file))| (*f, file))
+    }
 }
 
 /// What a store records when it is created, before its first log entry: the
@@ -1658,7 +1680,8 @@ impl Disk {
             ManifestOp::FileBack { file: f } => file(f).into_iter().collect(),
             ManifestOp::Quarantine { .. }
             | ManifestOp::Residence { .. }
-            | ManifestOp::FileLost { .. } => Vec::new(),
+            | ManifestOp::FileLost { .. }
+            | ManifestOp::Withdrawn { .. } => Vec::new(),
         }
     }
 
@@ -1733,7 +1756,8 @@ impl Disk {
                 | ManifestOp::Quarantine { .. }
                 | ManifestOp::Residence { .. }
                 | ManifestOp::FileLost { .. }
-                | ManifestOp::FileBack { .. } => Vec::new(),
+                | ManifestOp::FileBack { .. }
+                | ManifestOp::Withdrawn { .. } => Vec::new(),
             })
             .collect()
     }
@@ -1777,7 +1801,7 @@ impl Disk {
         out
     }
 
-    /// Files listed (published and not retired) at `epoch`.
+    /// Files listed (published, not retired and not withdrawn) at `epoch`.
     pub fn listed_at(&self, epoch: u64) -> Vec<FileId> {
         let mut set = BTreeSet::new();
         for r in self.manifest.iter().take_while(|r| r.epoch <= epoch) {
@@ -1790,6 +1814,9 @@ impl Disk {
                 }
                 ManifestOp::FileBack { file } => {
                     set.insert(*file);
+                }
+                ManifestOp::Withdrawn { file } => {
+                    set.remove(file);
                 }
                 _ => {}
             }
@@ -1864,7 +1891,7 @@ impl Disk {
 
     /// Readable content of a file from any tier.
     fn readable(&self, f: FileId) -> Option<&StoredFile> {
-        if self.lost_files().iter().any(|(g, ..)| *g == f) {
+        if self.lost_files().iter().any(|(g, ..)| *g == f) || self.withdrawn().contains(&f) {
             return None;
         }
         match self.locality(f) {
@@ -1950,9 +1977,12 @@ impl Disk {
         self.locality(f) == Locality::Hot || self.on_cold(f)
     }
 
-    /// Whether some published file has no copy on a local tier.
+    /// Whether some published file, not withdrawn, has no copy on a local tier.
     pub fn any_detail_off_machine(&self) -> bool {
-        self.published().into_iter().any(|f| !self.is_local(f))
+        let withdrawn = self.withdrawn();
+        self.published()
+            .into_iter()
+            .any(|f| !withdrawn.contains(&f) && !self.is_local(f))
     }
 
     /// Positions of entries held by a file on a local tier (hot or cold).
@@ -1984,6 +2014,7 @@ impl Disk {
     pub fn upload_queue(&self) -> Vec<FileId> {
         // Only a verified local copy is uploaded (§8 Hashes); an object the
         // bucket has lost is the scheduled check's to find (§8 Self-repair).
+        let withdrawn = self.withdrawn();
         self.published()
             .into_iter()
             .filter(|f| {
@@ -1996,7 +2027,7 @@ impl Disk {
                     .objects
                     .get(f)
                     .is_some_and(|(h, _)| Some(*h) == self.manifest_hash(*f));
-                self.files[f].sealed && !uploaded && local
+                self.files[f].sealed && !uploaded && local && !withdrawn.contains(f)
             })
             .collect()
     }
@@ -3195,7 +3226,9 @@ impl Model {
             // is synchronised (§2.5).
             let def = v.registry.get(r.series).expect("checked above");
             let out_of_order = match (reference, def.staleness) {
-                (Some(n), Some(s)) => observed && !future && r.t < n.saturating_sub(2 * s),
+                (Some(n), Some(s)) => {
+                    observed && !future && in_order_until(r.t, s).is_some_and(|until| until < n)
+                }
                 _ => false,
             };
             let bound = def.lateness_bound_at(r.t).unwrap_or(cfg.lateness_bound);
@@ -3392,7 +3425,7 @@ impl Model {
         if let Some(id) = self.disk.active {
             let f = &self.disk.files[&id];
             if f.batches.len() >= self.config.seal_after_batches
-                || self.wall - f.opened_at >= self.config.seal_interval
+                || self.wall.saturating_sub(f.opened_at) >= self.config.seal_interval
             {
                 self.seal_active();
             }
@@ -3472,7 +3505,7 @@ impl Model {
             if f.flags.future {
                 self.counters.future += 1;
             }
-            let skewed = f.received_at - f.t > cfg.skew_threshold;
+            let skewed = f.received_at.saturating_sub(f.t) > cfg.skew_threshold;
             let run = v.skew_run.entry(f.series).or_insert(0);
             *run = if skewed { *run + 1 } else { 0 };
         }
@@ -3509,7 +3542,7 @@ impl Model {
             }
             let mut rs: Vec<(Nanos, Value)> = Vec::new();
             let mut missing = false;
-            for (_, f) in v.current.range((s, minute)..(s, minute + MINUTE)) {
+            for (_, f) in v.current.range((s, minute)..=(s, last_in(minute, MINUTE))) {
                 if let Some(local) = &local
                     && !local.contains(&f.position)
                     && !batch.iter().any(|e| e.position == f.position)
@@ -3765,7 +3798,7 @@ impl Model {
         let s = f.series()?;
         match &f.operator {
             Some(op) => self
-                .window(s, self.now - op.width, self.now)
+                .window(s, self.now.saturating_sub(op.width), self.now)
                 .ok()?
                 .aggregate(&op.aggregate)?
                 .to_f64(),
@@ -3786,8 +3819,12 @@ impl Model {
             .registry
             .get(s)
             .is_some_and(|d| d.options.timing == Timing::Scheduled);
-        (scheduled && matches!(f.condition, Some(Condition::StaleFor { .. })))
-            .then(|| self.latest(s).ok().flatten().map(|x| self.now - x.t))
+        (scheduled && matches!(f.condition, Some(Condition::StaleFor { .. }))).then(|| {
+            self.latest(s)
+                .ok()
+                .flatten()
+                .map(|x| self.now.saturating_sub(x.t))
+        })
     }
 
     /// What a resume rebuilds of a condition's past (§6 Restart and resume,
@@ -3819,7 +3856,7 @@ impl Model {
                         break;
                     }
                 }
-                h.above_for = start.map_or(0, |t| self.now - t);
+                h.above_for = start.map_or(0, |t| self.now.saturating_sub(t));
             }
             Condition::StaleFor { .. } => {
                 // The last arrival is the last committed reading, whose
@@ -3833,7 +3870,7 @@ impl Model {
                     .rfind(|x| {
                         x.series == s && !outranked_at_commit(&v.history, v.cp_versions.as_ref(), x)
                     })
-                    .map(|x| (self.wall - x.received_at).max(0));
+                    .map(|x| self.wall.saturating_sub(x.received_at).max(0));
             }
             Condition::Threshold { .. } | Condition::OnChange { .. } => {}
         }
@@ -4683,7 +4720,7 @@ impl Model {
         }
         let staleness = d.staleness;
         Ok(Some(self.latest(s)?.is_none_or(|f| {
-            staleness.is_some_and(|limit| self.now - f.t > limit)
+            staleness.is_some_and(|limit| self.now.saturating_sub(f.t) > limit)
         })))
     }
 
@@ -4704,7 +4741,7 @@ impl Model {
         let v = self.vol_mut()?;
         let rs: Vec<(Nanos, Value)> = v
             .current
-            .range((s, minute)..(s, minute + MINUTE))
+            .range((s, minute)..=(s, last_in(minute, MINUTE)))
             .map(|(_, f)| f)
             .filter(|f| f.summarised())
             .map(|f| (f.t, f.value.clone()))
@@ -5112,6 +5149,7 @@ impl Model {
         let retired = self.disk.retired();
         let compacted = self.disk.compacted_segments();
         let covered = self.chunk_positions();
+        let withdrawn = self.disk.withdrawn();
         let inputs: Vec<FileId> = self
             .disk
             .published()
@@ -5121,6 +5159,7 @@ impl Model {
                 file.class == FileClass::Segment
                     && file.sealed
                     && !retired.contains_key(f)
+                    && !withdrawn.contains(f)
                     && !compacted.contains(f)
                     && !file.entries().all(|e| covered.contains(&e.position))
             })
@@ -5187,10 +5226,10 @@ impl Model {
         for chunks in by_series.into_values() {
             let mut count: BTreeMap<Nanos, usize> = BTreeMap::new();
             for (_, lo, hi) in &chunks {
-                let mut q = floor_to(*lo, QUARTER);
-                while q <= *hi {
-                    *count.entry(q).or_default() += 1;
-                    q += QUARTER;
+                let mut q = Some(floor_to(*lo, QUARTER));
+                while let Some(at) = q.filter(|q| q <= hi) {
+                    *count.entry(at).or_default() += 1;
+                    q = last_in(at, QUARTER).checked_add(1);
                 }
             }
             let crowded: BTreeSet<Nanos> = count
@@ -5434,9 +5473,19 @@ impl Model {
         for r in &self.disk.manifest {
             if let ManifestOp::Publish { added, retired, .. } = &r.op
                 && !retired.is_empty()
-                && added.iter().all(|a| self.disk.in_bucket(a.file))
             {
-                self.disk.bucket.retired.extend(retired.iter().copied());
+                let whole = added.iter().all(|a| self.disk.in_bucket(a.file));
+                let bucket = &mut self.disk.bucket;
+                let named = !retired.iter().any(|f| bucket.unnamed.contains(f));
+                let added = added.iter().map(|a| a.file);
+                if whole && named {
+                    bucket.retired.extend(retired.iter().copied());
+                    for f in added {
+                        bucket.unnamed.remove(&f);
+                    }
+                } else {
+                    bucket.unnamed.extend(added);
+                }
             }
         }
         n
@@ -5501,13 +5550,16 @@ impl Model {
                 continue;
             }
             let file = &self.disk.files[&f];
-            let age = |limit: Nanos| file.sealed_at.is_some_and(|s| self.now - s >= limit);
+            let age = |limit: Nanos| {
+                file.sealed_at
+                    .is_some_and(|s| self.now.saturating_sub(s) >= limit)
+            };
             // Retention class (§8): a diagnostic series' raw detail whose span
             // ends more than its retention period before `now`.
             let span = self.chunk_span(f);
             let expired = span.is_some_and(|(s, _, hi)| {
                 registry.get(s).is_some_and(|d| match d.retention {
-                    RetentionClass::Diagnostic { period } => hi < self.now - period,
+                    RetentionClass::Diagnostic { period } => hi < self.now.saturating_sub(period),
                     RetentionClass::LongTerm => false,
                 })
             });
@@ -5936,8 +5988,7 @@ impl Model {
         stop: Stop,
     ) -> Result<Model, Error> {
         let mut restored: Vec<Position> = bucket
-            .objects
-            .values()
+            .named_objects()
             .flat_map(|(_, f)| f.entries().map(|e| e.position))
             .collect();
         if restored.is_empty() {
@@ -6026,10 +6077,9 @@ impl Model {
             restored_end: end,
             checkpoint,
             sources: bucket
-                .objects
-                .keys()
+                .named_objects()
+                .map(|(f, _)| f)
                 .filter(|f| !bucket.retired.contains(f))
-                .copied()
                 .collect(),
             latest_t,
             verified: BTreeSet::new(),
@@ -6319,7 +6369,7 @@ impl Model {
             self.listed_facts(r)
                 .iter()
                 .filter(|f| f.position <= cp.position)
-                .map(|f| (f.series, floor_to(f.t, QUARTER))),
+                .filter_map(|f| Some((f.series, span_of(f.t, QUARTER)?.0))),
         );
         out
     }
@@ -6400,7 +6450,7 @@ fn minute_readings(
     minute: Nanos,
 ) -> Vec<(Nanos, Value)> {
     current
-        .range((s, minute)..(s, minute + MINUTE))
+        .range((s, minute)..=(s, last_in(minute, MINUTE)))
         .map(|(_, f)| f)
         .filter(|f| f.summarised())
         .map(|f| (f.t, f.value.clone()))

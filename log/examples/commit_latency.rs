@@ -863,9 +863,9 @@ fn sync_calls(dir: &Path, short: bool) -> io::Result<Vec<CallRow>> {
     // A zero-filled, preallocated file, as a segment is (`format.md` A.4).
     let seg_path = dir.join("probe.open");
     let seg = fs.open(&seg_path, OpenMode::CreateNew)?;
-    let zeros = vec![0u8; 1 << 20];
-    for i in 0..16u64 {
-        seg.write_at(&zeros, i << 20)?;
+    let zeros = vec![0u8; 64 << 10];
+    for i in 0..256u64 {
+        seg.write_at(&zeros, i << 16)?;
     }
     seg.sync_all()?;
     fs.sync_dir(dir)?;
@@ -907,8 +907,8 @@ fn sync_calls(dir: &Path, short: bool) -> io::Result<Vec<CallRow>> {
         let p = dir.join(format!("probe-create-{r}.open"));
         let t = Instant::now();
         let f = fs.open(&p, OpenMode::CreateNew)?;
-        for i in 0..64u64 {
-            f.write_at(&zeros, i << 20)?;
+        for i in 0..1024u64 {
+            f.write_at(&zeros, i << 16)?;
         }
         f.sync_all()?;
         fs.sync_dir(dir)?;

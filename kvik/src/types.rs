@@ -69,6 +69,7 @@ pub struct SavedPoint {
 
 /// The answer for a saved point (spec §7 Readers, Reset stamp and saved points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PointCheck {
     /// Nothing was reset since: every position up to the point still names what it named.
     Kept,

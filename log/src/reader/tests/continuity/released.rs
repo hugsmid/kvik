@@ -85,6 +85,35 @@ fn position_at_over_a_segment_released_under_it_is_released_not_incomplete() {
     );
 }
 
+/// Q-12874: the segments of an earlier lookup's facts are released and removed; the kept log then answers alone.
+#[test]
+fn position_at_after_a_release_of_segments_an_earlier_lookup_read_is_complete() {
+    let (fs, all, _) = stopped();
+    list_sealed(&fs, &all);
+    let mut r = LogReader::open(ReaderConfig::new(
+        "s",
+        fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [96; 16],
+    ))
+    .unwrap();
+    let lost = |_, _, _| false;
+    let read = r
+        .lookup_within(&wanted(), &lost, Within::default())
+        .unwrap();
+    assert!(read.complete.iter().all(|c| *c));
+    let before = r.position_at(i64::MAX, &lost).unwrap();
+    assert!(before.complete && before.position.is_some());
+    record_released(&fs, &all[..2]);
+    for n in &all[..2] {
+        fs.remove_file(&segment_path(*n)).unwrap();
+    }
+    let after = r.position_at(i64::MAX, &lost).unwrap();
+    assert!(after.complete);
+    assert_eq!(after.position, before.position);
+}
+
 fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Counting>) {
     let c = Arc::new(Counting {
         inner: fs.clone(),

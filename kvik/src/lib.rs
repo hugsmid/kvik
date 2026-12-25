@@ -139,6 +139,31 @@ mod gates;
 #[doc = include_str!("../../README.md")]
 struct RepositoryReadme;
 
+/// Code outside the crate neither matches these without a wildcard nor writes them as a literal (`docs/api.md` Stable
+/// shapes).
+///
+/// ```compile_fail,E0004
+/// fn all(c: kvik::PointCheck) {
+///     match c {
+///         kvik::PointCheck::Kept | kvik::PointCheck::VoidAbove(_) | kvik::PointCheck::Unknown => {}
+///     }
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let _ = kvik::Abandoned { segments: vec![], kept_inputs: vec![] };
+/// ```
+/// ```compile_fail,E0638
+/// fn parts(r: kvik::RecordedLoss) {
+///     let kvik::RecordedLoss { report: _, abandoned: _ } = r;
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let file = kvik::CompactedFile { generation: 0, file_id: 1 };
+/// let _ = kvik::RecordLost { file, accept_unreadable: false, abandon_sources: false };
+/// ```
+#[cfg(doctest)]
+struct StableShapes;
+
 pub mod env;
 
 #[cfg(feature = "unstable")]
@@ -156,8 +181,8 @@ pub fn pass_rereads() -> u64 {
 #[cfg(feature = "unstable")]
 pub use backup::RestoreScope;
 pub use backup::{
-    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreMode, RestoreOptions,
-    RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
+    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreLoss, RestoreMode,
+    RestoreOptions, RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,

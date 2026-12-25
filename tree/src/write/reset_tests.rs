@@ -46,6 +46,7 @@ pub(super) fn start_with(
             now: Duration::ZERO,
             reset_after,
             lost,
+            released: false,
         },
         |_| false,
     )

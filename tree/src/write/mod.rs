@@ -159,6 +159,8 @@ pub struct Opening<'a> {
     pub reset_after: Option<PriorReset>,
     /// The manifest's lost ranges, those this start recorded among them.
     pub lost: &'a [LostRange],
+    /// The log may have released a segment, ever: a root that is not [`Root::checked`] is then discarded (T.12).
+    pub released: bool,
 }
 
 /// A start's reset as the tree keeps a root across it: a root of `prior` with K at or below `after` is still a
@@ -181,7 +183,8 @@ pub struct StartReport {
     pub refused: usize,
     /// Temporary files, unlisted parts and old roots removed.
     pub removed: usize,
-    /// The tree was discarded: a loss below the root's K that its nodes may not leave out (Q-1429, Q-13286).
+    /// The tree was discarded: a loss below the root's K that its nodes may not leave out (Q-1429, Q-13286), or a root
+    /// of an earlier build over a log that has released (T.12).
     pub discarded: bool,
 }
 
@@ -233,8 +236,9 @@ impl TreeFiles {
     /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
     /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose count of lost ranges is
-    /// not that of `at.lost` (Q-13286), or with another loss below its K (`lost_below`), is replaced at once by a root
-    /// that raises the global floor and covers nothing (Q-1429).
+    /// not that of `at.lost` (Q-13286), with another loss below its K (`lost_below`), or not checked over a log that
+    /// has released (`at.released`), is replaced at once by a root that raises the global floor and covers nothing
+    /// (Q-1429).
     pub fn start(
         fs: Arc<dyn Fs>,
         store_dir: &Path,
@@ -249,6 +253,7 @@ impl TreeFiles {
             now,
             reset_after,
             lost,
+            released,
         } = at;
         let dir = store_dir.join(DIR);
         fs.create_dir_all(&dir).map_err(io_err("create", &dir))?;
@@ -373,7 +378,10 @@ impl TreeFiles {
             grace: GRACE,
         };
         let k = files.root.checkpoint;
-        if report.continued.is_some() && (files.root.lost != lost_at(lost, k) || lost_below(k)) {
+        let unchecked = released && !files.root.checked();
+        if report.continued.is_some()
+            && (unchecked || files.root.lost != lost_at(lost, k) || lost_below(k))
+        {
             files.discard(wall, now)?;
             report.discarded = true;
         } else if files.root.reset != id.reset {
@@ -523,6 +531,7 @@ impl TreeFiles {
             next.seq = seq;
             next.header =
                 FileHeader::new(root::KIND, self.id.generation, seq, wall, self.id.store_id);
+            next.header.format_minor = root::CHECKED_MINOR;
             next.reset = self.id.reset;
             next.next_file_id = self.next_file;
             next.parts.extend(parts.iter().map(Written::part_ref));

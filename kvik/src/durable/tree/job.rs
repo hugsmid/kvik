@@ -52,6 +52,8 @@ pub(crate) const POLICY: Policy = Policy {
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
 #[cfg(test)]
+pub(crate) use fill::latest_t;
+#[cfg(test)]
 pub(crate) use settle::PACED_WAIT;
 pub(crate) use settle::Unsettled;
 #[cfg(test)]
@@ -302,6 +304,9 @@ impl Job {
             return Some(RETRY);
         }
         self.due_by_positions(st, synced, now);
+        if self.dirty.take_relist_due() {
+            st.due = Some(now);
+        }
         let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
         let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
         if works && let Some(wait) = work::capped(&mut st.recent, now, next) {
@@ -633,6 +638,8 @@ impl Job {
                 Ok(())
             }
             Err(e) => {
+                // Files whose scan or discard failed are not started: the stopping step would checkpoint them (T1).
+                st.files = None;
                 st.failed = Some(e.clone());
                 Err(e)
             }
@@ -658,7 +665,9 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
+        let released = super::stretch::ever_released(&self.dir, &self.env, &self.id.store_id);
         let at = Opening {
+            released: released.map_err(|e| format!("tree start: {e}"))?,
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
@@ -685,6 +694,7 @@ impl Job {
             #[cfg(test)]
             let opened = pace::released_at_scan(opened);
             return match opened {
+                Err(e) if pace::released(&e) && report.discarded => Ok(None),
                 Err(e) if pace::released(&e) => {
                     self.discard_released(st, now)?;
                     Ok(None)

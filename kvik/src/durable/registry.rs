@@ -208,10 +208,6 @@ impl Registry {
     }
 }
 
-fn nanos(d: Duration) -> Result<i64, Error> {
-    convert::dur_nanos(d)
-}
-
 fn dur(n: i64) -> Duration {
     convert::dur(i128::from(n))
 }
@@ -286,8 +282,8 @@ pub(crate) fn definition_of(
                 LogType::F64,
                 Vec::new(),
                 Some(LogInterval::Fixed {
-                    length: nanos(*d)?,
-                    phase: nanos(*phase)?,
+                    length: convert::dur_nanos(*d, "kind")?,
+                    phase: convert::dur_nanos(*phase, "kind")?,
                 }),
             )
         }
@@ -313,7 +309,7 @@ pub(crate) fn definition_of(
         counter,
         lateness_bound: match d.options.lateness_bound {
             Some(l) => l,
-            None => nanos(default_lateness)?,
+            None => convert::dur_nanos(default_lateness, "limits.default_lateness_bound")?,
         },
         state_names,
         versioning: match spec.versioned {
