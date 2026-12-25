@@ -66,24 +66,31 @@ pub fn kept_series(
     if directory::series_voided(fs, dir) {
         return None;
     }
-    let (lost, released) = match read_all(fs, &dir.join(MANIFEST)) {
-        Ok(b) => read_manifest(&b, store_id).map_or((Vec::new(), true), |m| {
-            let rebuilt = m.records.iter().any(|r| r.record_type == RECORD_REBUILD);
-            let released =
-                rebuilt || released_prefix(&b, &m).is_some() || segment_gone(fs, dir, &b, &m);
-            (lost_of(&m), released)
-        }),
-        Err(e) => (Vec::new(), e.kind() != std::io::ErrorKind::NotFound),
+    let manifest = read_all(fs, &dir.join(MANIFEST));
+    let read = manifest.as_ref().map(|b| (b, read_manifest(b, store_id)));
+    let lost = match &read {
+        Ok((_, Ok(m))) => lost_of(m),
+        _ => Vec::new(),
     };
-    // The manifest of a restored generation does not say what the one before it released.
-    let released = released || start.generation > 0;
+    // Asked only of a directory without `complete`: it lists the log directory.
+    let released = || match &read {
+        // The manifest of a restored generation does not say what the one before it released.
+        _ if start.generation > 0 => true,
+        Ok((b, Ok(m))) => {
+            m.records.iter().any(|r| r.record_type == RECORD_REBUILD)
+                || released_prefix(b, m).is_some()
+                || segment_gone(fs, dir, b, m)
+        }
+        Ok((_, Err(_))) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
     read_latest(fs, dir, Family::Series, |b| {
         let (f, d) = SeriesDirectory::decode(b, store_id)?;
         let lost_since = d.lost == u32::MAX || lost_below(&lost, d.through) > d.lost;
         if !start.keeps(f.generation, d.stamp, d.through) || lost_since {
             return Err(DerivedError::Invalid("behind a reset or a loss"));
         }
-        if released && !d.complete {
+        if !d.complete && released() {
             return Err(DerivedError::Invalid("not complete over a released log"));
         }
         Ok((f, d))

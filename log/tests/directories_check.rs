@@ -431,6 +431,11 @@ fn a_series_directory_without_the_complete_bit_is_kept_only_where_nothing_can_ha
             std::io::ErrorKind::Other,
         );
         assert_eq!(kept(&r, 0, complete), complete, "no listing of the log");
+        let listed = r.fs.read_dir(&dir().join("log")).is_ok();
+        assert_eq!(
+            listed, !complete,
+            "only an incomplete directory has it listed"
+        );
     }
     rewrite(&r, &manifest, &[0xff; 128]);
     assert!(kept(&r, 0, true));
