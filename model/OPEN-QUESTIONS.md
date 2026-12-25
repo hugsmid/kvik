@@ -18908,8 +18908,8 @@ meets it.
 **Settle by.** The first consumer for which forgetting too much is dear.
 
 ## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
-Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates do
-not read (Q-13410). Or live compacted files serve its positions (Q-10445). A prefix released on record is none, though a
+Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates
+read only for their history (Q-13410, Q-13612). Or live compacted files serve its positions (Q-10445). A prefix released on record is none, though a
 start finds only the open segment left (Q-13290).
 **Provisional default (recommended).** The first two count all the same, and every gate of the consumer is reseeded
 once. A lost range does not say which series it held. Positions a live compacted file serves are not counted: their
