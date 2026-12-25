@@ -78,15 +78,13 @@ fn the_heap_of_a_search() {
         let last = sealed_names(&r).pop()?;
         describe(&r, w.store_id, &last).range.map(|(_, z)| z)
     };
-    until("the facts sealed", || {
-        r.clock.advance(Duration::from_secs(60));
-        end().is_some_and(|z| z.1 as usize > all.len())
-    });
     // The mark names no segment released.
-    put(&w, ids[1], 1);
-    until("the mark in the segment that stays", || {
-        r.clock.advance(Duration::from_millis(100));
-        Some(synced(&w)) > end()
+    let mut t = 0;
+    until("the facts sealed, and the mark past them", || {
+        t += 1;
+        put(&w, ids[1], t);
+        r.clock.advance(Duration::from_secs(60));
+        end().is_some_and(|z| z.1 as usize > all.len() && synced(&w) > z)
     });
     all_taken(&r, &w);
     let segments = compact_and_release(&r, &w, sealed_names(&r).len(), true);
