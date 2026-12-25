@@ -630,6 +630,9 @@ pub(crate) struct Compacted {
     pub(crate) damaged_below: bool,
 }
 
+/// Per series, the greatest `t` and the part below a position.
+type BySeries = (BTreeMap<u32, i64>, BTreeMap<u32, SeriesBelow>);
+
 /// The greatest `t` and the part at positions below `bound` of each series over the live files of `chunks`, from their
 /// indexes; `unread` decides over each file that cannot be read.
 pub(crate) fn latest_by_series(
@@ -639,7 +642,7 @@ pub(crate) fn latest_by_series(
     chunks: &Chunks,
     bound: LogPos,
     mut unread: impl FnMut(&LiveFile, &FileError) -> bool,
-) -> Result<(BTreeMap<u32, i64>, BTreeMap<u32, SeriesBelow>), (PathBuf, FileError)> {
+) -> Result<BySeries, (PathBuf, FileError)> {
     let (mut latest, mut below) = (BTreeMap::new(), BTreeMap::new());
     for f in chunks.files() {
         let (path, cf) = open_live(fs, dir, store_id, f).unwrap_or_else(|(path, e)| (path, Err(e)));

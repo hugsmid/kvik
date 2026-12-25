@@ -465,7 +465,7 @@ impl LogReader {
         };
         // Whatever is told of the losses there: the next lookup scans no more of it.
         let ended = settled && matches!(read, Some(Reached::Limit | Reached::Unsealed(_)));
-        map.ended = Some(key).filter(|_| ended);
+        map.ended = ended.then_some(key);
         let mut lost_ends = [None; 2];
         if let Some(Reached::Unsealed(tail)) = read
             && until.is_past(n)
