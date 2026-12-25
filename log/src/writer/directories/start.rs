@@ -127,7 +127,7 @@ impl Directories {
         }
         for (family, id, path) in directory::list(fs, &self.dir)? {
             let next = self.next_id.entry(family).or_insert(1);
-            *next = (*next).max(id + 1);
+            *next = (*next).max(id.saturating_add(1));
             if let Family::Group(number) = family {
                 s.groups.push((number, id, path));
             }

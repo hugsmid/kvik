@@ -54,6 +54,12 @@ pub enum LossKind {
     PossibleLoss,
 }
 
+/// How far above every other file id a stray's still counts towards the next one; one further up is passed over, as a
+/// seal replaces no file (Q-13837).
+const STRAY_REACH: u64 = 1 << 16;
+/// File ids a start needs above the highest in use, [`STRAY_REACH`] included.
+const ID_ROOM: u64 = 1 << 32;
+
 /// A loss found by this start (`api.md` `LossReport`, the part the log knows).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FoundLoss {
@@ -864,8 +870,8 @@ pub(super) fn start(
         };
         if !name.sealed || check.keeps(&name) {
             generation.check(name.generation, name.sealed)?;
+            max_id = max_id.max(name.file_id);
         }
-        max_id = max_id.max(name.file_id);
         if !name.sealed {
             segs.push(scan_segment(store, name, log_dir.join(&e.name), false)?);
         }
@@ -898,6 +904,12 @@ pub(super) fn start(
     if let Some(s) = &opts.generation {
         max_id = max_id.max(s.first_file_id.saturating_sub(1));
     }
+    if max_id > u64::MAX - ID_ROOM {
+        return Err(StoreError::FileIds { file_id: max_id });
+    }
+    let reach = max_id + STRAY_REACH;
+    let near = report.strays.iter().map(|n| n.file_id);
+    max_id = max_id.max(near.filter(|&id| id <= reach).max().unwrap_or(0));
     // Sealed segments of earlier generations take no part in this generation's chain (Q-261).
     let own_sealed: Vec<&(SegmentName, PathBuf)> =
         sealed.iter().filter(|(n, _)| n.generation == g).collect();

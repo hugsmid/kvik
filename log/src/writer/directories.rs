@@ -517,7 +517,7 @@ impl Directories {
                 return false;
             }
         }
-        self.next_id.insert(family, file_id + 1);
+        self.next_id.insert(family, file_id.saturating_add(1));
         self.stats.written += 1;
         self.backoff.remove(&work);
         true

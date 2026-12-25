@@ -16131,9 +16131,9 @@ Test: `log/tests/stray_copies.rs`
 **Settle by.** The format freeze.
 
 ## Q-13693 — File ids a copy makes the writer skip (lead)
-Durability. A start beside a copy at a high file id issues ids above it, so the ids between are never used. Once the
-segments below the skip are released, a reader from the log's start met a gap whose named segments do not run up to the
-next one (Q-7555, form a) and reported a hole the store without the copy does not have.
+Durability. A start beside a copy at a file id near the log's (Q-13837) issues ids above it, so the ids between are never
+used. Once the segments below the skip are released, a reader from the log's start met a gap whose named segments do not
+run up to the next one (Q-7555, form a) and reported a hole the store without the copy does not have.
 **Provisional default (recommended).** The gap is a released prefix also when the released segments' descriptions give
 ranges that hold every position of it. Positions none of them held stay a hole.
 Tests: `log/src/reader/tests/copies.rs`
@@ -16171,12 +16171,25 @@ disagrees with its name. The store writes no label parts yet, and rebuilds deriv
 **Settle by.** The item that writes label parts.
 
 ## Q-13697 — What a copy at a very high file id costs a reader (lead)
-Speed. A start issues ids above a copy's (Q-13693), and a reader's lookup looks once by name for each id between the lowest
-segment listed and the mark's (RC-19), and its search for the segment that holds a position tries absent ids too. A copy
-thousands of ids up costs a reader that many failed opens; one near the top of the id range would keep it busy for
-good. Copies made by hand or by a sync tool take a near id, or an id some segment had.
-**Provisional default (recommended).** Unchanged. A bound would take the ids to look for from the manifest's segments and
-the listing.
+Speed. A start issues ids above a near copy's (Q-13693), and a reader's lookup looks once by name for each id between the
+lowest segment listed and the mark's (RC-19), and its search for the segment that holds a position tries absent ids too.
+Each id skipped costs a reader one failed open until the segments below the skip are released.
+**Provisional default (recommended).** Bounded by the start: a copy more than 65,536 ids above everything else skips none
+(Q-13837), so one start costs a reader at most that many failed opens, and a copy near the top of the id range none. A
+closer bound would take the ids to look for from the manifest's segments and the listing.
+Test: `log/tests/stray_copies.rs` `a_copy_at_the_last_file_id_is_passed_over`.
+**Settle by.** The format freeze.
+
+## Q-13837 — How far a stray's file id counts towards the next one (lead)
+Durability. A start took the next file id above every name in the directory. One copy named near `ffffffffffffffff` left
+no id for the segments to come: the start or the writer's thread panicked, and a release build went on from id 0.
+**Provisional default (recommended).** A stray's id counts up to 65,536 above the highest id of anything else (segments,
+the mark, a restore's first id); one further up is passed over. That is safe because a seal replaces no file (Q-13691):
+should the writer ever reach the stray's id, the file is kept aside. Where the highest id of anything else is above
+2^64 − 1 − 2^32, the start fails with `StoreError::FileIds`, which names it, before it writes anything: a file that may be
+a segment is never passed over. A writer that runs out of ids faults and is read-only.
+Tests: `log/tests/stray_copies.rs` `a_stray_far_above_the_log_does_not_raise_the_next_id`,
+`a_segment_name_that_leaves_no_file_id_is_a_named_error`; `log/src/writer/id_tests.rs`.
 **Settle by.** The format freeze.
 
 ## Q-13839 — A rename that replaces nothing where the platform has none (lead)

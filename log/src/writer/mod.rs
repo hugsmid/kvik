@@ -46,6 +46,8 @@ mod directories;
 pub mod fit;
 mod gather;
 mod generation;
+#[cfg(test)]
+mod id_tests;
 mod maint;
 mod options;
 mod pacing;
@@ -971,13 +973,21 @@ impl LogWriter {
         {
             return None;
         }
-        self.requested = true;
         let id = SegmentIdentity {
             store_id: self.store_id,
             file_id: self.next_file_id,
             generation: self.generation,
         };
-        self.next_file_id += 1;
+        let Some(next) = self.next_file_id.checked_add(1) else {
+            self.fail(
+                FaultOp::Create,
+                &maint::segment_path(&self.log_dir, &id, false),
+                &io::Error::other("no file id is left for a new segment"),
+            );
+            return None;
+        };
+        self.next_file_id = next;
+        self.requested = true;
         let len = if self.want_full {
             self.cfg.segment_size
         } else {

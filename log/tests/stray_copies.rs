@@ -366,3 +366,114 @@ fn a_file_that_cannot_be_moved_holds_its_seal_back_and_no_commit() {
     assert_eq!(aside(&r, n, 0), Some(bytes));
     assert!(r.sealed().iter().any(|s| s.file_id == n.file_id));
 }
+
+fn at(r: &Rig, file_id: u64) -> SegmentName {
+    SegmentName {
+        file_id,
+        ..first_sealed(r)
+    }
+}
+
+fn read_all(reader: &mut LogReader) -> Vec<u64> {
+    let events = reader.refresh().unwrap().events;
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Batch(b) => Some(b.last.sequence),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_copy_at_the_last_file_id_is_passed_over() {
+    for file_ids in [&[u64::MAX][..], &[u64::MAX - 1], &[u64::MAX - 1, u64::MAX]] {
+        let mut r = stopped();
+        let bytes = r.fs.read(&path(first_sealed(&r))).unwrap();
+        let top = names(&r).iter().map(|n| n.file_id).max().unwrap();
+        let strays: Vec<_> = file_ids.iter().map(|&id| at(&r, id)).collect();
+        for &n in &strays {
+            put(&r, n, &bytes);
+        }
+        for round in 0..2 {
+            assert_eq!(start(&mut r), strays);
+            ingest(&mut r, 100, 1_000_000 * (round + 1));
+            r.settle();
+            assert_eq!(r.w.as_ref().unwrap().fault(), None);
+            let mut reader = LogReader::open(ReaderConfig::new(
+                dir(),
+                Arc::new(r.fs.clone()),
+                r.clock.clone(),
+                Some([1; 16]),
+                [3; 16],
+            ))
+            .unwrap();
+            let last: Vec<u64> = batches(&r.fs).iter().map(|b| b.1).collect();
+            assert_eq!(read_all(&mut reader), last);
+            ingest(&mut r, 100, 5_000_000 * (round + 1));
+            r.settle();
+            assert!(!read_all(&mut reader).is_empty());
+            kvik_log::sealed_check::check_near(&r.fs, &dir()).unwrap();
+        }
+        let own = names(&r).into_iter().filter(|n| !strays.contains(n));
+        assert!(own.map(|n| n.file_id).max().unwrap() < top + 1_000);
+        for n in strays {
+            assert_eq!(r.fs.read(&path(n)).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn a_segment_name_that_leaves_no_file_id_is_a_named_error() {
+    for (file_id, sealed) in [
+        (u64::MAX, true),
+        (u64::MAX - 1, true),
+        (u64::MAX, false),
+        (u64::MAX - (1 << 32) + 1, false),
+    ] {
+        let r = stopped();
+        let n = SegmentName {
+            sealed,
+            ..at(&r, file_id)
+        };
+        put(&r, n, &[0xEE; 900]);
+        let files = |r: &Rig| -> Vec<_> {
+            let read = |p: PathBuf| (r.fs.read(&p), p);
+            r.fs.paths().into_iter().map(read).collect()
+        };
+        let before = files(&r);
+        match opened(&r) {
+            Err(OpenError::Store(e @ StoreError::FileIds { file_id: found })) => {
+                assert_eq!(found, file_id);
+                assert!(e.to_string().contains(&format!("{file_id:016x}")));
+            }
+            other => panic!("{n}: {:?}", other.map(|_| ())),
+        }
+        assert!(before == files(&r), "{n}: nothing is written");
+    }
+    let r = stopped();
+    let n = SegmentName {
+        sealed: false,
+        ..at(&r, u64::MAX - (1 << 32))
+    };
+    put(&r, n, &[]);
+    assert!(opened(&r).is_ok(), "{n}");
+}
+
+/// Q-13837.
+#[test]
+fn a_stray_far_above_the_log_does_not_raise_the_next_id() {
+    for (above, counts) in [(1 << 16, true), ((1 << 16) + 1, false)] {
+        let mut r = stopped();
+        let bytes = r.fs.read(&path(first_sealed(&r))).unwrap();
+        let top = names(&r).iter().map(|n| n.file_id).max().unwrap();
+        let stray = at(&r, top + above);
+        put(&r, stray, &bytes);
+        assert_eq!(start(&mut r), [stray]);
+        ingest(&mut r, 100, 1_000_000);
+        r.settle();
+        let raised = names(&r).iter().any(|n| n.file_id > stray.file_id);
+        assert_eq!(raised, counts);
+        assert_eq!(r.fs.read(&path(stray)).unwrap(), bytes);
+    }
+}

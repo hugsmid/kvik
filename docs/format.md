@@ -789,10 +789,11 @@ while it exists; a new file is created only when none exists.
   name, or it is present or recorded released and their SHA-256 equals one a manifest record gives for it. A segment
   neither present nor recorded released is missing, and its bytes under another name are refused, as the file may be
   the only one that holds them (Q-13688). A writer and a reader leave that copy out of the log and the file stays
-  where it is; its `file_id` counts towards the next one, and its
+  where it is; its `file_id` counts towards the next one only up to 65,536 above every other (Q-13837), and its
   generation refuses no start (Q-4162, Q-13688, Q-13689). So is any file, whatever its header, beside the `.open` of its
   own name, unless its header agrees with that name: the segment is not sealed yet, and its seal keeps the file aside
-  (Q-13691). A restore drill refuses such a file. A name recorded released is free for a copy, and nothing else under it is refused by name.
+  (Q-13691). A restore drill refuses such a file. A start where another name, or the mark, gives a `file_id` above
+  2^64 − 1 − 2^32 fails and names it. A name recorded released is free for a copy, and nothing else under it is refused by name.
   Health names such a copy as a stray file and `kvik verify` warns of it, with its original and whether that was
   released. The writer never deletes it: it unlinks a released segment only while the header under the name is that
   segment's. A released segment put back under its own name is that segment and no stray: the writer unlinks it again
