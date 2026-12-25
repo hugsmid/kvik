@@ -107,8 +107,10 @@ fn shown(base: Base, steps: &[Step], repair: RepairConfig, restarts: bool) -> Ve
         }
         p.step(*s);
         let mut seen = p.seen();
-        // A start counts what its scan met, recorded since or not (Q-12742).
-        seen.reasons.retain(|r| !matches!(r, Raised::Unread(_)));
+        if base == Base::Sealed {
+            // A start counts what its scan met, recorded since or not (Q-12742).
+            seen.reasons.retain(|r| !matches!(r, Raised::Unread(_)));
+        }
         seen
     };
     steps.iter().enumerate().map(step).collect()

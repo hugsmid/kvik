@@ -96,6 +96,11 @@ struct Cover {
     /// Segments quarantined with no loss, and with their loss, as the manifest says.
     covered: usize,
     uncovered: usize,
+    /// Damaged segments a read met, in a store that writes and in a read-only one.
+    read_met: usize,
+    read_met_read_only: usize,
+    /// Compares with a segment's loss recorded and nothing left out.
+    lost_in_full: usize,
     /// Read-only starts, and those in which a loss was found.
     read_only: usize,
     found_read_only: usize,
@@ -164,7 +169,7 @@ impl World {
         }
     }
 
-    fn segment(&mut self, k: usize, met: Met) {
+    fn segment(&mut self, k: usize, met: Met, cover: &mut Cover) {
         let p = &mut self.p;
         if p.hurt.contains(&k) {
             return;
@@ -175,6 +180,7 @@ impl World {
                 p.damage_segment(k);
                 if by == By::Reader {
                     p.find_segment(k, By::Reader);
+                    cover.read_met += usize::from(p.met(k));
                 }
                 // The check, or for a reader refused or seeded above the segment.
                 if !p.met(k) {
@@ -195,6 +201,7 @@ impl World {
             p.damage_segment(k);
             p.find_segment(k, By::Reader);
             if p.met(k) {
+                cover.read_met_read_only += 1;
                 p.examine_segment(k);
             }
         }
@@ -261,7 +268,7 @@ impl World {
                 self.file_lost(b, cover);
             }
             Op::Tail(open) => self.tail(open),
-            Op::Segment(k, met) => self.segment(k, met),
+            Op::Segment(k, met) => self.segment(k, met, cover),
             Op::ReadOnly(k, minutes) => self.read_only(k, minutes, cover),
             Op::Minutes(n) => p.advance(Duration::from_secs(60) * n),
             Op::Days(n) => p.advance(DAY * n),
@@ -303,6 +310,9 @@ impl World {
                 *n += 1;
             }
         }
+        let lost = (0..SEGMENTS).any(|k| !self.p.lost_ranges(k).is_empty());
+        let in_full = self.p.left_out().is_empty() && !self.p.unread_records();
+        cover.lost_in_full += usize::from(lost && in_full);
         let losses = self.p.w.losses();
         for l in losses.iter().filter(|l| !self.p.runs_on(l)) {
             let n = match l.state {
@@ -373,6 +383,9 @@ fn generated_file_faults_reach_every_loss_state_of_a_store_with_no_backup() {
         cover.files_lost,
         cover.covered,
         cover.uncovered,
+        cover.read_met,
+        cover.read_met_read_only,
+        cover.lost_in_full,
         cover.read_only,
         cover.found_read_only,
         cover.restarted_between,

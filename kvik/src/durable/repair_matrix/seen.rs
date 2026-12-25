@@ -59,7 +59,8 @@ impl Pair {
     }
 
     /// The ranges of the damaged segments a read met and no report shows: the find joined an earlier one of a later
-    /// segment and keeps that one's name, whose record then ends both (Q-13123).
+    /// segment and keeps that one's name, whose record then ends both (Q-13123). A find under the segment's own name
+    /// stands.
     pub(super) fn unshown(&self) -> Vec<Hidden> {
         let finds = self.w.latch.found();
         let taken = |s: &TwinSegment| {
@@ -71,6 +72,11 @@ impl Pair {
         let hurt = self.hurt.iter().filter(bare).map(|k| self.segment(*k));
         let ends = |s: TwinSegment| (Some(s.range.0), Some(s.range.1));
         hurt.filter(taken).map(ends).collect()
+    }
+
+    /// The ranges the compare leaves out of the model's side.
+    pub(super) fn left_out(&self) -> Vec<Hidden> {
+        [self.hidden(&self.w.losses()), self.unshown()].concat()
     }
 
     /// Whether the store is read-only over a manifest that names a finding or a loss: it reads no closing,

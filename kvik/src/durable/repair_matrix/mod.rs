@@ -298,7 +298,7 @@ impl Pair {
             (self.damaged.iter()).partition(|r| ranges.iter().any(|l| holds(**r, l)));
         ranges.retain(|l| under.iter().any(|r| holds(*r, l)));
         // The start closes no loss that a find of an examination still owed hides (Q-13122).
-        let hid = self.tasks.writes && !self.hidden(&self.w.losses()).is_empty();
+        let hid = !self.hidden(&self.w.losses()).is_empty();
         // A start that cannot write counts each damaged batch of the open segment too.
         let met = ranges.len() + self.unrecorded_cuts();
         self.twin.unread = met as u64 + self.segments_opened();
@@ -620,7 +620,7 @@ impl Pair {
             assert_ne!(live, lost, "{f:?}: live {live}, lost {lost}");
         }
         let (mut store, mut twin) = (self.seen(), self.seen_twin());
-        for h in [self.hidden(&self.w.losses()), self.unshown()].concat() {
+        for h in self.left_out() {
             twin.hide(self.twin.span(h));
         }
         if self.unread_records() {

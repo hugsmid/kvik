@@ -278,7 +278,7 @@ fn row_7_a_sealed_segment_damaged_whole_is_recorded_lost_and_closes_at_the_wait(
         assert_eq!((p.quarantines(BARE), p.lost_ranges(BARE).len()), (0, 0));
         p.examine_segment(BARE);
         recorded_then_closed(&mut p, BARE);
-        assert_eq!(settled(|| reader.losses()).len(), 1);
+        assert_eq!(settled(|| reader.losses()), p.w.losses());
         let left = outside(&whole, p.segment(BARE));
         assert_eq!(left.len(), whole.len() - 4);
         // One that had read the segment knows no series (Q-13119).
@@ -375,6 +375,8 @@ fn row_8_a_damaged_segment_under_a_compacted_run_is_quarantined_with_no_loss() {
         healthy(&p);
     }
     let apart = |p: &Pair| power(&Arc::new(p.reader().unwrap())).unwrap();
+    assert!(settled(|| reader.losses()).is_empty());
+    assert_eq!(reader.attention(), p.w.attention());
     assert!(power(&reader).unwrap() == whole && apart(&p) == whole);
     // That read, and then the start's scan, met the segment: Q-13119 (c) and Q-13120 say what the process shows.
     p.restart_after(quiet(), |_| ());
@@ -560,6 +562,7 @@ fn row_28_a_cached_page_that_fails_with_a_clean_device_records_nothing() {
     p.tasks.examine_turn();
     assert!(p.w.latch.found_segments().is_empty());
     assert!(p.manifest() == before, "a clean segment was written of");
+    assert_eq!(p.tasks.handle.stats(p.clock.wall()).transient, 1);
     assert!(p.w.losses().is_empty() && p.w.attention().is_empty());
     assert!(matches!(p.w.health(), Health::Ok));
     p.compare();
@@ -567,6 +570,34 @@ fn row_28_a_cached_page_that_fails_with_a_clean_device_records_nothing() {
     assert!(read(&p.beside().unwrap()).is_empty());
     // The process's own readers: Q-13119 (c).
     assert_eq!(power(&Arc::new(p.reader().unwrap())).unwrap(), whole);
+}
+
+#[test]
+fn a_find_runs_on_only_past_the_end_of_its_damaged_segment() {
+    let mut p = Pair::new(Base::Sealed, quiet());
+    p.damage_segment(BARE);
+    p.find_segment(BARE, By::Check);
+    p.examine_segment(BARE);
+    let mut l = p.w.losses().remove(0);
+    l.recorded = false;
+    assert_eq!(l.last, Some(p.segment(BARE).range.1));
+    assert!(!p.runs_on(&l));
+    l.last.as_mut().unwrap().sequence += 1;
+    assert!(p.runs_on(&l));
+}
+
+#[test]
+fn an_examination_that_found_the_manifest_driven_once_records_in_the_same_turn() {
+    let mut p = Pair::new(Base::Sealed, quiet());
+    p.damage_segment(BARE);
+    p.find_segment(BARE, By::Check);
+    let slot = p.w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let driven = slot.wait().unwrap();
+    assert_ne!(p.tasks.examine.next(), Next::Idle);
+    p.tasks.examine.step();
+    drop(driven);
+    p.examine_segment(BARE);
+    assert_eq!((p.quarantines(BARE), p.lost_ranges(BARE).len()), (1, 1));
 }
 
 #[test]
