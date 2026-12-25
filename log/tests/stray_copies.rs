@@ -301,6 +301,21 @@ fn a_start_that_finishes_a_seal_keeps_the_file_under_the_sealed_name() {
     }
 }
 
+#[test]
+fn a_segment_sealed_at_a_strays_name_before_the_directories_list_the_log_is_listed() {
+    let (mut r, n) = stopped_before_a_seal();
+    let bytes = foreign(&r).swap_remove(1).1;
+    put(&r, n, &bytes);
+    assert_eq!(start(&mut r), [n]);
+    assert_eq!(aside(&r, n, 0), Some(bytes));
+    // The listing alone finds the segment.
+    r.sealed_records.clear();
+    r.settle();
+    let listed: Vec<_> = r.load().unwrap().segments().cloned().collect();
+    assert!(listed.iter().any(|s| s.file_id == n.file_id));
+    assert_eq!(listed, r.sealed());
+}
+
 /// The highest sealed name the writer has yet to take: the segment created ahead of use.
 fn next_name(r: &Rig) -> SegmentName {
     let top = names(r).into_iter().filter(|n| !n.sealed).max().unwrap();
