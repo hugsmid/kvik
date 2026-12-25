@@ -452,6 +452,7 @@ fn find(l: &mut Lives, at: i64) -> Result<CommitFind, ReaderError> {
 /// The last position committed by a time, by readers that may hold a summary, against a new one's listing.
 fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), TestCaseError> {
     let want = h.w.reader().position_at(at, &NONE).unwrap();
+    let sealed = h.w.sealed();
     for l in lives {
         let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
         let stood = l.took.iter().any(gone);
@@ -461,7 +462,15 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
         };
         // A reader that holds the trailer of one zeroed since goes by it.
-        let ends = |id: &u64| (0..=h.generation).any(|g| h.untold(*id, g));
+        let own = |id: &u64| {
+            sealed
+                .iter()
+                .find(|n| n.file_id == *id)
+                .map(|n| n.generation)
+        };
+        let ends = |id: &u64| {
+            (0..h.generation).any(|g| h.untold(*id, g)) || own(id).is_some_and(|g| h.untold(*id, g))
+        };
         let told_apart = !h.damaged.iter().any(ends);
         if got.complete && want.complete && told_apart {
             prop_assert_eq!(got.position, want.position, "at {}", at);
