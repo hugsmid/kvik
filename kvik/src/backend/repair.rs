@@ -15,7 +15,7 @@ use crate::health::{
 use crate::time::{Span, Timestamp};
 use crate::types::Position;
 
-/// The model's keys; the lost-object rule keeps the model's defaults, as `repair.lost_*` are not built.
+/// The model's keys; the lost-object rule keeps the model's defaults, as this backend checks no bucket.
 pub(super) fn model_repair(c: &RepairConfig) -> Result<km::engine::RepairConfig> {
     Ok(km::engine::RepairConfig {
         manual: c.acknowledge == RepairAcknowledge::Manual,

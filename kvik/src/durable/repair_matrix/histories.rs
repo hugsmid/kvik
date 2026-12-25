@@ -10,7 +10,7 @@ use super::base::{FILES, LOWER, ONE, TWO, UPPER};
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
-enum Op {
+pub(super) enum Op {
     /// A file is damaged and the check finds it, damaged while the store is stopped or not.
     Damage(usize, bool),
     /// A file is recorded lost, damaged first if it is not.
@@ -32,12 +32,19 @@ enum Op {
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        2 => any::<bool>().prop_map(Op::Tail),
+        25 => arb_op_on_files(),
+    ]
+}
+
+/// Every operation but the damaged tail.
+pub(super) fn arb_op_on_files() -> impl Strategy<Value = Op> {
     let file = || 0..FILES;
     prop_oneof![
         3 => (file(), proptest::bool::weighted(0.3)).prop_map(|(f, s)| Op::Damage(f, s)),
         3 => file().prop_map(Op::FileLost),
         1 => (file(), file()).prop_map(|(a, b)| Op::SecondFileLost(a, b)),
-        2 => any::<bool>().prop_map(Op::Tail),
         2 => prop_oneof![Just(3u32), Just(720)].prop_map(Op::Minutes),
         4 => prop_oneof![Just(1u32), Just(7), Just(31)].prop_map(Op::Days),
         2 => Just(Op::Restart),
@@ -52,41 +59,66 @@ fn arb_op() -> impl Strategy<Value = Op> {
 
 /// What the histories reached, as the store reports it after each operation.
 #[derive(Default, Debug)]
-struct Cover {
-    found: usize,
-    awaiting_resend: usize,
-    awaiting_operator: usize,
-    resend_ended: usize,
-    operator: usize,
-    suspect: usize,
-    files_lost: usize,
-    /// Reached only with a backup.
-    copying: usize,
-    restored: usize,
+pub(super) struct Cover {
+    pub(super) found: usize,
+    pub(super) awaiting_resend: usize,
+    pub(super) awaiting_operator: usize,
+    pub(super) resend_ended: usize,
+    pub(super) operator: usize,
+    pub(super) suspect: usize,
+    pub(super) files_lost: usize,
+    /// These and all below are reached only with a backup.
+    pub(super) copying: usize,
+    pub(super) restored: usize,
+    /// Copies judged lost, by the check of the bucket or by the tries of the swap.
+    pub(super) judged_lost: usize,
+    pub(super) reuploaded: usize,
+    /// Objects judged lost that the check found in the bucket again.
+    pub(super) answered_again: usize,
+    pub(super) swapped: usize,
+    /// Calls of `record_file_lost` refused for a copy that may come.
+    pub(super) refused: usize,
+    /// Losses the maintenance thread's step closed as restored.
+    pub(super) closed_by_turn: usize,
 }
 
-struct World {
-    p: Pair,
-    lost: BTreeSet<usize>,
+pub(super) struct World {
+    pub(super) p: Pair,
+    pub(super) lost: BTreeSet<usize>,
 }
 
 impl World {
-    fn intact(&self, role: usize) -> bool {
+    pub(super) fn new(base: Base) -> Self {
+        Self {
+            p: Pair::new(base, RepairConfig::default()),
+            lost: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn intact(&self, role: usize) -> bool {
         !self.lost.contains(&role) && !self.p.damaged.contains(&role)
     }
 
     /// Whether a step on `role` would write `LOWER` a finding later than the one `UPPER` waits to be lost by: the
     /// model gives a loss the latest finding of any file holding its first position (Q-13106).
-    fn out_of_order(&self, role: usize) -> bool {
+    pub(super) fn out_of_order(&self, role: usize) -> bool {
         let f = self.p.file(LOWER).twin;
-        let reports = self.p.twin.model.corruptions();
+        let model = self.p.twin.shown();
+        let stands = model.disk.quarantined.contains(&f);
+        let reports = model.corruptions();
         let unseen =
             |c: &CorruptionReport| matches!(c.id, Corruption::File(g, _) if g == f) && !c.seen;
-        role == LOWER && self.p.damaged.contains(&UPPER) && !reports.iter().any(unseen)
+        let named = stands && reports.iter().any(unseen);
+        role == LOWER && self.p.damaged.contains(&UPPER) && !named
     }
 
-    fn file_lost(&mut self, role: usize, cover: &mut Cover) {
-        if self.lost.contains(&role) || self.out_of_order(role) {
+    pub(super) fn file_lost(&mut self, role: usize, cover: &mut Cover) {
+        if self.p.refuses_a_copied_file(role) {
+            cover.refused += 1;
+            return;
+        }
+        let held_back = self.out_of_order(role) || self.held_back_by_its_copy(role);
+        if self.lost.contains(&role) || held_back {
             return;
         }
         if self.intact(role) {
@@ -112,18 +144,18 @@ impl World {
     }
 
     /// Acknowledges every `data_lost`, one only found and one closed included.
-    fn acknowledge_losses(&mut self) {
+    pub(super) fn acknowledge_losses(&mut self) {
         let losses = self.p.w.losses();
         let data_lost = losses.iter().filter(|l| l.state.is_some());
         let ids: Vec<Position> = data_lost.map(|l| l.identity).collect();
         self.p.acknowledge_losses(&ids);
     }
 
-    fn apply(&mut self, op: Op, cover: &mut Cover) {
+    pub(super) fn apply(&mut self, op: Op, cover: &mut Cover) {
         let p = &mut self.p;
         match op {
             Op::Damage(role, stopped) => {
-                if !self.intact(role) || self.out_of_order(role) {
+                if !self.intact(role) || self.out_of_order(role) || self.takes_the_stage(role) {
                     return;
                 }
                 let p = &mut self.p;
@@ -166,7 +198,7 @@ impl World {
         self.watch(cover);
     }
 
-    fn watch(&self, cover: &mut Cover) {
+    pub(super) fn watch(&self, cover: &mut Cover) {
         for l in self.p.w.losses() {
             let n = match l.state {
                 Some(LossState::Found) => &mut cover.found,
@@ -185,10 +217,7 @@ impl World {
 }
 
 fn run(ops: &[Op], cover: &mut Cover) {
-    let mut w = World {
-        p: Pair::new(Base::Released, RepairConfig::default()),
-        lost: BTreeSet::new(),
-    };
+    let mut w = World::new(Base::Released);
     for op in ops {
         w.apply(*op, cover);
     }

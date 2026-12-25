@@ -477,6 +477,7 @@ impl Model {
                 // corruption of its own (Q-12749).
                 let mut unnamed = !matches!(found.first(), Some(Some(_)));
                 let mut causes: Vec<Corruption> = found.into_iter().flatten().collect();
+                causes.retain(|c| !self.disk.lost_again_since(*c));
                 let first = if id == l.identity {
                     l.first
                 } else {

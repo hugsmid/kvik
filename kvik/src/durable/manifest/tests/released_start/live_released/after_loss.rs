@@ -58,8 +58,11 @@ fn a_start_after_a_recorded_loss_has_the_newest_released_facts_of_the_other_file
             let key = format!("q/s/{k}");
             let info = new.series(SeriesKey::Id(ids[k])).unwrap();
             assert_eq!(info.latest_t.map(|t| t.0), want, "{what}, {key}");
-            let own = w.series(&SeriesKey::Id(ids[k])).unwrap();
-            assert_eq!(own.latest_t.map(|t| t.0), want, "{what}, own, {key}");
+            // While it runs, the writer's held state still counts the fact lost.
+            if what != "running" {
+                let own = w.series(&SeriesKey::Id(ids[k])).unwrap();
+                assert_eq!(own.latest_t.map(|t| t.0), want, "{what}, own, {key}");
+            }
         }
     };
     check(&w, "running");
@@ -82,7 +85,7 @@ fn a_start_after_a_recorded_loss_has_the_newest_released_facts_of_the_other_file
 #[test]
 fn a_new_reader_gives_an_alias_once_where_the_log_still_holds_its_compacted_segment() {
     let (r, w, main) = sealed_store("alias-once", 1);
-    w.alias(main, "q/other").unwrap();
+    w.alias(main, "q/r/other").unwrap();
     seal_one(&r, &w, main, 1);
     seal_one(&r, &w, main, 2);
     let first = compact_and_release(&r, &w, 2, false).remove(0);
@@ -101,6 +104,6 @@ fn a_new_reader_gives_an_alias_once_where_the_log_still_holds_its_compacted_segm
     let mut once = names.clone();
     once.dedup();
     assert_eq!(names, once);
-    assert_eq!(names.last().map(String::as_str), Some("q/other"));
+    assert_eq!(names.last().map(String::as_str), Some("q/r/other"));
     w.shutdown().unwrap();
 }

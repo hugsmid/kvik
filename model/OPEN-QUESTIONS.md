@@ -17649,9 +17649,9 @@ series directory, no new reader reads anything, the losses included.
 What a user meets: every read of a reader opened then, `losses` included, in another process or from the command line,
 fails with `Io`, "a compacted file could not be read over a released prefix", and the file's path; its `attention`, read
 from the manifest, still answers. The writer and the readers already open go on. It lasts until `record_file_lost` for
-the damaged file or the writer's next start, not until the next series directory as written above: none that the same
-run writes serves a new reader (Q-13718).
-`a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whatever_it_writes`.
+the damaged file or its repair, not until the next series directory as written above: none that the same run writes
+serves a new reader (Q-13718), and a start writes none while the file cannot be read (Q-13621).
+`a_new_reader_is_refused_beside_a_damaged_file_until_that_file_is_recorded_lost`.
 **Provisional default (recommended).** No change; the matrix allows that refusal, naming a file it damaged, and no
 other. Reading on without the file needs its definitions, which the registry file holds where it covers the file
 (Q-7855), and the newest value of each series it held, which nothing else holds: `live` would answer an older value or
@@ -17668,6 +17668,96 @@ closing record covers the loss.
 **Settled.** `due` and `any_open` go over the recorded losses as the reports fold them and ask whether closing records
 cover each. `a_loss_whose_finding_is_seen_before_the_wait_ends_is_closed_by_the_turn_alone`,
 `a_file_lost_inside_a_closed_range_opens_the_loss_until_its_finding_is_seen`.
+
+## Q-13126 — How the matrix drives a backup (lead)
+Lead, test method. An attached backup uploads and checks the bucket on a thread of its own, beside which "after every
+step" means nothing.
+**Provisional default (recommended).** The matrix makes the thread's parts over a bucket in memory and steps each by
+hand. What that thread alone reports, `BackupStalled` and `BackupFailed`, is left out of the compare; the backup's own
+tests hold it.
+**Settle by.** A row whose outcome is one of those two.
+
+## Q-13127 — The model's record of a file lost beside a backup (lead)
+Lead, test method. With any object in its bucket the model records a file lost as before Q-9261's rules: it retires
+nothing and writes nothing for a file it cannot read. The store records it as on a store with no backup, once it no
+longer refuses the call.
+**Provisional default (recommended).** The matrix takes the objects from the model's bucket for the length of the call,
+and of an operator's close while the bucket is silent, which the store takes and the model does not (Q-12877).
+**Settle by.** The model learning `repair.copy_wait`.
+
+## Q-13128 — An object judged lost while the local file is damaged (lead)
+Lead, durability. The model has then lost the file's positions, and records their lost range of cause lost in the bucket
+at once. The store still has the damaged file on disk, so it records the finding alone and leaves the loss to
+`record_file_lost`, as on a store with no backup.
+**Provisional default (recommended).** The store is right: a damaged file may still be read in part, and only an operator
+gives it up. The matrix keeps the model's judgement and drops the lost ranges it wrote with it.
+**Settle by.** The next review of the model's check of the bucket.
+
+## Q-13129 — The range and the count of a loss of two files that overlap (lead)
+Lead, test method. The two files of one run hold interleaved positions, and the matrix gives each of the model's every
+position of its range (Q-13106). So of their loss: (a) closed as restored, the store counts the positions its files
+hold, the model those of the files it was given, each once; (b) with one file back and the other lost, the store leaves
+out the first positions the listed file serves (Q-12880), and the model does not; (c) with the listed file damaged
+again the store and a reader each report them once more from their own read of it on.
+**Provisional default (recommended).** The matrix compares the store's count with the positions its catalogue records
+for the files lost under the loss, and the model's with its own, and takes the store's first position in (b) and (c).
+**Settle by.** A model whose files hold only their own days.
+
+## Q-13130 — `record_file_lost` on a store with copies and no source of them (lead)
+Lead, durability. By Q-7026 a store that has a backup refuses the call while a copy of the file may come. The refusal
+asks the source of copies, and one with none set answers that nothing may come: so a store whose manifest records a
+verified copy of the file, opened with no backup attached, records it lost.
+**Settled.** The call is refused until an attach is tried, whatever the time, then until the copy is judged lost or the
+copy wait has passed (Q-13024, Q-13022). `a_store_with_copies_and_no_source_of_them_records_no_file_lost`.
+
+## Q-13131 — One damaged file whose object is gone holds up every upload behind it (lead)
+Lead, durability. (a) A file judged lost in the bucket is uploaded again from its local copy. When that copy is damaged
+its hash fails, and the upload queue stops at it: files queued behind it are not uploaded until it is recorded lost or
+repaired. The model uploads the others at the judgement. (b) The record of a copy waits for its object (Q-10414) until a
+later record judges that copy. The check looks up live files alone: when the check records that an object judged lost
+answers again, and the file is recorded lost and the object goes before that record is uploaded, nothing judges the copy
+and no later record or file is uploaded, also after a restart, until the object is back.
+**Provisional default (recommended).** The generated histories keep at most one live file whose object is missing or
+judged lost, and lose none beside such a file. The queue should pass over a file that fails its hash and try it again
+later, and the record of a copy of a file recorded lost should not wait.
+**Settle by.** The next change of the upload queue.
+
+## Q-13132 — An open reader after a released file is recorded lost (lead)
+Lead, API. A loss recorded at or below what an open reader folded breaks its state (Q-1006), and it then answers from a
+fact index it builds from the kept log. In a store that released its first segments no kept segment holds a
+definition, so the reader answers `UnknownSeries` for every series, also those of whole files, until it is opened
+again: after the loss closes, and after the file's copy is back. A reader opened after the loss seeds from the
+compacted files and reads all that is left.
+**Settled.** By Q-13289: the index takes the definitions of the compacted files.
+`a_reader_open_when_a_released_file_is_recorded_lost_reads_on_as_a_new_one_does`, and row 21 follows such a reader until
+the copy is back.
+
+## Q-13133 — The copy of one file of a loss answers for all of them (lead)
+Lead, durability. A loss is not closed by its wait while the copy of a file lost under it may still come (Q-7026). For
+a loss of two files the store asks after the copy of one alone, the file its report names. When that one's copy is
+judged lost, the wait closes the loss although the other file's copy may come once the bucket answers, and a copy under
+a closed loss is not swapped in (Q-246): the rows stay lost beside a verified copy. The model asks after every file.
+**Provisional default (recommended).** The matrix pins it, and the generated histories record no file lost whose copy,
+or that of a file under the same loss, is not there. The store should ask after each file still lost under the loss.
+**Settle by.** Before self-repair is announced.
+
+## Q-13134 — A file lost again under the same loss (lead)
+Lead, durability. Two files are lost under one loss, one comes back from its copy while the loss stays open for the
+other, and is then lost again. (a) The store's loss names the file's last finding only: the first one names no loss,
+and acknowledging the loss leaves it unseen. The model's names both. (b) If an operator closed the loss in between, the
+new record opens it again in the store; in the model the range is still acknowledged, so the loss reads closed.
+**Provisional default (recommended).** The store is right in both: a finding a copy repaired caused no loss that
+stands, and rows lost after a close are news.
+**Settled.** As recommended: the model names the last finding only and opens the loss again, and the histories hold both.
+
+## Q-13135 — A loss whose finding was seen before it was recorded, once its copy is back (lead)
+Lead, API. Naming a file's finding seen before the file is recorded lost acknowledges its part of the loss at once
+(Q-13115). When its copy is swapped in, the loss is then not among those that wait for a closing record of outcome 1:
+none is written, every position is served, and `losses()` no longer lists the loss at all. The model lists it closed as
+restored.
+**Provisional default (recommended).** The matrix pins it, and the generated histories record no file lost whose
+finding is seen. A restored loss should get its closing record whether or not its finding was seen.
+**Settle by.** With Q-13115.
 
 ## Q-13713 — `repair_done` under an absorbed identity (lead)
 Lead, API. A loss may stand for two recorded identities: in a store from before Q-13109, or when one file meets two
@@ -18390,7 +18480,7 @@ one folded has its released facts'.
 ## Q-13610 — What `SeriesInfo` says of released facts (lead)
 Lead, API. A reader that folded the kept log alone knows the greatest `t` of a series' released facts from the files'
 indexes (Q-13608), but not which of them count for the lateness reference, nor how many there are.
-**Provisional default (applied).** `latest_t` counts them; the lateness reference stays the kept log's. Alternative: read
+**Provisional default (applied).** `latest_t` counts them, in a reader and in the writer; the lateness reference stays the kept log's. Alternative: read
 the facts for both.
 **Open beside it.** The `late` flag (§2.2) differs by the start. A run that started from the log takes `latest_t` as an
 upper bound of a released reference; one that then continues its series directory takes the entry's absent reference as
@@ -18819,15 +18909,15 @@ meets it.
 
 ## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
 Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates do
-not read (Q-13410). Or live compacted files serve its positions (Q-10445): a start that finds only the open segment
-left after a release records the released prefix as a lost range.
+not read (Q-13410). Or live compacted files serve its positions (Q-10445). A prefix released on record is none, though a
+start finds only the open segment left (Q-13290).
 **Provisional default (recommended).** The first two count all the same, and every gate of the consumer is reseeded
 once. A lost range does not say which series it held. Positions a live compacted file serves are not counted: their
 facts are still read, and a reseed, which reads the kept log alone, would take from a gate a state that still holds. A
 gate that stood on none of the lost facts keeps its state, but its `set_by` is none until it moves, and a hold in
 progress is seeded from history.
 **Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/model.rs`
-`a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate`; `gate_losses.rs`
+`a_start_that_finds_only_the_open_segment_after_a_release_reseeds_no_gate`; `gate_losses.rs`
 `a_loss_counts_from_its_first_position_no_live_compacted_file_serves`.
 **Settle by.** A lost-range record that names the series it held.
 
@@ -19170,14 +19260,15 @@ alternative for the count was an error; a count from the index alone would be lo
 `lateness_reference` of `SeriesInfo` is still that of the kept log's facts, so after a release it can be older than the
 true one, or absent, as in the state of Q-13299.
 A read of facts opens the compacted files whatever the series, so while one is damaged each reader refuses `facts` of
-every series. A broken state reads live values and fact counts in the same way, so it refuses those
-of every series too, one with no fact in the file included, whether or not a prefix is released; a reader whose state
-is whole still answers them. `series` answers, its `latest_t` without the damaged file, and refuses only where a file
-cannot be read at all. Over a released prefix this ends when the file is recorded lost; while the log still holds the
-file's facts that call is refused (`LogHolds`), and it ends when the reader is opened again. The index alone is no
+every series. A broken state counts facts in the same way, so it refuses the count of every series too, one with no fact
+in the file included, whether or not a prefix is released. It refuses a live value only where the newest fact in the log
+is no later than all the file may hold (Q-13608); a reader whose state is whole answers both. `series` answers, its
+`latest_t` without the damaged file, and refuses only where a file cannot be read at all. Over a released prefix this
+ends when the file is recorded lost; while the log still holds the file's facts that call is refused (`LogHolds`), and
+it ends when the reader is opened again for each series with a later fact in the log. The index alone is no
 substitute: it lacks a damaged batch that only the compacted copy serves, and would count too few with nothing to show
 it. Refusing only the series the file holds is a possible later change. Pinned by
-`a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file_is_damaged`.
+`a_broken_state_refuses_a_fact_count_and_a_live_value_a_damaged_compacted_file_may_hold`.
 **Provisional default (recommended).** As built. A reader that seeds a new state after a recorded loss would remove the
 searches, the count's read and the older reference together; it belongs with Q-13299.
 **Settle by.** The change that settles Q-13299.
@@ -19188,9 +19279,8 @@ segment, which is compacted and still in the log. A reader opened with no series
 entries from the compacted files and then the alias again from the log, so `SeriesInfo::names` holds it twice
 (measured). With the definition's segment still there the log's definition starts the names again and nothing is
 doubled; other entries give the same state when applied twice. The fact index of a running reader skips what it holds.
-**Provisional default (recommended).** Left as it is here. The reader's state should skip an entry at a position it
-already holds, in a change of its own with this scenario as its test.
-**Settle by.** With Q-13299.
+**Settled.** The reader's state skips an alias at a position it already holds:
+`a_new_reader_gives_an_alias_once_where_the_log_still_holds_its_compacted_segment`.
 
 ## Q-13600 — Derived files a sound writer removes with no newer one (lead)
 Lead, tools. Found with Q-13292, whose rule makes a derived file gone with no newer one an error. A running writer does

@@ -51,12 +51,14 @@ impl Deliverer {
         &self,
         key: &crate::series::SeriesKey,
     ) -> Result<crate::series::SeriesInfo, Error> {
-        self.index.series(key)
+        let mut info = self.index.series(key)?;
+        info.latest_t = self.latest_t(info.id.0).map(crate::Timestamp);
+        Ok(info)
     }
 
-    /// The latest recorded `t` of a series in the log taken ([`Deliverer::held`] first).
+    /// The latest recorded `t` of a series in the log taken and released before it ([`Deliverer::held`] first).
     pub(crate) fn latest_t(&self, id: u32) -> Option<i64> {
-        self.index.latest_t(id)
+        self.index.latest_t(id).max(self.released.get(&id).copied())
     }
 
     /// The clean shutdown's registry file (`format.md` A.16): up to the mark it synced, once every batch up to it is

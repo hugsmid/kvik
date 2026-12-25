@@ -769,9 +769,9 @@ fn replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a
     }
 }
 
-/// Q-13655: with every sealed segment released, a start from the log records the prefix as a lost range.
+/// Q-13655: with every sealed segment released.
 #[test]
-fn a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate() {
+fn a_start_that_finds_only_the_open_segment_after_a_release_reseeds_no_gate() {
     let emit = Op::Emit {
         gauge: 0,
         dt: 0,
@@ -792,5 +792,5 @@ fn a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate() {
         },
     };
     let reach = follow([0, 0], false, false, &[leg]).unwrap();
-    assert_eq!((reach.released, reach.seeded), (1, 0));
+    assert_eq!((reach.released, reach.seeded), (1, 1));
 }

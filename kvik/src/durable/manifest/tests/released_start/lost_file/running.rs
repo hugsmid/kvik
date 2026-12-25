@@ -201,24 +201,31 @@ fn a_reader_whose_fact_index_is_behind_a_release_reads_on() {
     w.shutdown().unwrap();
 }
 
-/// Nothing is released: the whole log is kept, with one damaged batch that the compacted copy serves (Q-13598).
+/// Nothing is released: the whole log is kept, with one damaged batch that the compacted copy serves (Q-13598). The
+/// newest fact of the first series lies in a compacted file, that of the others in the open segment alone.
 #[test]
-fn a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file_is_damaged() {
-    let (r, w, id) = sealed_store("broken-kept-damaged", 3);
+fn a_broken_state_refuses_a_fact_count_and_a_live_value_a_damaged_compacted_file_may_hold() {
+    let (r, w, id) = sealed_store("broken-kept-damaged", 0);
+    let spec = SeriesSpec::new("a/b/filed", Kind::Text, "");
+    let filed = w.define(&spec).unwrap();
+    emit(&w, filed, 5, "FILED");
+    for k in 0..3 {
+        seal_one(&r, &w, id, k);
+    }
     compact_and_release(&r, &w, 3, false);
-    emit(&w, id, 1_000, "ABOVE");
     let kind = Kind::Gauge {
         value: ValueType::F64,
     };
     let in_log = w.define(&SeriesSpec::new("a/b/log", kind, "W")).unwrap();
     emit_as(&w, in_log, 5, Quality::Good, Intent::Normal);
     let (own, whole) = (reader(&r), reader(&r));
-    let ids = [id, in_log];
-    let before = ids.map(|id| known(&own, id).unwrap());
-    assert_eq!(ids.map(|id| known(&whole, id).unwrap()), before);
+    let ids = [filed, id, in_log];
+    let before = ids.map(|id| known(&whole, id).unwrap());
+    let open = [id, in_log];
+    assert_eq!(open.map(|id| known(&own, id).unwrap()), before[1..]);
     damage_batch(&r.fs, &r.dir, 4);
     assert_eq!(read_all(&r.fs, &r.dir, own.latch()), 1);
-    assert_eq!(ids.map(|id| known(&own, id).unwrap()), before);
+    assert_eq!(open.map(|id| known(&own, id).unwrap()), before[1..]);
     let files = live_compacted(&w);
     for f in &files {
         damage(&r, f);
@@ -230,7 +237,12 @@ fn a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file
             .and_then(|mut f| f.try_for_each(|f| f.map(drop)))
     };
     for (id, before) in ids.into_iter().zip(before) {
-        assert!(corrupt(live_windows::live(&own, id).map(drop)));
+        if id == filed {
+            assert!(corrupt(live_windows::live(&own, id).map(drop)));
+        } else {
+            let live = live_windows::live(&own, id).unwrap();
+            assert!(matches!(live, Live::Value(v) if Some(v.fact.t.0) == before.0));
+        }
         let v = own.snapshot().unwrap();
         assert!(corrupt(latest::fact_count(&own, &v, id).map(drop)));
         let info = latest::series(&v, &SeriesKey::Id(id)).unwrap();
@@ -250,7 +262,8 @@ fn a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file
         "{refused:?}"
     );
     let reopened = reader(&r);
-    assert_eq!(ids.map(|id| known(&reopened, id).unwrap()), before);
+    assert_eq!(open.map(|id| known(&reopened, id).unwrap()), before[1..]);
+    assert!(corrupt(live_windows::live(&reopened, filed).map(drop)));
     w.shutdown().unwrap();
 }
 

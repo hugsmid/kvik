@@ -90,6 +90,7 @@ impl Deliverer {
         for (id, t) in compacted.into_iter().flat_map(|c| c.latest) {
             let span = crate::durable::history::span_of(&self.view.registry, id);
             self.recent.claim_through(id, t, span);
+            self.released.insert(id, t);
         }
     }
 
@@ -169,6 +170,7 @@ impl Deliverer {
             store_id,
             past: None,
             index: Index::without_facts(),
+            released: BTreeMap::new(),
             recent: recent::Recent::with_limits(
                 crate::durable::history::WINDOW_FACTS,
                 window_budget,

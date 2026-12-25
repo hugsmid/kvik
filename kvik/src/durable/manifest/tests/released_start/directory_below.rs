@@ -576,6 +576,20 @@ fn latest_answers(r: &Rig, id: SeriesId) -> [Result<String, QueryError>; 3] {
     ]
 }
 
+/// `answer` without the times the rig's clock gave its batches and its reads.
+fn untimed(answer: &impl std::fmt::Debug) -> String {
+    let mut s = format!("{answer:?}");
+    for time in ["received_at: Timestamp(", "now: Timestamp("] {
+        let parts = s.split(time).enumerate();
+        let after = |(i, p): (usize, &str)| match i {
+            0 => p.to_owned(),
+            _ => p.split_once(')').unwrap().1.to_owned(),
+        };
+        s = parts.map(after).collect();
+    }
+    s
+}
+
 /// The answers hold the released row, from its compacted file.
 #[test]
 fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release_never_none() {
@@ -590,7 +604,7 @@ fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release
     let got = latest_answers(&r, ids[0]);
     for (got, want) in got.iter().zip(&want) {
         assert!(got.as_ref().is_ok_and(|v| v.contains("HIGH")), "{got:?}");
-        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        assert_eq!(untimed(got), untimed(want));
     }
 }
 

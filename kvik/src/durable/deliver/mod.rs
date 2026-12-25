@@ -319,6 +319,8 @@ pub(crate) struct Deliverer {
     past: Option<(u32, u64)>,
     /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
     index: Index,
+    /// The greatest `t` of each series in the compacted files a start read below the kept log (Q-13610).
+    released: BTreeMap<u32, i64>,
     recent: recent::Recent,
     /// Window folds of condition funnels with an operator.
     folds: RefCell<folds::Folds>,

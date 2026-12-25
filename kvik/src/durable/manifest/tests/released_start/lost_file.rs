@@ -405,7 +405,7 @@ fn files_of_facts(w: &Writer) -> Vec<FileDescription> {
     files
 }
 
-/// Q-13290: the range of the second file lies inside the first's.
+/// Q-13290: the range of the second file lies inside the first's, so its record takes that loss's identity (Q-13109).
 #[test]
 fn a_file_lost_inside_a_recorded_loss_returns_the_loss_that_took_it_in() {
     let (r, w, _, _) = windows::two_files("lost-inside", true);
@@ -421,9 +421,7 @@ fn a_file_lost_inside_a_recorded_loss_returns_the_loss_that_took_it_in() {
     let both = record(inner);
     assert_eq!(lost_and_retired(&w, inner), (true, true));
     assert_eq!(both.identity, first.identity);
-    let own = inner.range.unwrap().0;
-    let own = crate::types::Position::new(own.0, own.1);
-    assert!(both.absorbed.contains(&own), "{both:?}");
+    assert!(both.absorbed.is_empty(), "{both:?}");
     for f in [inner, outer] {
         assert_eq!(w.record_file_lost(call(f)).unwrap().report, both);
     }

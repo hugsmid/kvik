@@ -13,13 +13,12 @@ use crate::read::View;
 use crate::time::TimeRange;
 use crate::types::Fact;
 use kvik_files::desc::FileDescription;
-use kvik_log::writer::{Fault, FaultOp};
 use std::path::PathBuf;
 use std::time::Instant;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
-    for base in [Base::Kept, Base::Released] {
+    for base in [Base::Kept, Base::Released, Base::Copied] {
         let mut p = Pair::new(base, quiet());
         let seen = p.seen();
         assert_eq!((seen.level, seen.reasons.len()), (Level::Ok, 0));
@@ -29,6 +28,14 @@ fn the_twin_and_the_store_agree_before_any_fault() {
         p.tick();
         p.advance(40 * DAY);
         p.restart_after(quiet(), |p| p.pass(DAY));
+        if base == Base::Copied {
+            // The driver first settles the record written last.
+            p.uploads();
+            let at = p.epoch();
+            p.uploads();
+            assert!(p.bucket_check().is_empty());
+            assert_eq!(p.epoch(), at);
+        }
         for role in [ONE, TWO, LOWER, UPPER] {
             let f = p.file(role);
             p.tasks.check(f.file_id);
@@ -47,7 +54,7 @@ fn the_projection_refuses_a_reason_it_does_not_know() {
 }
 
 /// The file made again: compacted from the inputs of `old`, over its range.
-fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
+pub(super) fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
     let after = base::live_files(&p.fs, &p.w.store_id);
     let gone: Vec<_> = before.iter().filter(|d| !after.contains(d)).collect();
     let new: Vec<_> = after.iter().filter(|d| !before.contains(d)).collect();
@@ -82,7 +89,7 @@ fn made_again_by_the_mark(p: &mut Pair) {
 }
 
 /// No loss, health `Ok` from the publish on, and one corruption that alerts as repaired until it is seen (Q-13113).
-fn repaired_without_loss(p: &mut Pair) {
+pub(super) fn repaired_without_loss(p: &mut Pair) {
     let lossless = |p: &Pair| p.w.losses().is_empty() && p.w.resend_requests().is_empty();
     assert!(lossless(p));
     assert_eq!(alerts(p), [(true, None)]);
@@ -115,7 +122,7 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
 }
 
 /// Every fact of the gauge `r` reads.
-fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
+pub(super) fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
     let all = TimeRange::new(Timestamp(0), Timestamp(i64::MAX));
     facts(r.clone(), Built::get().power, all, View::History)?.collect()
 }
@@ -175,6 +182,21 @@ fn a_file_recorded_lost_twice_is_one_loss() {
     assert_eq!(p.w.losses(), before);
 }
 
+/// Q-13132.
+#[test]
+fn a_reader_open_when_a_released_file_is_recorded_lost_reads_on_as_a_new_one_does() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let open = |p: &Pair| Arc::new(p.reader().unwrap());
+    let before = open(&p);
+    let whole = power(&before).unwrap().len();
+    p.lose(ONE);
+    p.advance(DAY);
+    p.repair_turn();
+    let left = power(&before).unwrap();
+    assert_eq!(left.len(), whole - 3);
+    assert_eq!(power(&open(&p)).unwrap(), left);
+}
+
 /// The refusal of a new reader the compare allows (Q-13114). The series directory a start writes may come after the
 /// loss and end the refusal, so the rule is asked, not a reader.
 #[test]
@@ -193,10 +215,10 @@ fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded()
     assert!(!p.excused(&refusal(&p, LOWER)));
 }
 
-/// Q-13114, Q-13718: a directory written later in the writer's run counts the losses its start read, so none serves a
-/// new reader until the store is opened again.
+/// Q-13114: a directory written later in the writer's run counts the losses its start read, and none serves a new reader
+/// (Q-13718); the next start writes none while the file cannot be read (Q-13621).
 #[test]
-fn a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whatever_it_writes() {
+fn a_new_reader_is_refused_beside_a_damaged_file_until_that_file_is_recorded_lost() {
     let mut p = Pair::new(Base::Released, quiet());
     p.w.shutdown().unwrap();
     p.config.log.seal_interval = Duration::from_millis(200);
@@ -247,7 +269,9 @@ fn a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whate
     assert_eq!(p.reader().unwrap().attention(), p.w.attention());
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
-    until(&|| !refused(&p));
+    assert!(refused(&p));
+    p.w.record_file_lost(p.call(TWO)).unwrap();
+    assert!(p.reader().unwrap().losses().is_ok());
 }
 
 #[test]
@@ -442,16 +466,13 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     p.check(TWO);
     p.advance(DAY);
     p.log_settles();
-    *lock(&p.w.own_fault) = Some(Fault {
-        op: FaultOp::Sync,
-        path: DIR.into(),
-        kind: std::io::ErrorKind::Other,
-        message: "the disk is gone".into(),
-    });
+    *lock(&p.w.own_fault) = Some(disk_gone());
     let files = |p: &Pair| -> Vec<(PathBuf, Vec<u8>)> {
         let dir = Path::new(DIR);
-        // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18).
-        let kept = |f: &PathBuf| f.starts_with(dir) && !f.starts_with(dir.join("derived"));
+        // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18), and a reader dropped by a
+        // compare removes its lease on a thread of its own.
+        let others = ["derived", "leases"].map(|d| dir.join(d));
+        let kept = |f: &PathBuf| f.starts_with(dir) && !others.iter().any(|d| f.starts_with(d));
         let paths = p.fs.paths().into_iter().filter(kept);
         paths.map(|f| (f.clone(), p.fs.read(&f).unwrap())).collect()
     };

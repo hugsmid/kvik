@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
+use super::{Corruption, Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
 use crate::recovery::{LossCause, Outcome};
 use crate::types::{Nanos, Position};
 
@@ -220,6 +220,19 @@ impl Disk {
                 .any(|(_, a)| a.identity == *id && a.from <= l.from && l.to <= a.to);
         }
         out
+    }
+
+    /// Whether `finding` is one of a file whose latest `FileLost` record names another (Q-13134).
+    pub(crate) fn lost_again_since(&self, finding: Corruption) -> bool {
+        let Corruption::File(f, Some(e)) = finding else {
+            return false;
+        };
+        let named = |r: &ManifestRecord| match r.op {
+            ManifestOp::FileLost { file, finding, .. } if file == f => Some(finding),
+            _ => None,
+        };
+        let last = self.manifest.iter().rev().find_map(named);
+        last.is_some_and(|finding| finding != e)
     }
 
     /// The time of the first `FileLost` record naming `f`.

@@ -492,9 +492,9 @@ fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_co
     drop(a);
     let w = open(&r);
     assert_eq!(settled(&r, &w, id), whole);
-    // And the one by which the start joins them up to the kept log.
+    // The start names no loss of its own for a prefix released on record.
     let lost = root(&r).lost;
-    assert_eq!(lost as usize, segments.len() + 1);
+    assert_eq!(lost as usize, segments.len());
     put(&w, id, WEEK);
     w.shutdown().unwrap();
     drop(w);

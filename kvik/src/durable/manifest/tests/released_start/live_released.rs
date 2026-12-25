@@ -104,6 +104,8 @@ fn durable(r: &Reader) -> Arc<DurableReader> {
 fn release(r: &Rig, w: &Arc<Writer>, main: SeriesId) {
     let gone = compact_and_release(r, w, sealed_names(r).len() - 1, true);
     emit(w, main, 1_000, "ABOVE");
+    // The loss watch reads on: its lease would hold the job's release back.
+    w.losses();
     unlink(r, &gone);
 }
 

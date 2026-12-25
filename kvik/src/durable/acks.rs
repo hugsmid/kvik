@@ -354,7 +354,7 @@ impl Acks {
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
     /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601) with the finding of each file lost
     /// under it, without which it stays open (Q-7030), or, with none recorded, the one a start records it with
-    /// (Q-13108).
+    /// (Q-13108). A finding named seen names the other losses it alerts for (Q-12744), so that none alerts anew.
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
@@ -375,7 +375,7 @@ impl Acks {
             .peekable();
         let found = records.peek().is_none() && l.cause != crate::LossCause::TruncatedTail;
         let first = found.then(|| Corruption::Loss(record_position(l.identity)));
-        let seen = records
+        let mut seen: Vec<_> = records
             .flat_map(|(i, r)| {
                 let own = Corruption::Loss(record_position(*i));
                 let own = (r.ranged && !r.causes.contains(&own)).then_some(own);
@@ -387,6 +387,11 @@ impl Acks {
             })
             .chain(first)
             .collect();
+        for k in self.stands_for(&seen) {
+            if !seen.contains(&k) {
+                seen.push(k);
+            }
+        }
         (losses, seen)
     }
 
@@ -463,20 +468,24 @@ impl Acks {
             .filter(|(_, _, r)| ids.contains(&r.id))
             .map(|(k, _, _)| *k)
             .collect();
+        let also = self.stands_for(&out);
+        out.extend(also);
+        out
+    }
+
+    /// The losses recorded from a segment's finding among `findings` that do not alert by themselves.
+    fn stands_for(&self, findings: &[Corruption]) -> Vec<Corruption> {
         let listed = |k| self.corruptions.iter().any(|(c, _, _)| *c == k);
         let from = |f: &Corruption| {
             matches!(f, Corruption::File { file, .. } if file.kind == kind::LOG_SEGMENT)
-                && out.contains(f)
+                && findings.contains(f)
         };
-        let stood_for: Vec<_> = self
-            .losses
+        self.losses
             .iter()
             .filter(|(_, r)| r.ranged && r.causes.iter().any(from))
             .map(|(id, _)| Corruption::Loss(record_position(*id)))
             .filter(|k| !listed(*k))
-            .collect();
-        out.extend(stood_for);
-        out
+            .collect()
     }
 }
 
