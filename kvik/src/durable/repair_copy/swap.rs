@@ -237,7 +237,6 @@ impl Repairer {
     /// Phase 3 for the copy `p`; a failure of the link or the rename keeps it and tries the swap alone again.
     pub(super) fn swap(&self, p: Pending, now: Duration) -> CopyStep {
         let file = p.file;
-        self.copy.heard(file, now);
         let mut voided = None;
         let done = loop {
             match self.swap_in(&p, voided.as_ref()) {
@@ -296,6 +295,7 @@ impl Repairer {
         if !still {
             return Swap::Dropped;
         }
+        self.copy.heard(f, self.now());
         let wall = self.clock.wall().0;
         if lost.is_some()
             && let Err(e) = lost::relist_check(&d, &desc, wall)

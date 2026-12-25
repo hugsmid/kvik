@@ -73,7 +73,7 @@ pub(crate) enum CopyStep {
 #[derive(Debug, Default)]
 struct Tries {
     fetch: FetchState,
-    /// The last answer about the file, or try to swap in a kept copy (Q-13022).
+    /// The last answer about the file, or try to swap in a kept copy that still serves (Q-13022).
     heard: Option<Duration>,
     /// Whether the bucket answered the last try, whatever it said (Q-12877); `None` before any.
     answered: Option<bool>,

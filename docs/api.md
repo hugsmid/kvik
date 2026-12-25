@@ -1091,11 +1091,12 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 //     was found damaged if that is later;
 //   - with a backup attached: until the copy is judged lost, or for repair.copy_wait from the latest of the attach,
 //     the finding, the bucket's last answer for the file and the last turn that found the manifest held (Q-13022).
-// An answer is the object absent, other or bad, or whole; also one there that is not fetched for want of disk space,
-// or that this file system cannot swap in (Q-13023). An object there whose download gets no answer, or that the key
-// does not open, is none. The times are of this run and in memory. A file already damaged in health is refused before
-// it is read; any other is read back first and refused after a mismatch or an accepted IO error, which also brings its
-// copy, so a file whose copy may come is never recorded lost by the call that finds it damaged (Q-11303).
+// An answer is the object absent, other or bad, or whole; also one there that is not fetched for want of disk space, or
+// that this file system cannot swap in (Q-13023). An object there whose download gets no answer, or that the key does
+// not open, is none. A try to put a fetched copy in the file's place counts as an answer, unless the copy was fetched
+// for a finding lifted since. The times are of this run and in memory. A file already damaged in health is refused
+// before it is read; any other is read back first and refused after a mismatch or an accepted IO error, which also
+// brings its copy, so a file whose copy may come is never recorded lost by the call that finds it damaged (Q-11303).
 // lost_check reads nothing and takes the file as damaged; Reader::lost_check never answers Backup, since a reader
 // does not know what the bucket said. Accepted limits: the thread that asks also
 // uploads, so one upload longer than repair.copy_wait lets the wait pass unasked; and the command line attaches no

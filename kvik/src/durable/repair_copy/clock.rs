@@ -87,7 +87,7 @@ impl Shared {
         }
     }
 
-    /// The bucket answered about `f`, or a kept copy of it was tried.
+    /// The bucket answered about `f`, or a kept copy of it that still serves was tried.
     pub(crate) fn heard(&self, f: FileRef, now: Duration) {
         self.lock().files.entry(f).or_default().heard = Some(now);
     }

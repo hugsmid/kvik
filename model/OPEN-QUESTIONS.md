@@ -17391,7 +17391,9 @@ Lead, API. Settled. The bucket answers for a damaged file and then falls silent,
 does the wait run after which the loss may be recorded?
 **Ruling.** From the latest of the file's mark, the attach, the last answer and the last turn that found the manifest
 held; no try is needed to start it. It is in memory, so a restart starts it again. An object there whose download gets
-no answer is no answer. Pinned by `a_loss_is_refused_exactly_as_the_tables_say`.
+no answer is no answer. A try to swap in a fetched copy counts as one, but not of a copy fetched for a finding that a
+clean read has lifted since: it is dropped. Pinned by `a_loss_is_refused_exactly_as_the_tables_say` and
+`a_fetched_copy_dropped_as_stale_does_not_restart_the_wait`.
 **Settle by.** Settled.
 
 ## Q-13023 — A store that cannot swap beside a whole copy (lead)

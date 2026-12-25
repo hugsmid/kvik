@@ -223,6 +223,25 @@ fn run(
     Ok(())
 }
 
+/// Q-13022: the copy was fetched for a finding a clean read has lifted since, so dropping it is no answer.
+#[test]
+fn a_fetched_copy_dropped_as_stale_does_not_restart_the_wait() {
+    let r = copy_store_with("table-stale", false);
+    let call = |unreadable, accept| Op::Call { unreadable, accept };
+    let turn = Op::Turn { held: false };
+    let ops = [
+        Op::Mark,
+        Op::Attach,
+        turn,
+        Op::Wait(3_600),
+        call(false, false),
+        call(true, true),
+        Op::Wait(3_600),
+        turn,
+    ];
+    run(&r.0, &r.1, &r.2, (true, true), &ops).unwrap();
+}
+
 #[test]
 fn a_loss_is_refused_exactly_as_the_tables_say() {
     let bare = {
