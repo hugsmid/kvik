@@ -18241,7 +18241,7 @@ forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reade
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
-`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`, 
+`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
 `the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
