@@ -163,8 +163,11 @@ fn an_upload_that_meets_other_content_stalls_the_rest_only_until_the_check_finds
     });
     sink.wait_held();
     sink.mem.set(&key, b"another writer's bytes");
-    sink.free();
+    // The next upload step asks for the object first, finds it taken and ends the stall.
+    sink.hold(Op::Stat, &key);
+    sink.free_only(Op::Put);
     until("never stalled", || backup_reason(&s).is_some());
+    sink.free();
     let a = block_on(s.define_series(gauge("site/c/power"))).unwrap();
     emit(&s, a, 1_000, 1.0);
     r.seal(&s, SRC);
