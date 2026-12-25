@@ -16941,10 +16941,14 @@ own reader answers every window with `UnknownSeries`, and settling the tree fail
 A reader opened after the record answers.
 **Settled.** Once its latest state is broken, a reader gives its fact index the registry entries of the compacted files,
 none above the durable position it reads at, and reads the mark again after them. An index made again after a
-pass-over (Q-11661) takes them again. This is the same fault by another route: with a segment removed while compacted
-files serve it, and the state broken by damage found in the log, a reader lost every definition too. A damaged
+pass-over (Q-11661) takes them again. The same fault has another route: with a segment removed while compacted
+files serve it, and the state broken by damage found in the log, a reader lost every definition too. That this route
+explains the one failure of `live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal` with
+`UnknownSeries` is inferred, not shown: it passed 1,000 of 1,000 runs without the change, and what would break the
+state in it without damage is not known. A damaged
 compacted file over a released prefix is an error that names the file (Q-7750), until it is repaired or recorded lost;
-a reader whose state is whole does not read these entries, so it does not meet that error. The index still holds only
+a reader whose state is whole does not read these entries, so it does not meet that error. With no released prefix
+the definitions come from the log, but the facts still need the files (Q-13598). The index still holds only
 the facts of the kept log. Where compacted files exist, a broken state therefore searches for the live fact in the log
 and the compacted files at the cut, and never keeps what it found, since a kept value would outlive a recorded loss;
 `latest_t` is the greater of the index's and the compacted files'; the fact count is Q-13598. An index whose next
@@ -16956,7 +16960,9 @@ Tests: `a_window_after_a_recorded_file_loss_equals_the_fact_path_before_any_chec
 `a_running_readers_live_value_series_and_fact_count_after_a_recorded_file_loss_are_those_of_the_facts`,
 `a_running_reader_names_a_damaged_compacted_file_over_a_released_prefix_until_it_is_recorded_lost`,
 `a_broken_state_over_a_removed_served_segment_still_knows_every_series`,
-`a_reader_whose_fact_index_is_behind_a_release_reads_on`.
+`a_reader_whose_fact_index_is_behind_a_release_reads_on`,
+`a_broken_state_reads_the_definitions_of_the_compacted_files_once`,
+`an_index_takes_no_definition_above_the_durable_position_and_is_dropped_if_the_mark_moved`.
 
 ## Q-13290 — A file recorded lost inside a range already recorded: what the call returns (lead)
 Lead, API. Found with Q-13286. Scenario: a compacted file of a released prefix is recorded lost and the store restarts;
@@ -16968,14 +16974,18 @@ that did not happen.
 several files names one. It now returns the report that holds the identity the file's loss was recorded under, so a
 file whose range meets a recorded loss returns that loss, possibly under a lower identity with the file's own in
 `absorbed`, and a second call for either file returns the same. No restart is needed for this: the ranges of two files
-of one run overlap. (b) The start was not right. A segment a valid residence record names is released, so its absence
+of one run overlap. The report may have `recorded` false: a loss found in the log but not yet recorded, as of a batch
+whose facts lie in two files, joins the file's and makes it longer than its record (Q-200). The call returned
+`OutcomeUnknown` for that one too. (b) The start was not right. A segment a valid residence record names is released, so its absence
 is not a loss. With no sealed segment of its generation left, a start took the generation's first position as the log's
 start and recorded the whole released range as lost. It now starts the chain one past the released prefix of that
 generation (`spec.md` §3 Recovery rule 2, `format.md` A.4), and a loss at the head of the kept log, or a tail lost with
 no segment left, starts there. Without a residence record, or with one of an earlier generation, the anchor is the
-generation's first position as before. §7 never releases the highest sealed segment, in the model either, so a store
+generation's first position as before. A released description that carries no range ends the known prefix, so what is
+released above it is still recorded as lost, as all of it was before (inferred, not run). §7 never releases the highest sealed segment, in the model either, so a store
 that follows it meets (b) only where that segment is lost by other means; the model is unchanged. Tests:
 `a_file_lost_inside_a_recorded_loss_returns_the_loss_that_took_it_in`,
+`a_file_lost_beside_an_unrecorded_loss_returns_the_loss_that_holds_both`,
 `a_start_with_every_sealed_segment_released_records_no_loss`,
 `a_loss_at_the_head_of_the_kept_log_starts_above_the_released_prefix`,
 `a_lost_tail_with_no_segment_left_starts_above_the_released_prefix`,
@@ -16999,9 +17009,13 @@ row was an error on a sound store, and after Q-12958 there was none, so that nei
 checked and a store that lost its status file looked sound.
 **Settled.** Where a derived file is gone at its read and the first listing holds a newer one of its family, that one
 has its own row. Otherwise `derived/` is listed again, and every newer file of the family is verified and has the row
-in its place; one that is gone too has the directory listed again, at most three times in all, then no row. With no
+in its place; one that is gone too has the directory listed again, at most three times in all, then no row, also where
+nothing newer is left: a file that was there a moment ago was the writer's, so the family is being replaced. With no
 newer file at the first new listing the gone file is an error (A.18), but for the families of Q-13600. This is done at
-the file's place in the walk: the mark is read after `derived/`, so a newer file is judged against a later mark.
+the file's place in the walk: the mark is read after `derived/`, so a newer file is judged against a later mark. The
+manifest was read before it, so a tree root of a writer that started in between names a `manifest_end` past the length
+`verify` read and would be called an error (inferred, not run): it takes a restart and two new roots within one
+`verify`, since a running writer keeps the `manifest_end` of its start.
 Tests: `a_status_file_replaced_between_the_listing_and_its_read_is_verified_in_its_newer_form`,
 `a_damaged_newer_status_file_is_an_error`, `a_status_file_gone_with_no_newer_one_is_an_error`,
 `a_status_file_gone_beside_a_newer_listed_one_has_no_row`,
@@ -17066,6 +17080,13 @@ and `Snapshot::fact_count` reads the whole history of the series, as a stream wi
 alternative for the count was an error; a count from the index alone would be low with nothing to show it. The
 `lateness_reference` of `SeriesInfo` is still that of the kept log's facts, so after a release it can be older than the
 true one, or absent, as in the state of Q-13299.
+These reads take the compacted files for every series, so while one file is unreadable they refuse every series, one
+with no fact in it too, and `facts` with them, whether or not a prefix is released. A reader whose state is whole still
+answers. Over a released prefix this ends when the file is recorded lost; while the log still holds the file's facts
+that call is refused (`LogHolds`), and it ends when the reader is opened again. The index alone is no substitute: it
+lacks a damaged batch that only the compacted copy serves, and would count too few with nothing to show it. Refusing
+only the series the file holds is a possible later change. Pinned by
+`a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_a_whole_one_none`.
 **Provisional default (recommended).** As built. A reader that seeds a new state after a recorded loss would remove the
 searches, the count's read and the older reference together; it belongs with Q-13299.
 **Settle by.** The change that settles Q-13299.

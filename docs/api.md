@@ -648,7 +648,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
   find damage (Q-1060) or for a broken state (Q-1006), which takes the definitions below the kept log from the
-  compacted files and searches there for live values too (Q-13289, Q-13598).
+  compacted files and searches there for live values too (Q-13289, Q-13598). While one compacted file is unreadable
+  such a state refuses `series`, `live`, `facts` and the fact count of every series, naming the file, whether or not a
+  prefix is released, until the file is recorded lost or the reader is opened again.
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,
@@ -1067,7 +1069,8 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
 // already lost returns the same report. A file whose range meets a loss already recorded joins it: the report is that
-// loss's, possibly under a lower identity, with the file's own in `absorbed` (Q-13290).
+// loss's, possibly under a lower identity, with the file's own in `absorbed` (Q-13290). Its
+// `recorded` is false where the file's loss joined one found in the log that no record holds yet.
 // Backup: a verified copy of the file in the bucket may still replace it, and the
 // bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
 // unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only

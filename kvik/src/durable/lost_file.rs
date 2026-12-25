@@ -340,11 +340,12 @@ impl Writer {
     }
 
     /// The loss report the records give for a file named under `ids` (W4: the watch catches up from the manifest
-    /// first): a loss of several files gives one `file_id` only, and may be reported under a lower identity.
+    /// first): a loss of several files gives one `file_id` only, and may be reported under a lower identity, unrecorded
+    /// where an unrecorded one made it longer (Q-200).
     fn report_of(&self, ids: &BTreeSet<Position>) -> Result<LossReport, RecordLostError> {
         self.losses()
             .into_iter()
-            .find(|l| l.recorded && identities(l).any(|i| ids.contains(&i)))
+            .find(|l| identities(l).any(|i| ids.contains(&i)))
             .ok_or_else(|| self.append_failed())
     }
 }
