@@ -32,6 +32,8 @@ use crate::env::{Env, ManualClock, MemFs};
 mod consumer_property;
 #[path = "hole/consumers.rs"]
 mod consumers;
+#[path = "hole/listing.rs"]
+pub(super) mod listing;
 #[path = "hole/looks.rs"]
 mod looks;
 #[path = "hole/scan.rs"]
@@ -225,7 +227,7 @@ impl Base {
         let slot = SlotSource::default();
         let _ = slot.0.set(self.slot());
         let segments = SlotSegments {
-            slot,
+            slot: slot.clone(),
             attached: gauge.clone(),
             latch: latch.clone(),
             by: Recorder::default(),
@@ -252,6 +254,7 @@ impl Base {
         };
         Direct {
             b: self.clone(),
+            slot,
             latch,
             blocks,
             way,
@@ -318,6 +321,7 @@ impl Base {
 /// A started store's examination and what its readers note.
 pub(super) struct Direct {
     pub(super) b: Base,
+    slot: SlotSource,
     pub(super) latch: Arc<Latch>,
     pub(super) blocks: Arc<Blocks>,
     way: Arc<Mutex<Option<BTreeSet<u64>>>>,

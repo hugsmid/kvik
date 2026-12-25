@@ -11,7 +11,7 @@ use super::super::repair::copy::{CopyAnswer, CopyOracle};
 use super::super::repair::segment::Listed;
 use super::super::repair::segment::hole::ranges::{Ranges, minus};
 use super::super::repair::segment::hole::{Below, Described, HoleLoss, Stands};
-use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder, positions};
+use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder};
 use super::segment_loss::listed;
 use super::{DriveError, StoreManifest};
 
@@ -141,9 +141,8 @@ impl StoreManifest {
             let spans: Vec<LostSpan> = s.spans.iter().flat_map(|l| l.clip(&missing)).collect();
             self.lose((s.generation, s.file_id), &spans, by, written_at, found)?;
             let c = self.appender.catalogue();
-            let held = minus(vec![range], &positions(&s.spans));
             let left = owed(c, s.generation, range, &Damaged::of(marked, c));
-            if !minus(left, &held).is_empty() {
+            if !minus(left, &s.held).is_empty() {
                 return Ok(Described::Refused);
             }
         }

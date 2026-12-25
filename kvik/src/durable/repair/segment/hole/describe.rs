@@ -11,7 +11,7 @@ use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::Fs;
 use kvik_log::header::HEADER_LEN;
 use kvik_log::name::SegmentName;
-use kvik_log::scan::{ScanLimit, scan};
+use kvik_log::scan::{ScanLimit, ScanReport, scan};
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DescribeError, describe_sealed};
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use super::super::loss::{LostSpan, spans};
 use super::super::{Parts, Retry};
 use super::look::{Names, Place};
+use super::ranges::Ranges;
 use super::{Below, Records};
 use crate::durable::loss::Latch;
 use crate::durable::release::DeviceReadBack;
@@ -35,7 +36,9 @@ pub(crate) struct Stands {
     pub(crate) hash: [u8; 32],
     /// `None` for one that no position is left to.
     pub(crate) range: Option<(u64, u64)>,
-    /// The positions of `range` that no verified batch holds.
+    /// The positions of `range` that verified batches hold, or that no byte stands for ([`spans`]).
+    pub(crate) held: Ranges,
+    /// The others.
     pub(crate) spans: Vec<LostSpan>,
     /// Header, trailer and `file_crc32c` agree.
     pub(crate) sound: bool,
@@ -54,6 +57,24 @@ impl Stands {
             inputs: Vec::new(),
         }
     }
+}
+
+/// The positions of `first..=last` that need no loss. Not taken from the lost spans, which are checked against them.
+fn held(report: &ScanReport<'_>, (first, last): (u64, u64)) -> Ranges {
+    let mut out = Vec::with_capacity(report.batches.len());
+    let (mut next, mut from) = (first, HEADER_LEN as u64);
+    for b in &report.batches {
+        let c = &b.commit;
+        let gap = b.offset <= from;
+        let lowest = if gap { next } else { c.first_sequence };
+        out.push((lowest.min(c.first_sequence), c.last_sequence));
+        next = c.last_sequence.saturating_add(1);
+        from = b.end();
+    }
+    if report.seal.as_ref().is_some_and(|s| s.start <= from) && next <= last {
+        out.push((next, last));
+    }
+    out
 }
 
 /// What came of asking for a description.
@@ -243,6 +264,7 @@ impl Sight {
             file_id,
             hash: Sha256::digest(bytes).into(),
             range,
+            held: range.map_or(Vec::new(), |r| held(&s, r)),
             spans: lost.unwrap_or_default(),
             sound: base.is_some() && s.seal.as_ref().is_some_and(|s| s.file_crc_matches(bytes)),
         }))
@@ -386,6 +408,7 @@ impl Describe {
         match describe_sealed(&*self.fs, &self.dir.join(LOG_DIR), &id) {
             Ok(f) if f.sha256 == s.hash => Ok(Some(Stands {
                 range: f.sequences,
+                held: f.sequences.into_iter().collect(),
                 spans: Vec::new(),
                 ..s.clone()
             })),
