@@ -736,6 +736,8 @@ fn a_held_manifest_makes_no_run() {
         },
     });
     r.until("held found", || {
+        // The store's own lister may hold the slot, and the plan then waits a minute of the real clock.
+        job.replan();
         if job.next() != Next::Idle {
             job.step();
         }
