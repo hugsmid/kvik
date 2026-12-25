@@ -536,6 +536,7 @@ impl Writer {
         let made = super::repair_copy::MadeWithout {
             fs: env.fs.clone(),
             dir: dir.clone(),
+            store_id: descriptor.store_id,
             fold: hook.fold.clone(),
             dirty: dirty.clone(),
         };

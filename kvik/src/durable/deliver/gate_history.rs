@@ -1,10 +1,11 @@
 //! The gates core's history reads on the durable backend (Q-1880, Q-2001): the series' facts at or before a position,
-//! read from the log, judged by the same rules as the tests' double ([`Replay`]).
+//! read from the log above C(g) and from the compacted files at or below it (Q-13612), judged by the same rules as the
+//! tests' double ([`Replay`]).
 
 mod blocks;
 mod owned;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -18,6 +19,8 @@ use super::{Deliverer, next};
 use crate::durable::gates::core_value;
 use crate::durable::index::quality_out;
 use crate::durable::keys::OnLog;
+use crate::durable::keys::chunks::{ChunkFacts, union};
+use crate::durable::read::chunks::Chunks;
 use crate::gates::{FactItem, History, HistoryError, Replay, SeriesParams, SeriesState};
 use crate::wfold::Sourced;
 use blocks::{Blocks, Of};
@@ -79,6 +82,8 @@ fn item_of(row: &FactRow, spec: Option<&crate::series::SeriesSpec>) -> FactItem 
 pub(super) trait Kept {
     /// Runs `f` on the log, or fails when there is none to read.
     fn on_log<R>(&self, f: impl FnOnce(&mut OnLog<'_>) -> R) -> Result<R, HistoryError>;
+    /// Runs `f` on the compacted files.
+    fn on_files<R>(&self, f: impl FnOnce(&ChunkFacts) -> R) -> R;
     /// Counts a read asked for.
     fn asked(&self);
     /// Counts the facts a read found.
@@ -91,20 +96,22 @@ pub(super) trait Kept {
     fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError>;
 }
 
-/// [`History`] over the log of `d`: a series' facts read through the segment indexes (`format.md` A.8), once
+/// [`History`] over the log and the compacted files of `d`: a series' facts read through their indexes, once
 /// per series, position and window for the core call it serves, so a reseed reads each series once for all its gates
 /// (Q-2001). A read takes the facts from a window before the time asked about and answers from them only where
 /// the facts before it cannot change the answer; otherwise it widens the window, at last to the whole series. A
 /// window's readings are read in [`Blocks`].
 pub(super) struct LogHistory<'a, K = Deliverer> {
     d: &'a K,
+    /// The compacted files at the first read; `None` where the manifest cannot be read.
+    chunks: OnceCell<Option<Chunks>>,
     read: RefCell<HashMap<WindowKey, Option<Rc<Window>>>>,
     blocks: RefCell<Blocks>,
     params: RefCell<HashMap<(SeriesId, Position), SeriesParams>>,
 }
 
 fn unreadable() -> HistoryError {
-    HistoryError("the log could not be read".into())
+    HistoryError("the log or a compacted file could not be read".into())
 }
 
 impl Kept for Deliverer {
@@ -115,6 +122,10 @@ impl Kept for Deliverer {
             lost: &self.damaged,
             latch: &self.latch,
         }))
+    }
+
+    fn on_files<R>(&self, f: impl FnOnce(&ChunkFacts) -> R) -> R {
+        f(&self.chunks.borrow())
     }
 
     fn asked(&self) {
@@ -177,13 +188,21 @@ impl<'a, K: Kept> LogHistory<'a, K> {
     pub(super) fn new(d: &'a K) -> Self {
         LogHistory {
             d,
+            chunks: OnceCell::new(),
             read: RefCell::default(),
             blocks: RefCell::default(),
             params: RefCell::default(),
         }
     }
 
-    /// One read of the log: the facts with `t` in `lo..=hi`, in position order.
+    fn chunks(&self) -> Result<&Chunks, HistoryError> {
+        self.chunks
+            .get_or_init(|| self.d.on_files(ChunkFacts::chunks))
+            .as_ref()
+            .ok_or_else(unreadable)
+    }
+
+    /// One read of the log and the files: the facts with `t` in `lo..=hi`, in position order.
     fn facts(
         &self,
         series: SeriesId,
@@ -192,10 +211,15 @@ impl<'a, K: Kept> LogHistory<'a, K> {
         through: Position,
     ) -> Result<Vec<FoundFact>, HistoryError> {
         self.d.asked();
-        let facts = self
+        let chunks = self.chunks()?;
+        let (span, at) = ((lo, hi), (None, log_pos(through)));
+        let log = self
             .d
-            .on_log(|on| on.within(series.0, lo, hi, None, log_pos(through)))?
+            .on_log(|on| on.within(series.0, span, at, chunks))?
             .ok_or_else(unreadable)?;
+        let files = self.d.on_files(|f| f.within(chunks, series.0, span, at));
+        // Below C(g) the files, above it the log.
+        let facts = union(log, files.ok_or_else(unreadable)?);
         #[cfg(test)]
         self.d.found(facts.len() as u64);
         Ok(facts)
@@ -222,7 +246,12 @@ impl<'a, K: Kept> LogHistory<'a, K> {
         let upto = log_pos(through);
         // Whether a fact before the window may be committed after its first (a backfill it cannot see), and whether
         // any fact is before it at all.
-        let before = |on: &mut OnLog, above| on.any(series.0, i64::MIN, lo - 1, above, upto);
+        let chunks = self.chunks()?;
+        let before = |on: &mut OnLog, above| {
+            let (span, at) = ((i64::MIN, lo - 1), (above, upto));
+            on.any(series.0, span, at, chunks)
+                || self.d.on_files(|f| f.any(chunks, series.0, span, at))
+        };
         let (backfilled, whole) = self.d.on_log(|on| match facts.first() {
             _ if lo == i64::MIN => (false, true),
             None => (false, !before(on, None)),

@@ -15,7 +15,7 @@ use kvik_model::types::SeriesId;
 
 use super::gate_history::{Matching, log_pos, note_matching};
 use super::gate_resume::{Attach, AttachJudged};
-use super::gates::{Placed, Row, before, enqueue};
+use super::gates::{Placed, Row, after, before, enqueue};
 use super::{Ctx, Deliverer, Pend, next};
 use crate::gates::{Body, Core, Item};
 pub(crate) use job::Starts;
@@ -104,6 +104,13 @@ fn windowed(i: &Item) -> bool {
 
 fn plain(i: &Item) -> bool {
     matches!(i.body, Body::Fact { .. } | Body::Other)
+}
+
+impl super::Rt {
+    /// Whether `t`, which a start gives, was due before the take made during it.
+    pub(super) fn judged_before_take(&self, t: &MTransition) -> bool {
+        self.gate_retaken.is_some_and(|f| !after(&t.id, f))
+    }
 }
 
 impl Deliverer {
@@ -407,6 +414,9 @@ impl Deliverer {
         if let Some(floor) = self.gate_floor_now(ctx) {
             self.gate_timers_of(name, floor, Placed::ById);
         }
+        if let Some(rt) = self.consumers.get_mut(name) {
+            rt.gate_retaken = None;
+        }
     }
 
     /// Queues a transition the queue already reaches past, at its place; whether it did. The queue may hold twice its
@@ -428,7 +438,7 @@ impl Deliverer {
         self.gate_flush(name, Some(at), false);
         let rt = self.consumers.get_mut(name).expect("looked up above");
         if rt.queue.len() < capacity.saturating_mul(2) {
-            enqueue(rt, t.clone(), false);
+            enqueue(rt, t.clone(), rt.judged_before_take(t));
             self.changed(name);
             return true;
         }

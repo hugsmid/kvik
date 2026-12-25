@@ -12,6 +12,7 @@ use kvik_log::writer::Position as LogPos;
 
 use super::{Found, LocalFacts};
 use crate::durable::history::Key;
+use crate::durable::index::Stored;
 use crate::durable::loss::Latch;
 use crate::durable::read::chunk_source::{Carried, ChunkSource, parts_of};
 use crate::durable::read::chunks::{Chunks, linear};
@@ -39,6 +40,21 @@ const TOP: LogPos = LogPos {
     sequence: u64::MAX,
 };
 
+fn every(
+    series: &[u32],
+    (from, to): (i64, i64),
+    (above, upto): (Option<LogPos>, LogPos),
+) -> Pass<'_> {
+    Pass {
+        series,
+        from,
+        to,
+        above,
+        upto,
+        revisions: true,
+    }
+}
+
 impl ChunkFacts {
     pub(crate) fn new(
         fs: Arc<dyn Fs>,
@@ -55,25 +71,24 @@ impl ChunkFacts {
         }
     }
 
+    /// The same files, to be read by another thread.
+    pub(crate) fn apart(&self) -> Self {
+        Self::new(
+            self.fs.clone(),
+            self.dir.clone(),
+            self.store_id,
+            self.latch.clone(),
+        )
+    }
+
     /// `None` when the manifest exists and cannot be read: every key it may hold is unreadable (Q-4441).
-    fn chunks(&self) -> Option<Chunks> {
+    pub(crate) fn chunks(&self) -> Option<Chunks> {
         Chunks::try_read(&*self.fs, &self.dir, &self.store_id, u64::MAX).ok()
     }
 
-    fn read(&self, chunks: &Chunks, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
-        self.read_in(chunks, series, (from, to), (None, TOP))
-    }
-
-    /// The facts with `t` in `from..=to` at the positions above `above` up to `upto`.
-    fn read_in(
-        &self,
-        chunks: &Chunks,
-        series: u32,
-        (from, to): (i64, i64),
-        (above, upto): (Option<LogPos>, LogPos),
-    ) -> Option<Vec<FoundFact>> {
-        if chunks.files().is_empty() {
-            return Some(Vec::new());
+    fn pass(&self, chunks: &Chunks, pass: &Pass<'_>, budget: u64) -> Option<Read> {
+        if chunks.files().is_empty() || pass.series.is_empty() {
+            return Some(Read::Rows(Vec::new()));
         }
         let mut source = ChunkSource {
             fs: &*self.fs,
@@ -85,25 +100,49 @@ impl ChunkFacts {
             blocks: 0,
             carried: &self.carried,
         };
-        let pass = Pass {
-            series: &[series],
-            from,
-            to,
-            above,
-            upto,
-            revisions: true,
+        source.read(pass, budget, 0).ok()
+    }
+
+    fn facts(&self, chunks: &Chunks, pass: &Pass<'_>) -> Option<Vec<FoundFact>> {
+        let Some(Read::Rows(rows)) = self.pass(chunks, pass, u64::MAX) else {
+            return None;
         };
-        match source.read(&pass, u64::MAX, 0) {
-            Ok(Read::Rows(rows)) => Some(
-                rows.into_iter()
-                    .map(|s| FoundFact {
-                        position: s.position,
-                        received_at: s.received_at,
-                        row: s.row,
-                    })
-                    .collect(),
-            ),
-            _ => None,
+        let fact = |s: Stored| FoundFact {
+            position: s.position,
+            received_at: s.received_at,
+            row: s.row,
+        };
+        Some(rows.into_iter().map(fact).collect())
+    }
+
+    fn read(&self, chunks: &Chunks, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
+        self.within(chunks, series, (from, to), (None, TOP))
+    }
+
+    /// The facts of `series` with `t` in `from..=to` that `chunks` holds at positions above `above` and at or below
+    /// `upto`; `None` when a file that may hold one could not be read.
+    pub(crate) fn within(
+        &self,
+        chunks: &Chunks,
+        series: u32,
+        (from, to): (i64, i64),
+        (above, upto): (Option<LogPos>, LogPos),
+    ) -> Option<Vec<FoundFact>> {
+        let series = &[series];
+        self.facts(chunks, &every(series, (from, to), (above, upto)))
+    }
+
+    /// Whether [`ChunkFacts::within`] may find a fact: it keeps none, and says yes when a file could not be read.
+    pub(crate) fn any(
+        &self,
+        chunks: &Chunks,
+        series: u32,
+        span: (i64, i64),
+        positions: (Option<LogPos>, LogPos),
+    ) -> bool {
+        match self.pass(chunks, &every(&[series], span, positions), 1) {
+            Some(Read::Rows(rows)) => !rows.is_empty(),
+            Some(Read::TooMany) | None => true,
         }
     }
 
@@ -116,9 +155,6 @@ impl ChunkFacts {
         last: LogPos,
     ) -> Option<Vec<FoundFact>> {
         let chunks = self.chunks()?;
-        if chunks.files().is_empty() || series.is_empty() {
-            return Some(Vec::new());
-        }
         let above = match (first.generation, first.sequence.checked_sub(1)) {
             (generation, Some(sequence)) => Some(LogPos {
                 generation,
@@ -130,35 +166,8 @@ impl ChunkFacts {
                 sequence: u64::MAX,
             }),
         };
-        let mut source = ChunkSource {
-            fs: &*self.fs,
-            dir: &self.dir,
-            store_id: self.store_id,
-            chunks: &chunks,
-            history: true,
-            latch: &self.latch,
-            blocks: 0,
-            carried: &self.carried,
-        };
-        let pass = Pass {
-            series,
-            from: i64::MIN,
-            to: i64::MAX,
-            above,
-            upto: last,
-            revisions: true,
-        };
-        let Ok(Read::Rows(rows)) = source.read(&pass, u64::MAX, 0) else {
-            return None;
-        };
-        let mut facts: Vec<FoundFact> = rows
-            .into_iter()
-            .map(|s| FoundFact {
-                position: s.position,
-                received_at: s.received_at,
-                row: s.row,
-            })
-            .collect();
+        let all = (i64::MIN, i64::MAX);
+        let mut facts = self.facts(&chunks, &every(series, all, (above, last)))?;
         facts.sort_by_key(|f| f.position);
         Some(facts)
     }
@@ -190,7 +199,7 @@ impl ChunkFacts {
                     .sequence
                     .checked_sub(back)
                     .map(|sequence| LogPos { sequence, ..top });
-                let mut rows = self.read_in(&chunks, series, (from, to), (above, top))?;
+                let mut rows = self.within(&chunks, series, (from, to), (above, top))?;
                 rows.sort_unstable_by_key(|f| std::cmp::Reverse(f.position));
                 for f in rows {
                     if looked.is_some_and(|p| f.position >= p) {

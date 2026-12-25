@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use kvik_files::catalogue::{Catalogue, FileEntry};
+use kvik_files::catalogue::{Catalogue, FileEntry, LostFile};
 use kvik_files::compaction::{Judgement, compacted_through, judge};
 use kvik_files::desc::{FileClass, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
@@ -46,6 +46,8 @@ pub(crate) struct Chunks {
     /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
     /// C-1) and compacted files recorded lost.
     withheld: Arc<[(LogPos, LogPos)]>,
+    /// Ranges of the compacted files recorded lost and listed again since, retired or not (Q-13257).
+    back: Arc<[(LogPos, LogPos)]>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -117,6 +119,7 @@ impl Chunks {
             below: PMap::from_sorted(below),
             through,
             withheld: withheld_of(c),
+            back: back_of(c),
             witness: None,
         })
     }
@@ -272,6 +275,11 @@ impl Chunks {
         &self.withheld
     }
 
+    /// Ranges of files that are back: see the field.
+    pub(crate) fn back(&self) -> &[(LogPos, LogPos)] {
+        &self.back
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
@@ -372,6 +380,23 @@ impl Described {
     }
 }
 
+/// The range of a lost file: its description's, else that of its record.
+fn range_of(c: &Catalogue, l: &LostFile) -> ((u32, u64), (u32, u64)) {
+    c.file(l.file)
+        .and_then(|e| e.description.range)
+        .unwrap_or((l.record.first, l.record.last))
+}
+
+/// [`Chunks::back`] of `c`.
+fn back_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
+    c.losses()
+        .flat_map(|l| l.files.iter())
+        .filter(|f| c.is_back(f))
+        .map(|l| range_of(c, l))
+        .map(|(a, b)| (pos(a), pos(b)))
+        .collect()
+}
+
 /// [`Chunks::withheld`] of `c`: the log segments in `file_id` order, then the lost files.
 fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
     let mut left_out: Vec<_> = c
@@ -390,11 +415,7 @@ fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
     let lost = c
         .lost_files()
         .filter(|l| l.file.kind == kind::COMPACTED)
-        .map(|l| {
-            c.file(l.file)
-                .and_then(|e| e.description.range)
-                .unwrap_or((l.record.first, l.record.last))
-        });
+        .map(|l| range_of(c, l));
     left_out
         .into_iter()
         .map(|(_, range)| range)

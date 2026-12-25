@@ -211,8 +211,9 @@ impl Writer {
     }
 
     /// Takes into the decisions the calls acknowledged since the last decision, in call order up to the first still
-    /// pending, and the ranges the scanning readers of this process found lost (Q-923); `next` is the call being
-    /// decided. Calls known to be acknowledged need no tracking: a later outcome resting on them is final.
+    /// pending, the ranges the scanning readers of this process found lost (Q-923), and the files listed again
+    /// (Q-13257); `next` is the call being decided. Calls known to be acknowledged need no tracking: a later outcome
+    /// resting on them is final.
     fn settle(&self, d: &mut Decider, next: u64) {
         let mut inflight = lock(&self.inflight);
         let acks = inflight.iter().map(|(call, c)| {
@@ -225,6 +226,9 @@ impl Writer {
         let seen = d.settle(acks, next, &self.latch.take_fresh());
         for call in seen {
             inflight.remove(&call);
+        }
+        for newest in self.latch.take_claims() {
+            d.claim(&newest);
         }
     }
 

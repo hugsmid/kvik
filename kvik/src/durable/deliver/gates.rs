@@ -295,6 +295,13 @@ impl Deliverer {
             .consumers
             .get(name)
             .is_some_and(|rt| rt.gates.is_some());
+        let retaken = (again && self.gate_starting(name)).then(|| Frontier {
+            at: core_pos(self.head),
+            now: self.gate_floor.unwrap_or(i64::MIN),
+        });
+        if let Some(rt) = self.consumers.get_mut(name) {
+            rt.gate_retaken = retaken;
+        }
         if again && has {
             let rt = self.consumers.get_mut(name).expect("taken");
             let run = rt.gates.as_mut().expect("looked at above");
@@ -556,6 +563,7 @@ impl Deliverer {
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
+        let replayed = rt.judged_before_take(&t);
         let Some(run) = rt.gates.as_mut() else { return };
         run.hold();
         if run.quiet {
@@ -580,11 +588,11 @@ impl Deliverer {
                 run.dropped = run.dropped.max(Some(t.id));
                 self.stats.transitions_not_delivered += 1;
             } else {
-                run.deferred.push_back((t, false));
+                run.deferred.push_back((t, replayed));
             }
             return;
         }
-        enqueue(rt, t, false);
+        enqueue(rt, t, replayed);
         self.changed(name);
     }
 

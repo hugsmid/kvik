@@ -312,6 +312,8 @@ impl State {
         self.latest_t = self.latest_t.max(Some(t));
         self.unsure_until = self.unsure_until.max(Some(t));
         self.ahead_lost |= t > now;
+        // Without a fact folded its last arrival is not known: a seeded start asks the log, as for a revisable one.
+        self.counts.last_revisable = true;
     }
 
     /// Takes the lateness reference of facts the state was not given.

@@ -13,6 +13,7 @@ use kvik_files::record::{Body, Record};
 use kvik_log::fs::{FileIdentity, Fs, FsFile};
 use kvik_log::reader::ManifestWitness;
 
+use super::back_of;
 use super::{Chunks, ChunksError, Unreadable, live_file, open_manifest, withheld_of};
 
 /// See the module documentation.
@@ -173,6 +174,7 @@ fn apply(
         .iter()
         .any(|r| matches!(&r.body, Body::Publish(p) if !p.left_out.is_empty()));
     if !touched.is_empty() {
+        view.back = back_of(c);
         let lost: BTreeSet<FileRef> = c.lost_files().map(|l| l.file).collect();
         for f in touched {
             // A loss recorded before its file was listed takes the file's range from here on.

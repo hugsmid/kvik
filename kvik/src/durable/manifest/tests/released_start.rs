@@ -737,6 +737,7 @@ mod executor_reseal_premise;
 mod export;
 #[cfg(test)]
 mod gate_replay;
+mod gates;
 #[cfg(test)]
 mod image;
 #[cfg(test)]
@@ -745,6 +746,7 @@ mod lease_scan;
 #[cfg(test)]
 mod listed_loss;
 mod live_charts;
+mod live_released;
 mod live_reseed;
 mod live_rows;
 #[cfg(test)]

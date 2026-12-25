@@ -15,6 +15,7 @@ use kvik_model::types::{Position, SeriesId};
 use super::{Kept, core_pos, defined, item_of, params_changed};
 use crate::durable::deliver::Deliverer;
 use crate::durable::keys::OnLog;
+use crate::durable::keys::chunks::ChunkFacts;
 use crate::durable::loss::{Latch, Regions};
 use crate::durable::routing::View;
 use crate::gates::{FactItem, HistoryError, SeriesParams};
@@ -52,6 +53,7 @@ pub(in crate::durable::deliver) struct Known {
     matching: Matching,
     lost: Regions,
     latch: Arc<Latch>,
+    files: ChunkFacts,
 }
 
 /// Log reads made, for the deliverer's counts.
@@ -101,6 +103,10 @@ impl Kept for Owned<'_> {
             lost: &self.known.lost,
             latch: &self.known.latch,
         }))
+    }
+
+    fn on_files<R>(&self, f: impl FnOnce(&ChunkFacts) -> R) -> R {
+        f(&self.known.files)
     }
 
     fn asked(&self) {
@@ -168,6 +174,7 @@ impl Deliverer {
             matching,
             lost: self.damaged.clone(),
             latch: self.latch.clone(),
+            files: self.chunks.borrow().apart(),
         }
     }
 }

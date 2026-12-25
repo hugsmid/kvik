@@ -576,7 +576,7 @@ fn latest_answers(r: &Rig, id: SeriesId) -> [Result<String, QueryError>; 3] {
     ]
 }
 
-/// The answers say the released row cannot be read: loud, not the value.
+/// The answers hold the released row, from its compacted file.
 #[test]
 fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release_never_none() {
     let t = NOW - 1_000 * HOUR_NS;
@@ -589,10 +589,7 @@ fn live_and_latest_two_starts_after_a_power_loss_answer_as_after_a_clean_release
     assert_eq!(entry(&r, ids[0]).unwrap().candidate.unwrap().t, t);
     let got = latest_answers(&r, ids[0]);
     for (got, want) in got.iter().zip(&want) {
-        assert!(
-            matches!(got, Err(QueryError::NotAvailable { .. })),
-            "{got:?}"
-        );
+        assert!(got.as_ref().is_ok_and(|v| v.contains("HIGH")), "{got:?}");
         assert_eq!(format!("{got:?}"), format!("{want:?}"));
     }
 }

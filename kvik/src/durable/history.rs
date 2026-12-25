@@ -263,9 +263,27 @@ impl History {
         }
     }
 
-    /// Raises a series' floor above `t` for a start that read no fact the compacted files alone hold (Q-11597): each
-    /// key at or below `t` then takes the slow path, which reads those files.
+    #[cfg(test)]
     pub(crate) fn claim_through(&mut self, id: u32, t: i64, span: i64) {
+        self.claim(&BTreeMap::from([(id, t)]), |_| span);
+    }
+
+    /// Raises the floor of each series of `newest` above its `t` there, for facts only the compacted files hold: a
+    /// start read none (Q-11597), or a file is listed again (Q-13257). Each key at or below it then takes the slow
+    /// path, which reads those files; a fact in flight that leaves memory joins the overlay.
+    pub(crate) fn claim(&mut self, newest: &BTreeMap<u32, i64>, span: impl Fn(u32) -> i64) {
+        for (&id, &t) in newest {
+            self.raise_floor(id, t, span(id));
+        }
+        let below = |&(id, t): &Key| newest.get(&id).is_some_and(|&n| t <= n);
+        let gone: Vec<Key> = self.revised.keys().copied().filter(below).collect();
+        for key in gone {
+            self.evict_revised(key);
+        }
+        self.revised_order.retain(|k| !below(k));
+    }
+
+    fn raise_floor(&mut self, id: u32, t: i64, span: i64) {
         let fixed = self.span;
         let s = match self.series.entry(id) {
             Slot::Occupied(e) => e.into_mut(),
@@ -285,24 +303,12 @@ impl History {
                 least,
             },
         };
-        while let Some((u, _)) = s.window.front()
-            && !s.floor.holds(*u)
-        {
-            let (_, k) = s.window.pop_front().expect("looked at above");
+        let leave = s.window.partition_point(|(u, _)| !s.floor.holds(*u));
+        let gone: Vec<(i64, Known)> = s.window.drain(..leave).collect();
+        for (u, k) in gone {
             self.bytes -= window_bytes(&k);
+            self.overlay((id, u), k);
         }
-        let below = |&(i, u): &Key| i == id && u <= t;
-        for key in self
-            .revised
-            .keys()
-            .copied()
-            .filter(below)
-            .collect::<Vec<_>>()
-        {
-            let facts = self.revised.remove(&key).expect("listed above");
-            self.bytes -= REVISED_ENTRY + facts.iter().map(revised_fact_bytes).sum::<usize>();
-        }
-        self.revised_order.retain(|k| !below(k));
     }
 
     /// The facts of a key, or that the slow path must read it.

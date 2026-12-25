@@ -252,6 +252,11 @@ impl Index {
         true
     }
 
+    /// Whether it holds the registry entry at `p`.
+    pub(crate) fn has_entry(&self, p: LogPos) -> bool {
+        self.entries.get(&p).is_some()
+    }
+
     /// An index that keeps no facts: [`Index::series_facts`] and the calls on facts see none.
     pub(crate) fn without_facts() -> Self {
         Index {

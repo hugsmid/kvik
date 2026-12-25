@@ -1035,6 +1035,9 @@ rules, identities and resume.
   still finds the rewrite. Where a prefix may have been released (a log segment the manifest lists is gone from
   the log directory, or the manifest or that directory cannot be read), a reader that cannot read, replay or judge
   the catalogue returns an error, the query view's round included; before the first release it reads the log alone.
+  A live state counts the facts at positions the reader did not fold, those of a released prefix or of a file listed
+  again after a loss, from the compacted files; where one that may hold a later fact cannot be read, the live state
+  is an error, never none and never an older fact (Q-13608).
 - **Derived files** (`format.md` A.18): the log directory (the sealed segments, with their sequence and commit-time
   ranges, checked against the catalogue), the series directory (per series, as of a position: the latest recorded
   `t`, the lateness reference, counts, the live candidate and the next pending fact, and what a seeded start

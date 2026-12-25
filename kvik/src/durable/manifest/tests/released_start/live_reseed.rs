@@ -22,23 +22,23 @@ use crate::types::Position;
 
 /// The clock's step between two calls: inside the default `cut_max_age`, so the session never closes `Idle`.
 const STEP: Duration = Duration::from_secs(20 * 60);
-const TEN_HOURS: Duration = Duration::from_secs(10 * 3_600);
+pub(super) const TEN_HOURS: Duration = Duration::from_secs(10 * 3_600);
 
 /// A session called at every [`STEP`], whose long batch interval keeps its reader from any round: the reader falls
 /// behind and does not renew its lease.
-struct Called {
+pub(super) struct Called {
     s: crate::LiveSession,
-    ids: Vec<LiveId>,
+    pub(super) ids: Vec<LiveId>,
     every: Duration,
-    held: BTreeMap<LiveId, Held>,
+    pub(super) held: BTreeMap<LiveId, Held>,
     opened: Position,
-    now: Timestamp,
+    pub(super) now: Timestamp,
     batches: usize,
-    errors: Vec<QueryError>,
+    pub(super) errors: Vec<QueryError>,
 }
 
 impl Called {
-    fn open(r: &Rig, every: Duration, queries: &[Query]) -> Called {
+    pub(super) fn open(r: &Rig, every: Duration, queries: &[Query]) -> Called {
         let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
         let mut s = reader
             .session_with(SessionOptions::new(every, Duration::from_millis(100)))
@@ -73,7 +73,7 @@ impl Called {
     }
 
     /// Whether the call brought a batch.
-    fn call(&mut self) -> bool {
+    pub(super) fn call(&mut self) -> bool {
         match self.s.next(Duration::ZERO) {
             Ok(Some(b)) => {
                 apply(&mut self.held, &b);
@@ -102,7 +102,7 @@ impl Called {
     }
 
     /// Time passes until the interval lets a batch through, and what follows it at once.
-    fn batch(&mut self, r: &Rig) {
+    pub(super) fn batch(&mut self, r: &Rig) {
         let started = r.clock.wall().0;
         loop {
             r.clock.advance(STEP);
@@ -145,14 +145,14 @@ impl Called {
 
 /// How a segment the reader has still to read leaves the log.
 #[derive(Clone, Copy, Debug)]
-enum Gone {
+pub(super) enum Gone {
     Released,
     /// Compacted, with no record of a release (Q-11661).
     Removed,
 }
 
 /// A store with one sealed segment and a session on it.
-fn opened(
+pub(super) fn opened(
     name: &str,
     queries: impl Fn(SeriesId, SeriesId) -> Vec<Query>,
 ) -> (Rig, Arc<Writer>, [SeriesId; 2], Called) {
@@ -166,7 +166,13 @@ fn opened(
 
 /// Has the session take a first fact of each series, commits more of each, and takes away the segments above the one
 /// its reader stands in: with that one when released, the next alone when removed, as the reader holds its own open.
-fn pass_over(r: &Rig, w: &Arc<Writer>, [id, other]: [SeriesId; 2], c: &mut Called, how: Gone) {
+pub(super) fn pass_over(
+    r: &Rig,
+    w: &Arc<Writer>,
+    [id, other]: [SeriesId; 2],
+    c: &mut Called,
+    how: Gone,
+) {
     emit(w, id, 11, "HELD");
     emit(w, other, r.clock.wall().0, "OTHER-HELD");
     c.batch(r);

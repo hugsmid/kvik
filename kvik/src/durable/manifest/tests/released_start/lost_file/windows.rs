@@ -314,7 +314,7 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     // A shutdown before the derived files' start work is done writes none.
     directory_written(&r);
     w.shutdown().unwrap();
-    // Q-13299: a reader that continues the directory this start wrote has the same latest state.
+    // Q-13299: a reader that continues the directory this start wrote counts the released rows too.
     let after = reader(&r);
     let _ = counts(&after, id);
     assert!(after.seeded());
@@ -324,18 +324,18 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
             Ok((state, latest_t(&after, v, u64::from(id.0)).unwrap()))
         })
         .unwrap();
-    assert!(state.map(|t| t.0) < Some(2 * WEEK), "of the kept log alone");
     assert!(newest >= Some(2 * WEEK));
+    assert_eq!(state.map(|t| t.0), newest);
 }
 
-/// Q-11597: the start after a recorded loss folds the kept log alone, whose facts end two weeks before the newest
-/// released ones; the tree it rebuilds covers those weeks only with their rows.
+/// Q-11597: the kept log's facts end two weeks before the newest released ones; the tree the start after a recorded loss
+/// rebuilds covers those weeks only with their rows.
 #[test]
 fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
     rebuilt_after_a_loss("lost-window-newer", false);
 }
 
-/// Q-13299: the job's reader continues the series directory that start wrote, which holds the kept log's times only.
+/// Q-13299: the job's reader continues the series directory that start wrote.
 #[test]
 fn a_tree_rebuilt_from_the_directory_of_a_start_after_a_loss_holds_the_released_rows() {
     rebuilt_after_a_loss("lost-window-directory", true);

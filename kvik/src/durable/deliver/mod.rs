@@ -265,6 +265,9 @@ struct Rt {
     gates: Option<gates::GateRun>,
     /// Its gates are being started off the writer's lock (Q-13449): what is judged once they are.
     gate_start: Option<gate_start::Start>,
+    /// Where its gates stood at a take made during that start: what the start gives up to it was due before the take,
+    /// so it is `replayed` (Q-12815).
+    gate_retaken: Option<crate::gates::Frontier>,
     runners: BTreeMap<u32, Runner>,
     /// A void changed the funnels in force: the runners are synced at the next evaluation.
     stale_runners: bool,

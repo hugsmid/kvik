@@ -1,7 +1,7 @@
 //! The reads a reader makes at a view's cut because its latest values cannot tell (Q-1004): lookups by event time
 //! and by position, the candidates' full facts read once, and the live facts searched for, kept while they hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
@@ -12,8 +12,9 @@ use kvik_log::writer::Position as LogPos;
 use super::{DurableReader, query_error, query_error_at};
 use crate::durable::derived::state::Kept;
 use crate::durable::index::Stored;
+use crate::durable::read::chunk_source::Span;
 use crate::durable::read::latest::{self, Searched};
-use crate::durable::read::source::{Pass, Read, Source};
+use crate::durable::read::source::Read;
 use crate::durable::read::view::View;
 use crate::error::QueryError;
 
@@ -186,16 +187,18 @@ impl DurableReader {
             .filter(|w| !v.chunks().compacted(w.position))
             .copied()
             .collect();
+        // With none left it still judges the cut by the mark.
         let log = self.at_cut(v, |r, lost| r.lookup_at(&above, lost))?;
-        let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.t, w.t)).collect();
+        let ranges: Vec<_> = wanted
+            .iter()
+            .filter(|w| v.chunks().compacted(w.position))
+            .map(|w| (w.series_id, w.t, w.t))
+            .collect();
         let mut found = self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
             .expect("an unbounded budget");
-        found.retain(|f| {
-            wanted
-                .iter()
-                .any(|w| w.series_id == f.row.series_id && w.position == f.position)
-        });
+        let at: BTreeSet<_> = wanted.iter().map(|w| (w.series_id, w.position)).collect();
+        found.retain(|f| at.contains(&(f.row.series_id, f.position)));
         Ok(found)
     }
 
@@ -206,13 +209,13 @@ impl DurableReader {
     fn split(
         &self,
         v: &View,
-        ranges: &[(u32, i64, i64)],
+        ranges: &[Span],
         upto: LogPos,
         mut log: Vec<FoundFact>,
         budget: u64,
     ) -> Result<Option<Vec<FoundFact>>, QueryError> {
         let chunks = v.chunks();
-        if chunks.files().is_empty() {
+        if chunks.files().is_empty() || ranges.is_empty() {
             return Ok(Some(log));
         }
         log.retain(|f| !chunks.compacted(f.position));
@@ -220,27 +223,13 @@ impl DurableReader {
         ranges.sort_unstable();
         ranges.dedup();
         let mut source = self.chunk_source(v, true);
-        let mut held = 0u64;
-        for &(id, from, to) in &ranges {
-            let pass = Pass {
-                series: &[id],
-                from,
-                to,
-                above: None,
-                upto,
-                revisions: true,
-            };
-            match source.read(&pass, budget.saturating_sub(held), 0)? {
-                Read::Rows(rows) => {
-                    held += crate::durable::read::cache::held(&rows);
-                    log.extend(rows.into_iter().map(|s| FoundFact {
-                        position: s.position,
-                        received_at: s.received_at,
-                        row: s.row,
-                    }));
-                }
-                Read::TooMany => return Ok(None),
-            }
+        match source.read_spans(&ranges, None, upto, budget)? {
+            Read::Rows(rows) => log.extend(rows.into_iter().map(|s| FoundFact {
+                position: s.position,
+                received_at: s.received_at,
+                row: s.row,
+            })),
+            Read::TooMany => return Ok(None),
         }
         log.sort_by_key(|f| f.position);
         log.dedup_by_key(|f| (f.position, f.row.series_id));
@@ -352,7 +341,15 @@ impl DurableReader {
             return Ok(Some(s));
         }
         let first = !self.rows_read.swap(true, Ordering::SeqCst);
-        let read = latest::rows_for(self, v, id, k, now, first)?;
+        let read = match latest::rows_for(self, v, id, k, now, first) {
+            Err(QueryError::CutExpired) => {
+                self.rows_read.store(!first, Ordering::SeqCst);
+                return Err(QueryError::CutExpired);
+            }
+            // Another candidate's place may be what cannot be read.
+            Err(_) if first => latest::rows_for(self, v, id, k, now, false)?,
+            read => read?,
+        };
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         rows.extend(read);
         Ok(hit(&rows))
@@ -361,6 +358,11 @@ impl DurableReader {
     /// Counts a live value found in the log because a state could not tell.
     pub(crate) fn count_search(&self) {
         self.searches.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether this is the first call under the bounds numbered `version` (Q-13608).
+    pub(crate) fn first_under(&self, version: u64) -> bool {
+        self.bounds_read.swap(version, Ordering::SeqCst) != version
     }
 
     /// The live fact last searched for in series `id`, if any.

@@ -152,6 +152,8 @@ pub(crate) struct DurableReader {
     searches: AtomicU64,
     /// [`DurableReader::compacted_latest`] and the manifest epoch it was read at.
     compacted_latest: Mutex<Option<(u64, NewestTimes)>>,
+    /// The bounds under which the bounded series were read in one lookup (Q-13608).
+    bounds_read: AtomicU64,
     /// The first round continued a series directory.
     seeded: AtomicBool,
     /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
@@ -345,6 +347,7 @@ impl DurableReader {
             searched: Mutex::new(BTreeMap::new()),
             searches: AtomicU64::new(0),
             compacted_latest: Mutex::new(None),
+            bounds_read: AtomicU64::new(0),
             #[cfg(test)]
             lookups_made: AtomicU64::new(0),
             #[cfg(test)]
@@ -822,6 +825,16 @@ impl DurableReader {
             Ok(c) => c,
             Err(e) => return Err(abandon(tail, e)),
         };
+        latest.meet(&chunks, st.durable, |f, meets| {
+            self.source_of(&chunks, true).newest(f, meets)
+        });
+        if latest.broken()
+            && let Some(f) = w.facts.as_mut()
+        {
+            // The definitions of released segments, which the kept log does not give the index (Q-4401).
+            let below = latest.entry_rows(|p| chunks.compacted(p) && !f.index.has_entry(p));
+            f.index.restore_below(below);
+        }
         let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
         let mut v = View::new(
             (latest.clone(), w.facts.as_ref().map(|f| f.index.clone())),
@@ -843,11 +856,19 @@ impl DurableReader {
 
     /// The compacted files at `v`'s cut as a source; revision files too when `history`.
     pub(crate) fn chunk_source<'a>(&'a self, v: &'a View, history: bool) -> ChunkSource<'a> {
+        self.source_of(v.chunks(), history)
+    }
+
+    fn source_of<'a>(
+        &'a self,
+        chunks: &'a super::read::chunks::Chunks,
+        history: bool,
+    ) -> ChunkSource<'a> {
         ChunkSource {
             fs: &*self.env.fs,
             dir: &self.dir,
             store_id: self.store_id,
-            chunks: v.chunks(),
+            chunks,
             history,
             latch: &self.latch,
             blocks: 0,

@@ -342,7 +342,8 @@ remount within the boot (Q-250), and a failed sync whose pages are evicted befor
 Every call in this section is synced whatever the level, and a change of level takes effect at its position (Q-256).
 
 An interval series (spec §2.1) has a fixed length and a phase, `IntervalLength::Fixed { d, phase }`.
-`SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2).
+`SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2). Over a released log prefix
+`latest_t` counts the released facts too (Q-13610).
 
 ## Labels (after 1.0)
 Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views). Specified and modelled; the `kvik` crate
@@ -1114,9 +1115,9 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // where the loss reaches outside the segment, and after a restart until the segment is read again (Q-12743). The model
 // backend gives neither series nor receive times. A loss whose lost
 // file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). Queries of
-// facts return the rows of a loss closed as Restored at once, but a run that was opened while the file was lost may
-// record a resent fact of it once more until the next open, and `live` may miss a newest value only that file holds,
-// also after the next open (Q-13257). record_file_lost and
+// facts return the rows of a loss closed as Restored at once, `live` counts them, and a fact of it sent again is a
+// duplicate, also in a run opened while the file was lost (Q-13257). One sent again while the file was lost stays
+// recorded twice (Q-13611). record_file_lost and
 // lost_check also run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }   // new(file), setters

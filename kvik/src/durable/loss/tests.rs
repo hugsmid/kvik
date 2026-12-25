@@ -812,3 +812,24 @@ fn a_span_is_lost_whole_inside_a_found_region_and_on_its_start_alone_only_to_the
         "recorded"
     );
 }
+
+#[test]
+fn a_claim_is_taken_at_every_decision_until_its_record_and_once_after() {
+    let claim = |t| Newest::from([(1, t)]);
+    let make = |l: &Latch, t| l.claim(Arc::new(claim(t)));
+    let taken = |l: &Latch| -> Vec<Newest> {
+        let claims = l.take_claims();
+        claims.iter().map(|c| Newest::clone(c)).collect()
+    };
+    let l = Latch::default();
+    make(&l, 5);
+    l.started();
+    assert_eq!(taken(&l), [claim(5)], "the end of the start keeps it");
+    assert_eq!(taken(&l), [claim(5)]);
+    l.claims_settled();
+    make(&l, 6);
+    assert_eq!(taken(&l), [claim(5), claim(6)]);
+    l.claims_settled();
+    assert_eq!(taken(&l), [claim(6)]);
+    assert_eq!(taken(&l), []);
+}

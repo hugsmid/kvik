@@ -40,10 +40,8 @@ pub(super) fn compacted(
     let compacted = if below {
         let bound = index.first().unwrap_or(super::super::derived::END);
         let compacted = released::compacted_latest(&*env.fs, dir, store_id, bound)?;
-        for (&id, &t) in &compacted.latest {
-            let span = super::super::history::span_of(index.registry(), id);
-            decider.history.claim_through(id, t, span);
-        }
+        let span = |id| super::super::history::span_of(index.registry(), id);
+        decider.history.claim(&compacted.latest, span);
         Some(compacted)
     } else {
         None
