@@ -400,12 +400,12 @@ fn a_store_directory_does_not_lie_inside_itself_however_its_path_is_written() {
 /// Where `path` leads from the working directory `/v/w/x/y/z/q`, which no path of five parts leaves.
 fn led_to(path: &Path) -> Vec<String> {
     let path = path.to_str().unwrap();
-    let mut at: Vec<String> = if path.starts_with('/') {
+    let mut at: Vec<String> = if path.starts_with(std::path::is_separator) {
         Vec::new()
     } else {
         ["v", "w", "x", "y", "z", "q"].map(String::from).to_vec()
     };
-    for part in path.split('/') {
+    for part in path.split(std::path::is_separator) {
         match part {
             "" | "." => {}
             ".." => {
