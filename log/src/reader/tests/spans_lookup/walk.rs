@@ -8,6 +8,7 @@ use proptest::prelude::*;
 use super::replaced::drop_last;
 use super::*;
 
+mod above;
 mod histories;
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +85,7 @@ fn ask() -> impl Strategy<Value = Ask> {
     (
         1u8..16,
         prop::option::weighted(0.7, (index(), index())),
-        prop::option::weighted(0.2, index()),
+        prop::option::weighted(0.5, index()),
         prop::option::weighted(0.2, index()),
     )
         .prop_map(|(series, times, above, upto)| Ask {
@@ -203,6 +204,12 @@ impl History {
     fn held_back(&self, id: &u64) -> bool {
         let gone = [&self.removed, &self.dropped, &self.returned];
         gone.iter().any(|of| of.contains(id)) || self.lost.contains(id) && self.beside_untold(*id)
+    }
+
+    /// The last position the segment holds.
+    fn end_of(&self, id: u64) -> Option<Position> {
+        let of = self.facts.iter().filter(|f| f.file_id == id);
+        of.map(|f| f.at).filter(|at| !self.cut.contains(at)).max()
     }
 
     /// Whether the segment was taken away, by a restore apart.
@@ -576,8 +583,11 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
             if walked.complete[i] && !got.complete[i] {
                 let stood = l.took.iter().any(|id| h.held_back(id));
                 let hurt = !h.damaged.is_empty() && !(h.removed.is_empty() && h.lost.is_empty());
+                // The new readers begin above the damage below the bound, where a summary that begins lower reads it.
+                let under = |id| within.above.is_some_and(|a| h.end_of(id) <= Some(a));
+                let below = k == 0 && h.damaged.iter().any(|&id| under(id));
                 prop_assert!(
-                    stood || hurt,
+                    stood || hurt || below,
                     "reader {}: {:?} is incomplete only here",
                     k,
                     w

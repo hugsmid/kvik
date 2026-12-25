@@ -223,14 +223,6 @@ impl Side {
     }
 }
 
-/// Q-4046: `live` still asks the log for a fact whose segment was released, in a store without copies too, when the
-/// series directory's state holds only its position, which is a matter of timing. `live` is therefore compared only
-/// while neither side gives that answer; `stray_copies.rs` compares it across a release where none is met.
-fn live_of_a_released_segment(said: &str) -> bool {
-    said.contains(" live: Err(NotAvailable")
-        && (said.contains("was released") || said.contains("a log segment that may hold"))
-}
-
 fn same(history: &[Step]) -> Result<(), TestCaseError> {
     static N: AtomicU64 = AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
@@ -258,13 +250,7 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
         prop_assert!(b.is_ok(), "step {k} {step:?}: {:?}", b.err());
         prop_assert_eq!(a.unwrap(), b.unwrap(), "step {} {:?}", k, step);
         let (a, b) = (plain.answers(), beside.answers());
-        for (a, b) in a.iter().zip(&b) {
-            if live_of_a_released_segment(a) || live_of_a_released_segment(b) {
-                continue;
-            }
-            prop_assert_eq!(a, b, "step {} {:?}", k, step);
-        }
-        prop_assert_eq!(a.len(), b.len());
+        prop_assert_eq!(a, b, "step {} {:?}", k, step);
         prop_assert_eq!(plain.health(), beside.health(), "step {} {:?}", k, step);
         let named = strays_in(&beside.rig.store().health());
         let put = beside.rig.copy_names();

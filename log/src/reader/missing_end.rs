@@ -70,6 +70,8 @@ fn uncovered(lost: &[LostRange], g: u32, file: u64, last: u64, end: u64) -> Vec<
 pub(super) struct Held<'a> {
     pub(super) spans: Option<&'a SealedSpans>,
     pub(super) all: &'a [SegmentName],
+    /// The segment they begin at, or 0: those below it are left out (Q-13723).
+    pub(super) from: u64,
 }
 
 impl Held<'_> {
@@ -132,7 +134,7 @@ impl LogReader {
     /// present the absent ones are a released prefix, as in [`LogReader::judge`] (Q-7092).
     fn missing(
         &self,
-        names: &[SegmentName],
+        (names, from): (&[SegmentName], u64),
         g: u32,
         present: Option<SegmentName>,
         last: u64,
@@ -162,6 +164,7 @@ impl LogReader {
         let recorded = |id: &u64| lost.iter().any(|r| r.first.0 == g && r.file_id == *id);
         let unread = |n: &SegmentName| {
             n.generation == g
+                && n.file_id >= from
                 && self.verified.copy_of(*n).is_none()
                 && !names.iter().any(|x| x.file_id == n.file_id)
         };
@@ -203,7 +206,7 @@ impl LogReader {
             }
             let names = self.listed(listing, mark)?;
             let present = self.last_present(names, g)?;
-            for m in self.missing(names, g, present, last, mark)? {
+            for m in self.missing((names, 0), g, present, last, mark)? {
                 let at = |sequence| Position {
                     generation: g,
                     sequence,
@@ -235,11 +238,12 @@ impl LogReader {
     }
 
     /// Whether a generation before the mark's lost positions with its last segments that neither the caller serves nor
-    /// `lost` takes: a lookup of the segments `held` misses them.
+    /// `lost` takes: a lookup of the segments `held`, for positions above `above`, misses them.
     pub(super) fn ends_missing(
         &self,
         held: &Held<'_>,
         mark: &MarkSlot,
+        above: Option<Position>,
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<bool, ReaderError> {
         // Every segment before the mark's generation is passed over.
@@ -249,6 +253,7 @@ impl LogReader {
         for g in self.bounded(0, mark.generation) {
             let served = self.served.get(&g).copied().unwrap_or(0);
             let served = served.max(self.released_through(g));
+            let served = above.map_or(served, |a| served.max(within(g, a)));
             let end = self.known_end(&self.lost, g, 0);
             if end <= served {
                 continue;
@@ -261,7 +266,7 @@ impl LogReader {
             let names = held.of(g);
             let present = self.last_present(&names, g)?;
             let last = present.map_or(Ok(0), |n| self.known_to(n, &names))?;
-            for m in self.missing(&names, g, present, last.max(served), mark)? {
+            for m in self.missing((&names, held.from), g, present, last.max(served), mark)? {
                 if !lost(m.file_id, HEAD, HEAD) {
                     return Ok(true);
                 }

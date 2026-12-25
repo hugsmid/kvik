@@ -81,6 +81,10 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     /// The entries of a directory, files and sub-directories, sorted by name; a sub-directory's length is 0.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    /// The names [`Fs::read_dir`] gives, sorted. By default they are taken from it, lengths and all.
+    fn read_names(&self, path: &Path) -> io::Result<Vec<String>> {
+        Ok(self.read_dir(path)?.into_iter().map(|e| e.name).collect())
+    }
     /// The length in bytes of the file at `path`, as [`Fs::read_dir`] gives it. By default the file is opened for it.
     fn file_len(&self, path: &Path) -> io::Result<u64> {
         self.open(path, OpenMode::Read)?.len()
@@ -164,9 +168,18 @@ pub fn low_mark(total: Option<u64>, percent: u8, bytes: u64) -> u64 {
 /// Lists `dir` with the second look of RC-16: `NotFound` is followed by one more listing, and `None` (an absent
 /// directory) only if that also answers `NotFound`.
 pub fn read_dir_or_absent(fs: &dyn Fs, dir: &Path) -> io::Result<Option<Vec<DirEntry>>> {
-    match fs.read_dir(dir) {
+    twice_if_absent(|| fs.read_dir(dir))
+}
+
+/// [`read_dir_or_absent`] for the names alone.
+pub(crate) fn read_names_or_absent(fs: &dyn Fs, dir: &Path) -> io::Result<Option<Vec<String>>> {
+    twice_if_absent(|| fs.read_names(dir))
+}
+
+fn twice_if_absent<T>(list: impl Fn() -> io::Result<T>) -> io::Result<Option<T>> {
+    match list() {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match fs.read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match list() {
             Ok(v) => Ok(Some(v)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),

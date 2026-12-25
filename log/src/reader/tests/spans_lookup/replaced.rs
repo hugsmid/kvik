@@ -125,7 +125,7 @@ fn the_end_of_a_replaced_segment_is_judged_again_without_a_summary() {
             assert!(whole(&look(&mut warm, &wanted)));
         }
         assert!(matches!(
-            warm.range_hole(&w.sealed(), &NONE),
+            warm.range_hole(&w.sealed(), None, &NONE),
             Ok(None::<Judged>)
         ));
     }

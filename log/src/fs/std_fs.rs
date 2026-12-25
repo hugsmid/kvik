@@ -151,6 +151,14 @@ impl Fs for StdFs {
         out.sort();
         Ok(out)
     }
+    fn read_names(&self, path: &Path) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(path)? {
+            out.push(e?.file_name().to_string_lossy().into_owned());
+        }
+        out.sort();
+        Ok(out)
+    }
     fn file_len(&self, path: &Path) -> io::Result<u64> {
         // As `read_dir`: a link is not followed.
         let meta = std::fs::symlink_metadata(path)?;
@@ -227,6 +235,9 @@ macro_rules! as_std_fs {
     () => {
         fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
             StdFs.read_dir(path)
+        }
+        fn read_names(&self, path: &Path) -> io::Result<Vec<String>> {
+            StdFs.read_names(path)
         }
         fn file_len(&self, path: &Path) -> io::Result<u64> {
             StdFs.file_len(path)
@@ -425,7 +436,9 @@ mod tests {
             .write_at(b"xyz", 0)
             .unwrap();
         let v = StdFs.read_dir(&dir).unwrap();
+        let names = [&StdFs as &dyn Fs, &SharedFs].map(|fs| fs.read_names(&dir).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, [["d", "f"], ["d", "f"]]);
         assert_eq!(
             v.iter()
                 .map(|e| (e.name.as_str(), e.len, e.is_dir))

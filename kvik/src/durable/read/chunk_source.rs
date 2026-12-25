@@ -580,6 +580,8 @@ mod release_cost;
 #[cfg(test)]
 mod split;
 #[cfg(test)]
+mod tail;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod witness;

@@ -374,6 +374,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 | Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
+| Q-13723 | §7 Readers; Q-12936, Q-12942 | A summary of sealed segments that begins at a lower bound (lead's default, open) |
+| Q-13724 | §7 Readers; Q-7517, Q-12942 | What is missing at or below the positions a lookup asks for (lead's default, open) |
+| Q-13725 | Q-1132, Q-13723 | An estimate over a summary that begins at a lower bound (lead's default, open) |
+| Q-13726 | §8 Restore; Q-13723 | The lower bound of a read in a store with an older generation (lead's default, open) |
+| Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
+
 | Q-13452 | §7 Readers; Q-13152 | What counts as a changed end for a map taken before its segment was sealed (lead's default, open) |
 | Q-13453 | §7 Readers; Q-13151, Q-13146 | Which positions recorded losses must hold before a lookup forgets a segment that is gone (lead's default, open) |
 | Q-13454 | §7 Readers; Q-13151, Q-12936 | Whether a segment forgotten as lost counts as vanished between two passes (lead's default, open) |
@@ -8432,13 +8438,9 @@ Open, lead. **Scenario.** The lookups of `latest` and the empty probe of `search
 from the compacted files and drop the log's there, but the log reader's lookups take no position span, so they still
 read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
 `lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041. The empty
-probe of `search_back` asks the log above C(g) only (Q-12942).
-Not done for `lookup_at`: once a fact's segment is released, `live` of its series can answer `NotAvailable` ("segment 3
-was released", or a segment "cannot be read" while a higher one of the prefix is still local) in every reader until a
-new fact comes, when the series directory's state holds only the fact's position. No fact is lost: `facts` gives it.
-`kvik/tests/stray_copies_property.rs` compares `live` only while neither side gives that answer, so there a fault that
-gave it would pass; the exception goes when this is built. `kvik/tests/stray_copies.rs` compares every `live` answer on
-histories that do not meet it.
+probe of `search_back` asks the log above C(g) only (Q-12942), and so do the lookups of `latest` (Q-13724); `lookup_at`
+asks it for no position at or below C(g). So `live` of a series whose fact's segment was released answers from the
+compacted files, which `kvik/tests/stray_copies_property.rs` compares on every history.
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -16382,7 +16384,8 @@ before the restored store's first write too, when the mark names none; before, n
 `position_at_past_a_segment_gone_is_never_an_earlier_one`,
 `position_at_says_what_was_released_below_its_answer_until_it_is_served`,
 `position_at_passes_over_a_released_prefix_no_lookup_met` and
-`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`.
+`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`. Q-13727 amends this for a summary that
+begins at a lower bound: a time before its segments goes to the listing.
 **Settle by.** The item that makes `position_at` independent of the number of segments.
 
 ## Q-12939 — An index the summary does not trust, elsewhere (lead)
@@ -16426,8 +16429,104 @@ compacts, its assertions unchanged, and pins that beside
 `at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The other half is pinned as
 `a_segment_the_compacted_files_cover_gone_between_passes_leaves_the_answer_the_models` and
 `a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted`. Without a summary (Q-12829) a lookup
-compares lists of segments, and such a read still ends; it is safe to make again.
+compares lists of segments, and such a read still ends; it is safe to make again. Q-13724 amends that last sentence:
+such a lookup too passes over what lies at or below its lower bound.
 **Settle by.** Settled.
+
+## Q-13723 — A summary of sealed segments that begins at a lower bound (lead)
+Lead, reads. A read of the facts the compacted files do not cover yet asks the log only above the positions they
+cover. A new reader's first such lookup read the index of every kept segment, about 2 s warm at a year of seals
+(Q-12697), and most of them end below the positions asked for.
+**Provisional default.** The summary, and the walk without one, begin at the newest sealed segment that ends at or
+below the lower bound: the floor. Only a segment whose header agrees with its name and whose trailer reads and names
+batches ends the way down; a copy, an unsealed or an absent one, and one whose header or trailer is damaged, is passed
+over. The floor stays in the summary, so that a gap just above it is seen, and if its segment leaves with no record
+while the summary stands, the summary is built again. A lookup with a lower bound below the floor, or with none,
+builds the summary again from its own bound; one with a higher bound uses it as it is. Building it lower counts as a
+segment vanished (Q-12936) only when one the summary held is gone with no record. A segment below a lookup's floor is
+not looked at, so it is neither counted nor forgotten: the first lookup that goes as low counts it. There is no floor
+where an older generation's file ids lie above the mark's (Q-268), as they are not in the order of positions, nor
+while every sealed segment ends above the bound. The way down takes a segment's ends where the reader holds them, and
+what it reads of the others goes to the summary or the walk, so each segment from the floor up is opened once: with no
+floor near the top the first lookup opens what one without a bound does. One whose index made way in the lookup caches
+meanwhile, or that does not read, is opened again. The first lookup with no lower bound still pays for the whole
+summary. The one listing of the log a first lookup makes asked for the length of every file, a metadata read each: it
+now asks for names alone, by the provided method `Fs::read_names`, which existing implementations need not have. The
+listing itself still grows with the segments kept. Pinned as
+`the_first_lookup_above_a_bound_opens_as_many_segments_at_1_000_seals_below_it_as_at_10_000`,
+`a_lookup_above_a_bound_opens_each_segment_from_its_floor_up_once_and_a_later_one_none_again`,
+`a_summary_built_above_a_bound_with_little_room_for_indexes_is_the_same`,
+`the_summary_begins_at_the_first_sealed_segment_at_or_below_the_bound`,
+`a_sealed_segment_without_batches_or_with_an_unreadable_header_does_not_end_the_walk_down`,
+`a_hole_just_above_the_floor_is_seen_when_the_floors_segment_leaves_too`,
+`a_lookup_with_a_lower_bound_or_none_builds_the_summary_lower_and_counts_nothing_vanished`,
+`a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once`,
+`a_summary_dropped_to_be_built_lower_counts_as_vanished_when_the_build_fails`,
+`a_walk_whose_bound_rises_counts_no_segment_vanished`,
+`a_listing_for_a_gap_above_the_floor_does_not_take_the_segments_below_it_as_missed`,
+`a_restored_stores_older_ids_above_the_mark_have_no_floor` and, against what was written,
+`lookups_above_a_rising_bound_equal_the_log_read_whole`; through the reads of a store that compacts, as
+`the_first_read_of_each_shape_opens_as_many_segments_at_200_kept_below_the_compacted_prefix_as_at_2_000`,
+`reads_while_the_compacted_prefix_moves_equal_the_log_alone` and
+`a_read_under_a_view_from_before_a_later_compaction_is_answered_beside_one_under_the_new_view`. Through a store the
+counts at 1,000 and 10,000 kept segments are an ignored test, run by hand, as it takes about 25 minutes.
+**Settle by.** The change that has every read ask the log only above what the compacted files cover.
+
+## Q-13724 — What is missing at or below the positions a lookup asks for (lead)
+Lead, reads. A hole between two sealed segments left every range of every lookup incomplete, and so did a segment gone
+that facts were taken from, once the summary was built anew or without one. A caller that serves what the compacted
+files cover (Q-11662), as every read of a store does, already passed over a hole wholly there; one that serves nothing,
+as the writer's lookups of keys, did not. Below the positions that the compacted
+files cover, neither can hide a fact from a read that asks the log only above them.
+**Provisional default.** A lookup with a lower bound passes over a hole whose last position is at or below it, and a
+segment gone, that facts were taken from, whose file id is below the newest sealed segment that ends at or below the
+bound. The summary and the walk do the same, which amends Q-12942 for the walk. A hole with any position above the bound
+is judged as before: the range is incomplete unless recorded losses, a release or the caller answer for it. Damage is
+not absence: a damaged segment above the floor is read whole and judged by its regions, and a summary that begins lower
+still reads one below the bound. A lookup of positions that all lie at or below C(g), such as the probe of an `at` as of
+an old position, asks the log above the view's last durable position: the log holds nothing for it, the summary keeps
+its floor, and a hole above C(g) does not end it, as it does not end a read of facts as of such a position. The mark's
+stamp and the count of vanished segments are still read. A reader that took facts from the last segment below the bound
+and finds it gone without a record cannot tell that it ended there: its lookups above that bound are incomplete, and
+those of a new reader whole. What was released is said by the bound as before (Q-12937). Pinned as
+`a_hole_below_the_bound_is_passed_over_and_one_across_or_above_it_leaves_the_range_incomplete`,
+`a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_lookup`,
+`a_segment_facts_were_taken_from_that_was_the_last_below_the_bound_holds_back_that_reader_alone` and
+`what_was_released_is_said_above_a_bound_as_a_whole_summary_says_it`, and through the reads of a store that compacts as
+`a_segment_missing_below_the_compacted_prefix_changes_no_answer_and_one_across_or_above_it_is_not_available` and
+`at_as_of_older_and_older_positions_below_the_compacted_prefix_opens_as_many_segments_at_40_as_at_200`.
+A read of a range no longer meets damage below what the compacted files cover, and it was that meeting that let a later
+lookup of `latest`, which asked the log with no bound, take the damage as lost. Those lookups ask above C(g) too
+(Q-4046), so they are whole whether a read came first or not. Pinned as
+`damage_in_a_compacted_log_segment_leaves_chunk_reads_and_lookups_whole`.
+**Settle by.** With Q-13723.
+
+## Q-13725 — An estimate over a summary that begins at a lower bound (lead)
+Lead, reads. `LogReader::estimate` counts the facts of the segments the last lookup knew of. A summary with a floor
+(Q-13723) knows none below it, so an estimate made after a lookup with a lower bound is too small for a read with
+none.
+**Provisional default.** It counts what the summary holds, as it does over a released prefix. It sizes the parts of a
+read and is never a bound: a part that is too large overflows its budget and is split, and `max_scan` is counted as
+rows are read. Pinned as `max_scan_still_refuses_a_read_of_compacted_facts_above_it`.
+**Settle by.** With Q-13723.
+
+## Q-13726 — The lower bound of a read in a store with an older generation (lead)
+Lead, reads. A read asks the log above C(g) for every generation g, so in a restored store it also asks for the span
+between C(g) of the older generation and the first position of the newer one. The lower bound of that part is C(g) of
+the older generation, and so the summary's floor (Q-13723) lies there: a new reader's first read still opens every kept
+segment of the newer generation, compacted or not.
+**Provisional default.** Right but slower, by what a first read cost before Q-13723. The answers are the log's: pinned
+as `a_restored_store_with_both_generations_compacted_reads_as_its_log_alone`. Leaving the span out needs to be sure that
+no segment of the older generation above C(g) is kept or missing.
+**Settle by.** With Q-13723.
+
+## Q-13727 — `position_at` before the times of a summary that begins at a lower bound (lead)
+Lead, reads. `position_at` walks the summary's segments back from the newest (Q-12938). In one with a floor (Q-13723)
+it can run out of segments though the position lies in one below the floor.
+**Provisional default.** It then lists the segments, as a reader without a summary does, and leaves the summary for
+the lookups above the floor. A time that a segment of the summary decides is still answered with no listing. Pinned as
+`position_at_below_the_floor_equals_the_listing`.
+**Settle by.** With Q-12938.
 
 ## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
 **Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend
@@ -18636,11 +18735,13 @@ the segments that the one before it held and it lacks are kept too, as no lookup
 takes the segment by name where the listing misses it, so each return costs one build
 (`a_segment_that_is_back_in_any_state_has_the_summary_built_again_once`). So
 one of 4,096 is found within 32 lookups; to try them all at each took 13 ms a lookup, 128 take 0.1 ms. A reader that has
-forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+forgotten none pays nothing, and none below a summary's floor (Q-13723) is tried: a summary that goes lower is built from
+a listing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
-`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`, `a_lookup_through_the_spans_equals_the_walk`,
+`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
+`a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
 generation, was never held by one. With no gap to say so, that reader still answers without it until its summary is built again.

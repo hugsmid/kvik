@@ -1601,6 +1601,7 @@ pub trait Fs: Send + Sync {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;               // DirEntry { name: String, len: u64, is_dir: bool }
+    fn read_names(&self, path: &Path) -> io::Result<Vec<String>>;              // provided: the names read_dir gives
     fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -1623,11 +1624,13 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
   reports, per page, whether a sync wrote it, so that a test can assert that a rewrite reached the disk (spec §3
   Recovery rule 3, §7 Manifest).
-- `Fs` also has provided methods. `file_len(path)` is a file's length, equal to the one `read_dir` gives; by default it
-  opens the file for it, and a wrapper that changes lengths changes both (Q-12817). `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
+- `Fs` also has provided methods. `read_names(path)` is the names `read_dir` gives, sorted, for a caller that needs no
+  lengths; by default it asks `read_dir`, and a wrapper that changes names changes both (Q-13723). `file_len(path)` is
+  a file's length, equal to the one `read_dir` gives; by default it opens the file for it, and a wrapper that changes
+  lengths changes both (Q-12817). `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
-  system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
-  A wrapper around another `Fs` forwards it, and `device`, or loses them.
+  system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581). A
+  wrapper around another `Fs` forwards it, and `device`, or loses them.
 - `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
   directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
   the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is

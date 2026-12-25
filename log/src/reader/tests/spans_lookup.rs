@@ -20,6 +20,7 @@ use crate::writer::{
     init_generation,
 };
 
+mod floor;
 mod replaced;
 mod summary;
 mod vanished;
@@ -224,6 +225,8 @@ pub(super) struct Seen {
     hidden: Mutex<(usize, Vec<String>)>,
     /// The next so many listings fail.
     failing: AtomicU64,
+    /// A segment that is there for its first open only.
+    fleeting: Mutex<Option<(String, bool)>>,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
     /// Once asked for: the file, the offset and the length of each read.
@@ -301,6 +304,12 @@ impl Fs for Watching {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if SegmentName::parse(&name).is_some() {
             self.seen.opens.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Some((_, opened)) =
+            (self.seen.fleeting.lock().unwrap().as_mut()).filter(|f| f.0 == name)
+            && std::mem::replace(opened, true)
+        {
+            return Err(io::ErrorKind::NotFound.into());
         }
         let mark = self.seen.mark.lock().unwrap().clone();
         Ok(Box::new(Watched {

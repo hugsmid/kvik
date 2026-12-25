@@ -268,7 +268,7 @@ impl LogReader {
                 }
             }
             if let Some(n) = read.moved
-                && !self.end_explained(n, mark, lost)?
+                && !self.end_explained(n, mark, planned.above, lost)?
             {
                 out.complete.fill(false);
             }

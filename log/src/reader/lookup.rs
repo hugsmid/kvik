@@ -8,7 +8,8 @@
 //! and every invalid region met in such a segment is one the caller knows to be lost.
 //!
 //! A summary of the sealed segments chooses which of them a lookup reads, built at the first lookup and extended by the
-//! segments sealed since, so that a later one lists and opens only those and the ones chosen.
+//! segments sealed since, so that a later one lists and opens only those and the ones chosen. Below the positions a lookup
+//! asks for it opens one sealed segment, whatever their number, and passes over what is missing there (Q-13723, Q-13724).
 //!
 //! Memory: the summary, sealed segments' indexes and the maps of segments' batches, the last two least recently used
 //! first to go, are kept within [`LOOKUP_CACHE_BYTES`] together, also during one lookup; a segment is read a part of
@@ -50,7 +51,8 @@ pub struct Wanted {
 pub struct Within {
     /// The bytes the facts may take.
     pub budget: u64,
-    /// The position facts are kept above.
+    /// The position facts are kept above: the segments below the newest sealed one that ends at or below it are not
+    /// read, and a hole that ends at or below it leaves no range incomplete.
     pub above: Option<Position>,
     /// The position facts are kept at or below.
     pub upto: Option<Position>,
@@ -504,6 +506,7 @@ mod append;
 mod as_of;
 mod caches;
 mod estimate;
+mod floor;
 mod gaps;
 mod listed;
 mod plan;
@@ -514,6 +517,8 @@ use append::{Reached, scan_new, void_above};
 pub(super) use caches::Caches;
 use caches::{Cached, Ended, SegmentMap, Span};
 use estimate::note;
+#[cfg(test)]
+pub(in crate::reader) use floor::Floor;
 use listed::Listed;
 pub use listed::{Planned, Ran};
 pub(super) use seal::trailer_of;
