@@ -386,10 +386,10 @@ fn a_call_of_facts_the_store_holds_is_sealed_like_any_other() {
 /// A running store's writer has yet to issue the ids between its own segments and a copy far above them; its seals
 /// move a copy put there aside.
 #[test]
-fn a_copy_below_one_far_above_leaves_the_writer_its_next_ids() {
+fn a_copy_below_one_far_above_is_moved_aside_by_the_seal_that_reaches_it() {
     same(&[
         Step::Copy(0, Place::Far(1), 0),
-        Step::Copy(0, Place::Below, 2),
+        Step::Copy(0, Place::Below, 1),
         Step::Seal,
         Step::Seal,
         Step::Seal,
