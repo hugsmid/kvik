@@ -220,9 +220,17 @@ impl Model {
     /// Releases every segment that passes [`Model::release_check`], lowest first: one residence record, then the
     /// local copies go. Returns the segments released.
     pub fn release(&mut self) -> Vec<FileId> {
+        self.release_at_most(usize::MAX)
+    }
+
+    /// As [`Model::release`], stopping after `n` segments: an executor releases one a turn and may stop between two.
+    pub fn release_at_most(&mut self, n: usize) -> Vec<FileId> {
         let mut out = Vec::new();
         let candidates: Vec<FileId> = self.disk.hot.iter().copied().collect();
         for f in candidates {
+            if out.len() >= n {
+                break;
+            }
             // Item 6 counts a segment released earlier in this pass.
             if self.release_check(f).is_ok() {
                 let span = self

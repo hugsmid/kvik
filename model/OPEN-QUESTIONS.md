@@ -6392,7 +6392,7 @@ Decided by the lead with cond2 step 4, provisional; settle with cond2 step 5.
 **Scenario.** Gates are judged live before the cursor file has a gate cursor field or a checkpoint block.
 **Decision (provisional).** The gate cursor and the held snapshot (the core at or before the oldest unconfirmed
 transition, G5) live in the process. A second take in the same run queues the unconfirmed transitions again under
-their ids (flagged `replayed` if handed out before) as its catch-up passes their positions, then the resync with state
+their ids (flagged `replayed`, Q-12815) as its catch-up passes their positions, then the resync with state
 now: the same transitions a replay from the held snapshot gives, without reading the log. The first take after a start
 reseeds the gates in force at the head by the seed rule, emits no start transitions and reports `set_by` `None`
 (Q-1392), counted `gates_reseeded`; nothing is replayed.
@@ -13392,9 +13392,12 @@ Lead, tests. The model's branch for a cursor behind the log (`model/src/engine.r
 `awaiting`, so a fact committed after that resync's confirmation and before the next poll would be flagged
 `replayed`. The engine goes live at once there and sends no `forget_above` (Q-8090). No differential compares the
 case. Inferred from reading, not run.
-**Provisional default (recommended).** Deferred: fixed with the item that brings release into the crash
-differential (roadmap 5.5 step 3).
-**Settle by.** Roadmap 5.5 step 3.
+**Settled.** The model follows the engine (`Model::behind_log`): that resync ends the replay, the consumer is live from
+it on, and it carries `forget_above` only from a reset point above the cursor (Q-10448, Q-12806). A consumer started
+in a released segment (Q-8090) is sent it too, at its first poll. The crash differential now releases segments on both
+backends and compares the case; pinned by
+`a_fact_committed_after_a_cursor_behind_log_resync_is_live_on_both_backends` and, in the model,
+`a_fact_committed_after_the_resync_of_a_cursor_in_a_released_segment_is_live`.
 
 ## Q-10780 — `Tail` from a start: the field and its type (lead)
 `api.md` Live reads; query design A1.6 QE-4. A live `Tail` opened since a time or from a saved point needs a way to
@@ -15292,6 +15295,205 @@ them. Inferred from the code, not measured; a step lasts milliseconds, so it nee
 the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Decision.** Settled with Q-11655: the time one step is charged is capped at two seconds.
+
+## Q-12806 — `forget_above` of a consumer behind the kept log: the text against the rulings (lead)
+Spec §4 Resync gave the resync of a cursor older than the oldest local segment `forget_above` = the cursor; the
+engine, `api.md`, Q-8090 and Q-10448 give none unless a reset point lies above the cursor, then the lowest of theirs.
+The rulings are plain for a cursor and a start, so the sentence and the model follow them. The same section gave
+`forget_above` = the last position enqueued where a catch-up after overflow meets a released segment; the engine
+sends the same resync there as for a cursor.
+**Provisional default (recommended, applied).** The engine stands there too: positions below the head are not reused
+without a reset point, so there is nothing to forget. §4 Resync and Overflow, §8 Behind consumers and the model say so;
+pinned in the model by `s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces` and in the engine by
+`a_catch_up_after_overflow_into_a_released_segment_ends_with_a_cursor_behind_log_resync`.
+**Confirmed** by the lead.
+
+## Q-12807 — cost of releases in the crash differential (lead)
+A history with two or three releases takes about 0.9 s, most of it waits for real-clock seals and release turns.
+**Decision (provisional).** The property runs at most 1,024 cases, in four parts of 256 on streams of their own, in a
+deep shard of its own (`kvik-consumer-crashes-release`). The ordinary test job runs all four too, so the target has a
+part of kvik's tests to itself there (`kvik-f`).
+The property over the starts after a release (Q-13618) takes the same parts and cap at about 0.75 s a case, in the
+shard `kvik-consumer-crashes-starts`.
+**Confirmed** by the lead.
+
+## Q-12808 — a fact committed between a take and the first poll of a consumer behind the kept log (lead)
+The engine sends `CursorBehindLog` at the first poll, at the head of that moment. A fact committed after the take and
+before that poll is therefore covered by the resync's state and never handed out as a fact, though the consumer was
+already taken. The model did the same for a start only; at a resume it placed the resync at the head of the take.
+**Settled (applied, confirmed by the lead).** The engine stands: the resync supersedes every position up to its id (§4),
+and its `live` state includes that fact. The model follows it at a resume. Pinned by
+`a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in_the_resync_on_both_backends` and
+`a_fact_committed_before_the_first_poll_of_a_resume_in_a_released_segment_is_in_the_resync_on_both_backends`.
+
+## Q-12809 — masks of the crash differential that its rulings removed (lead)
+The rulings of Q-10270, Q-10271 and Q-10272 say the differential compares flags, triggers and the reset point part
+again, but `deliveries_after_crashes_follow_the_model` still leaves them out after a reset, though each raw pin passes.
+A trial with only the lagging cursor's repeats left out (`Compare::Lag`) passes at 1,024 cases (measured), as the
+release property does, which was written without the masks.
+**Provisional default (recommended).** A follow-up item switches the property to `Compare::Lag` and deletes the masks
+and their pins; not done here, as it is outside this item's scope.
+**Confirmed** by the lead. The follow-up is open.
+
+## Q-12810 — a possible loss left the report after a power loss over a released prefix (lead)
+Found by the release property; every run of the history shows it. A torn tail leaves a recovery entry, its segment is
+compacted and released, then the machine loses power: the next start reads the kept log with no seed, and
+`Store::losses()` no longer listed the unacknowledged `possible_loss` until a later seeded start. Deliveries were
+right, as the deliverer takes reset points from the registry file.
+A reader process opened before a new series directory was written missed it too.
+**Settled (applied).** An unseeded start gives the loss watch, and an unseeded reader its state, the recovery entries of
+the compacted files, as the registry is given theirs (Q-4401). Pinned by
+`a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss` and
+`a_seed_from_compacted_files_lists_the_possible_loss_of_a_recovery_entry_they_hold`.
+**Confirmed** by the lead.
+
+## Q-12811 — delivery health figures the benchmark could not read (lead)
+`ConsumerStats` does not give since when a consumer is behind, how often it caught up, its queue length or the records
+held for it. The delivery benchmark measures from outside instead: the time until live, and the count of log reads.
+**Provisional default (recommended).** No public API is added for a benchmark; the fields are decided with the health
+report.
+**Confirmed** by the lead. Settle the fields with the next change to `ConsumerStats`.
+
+## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
+Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
+3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
+**Provisional default (recommended).** A follow-up item takes the four; roadmap 5.5 is not ticked before it.
+**Confirmed** by the lead. Settle by roadmap 5.5.
+
+## Q-12813 — what the alarm benchmark counts as lost (lead)
+Metric L6 says "lost" without a definition, and the specification lets a funnel stay silent in cases a reader may call
+a miss.
+**Provisional default (recommended).** Lost is: a condition true by the acknowledged readings at the resume and not
+reported as a transition; one that became true live and was not reported; or any gate transition or fact not delivered.
+Counted in rows of their own: a condition true and cleared before the resume or during its catch-up, one between its
+levels at the resume (spec §6), and a gate level seeded again at a reset point (Q-2170). A held-for or stale-for
+funnel is judged live at each reading of its series, whose arrival runs the timers first, and at the end; a rise or
+fall within 5 ms of its limit may be told either way. One that came and went during a resume's catch-up is not
+counted, and nothing told to a consumer's first handle is judged for funnels before its first trigger. The process is
+killed 200 times a run; power losses are left to the crash differential and the power-cut runs.
+**Confirmed** by the lead. Settle by Preview 2 of `docs/benchmarks.md`.
+
+## Q-12814 — the funnel budget is missed with many funnels, and what it covers (lead)
+Spec §13 and `docs/design.md` ask for ≤ 1 µs a reading for routing and conditions, without the number of funnels or
+which threads count. Measured in `docs/measurements/5.5-delivery.md` as CPU time added over the whole process: met at 16
+funnels of any shape; at 128, 1.0 µs for ids, 8–9 µs for name patterns and up to 2.2 µs for thresholds; at 1,024, 8 µs,
+96–100 µs and 8–12 µs. Each fact tries the funnels in turn, and each `emit` call looks at every condition funnel for a
+due timer, under the delivery lock.
+**Decided by the lead.** The budget stands, covers all threads and names no number of funnels; the code changes to meet
+it. A follow-up indexes plain funnels by series and keeps the next due time of the condition funnels, so that a call
+with none due looks at none. Until then the measured table says what holds.
+**Settle by.** Roadmap 5.5.
+
+## Q-12815 — A transition judged while its consumer was away in the same run came without `replayed` (lead)
+Found by the alarm benchmark's scorer. A consumer dropped and taken again in one run received the gate transitions
+judged meanwhile as if live, on both backends: only those handed out before the drop were flagged (Q-2000). Spec §6
+Gates, Resume flags every transition after the gate cursor on a resume, and the facts at the same positions came
+flagged. A consumer that acts on what is not `replayed` would have acted on transitions of any age.
+**Settled (applied, confirmed by the lead over Q-2000).** Every transition judged before a take that
+resumes is `replayed`. One judged after the take, while the consumer still catches up, is not, as before. Pinned by
+`a_transition_judged_while_the_consumer_was_away_in_the_same_run_comes_flagged_replayed`.
+
+## Q-13618 — a series directory written after a start over a released prefix lacked the released facts (lead)
+A reading above a condition's threshold, its segment released, a power loss, a further start, then a condition routed
+on that series: the reference model triggers at once, the durable store stayed silent until the next reading. The
+first start has no series directory and folds the kept log alone, so the directory it writes has no entry for the
+series, and the next start trusts that directory (spec §3 Seeded start, Q-1116). The same start took a replay of a
+released reading as new.
+**Provisional default (applied).** The fold is completed at the start, before the kept log is folded, not when the
+directory is written: a series whose released facts may be its newest gets their state from its newest compacted rows,
+and any other is marked unsure up to its released facts' latest `t` until a later good fact, or for good when that `t`
+is ahead of the clock at the start: a kept fact ahead that falls due says nothing of a released one ahead. A series
+whose newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read.
+The directory is never judged earlier than the start's clock, since a fact in force before then may not have been read:
+a clock ahead at the start and corrected after would otherwise leave a pending fact and no value. A seeded start does
+nothing more than before.
+A start from the log reads one block for each series whose newest fact is released: about 15 µs a series in memory, so
+within noise for 100 such series and about 0.15 s more for 10,000 (`docs/measurements/chunks-step3-release.md`).
+**Settle by.** Roadmap 8.4.
+
+## Q-13619 — a series directory already written without the released facts (lead)
+A store that met Q-13618 under a build from before its fix has a directory that lacks the entries, and every later
+start trusted it: an alarm on such a series stays silent, and nothing in the file tells.
+**Decision (lead).** It heals by itself. A directory written from now on carries `complete` (`format.md` A.18 body
+flags, bit 0). A writer's start passes over one without it, once, where the log may ever have released a segment (a
+release record, a listed segment that is gone, a rebuilt or unreadable manifest, a restored generation), and reads the kept log; elsewhere such a
+directory is continued as before. The bit lies in bytes every build writes as zero and none reads, so no version is
+refused; an earlier build run after this one writes zero again and its directory is judged again. The cost is one
+start from the log (Q-13618), again at each start until one has written a directory.
+A reader uses a directory without the bit: its entries hold at least what the kept log gives, and with none the
+reader would know less. A reader that finds released facts by itself would have to pass over it too.
+A directory that ends below the last released position is not continued by a start from the log either: a power loss
+or an earlier build can leave an older one standing, and the facts between are in no kept batch.
+**Settle by.** The second freeze pass (the bit), and the first release that can release log segments.
+
+## Q-13620 — the counts after a start from the log over a released prefix (lead)
+Such a start has always counted the kept log's facts only (recorded, late, future, orphans), so the counts fall after
+a power loss and a series with only released facts counts none.
+**Provisional default.** As before: the series directory carries the same counts as the start that wrote it.
+**Settle by.** Roadmap 8.4.
+
+## Q-13621 — a compacted file that cannot be read at such a start (lead)
+The released facts' state cannot be told when a file that holds them, or may hold them, is damaged or unreadable. An
+entry that guessed would be trusted by every later start.
+**Provisional default (applied).** The run writes no series directory and removes those on disk, as after a missing
+segment (Q-11661): each start reads the kept log until the file reads again. The store opens, with the damage in
+health (Q-7750).
+**Cost.** One damaged file below the kept log is enough. Until it is repaired every start, and every open of a reader,
+reads the whole kept log, where the next start was seeded before Q-13618's fix, from a directory that lacked entries.
+A reader that does not scan is refused (`Uncovered`) once the kept log passes its allowance (A.18 Cadence).
+**Settle by.** Roadmap 8.5, with self-repair.
+
+## Q-13622 — a compacted fact the kept log lost, at a start from the log over a released prefix (lead)
+A segment is compacted whole with the released ones below it but is itself still kept; then its batch with a series'
+newest fact is corrupted and recorded lost, and every other fact of the series is released. The series' last compacted
+chunk reaches above the kept log's first position, so its released facts alone are not its state, and the fact that is
+missing is in no kept batch.
+**Provisional default (applied).** As Q-13621: no series directory, and each start reads the kept log, because the
+state at positions the kept log lost cannot be told from the part below its first position. The loss stays recorded
+and in `attention()`; a condition routed then and a read of the facts take the lost fact from the compacted file. A
+reader's `live` and `Latest` give no value for the series, as every reader without a series directory does for a series
+with only released facts. A loss at the head of the kept log is not this case: the kept log then begins above it, and
+the compacted files give the whole state, provided the record holds the loss from where the start finds it.
+**Cost.** As Q-13621, from one lost batch that a compacted chunk reaches, and no repair of a file ends it: every start
+and every reader's open reads the whole kept log until the segment with the loss is released too.
+**Settle by.** Roadmap 8.5, with self-repair, as Q-13621.
+
+## Q-13823 — the last arrival of a released fact that was, or may have been, outranked (lead)
+A versioned series with only released facts. A seeded start read its last arrival from the log alone and found none, and
+so did a start from the log when the last fact was outranked. A stale-for condition then resumed as not stale and
+counted its silence from the start (spec §6 Restart and resume): the alarm came late, and never with starts more
+often than its limit.
+**Decision (applied).** The arrival is looked for in the compacted files when the log gives none, once a series and only
+when a stale-for condition resumes on it: the series' parts from the highest position down, until none left can hold a
+later fact than the one found. A part is read back from its last position, so one row is held unless the last facts
+are outranked; no budget bounds it, since an arrival left unknown for its size would bring the late alarm back. A
+file that cannot be read leaves the arrival unknown, as before.
+**Cost.** Each series looked for opens the live files and reads their indexes again. Measured in memory with 10,000 such
+series in the first of six runs: 0.75 ms a series, so 7.5 s once in the deliverer after a start if all have such a
+condition; it grows with the files. One pass over the indexes for all series asked for would remove it. Where a series'
+newest released facts are all outranked, each of them costs one key read as well: 4,000 such facts took 139 ms, so a
+week imported again at 1 Hz might take some 20 s, once at a start. Ranking the part from one read after a few outranked
+facts would remove that.
+**Settle by.** Roadmap 8.4, both together.
+
+## Q-13824 — a series marked unsure for good after a start from the log over a released prefix (lead)
+A scheduled series with a released fact ahead of the clock and kept facts later still: the start does not read the
+released one and marks the entry as having facts ahead it does not name. The mark is carried over every later seeded
+start and is never cleared, also once every fact is due. Measured over five starts, before and after the facts fell
+due: `live` and a condition routed then gave the right value each time; the entry named no candidate, so each `live`
+searches the log and the compacted files.
+**Provisional default.** As it is: the answers are right and only their cost stays. The remedy is to read such a series
+as a quiet one, one more block read for each at that start, so that the entry names its facts ahead.
+**Settle by.** Roadmap 8.4.
+
+## Q-13825 — a start from the log over a released prefix with the clock behind the released facts (lead)
+No released fact is current at such a clock, so every quiet series is read back to its first released row or 64 MiB,
+and every other series is marked as in Q-13824. Measured with a clock 2,000 hours behind at the start and right after:
+at the two starts that followed, the conditions routed gave the right state, and the entry of the quiet series was
+right; that of the other kept its mark. The longer start is by reading, not measured.
+**Provisional default.** As it is. The remedy is to judge at the later of the clock and the kept log's newest commit
+time, which bounds the read where the kept log holds a batch.
+**Settle by.** Roadmap 8.4.
 
 ## Q-12661 — A recorded region that reads whole again and is then lost again left its facts in a series directory
 Lead, durability. A start records a region lost; the region later reads whole (a bad read that was transient, as in

@@ -205,6 +205,7 @@ fn series() -> SeriesDirectory {
         lost: 1,
         stamp: None,
         judged_at: T0 + 601 * S,
+        complete: true,
         entries: vec![
             SeriesEntry {
                 series_id: 1,
@@ -261,7 +262,7 @@ fn series_bytes() -> Vec<u8> {
         .i64(T0 + 601 * S)
         .u32(2)
         .u16(120)
-        .zeros(2);
+        .u16(1);
     // Series 1: latest, reference, candidate, start counts (bits 0, 1, 2, 6); an f64 of good quality.
     b.u32(1).u16(0b100_0111).u8(1).u8(0);
     b.i64(T0 + 590 * S).i64(T0 + 590 * S).u64(60).u64(0);
@@ -377,6 +378,7 @@ fn a_v1_series_directory_reads_as_before_with_no_start_counts() {
     let b = fs::read(dir().join("series-v1.sdir")).unwrap();
     let (f, d) = SeriesDirectory::decode(&b, &STORE).unwrap();
     let mut v1 = series();
+    v1.complete = false;
     for e in &mut v1.entries {
         e.counts = None;
     }

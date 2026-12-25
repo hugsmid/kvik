@@ -105,6 +105,7 @@ impl Latest {
     pub(crate) fn below(mut rows: Vec<(LogPos, i64, Entry)>) -> Self {
         rows.sort_by_key(|(p, _, _)| *p);
         let mut l = Self::new();
+        l.finder.seed_below(&rows);
         for (p, t, e) in rows.into_iter().filter(|r| !r.2.is_label()) {
             l.registry.apply(&e);
             l.entries.insert(p, (t, e));

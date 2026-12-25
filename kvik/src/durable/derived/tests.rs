@@ -244,8 +244,80 @@ fn check(entries: &[SeriesEntry], index: &Index, written_at: i64) -> usize {
     sure
 }
 
+fn entries_of(b: &ReadBatch) -> Vec<(LogPos, &Entry)> {
+    let mut sequence = b.first.sequence;
+    let mut out = Vec::new();
+    for i in &b.content.items {
+        if let Item::Entry(e) = i {
+            out.push((at(sequence), &**e));
+        }
+        sequence += i.sequences();
+    }
+    out
+}
+
+/// The state a start from the log gives series `id` for its released facts.
+fn state_below(released: &Index, kept: &Index, id: u32, now: i64) -> State {
+    let max_t = released.latest_t(id);
+    if kept.latest_t(id) > max_t && kept.lateness_reference(id) > max_t {
+        let mut st = State::default();
+        st.unread_to(max_t.unwrap(), now);
+        return st;
+    }
+    let mut ts: Vec<i64> = released.series_facts(id).map(|s| s.row.t).collect();
+    ts.sort_unstable();
+    let mut st = State::default();
+    for from in ts.into_iter().rev() {
+        let mut rows: Vec<Stored> = released
+            .series_facts(id)
+            .filter(|s| s.row.t >= from)
+            .cloned()
+            .collect();
+        rows.sort_by_key(|r| r.position);
+        st = State::of_released(&rows, id == 3);
+        if st.latest().1.is_some() && st.promoted(now, id == 3).0.is_some() {
+            break;
+        }
+    }
+    st
+}
+
 fn histories() -> impl Strategy<Value = Vec<Vec<Gen>>> {
     prop::collection::vec(prop::collection::vec(gen_fact(), 0..6), 1..40)
+}
+
+/// Checks the entries of a fold of the batches from `cut` on, on the states of the released facts below it: these
+/// judged `skew` seconds after the last batch, the entries written `later` seconds after it.
+fn follows_the_whole_log(h: &[Vec<Gen>], cut: usize, later: i64, skew: i64) {
+    let h = history(h);
+    let last = h.last().unwrap().last;
+    let cut = cut.min(h.len() - 1);
+    let received = h.last().unwrap().content.received_at;
+    let now = received + skew * S;
+    let released = index_of(&h[..cut], last);
+    let kept = index_of(&h[cut..], last);
+    let fold = SeriesFold::new(last);
+    fold.seed_entries(h[..cut].iter().flat_map(entries_of));
+    fold.below(
+        released
+            .fact_series()
+            .map(|id| (id, state_below(&released, &kept, id, now)))
+            .collect(),
+        now,
+    );
+    for b in &h[cut..] {
+        fold.batch(b);
+    }
+    let mut e = fold.entries(last, received + later * S).unwrap();
+    for e in &mut e.entries {
+        let facts = released.series_facts(e.series_id).count() as u64;
+        assert_eq!(e.fact_count, kept.series_facts(e.series_id).count() as u64);
+        e.fact_count += facts;
+        if e.series_id == 4 {
+            e.orphan_count += facts;
+        }
+    }
+    check(&e.entries, &index_of(&h, last), e.judged_at);
 }
 
 proptest! {
@@ -290,6 +362,18 @@ proptest! {
         check(&e.entries, &index_of(&h, last), e.judged_at);
     }
 
+    /// A fold of the kept log on the states of released facts, each from the newest rows a start reads back or marked
+    /// unsure where the kept facts are newer, says what a full index of both says, but for the counts (Q-13620).
+    #[test]
+    fn a_fold_on_the_states_of_released_facts_follows_the_whole_log(
+        h in histories(),
+        cut in 0usize..40,
+        later in 0i64..60,
+        skew in prop_oneof![Just(0i64), 1i64..120],
+    ) {
+        follows_the_whole_log(&h, cut, later, skew);
+    }
+
     /// Batches above the synced mark wait: the entries are as of the last batch at or below the limit given.
     #[test]
     fn batches_above_the_synced_mark_wait(h in histories(), mid in 0usize..40) {
@@ -308,6 +392,49 @@ proptest! {
         prop_assert_eq!(e.through, last);
         check(&e.entries, &index_of(&h, last), e.judged_at);
     }
+}
+
+fn good(series: u32, dt: i64) -> Vec<Gen> {
+    vec![Gen {
+        series,
+        dt,
+        quality: 2,
+        absent: false,
+        future: false,
+        changed_at: 0,
+        unsynced: false,
+        kind: 0,
+    }]
+}
+
+/// The kept log's own facts ahead fall due before the released one does.
+#[test]
+fn a_released_fact_ahead_that_was_not_read_stays_named_after_a_kept_one_ahead_falls_due() {
+    let h = [good(1, 20), good(1, 1), vec![], good(1, 26)];
+    follows_the_whole_log(&h, 2, 0, 0);
+}
+
+/// The released fact due by the start's clock is ahead of the write time: the one in force then was not read.
+#[test]
+fn a_clock_stepped_back_after_the_start_leaves_the_candidate_of_released_facts_judged_at_the_start()
+{
+    for series in [1, 3] {
+        let h = [[good(series, 21), good(series, 0)].concat(), good(4, 0)];
+        follows_the_whole_log(&h, 2, 0, 20);
+    }
+}
+
+/// Receive times rise within a generation only (`format.md` A.7 `commit_time`).
+#[test]
+fn released_facts_are_judged_at_the_latest_receive_time_up_to_each() {
+    let h = history(&[good(1, 0), good(1, 5)]);
+    let index = index_of(&h, h.last().unwrap().last);
+    let mut rows: Vec<Stored> = index.series_facts(1).cloned().collect();
+    rows.sort_by_key(|r| r.position);
+    rows[0].received_at = T0 + 20 * S;
+    let st = State::of_released(&rows, false);
+    assert_eq!(st.candidate().map(|c| c.t), Some(rows[1].row.t));
+    assert_eq!(st.ahead(), [None, None]);
 }
 
 #[test]
@@ -742,4 +869,62 @@ fn a_recorded_range_of_an_older_generation_found_again_is_passed_over() {
         assert_eq!(fold.broken(), !whole, "{range:?}");
         assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
     }
+}
+
+#[test]
+fn facts_not_read_below_the_kept_log_leave_the_candidate_unsure_until_a_later_good_fact() {
+    let good = |t: i64, sequence: u64| Stored {
+        position: at(sequence),
+        received_at: T0,
+        row: FactRow {
+            series_id: 1,
+            t: T0 + t,
+            quality: Quality::Good,
+            flags: FactFlags::default(),
+            value: Value::F64(1),
+            changed_at: None,
+        },
+    };
+    let apply = |st: &mut State, s: &Stored| {
+        st.apply(&s.row, s.position, s.received_at, false, T0 + 1_000);
+    };
+    let mut st = State::default();
+    st.unread_to(T0 + 10, T0 + 1_000);
+    assert!(st.unsure());
+    apply(&mut st, &good(10, 5));
+    assert!(st.unsure(), "at the same `t`");
+    apply(&mut st, &good(11, 6));
+    assert!(!st.unsure());
+    assert_eq!(st.latest(), (Some(T0 + 11), Some(T0 + 11)));
+    let e = st.entry(1, true);
+    assert!(!e.pending_more, "nothing unread was ahead");
+    let mut st = State::default();
+    st.unread_to(T0 + 2_000, T0 + 1_000);
+    assert!(st.entry(1, true).pending_more);
+}
+
+#[test]
+fn released_facts_leave_the_counts_to_the_kept_log_and_the_last_arrival_to_the_highest_position() {
+    let row = |t: i64, sequence: u64, late: bool| Stored {
+        position: at(sequence),
+        received_at: T0 + sequence as i64,
+        row: FactRow {
+            series_id: 1,
+            t: T0 + t,
+            quality: Quality::Good,
+            flags: FactFlags {
+                late,
+                ..FactFlags::default()
+            },
+            value: Value::F64(1),
+            changed_at: None,
+        },
+    };
+    let mut st = State::of_released(&[row(2, 1, true)], false);
+    st.arrived(&row(1, 2, true));
+    let e = st.entry(1, true);
+    assert_eq!((e.fact_count, e.latest_t), (0, Some(T0 + 2)));
+    let counts = e.counts.unwrap();
+    assert_eq!((counts.late, counts.last_received_at), (0, T0 + 2));
+    assert_eq!(st.last_arrival(), Some(T0 + 2));
 }

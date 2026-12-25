@@ -63,10 +63,6 @@ pub(super) struct GateRun {
     /// a checkpoint flags it (Q-2160). Never pruned: a reseed id names the frontier it started at, so no later
     /// transition has it, and the held snapshot may be older than the core.
     pub(super) reseeded: BTreeMap<Key, TransitionId>,
-    /// The highest id handed out: one at or below it comes again flagged `replayed`.
-    seen: Option<TransitionId>,
-    /// The frontier a replay at this run's first take reached: every transition at or before it is `replayed`.
-    pub(super) restart: Option<Frontier>,
     /// Every gate watched in this run, by id: a transition queued before an unwatch keeps its name.
     pub(super) names: BTreeMap<u32, String>,
     /// A core call failed: the core was rebuilt by a reseed (Q-1881).
@@ -85,8 +81,6 @@ impl GateRun {
             quiet: false,
             dropped: None,
             reseeded: BTreeMap::new(),
-            seen: None,
-            restart: None,
             names: BTreeMap::new(),
             failed: false,
         }
@@ -119,11 +113,6 @@ impl GateRun {
             && self.deferred.is_empty()
             && !self.quiet
             && self.dropped.is_none()
-    }
-
-    /// Whether `id` comes again flagged `replayed`: handed out before, or replayed at this run's first take.
-    pub(super) fn again(&self, id: &TransitionId) -> bool {
-        self.seen.is_some_and(|s| *id <= s) || self.restart.is_some_and(|f| !after(id, f))
     }
 
     /// Each instance's state now as a resync carries it.
@@ -309,16 +298,14 @@ impl Deliverer {
         if again && has {
             let rt = self.consumers.get_mut(name).expect("taken");
             let run = rt.gates.as_mut().expect("looked at above");
-            let outstanding: Vec<MTransition> = run.outstanding.drain(..).collect();
-            let mut back: VecDeque<(MTransition, bool)> = outstanding
-                .into_iter()
-                .map(|t| {
-                    let r = run.again(&t.id);
-                    (t, r)
-                })
+            // Judged before the take, so replayed whether or not it was handed out before (Q-12815).
+            let judged: VecDeque<(MTransition, bool)> = run
+                .outstanding
+                .drain(..)
+                .chain(run.deferred.drain(..).map(|(t, _)| t))
+                .map(|t| (t, true))
                 .collect();
-            back.extend(run.deferred.drain(..));
-            run.deferred = back;
+            run.deferred = judged;
             return;
         }
         let in_force = self
@@ -539,14 +526,12 @@ impl Deliverer {
             Err(_) => {
                 self.stats.gate_errors += 1;
                 let mut fresh = self.reseeded(name, at.0, at.1);
-                fresh.seen = run.seen;
                 fresh.names.extend(run.names);
                 fresh.outstanding = run.outstanding;
                 fresh.held = run.held;
                 fresh.confirmed = run.confirmed;
                 fresh.deferred = run.deferred;
                 fresh.dropped = run.dropped;
-                fresh.restart = run.restart;
                 fresh.quiet = true;
                 fresh.failed = true;
                 // What is queued reaches the item, or the head for one judged after it.
@@ -664,17 +649,6 @@ impl Deliverer {
             now: run.core.frontier().now,
         };
         (states, Some(frontier))
-    }
-
-    /// A transition handed out.
-    pub(super) fn gate_handed(&mut self, name: &str, id: TransitionId) {
-        if let Some(run) = self
-            .consumers
-            .get_mut(name)
-            .and_then(|rt| rt.gates.as_mut())
-        {
-            run.seen = run.seen.max(Some(id));
-        }
     }
 
     /// A confirmation through transition `id`, or of a resync built at `frontier` (cumulative): the gate cursor in

@@ -561,14 +561,9 @@ impl Deliverer {
             (set_by.due.is_none() && replay.resets.binary_search(&log_pos(set_by.at)).is_ok())
                 .then_some((key, set_by))
         }));
-        let restart = Frontier {
-            at: a.at,
-            now: core.frontier().now,
-        };
         let mut run = GateRun::new(core);
         run.pre = Some(replay.snap.clone());
         run.reseeded = reseeded;
-        run.restart = Some(restart);
         run.names = self.gate_names_of(name);
         run.names
             .extend(replay.names.iter().map(|(id, n)| (*id, n.clone())));

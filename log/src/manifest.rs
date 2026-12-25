@@ -23,7 +23,9 @@ pub use extend::extend_recorded;
 pub use file::{read_open, read_path, read_tail};
 pub use hashes::segment_hashes;
 pub(crate) use released::released_ranges;
-pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
+pub use released::{
+    ReleasedPrefix, extend_released, released_prefix, released_segments, segment_gone,
+};
 pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 pub(crate) use withdrawn::withdrawn_ranges;
 pub use withdrawn::withdrawn_segments;

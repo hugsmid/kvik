@@ -2,7 +2,7 @@
 //! Q-13286).
 
 use super::super::copy_repair::{n_path, step, swap};
-use super::super::executor_loss::{log_loss, log_loss_over};
+use super::super::executor_loss::{log_loss_over, log_lost};
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
@@ -234,7 +234,7 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let (r, w, id, segments) = two_files("lost-window-running", false);
     let whole = settled(&r, &w, id);
     let old = root(&r);
-    let loss = Body::LostRange(log_loss(&segments[0]));
+    let loss = Body::LostRange(log_lost(segments[0].file_id, segments[0].range.unwrap()));
     slot(&w).wait().unwrap().append(loss, 13).unwrap();
     put(&w, id, WEEK);
     let rebuilt = settled(&r, &w, id);

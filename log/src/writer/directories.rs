@@ -781,6 +781,7 @@ impl Directories {
             lost: lost_below(&self.lost, s.through),
             stamp: self.start.stamp,
             judged_at: s.judged_at,
+            complete: true,
             entries: s.entries,
         };
         let (store_id, entries) = (self.store_id, d.entries.len() as u64);

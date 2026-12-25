@@ -186,8 +186,39 @@ impl SeriesFold {
             .collect();
     }
 
-    /// Takes the registry entries at or below a seeded start's seed, which the fold is not given as batches: the
-    /// series defined and the last entry (`spec.md` §3 Order of a start).
+    /// Whether the fold continues a series directory.
+    pub(crate) fn continued(&self) -> bool {
+        lock(&self.fold).applied != LogPos::default()
+    }
+
+    /// Drops a directory continued that ends below `through`: the fold is then as at a start with none.
+    pub(crate) fn restart_below(&self, through: LogPos) {
+        let mut f = lock(&self.fold);
+        if f.applied < through {
+            f.applied = LogPos::default();
+            f.series.clear();
+        }
+    }
+
+    /// Takes the states of the facts below the kept log, before its first batch (`format.md` A.18): `applied` stays
+    /// at the origin, so that every kept fact is folded on them. They are judged at `now`, and nothing after earlier.
+    pub(crate) fn below(&self, states: BTreeMap<u32, State>, now: i64) {
+        let mut f = lock(&self.fold);
+        f.horizon = f.horizon.max(now);
+        f.series = states;
+    }
+
+    /// The last arrival of each series whose last fact cannot have been outranked.
+    pub(crate) fn arrivals(&self) -> BTreeMap<u32, i64> {
+        lock(&self.fold)
+            .series
+            .iter()
+            .filter_map(|(id, s)| Some((*id, s.last_arrival()?)))
+            .collect()
+    }
+
+    /// Takes the registry entries the fold is not given as batches, those at or below a seeded start's seed or below
+    /// the kept log: the series defined and the last entry (`spec.md` §3 Order of a start).
     pub(crate) fn seed_entries<'a>(&self, entries: impl IntoIterator<Item = (LogPos, &'a Entry)>) {
         let mut f = lock(&self.fold);
         for (p, e) in entries {
@@ -259,8 +290,8 @@ impl SeriesFold {
         }
     }
 
-    /// The entries as of a position at or below `limit`, judged at the later of `written_at` and every receive
-    /// time folded.
+    /// The entries as of a position at or below `limit`, judged at the latest of `written_at`, every receive
+    /// time folded and the time [`SeriesFold::below`] was given.
     pub(crate) fn entries(&self, limit: LogPos, written_at: i64) -> Option<SeriesEntries> {
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
@@ -510,13 +541,15 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     hook.fold.watch_losses(latch.clone(), recorded);
 }
 
-/// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
-/// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
+/// A start that passed over a missing segment (Q-11661) or could not read released facts (Q-13621): the fold never met
+/// its facts, so it writes no series directory and voids those on disk; every reader then seeds from the kept log and
+/// meets the gap (Q-12015).
 pub(crate) fn passed_over(hook: &Hook) {
     hook.fold.give_up();
 }
 
-const END: LogPos = LogPos {
+/// Above every position.
+pub(crate) const END: LogPos = LogPos {
     generation: u32::MAX,
     sequence: u64::MAX,
 };

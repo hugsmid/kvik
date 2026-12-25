@@ -15,7 +15,7 @@ use crate::common::durable::World;
 use crate::common::{at, block_on};
 
 pub const RELEASE_AFTER: Duration = Duration::from_secs(3_600);
-/// The chunk job's grace hour after a start (chunk track design 6.1 item 5).
+/// The chunk job's grace hour after a start.
 const GRACE: Duration = Duration::from_secs(3_600);
 
 /// Starts in the release drive, enough for the segments a generated history seals.

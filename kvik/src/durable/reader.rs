@@ -873,11 +873,12 @@ impl DurableReader {
             return Ok(held.of(id));
         }
         let mut unread = None;
-        let by_series = super::read::chunk_source::latest_by_series(
+        let (by_series, _) = super::read::chunk_source::latest_by_series(
             &*self.env.fs,
             &self.dir,
             self.store_id,
             v.chunks(),
+            LogPos::default(),
             |f, e| {
                 let l = &f.layout;
                 let end = l

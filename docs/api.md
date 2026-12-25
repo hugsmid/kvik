@@ -502,7 +502,7 @@ enum Live { Value(Fact), None, Unknown }
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
-  it, whatever `start`. The model backend supports only `Start::Now`. A refused take changes nothing, its `emits`
+  it, whatever `start`. A refused take changes nothing, its `emits`
   included: the slot and the start point are checked before the change is committed (Q-13310).
 - A waiting `next` is woken only for its own consumer: a delivery queued for it, a catch-up, a transition, a resync,
   an entry in a batch, or its own confirmation freeing room; another consumer's deliveries and confirmations never
@@ -590,7 +590,7 @@ In-store conditions on one stream (spec §6 Gates). The model backend serves the
 the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s is
 refused `NotSupportedYet` (Q-8153, Q-1583). Its cursor file holds the gate cursor
 and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
-receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
+receive the unconfirmed transitions again under their ids, flagged `replayed`, handed out before or not (Q-12815); beyond `conditions.replay_max`, without
 a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
 transition moves the instance, across later restarts too), counted `gates_reseeded` (Q-2080, Q-2087, Q-2160). A
 consumer that watched and stopped before its first cursor write has no cursor file: its gates are rebuilt at the next

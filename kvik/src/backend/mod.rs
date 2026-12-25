@@ -121,6 +121,25 @@ pub enum ModelFault {
     PowerLossLosing(usize),
     /// The batch holding this position, in the open segment below the mark, is damaged.
     Damage(Position),
+    /// A run that seals the segment in use, compacts and releases until `n` segments in all have been released since
+    /// the store was made, past the hold and the grace hour, then stops cleanly.
+    Release(usize),
+}
+
+/// The highest position of the segments the in-memory store of `dir` has released, and how many there are; `None` with no
+/// such store or nothing released.
+#[doc(hidden)]
+pub fn model_released(dir: &Path) -> Option<(Position, usize)> {
+    let shared = lock(&STORES).get(dir).cloned()?;
+    shared.with(|s| {
+        let gone = s.model.released_segments();
+        let last = gone
+            .iter()
+            .filter_map(|f| s.model.disk.files.get(f))
+            .flat_map(|f| f.entries().map(|e| e.position))
+            .max()?;
+        Some((pos(last), gone.len()))
+    })
 }
 
 /// Queues a fault for the next open of the in-memory store of `dir`. False if no such store exists or the fault
@@ -137,7 +156,8 @@ pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
             | ModelFault::TimedMark
             | ModelFault::LongSegments
             | ModelFault::PowerLossLosing(_)
-            | ModelFault::Damage(_) => true,
+            | ModelFault::Damage(_)
+            | ModelFault::Release(_) => true,
         };
         if known {
             s.faults.push(fault);
@@ -404,6 +424,19 @@ impl Slot {
                     self.model
                         .corrupt_open_batch(batch)
                         .map_err(convert::error)?;
+                }
+                ModelFault::Release(n) => {
+                    self.model.restart();
+                    self.model.seal_active();
+                    self.model.compact(None).map_err(convert::error)?;
+                    let held = &mut self.model.config;
+                    let kept = (held.release_after, held.grace);
+                    (held.release_after, held.grace) = (0, 0);
+                    let more = n.saturating_sub(self.model.released_segments().len());
+                    self.model.release_at_most(more);
+                    let held = &mut self.model.config;
+                    (held.release_after, held.grace) = kept;
+                    self.model.crash();
                 }
             }
         }
@@ -941,9 +974,9 @@ impl Slot {
                        has no routing-cycle check",
             ));
         }
-        // The first take after a store restart: what the judgement holds now is replayed (spec §6 Gates, Resume).
-        let restart = match self.consumers.get(name) {
-            Some(c) if c.attached.is_none() && c.gates.any() && !c.handle => {
+        // A resume: what the judgement holds now is replayed (spec §6 Gates, Resume; Q-12815).
+        let resumed = match self.consumers.get(name) {
+            Some(c) if c.gates.any() && !c.handle => {
                 let history = self.model.gate_history(c.id).map_err(convert::error)?;
                 Some(km::gate::Frontier {
                     at: history
@@ -958,8 +991,8 @@ impl Slot {
             if c.handle {
                 return Err(Error::ConsumerInUse(name.to_string()));
             }
-            if restart.is_some() {
-                c.gates.restart = restart;
+            if resumed.is_some() {
+                c.gates.resumed = resumed;
             }
             // Taken again in the same store session: the consumer restarted;
             // it resumes from its durable cursor (spec §6 Restart and

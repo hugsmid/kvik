@@ -142,6 +142,14 @@ impl Finder {
         self.recoveries.extend(entries);
     }
 
+    /// As [`Finder::seed_recoveries`], from the entries compacted files hold below the kept log (Q-12810).
+    pub(crate) fn seed_below(&mut self, rows: &[(LogPos, i64, Entry)]) {
+        self.seed_recoveries(rows.iter().filter_map(|(p, _, e)| match e {
+            Entry::Recovery(r) => Some((*p, r.clone())),
+            _ => None,
+        }));
+    }
+
     /// For a reader that reads the log only above `through`: the last valid position before what it reads, with no
     /// commit time known.
     pub(crate) fn seed_floor(&mut self, through: LogPos) {

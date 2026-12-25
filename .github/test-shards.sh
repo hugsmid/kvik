@@ -11,17 +11,17 @@
 # exactly one shard runs each of its tests exactly once. The filter `--rest` selects every
 # default member no other shard names, so a new crate always runs somewhere.
 #
-# A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#e`
+# A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#f`
 # together run every target of kvik once (see `run_kvik`). Part c takes the library tests the
-# other parts skip, part d the library's durable::tree tests, and part e every integration
-# target a and b do not name and the doc tests.
+# other parts skip, part d the library's durable::tree tests, part f the consumer crash differential,
+# and part e every integration target a, b and f do not name and the doc tests.
 #
 # Linux test time at 1,024 cases: kvik lib durable::read 740 s, durable::compact 570 s,
 # durable::tree 450 s, the rest of the lib small; kvik integration targets 650 s in all, of
 # which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower and
 # macOS about 2.3. Here at 1,024 cases (train 18): part c's library tests 590 s, durable::tree
-# 490 s, part e 450 s with its build, each led by one long property. Rebalance when a shard's
-# job nears 20 minutes. The matrix keeps the table's order, and macOS starts two shards at a time
+# 490 s, part e 450 s with its build, each led by one long property; part f 460 s on four test
+# threads (Q-12807). Rebalance when a shard's job nears 20 minutes. The matrix keeps the table's order, and macOS starts two shards at a time
 # in that order, so the longest there (kvik-e, 64 minutes) is first.
 set -euo pipefail
 
@@ -31,6 +31,7 @@ kvik-a  kvik#a
 kvik-b  kvik#b
 kvik-c  kvik#c
 kvik-d  kvik#d
+kvik-f  kvik#f
 log     log
 model   model --rest
 '
@@ -42,6 +43,7 @@ rows() { grep -v '^[[:space:]]*$' <<<"$SHARDS"; }
 # The default members' crate directories, from the workspace manifest.
 PART_A_TESTS="gates_durable"
 PART_B_TESTS="saved_points"
+PART_F_TESTS="consumer_crash_differential"
 
 members() { sed -n 's/^default-members = \[\(.*\)\]$/\1/p' Cargo.toml | tr -d '" ' | tr ',' '\n' | grep .; }
 
@@ -61,12 +63,12 @@ crates_of() {
     done
 }
 
-# Integration targets of kvik that parts a and b do not name.
+# Integration targets of kvik that parts a, b and f do not name.
 rest_tests() {
     local t
     for t in kvik/tests/*.rs kvik/tests/*/main.rs; do
         t=${t#kvik/tests/}; t=${t%.rs}; t=${t%/main}
-        [[ " $PART_A_TESTS $PART_B_TESTS " == *" $t "* ]] || echo "$t"
+        [[ " $PART_A_TESTS $PART_B_TESTS $PART_F_TESTS " == *" $t "* ]] || echo "$t"
     done
 }
 
@@ -97,6 +99,10 @@ run_kvik() {
         for t in $(rest_tests); do args+=(--test "$t"); done
         cargo test --locked "${args[@]}"
         ;;
+    f)
+        for t in $PART_F_TESTS; do args+=(--test "$t"); done
+        cargo test --locked "${args[@]}"
+        ;;
     *) echo "unknown kvik part: $part" >&2; exit 2 ;;
     esac
 }
@@ -116,7 +122,7 @@ check() {
     selected=$(grep . <<<"$selected" | sort)
     twice=$(uniq -d <<<"$selected")
     parts=$(grep '#' <<<"$selected" | tr '\n' ' ')
-    [[ $parts == *"kvik#a kvik#b kvik#c kvik#d kvik#e "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
+    [[ $parts == *"kvik#a kvik#b kvik#c kvik#d kvik#e kvik#f "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
     selected=$(sed 's/#.*//' <<<"$selected" | sort -u)
     missing=$(comm -23 <(echo "$all") <(echo "$selected"))
     extra=$(comm -13 <(echo "$all") <(echo "$selected"))

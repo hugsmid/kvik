@@ -13,7 +13,7 @@ use kvik_log::writer::Position as LogPos;
 use super::{Found, LocalFacts};
 use crate::durable::history::Key;
 use crate::durable::loss::Latch;
-use crate::durable::read::chunk_source::{Carried, ChunkSource};
+use crate::durable::read::chunk_source::{Carried, ChunkSource, parts_of};
 use crate::durable::read::chunks::{Chunks, linear};
 use crate::durable::read::source::{Pass, Read, Source};
 
@@ -61,6 +61,17 @@ impl ChunkFacts {
     }
 
     fn read(&self, chunks: &Chunks, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
+        self.read_in(chunks, series, (from, to), (None, TOP))
+    }
+
+    /// The facts with `t` in `from..=to` at the positions above `above` up to `upto`.
+    fn read_in(
+        &self,
+        chunks: &Chunks,
+        series: u32,
+        (from, to): (i64, i64),
+        (above, upto): (Option<LogPos>, LogPos),
+    ) -> Option<Vec<FoundFact>> {
         if chunks.files().is_empty() {
             return Some(Vec::new());
         }
@@ -78,8 +89,8 @@ impl ChunkFacts {
             series: &[series],
             from,
             to,
-            above: None,
-            upto: TOP,
+            above,
+            upto,
             revisions: true,
         };
         match source.read(&pass, u64::MAX, 0) {
@@ -150,6 +161,69 @@ impl ChunkFacts {
             .collect();
         facts.sort_by_key(|f| f.position);
         Some(facts)
+    }
+
+    /// The receive time of the last fact of `series` at or below `through` that no earlier fact of its key outranks
+    /// (`spec.md` §4 Outranked facts); `None` with none, or when a file that may hold it cannot be read.
+    pub(crate) fn last_arrival(&self, series: u32, through: LogPos) -> Option<i64> {
+        let chunks = self.chunks()?;
+        let mut parts = parts_of(
+            &*self.fs,
+            &self.dir,
+            self.store_id,
+            &chunks,
+            series,
+            through,
+        )
+        .ok()?;
+        parts.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
+        let mut found: Option<(LogPos, i64)> = None;
+        'parts: for (last, (from, to)) in parts {
+            let top = last.min(through);
+            if found.is_some_and(|(p, _)| p >= top) {
+                break;
+            }
+            // Read back by position: the part's last fact, seldom outranked, is all that most series need.
+            let (mut back, mut looked) = (1, None);
+            loop {
+                let above = top
+                    .sequence
+                    .checked_sub(back)
+                    .map(|sequence| LogPos { sequence, ..top });
+                let mut rows = self.read_in(&chunks, series, (from, to), (above, top))?;
+                rows.sort_unstable_by_key(|f| std::cmp::Reverse(f.position));
+                for f in rows {
+                    if looked.is_some_and(|p| f.position >= p) {
+                        continue;
+                    }
+                    if found.is_some_and(|(p, _)| p >= f.position) {
+                        continue 'parts;
+                    }
+                    if !self.outranked(&chunks, series, &f)? {
+                        found = Some((f.position, f.received_at));
+                        continue 'parts;
+                    }
+                    looked = Some(f.position);
+                }
+                if above.is_none() {
+                    break;
+                }
+                back = back.saturating_mul(16);
+            }
+        }
+        found.map(|(_, received_at)| received_at)
+    }
+
+    /// Whether an earlier fact of the key of `f` outranks it.
+    fn outranked(&self, chunks: &Chunks, series: u32, f: &FoundFact) -> Option<bool> {
+        let Some(c) = f.row.changed_at else {
+            return Some(false);
+        };
+        let key = self.read(chunks, series, f.row.t, f.row.t)?;
+        Some(
+            key.iter()
+                .any(|g| g.position < f.position && g.row.changed_at > Some(c)),
+        )
     }
 
     /// [`LocalFacts::at`] without a mutable borrow.

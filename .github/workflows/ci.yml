@@ -138,7 +138,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        part: [kvik-a, kvik-b, kvik-c, kvik-d, kvik-e]
+        part: [kvik-a, kvik-b, kvik-c, kvik-d, kvik-e, kvik-f]
     defaults:
       run:
         shell: bash

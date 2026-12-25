@@ -52,6 +52,8 @@ pub(crate) struct Index {
     commits: PMap<LogPos, i64>,
     /// The first position, by the last, of each batch that does not follow the one taken before it.
     after_gap: BTreeMap<LogPos, LogPos>,
+    /// The first position of the first batch kept.
+    first: Option<LogPos>,
     finder: Finder,
     /// Facts are not kept, only each series' [`Summary`] (roadmap 11.0: the writer's start and the deliverer need the
     /// registry and the commit times, not the facts).
@@ -317,6 +319,7 @@ impl Index {
 
     /// Applies one batch a refresh found.
     pub(crate) fn batch(&mut self, b: &ReadBatch) {
+        self.first.get_or_insert(b.first);
         let mut sequence = b.first.sequence;
         for item in &b.content.items {
             let p = LogPos {
@@ -375,6 +378,7 @@ impl Index {
         let taken = self.commits.len();
         self.commits.retain(|p, _| keep(p));
         self.after_gap.retain(|p, _| keep(p));
+        self.first = self.first.filter(keep);
         self.stale |= self.no_facts && self.commits.len() != taken;
         if self
             .facts
@@ -416,6 +420,11 @@ impl Index {
     /// The registry of the kept log.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// The first position of the batches taken.
+    pub(crate) fn first(&self) -> Option<LogPos> {
+        self.first
     }
 
     /// The registry file's content for the kept log up to `through` (`format.md` A.16), with the id floor `floor`
