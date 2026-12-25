@@ -648,9 +648,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
   find damage (Q-1060) or for a broken state (Q-1006), which takes the definitions below the kept log from the
-  compacted files and searches there for live values too (Q-13289, Q-13598). While one compacted file is unreadable
-  such a state refuses `series`, `live`, `facts` and the fact count of every series, naming the file, whether or not a
-  prefix is released, until the file is recorded lost or the reader is opened again.
+  compacted files and searches there for live values too (Q-13289, Q-13598). While one compacted file is damaged such a
+  state refuses `live` and the fact count of every series, naming the file, whether or not a prefix is released, until
+  the file is recorded lost or the reader is opened again; a whole state still answers both.
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,

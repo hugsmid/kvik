@@ -203,7 +203,7 @@ fn a_reader_whose_fact_index_is_behind_a_release_reads_on() {
 
 /// Nothing is released: the whole log is kept, with one damaged batch that the compacted copy serves (Q-13598).
 #[test]
-fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_a_whole_one_none() {
+fn a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file_is_damaged() {
     let (r, w, id) = sealed_store("broken-kept-damaged", 3);
     compact_and_release(&r, &w, 3, false);
     emit(&w, id, 1_000, "ABOVE");
@@ -211,7 +211,7 @@ fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_
         value: ValueType::F64,
     };
     let in_log = w.define(&SeriesSpec::new("a/b/log", kind, "W")).unwrap();
-    emit(&w, in_log, 5, "LOG");
+    emit_as(&w, in_log, 5, Quality::Good, Intent::Normal);
     let (own, whole) = (reader(&r), reader(&r));
     let ids = [id, in_log];
     let before = ids.map(|id| known(&own, id).unwrap());
@@ -223,11 +223,24 @@ fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_
     for f in &files {
         damage(&r, f);
     }
-    for id in ids {
-        let got = known(&own, id).unwrap_err();
-        assert!(got.contains(".kvc") && got.contains("corrupt"), "{got}");
+    let corrupt = |e| matches!(e, Err(crate::QueryError::Corrupt { .. }));
+    let facts = |r: &Arc<DurableReader>, id| {
+        let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
+        crate::durable::facts(r.clone(), id, all, View::Current)
+            .and_then(|mut f| f.try_for_each(|f| f.map(drop)))
+    };
+    for (id, before) in ids.into_iter().zip(before) {
+        assert!(corrupt(live_windows::live(&own, id).map(drop)));
+        let v = own.snapshot().unwrap();
+        assert!(corrupt(latest::fact_count(&own, &v, id).map(drop)));
+        let info = latest::series(&own, &v, &SeriesKey::Id(id)).unwrap();
+        assert_eq!(info.latest_t.map(|t| t.0), before.1);
+        own.end(v).unwrap();
+        assert_eq!(known(&whole, id).unwrap(), before);
     }
-    assert_eq!(ids.map(|id| known(&whole, id).unwrap()), before);
+    for id in ids {
+        assert!(corrupt(facts(&own, id)) && corrupt(facts(&whole, id)));
+    }
     let refused = w.record_file_lost(call(&files[0])).unwrap_err();
     assert!(
         matches!(
@@ -237,9 +250,7 @@ fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_
         "{refused:?}"
     );
     let reopened = reader(&r);
-    for id in ids {
-        known(&reopened, id).unwrap();
-    }
+    assert_eq!(ids.map(|id| known(&reopened, id).unwrap()), before);
     w.shutdown().unwrap();
 }
 
@@ -247,15 +258,16 @@ fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_
 fn a_broken_state_reads_the_definitions_of_the_compacted_files_once() {
     let (r, w, [a, b, _]) = read_then_released("lost-running-once", false);
     let own = w.reader().unwrap();
-    let files = files_of_facts(&w);
-    let [other, lost] = &files[..] else {
-        panic!("{files:?}")
-    };
-    damage(&r, lost);
-    w.record_file_lost(call(lost)).unwrap();
+    let lost = files_of_facts(&w).pop().unwrap();
+    damage(&r, &lost);
+    w.record_file_lost(call(&lost)).unwrap();
     known(&own, b).unwrap();
-    damage(&r, other);
-    emit(&w, a, 3 * WEEK, "NEXT");
+    for f in live_compacted(&w) {
+        let path = final_path(&r.dir, f.generation, f.file_id);
+        let trailer = r.fs.read(&path).unwrap().len() - 40;
+        r.fs.poke(&path, trailer, b"XXXXXXXX");
+    }
+    emit_as(&w, a, 3 * WEEK, Quality::Good, Intent::Normal);
     let names = own.with_latest(|v| Ok(latest::registry(v).iter().count()));
     assert_eq!(names.unwrap(), 3);
     w.shutdown().unwrap();

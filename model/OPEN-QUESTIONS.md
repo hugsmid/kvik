@@ -17080,13 +17080,15 @@ and `Snapshot::fact_count` reads the whole history of the series, as a stream wi
 alternative for the count was an error; a count from the index alone would be low with nothing to show it. The
 `lateness_reference` of `SeriesInfo` is still that of the kept log's facts, so after a release it can be older than the
 true one, or absent, as in the state of Q-13299.
-These reads take the compacted files for every series, so while one file is unreadable they refuse every series, one
-with no fact in it too, and `facts` with them, whether or not a prefix is released. A reader whose state is whole still
-answers. Over a released prefix this ends when the file is recorded lost; while the log still holds the file's facts
-that call is refused (`LogHolds`), and it ends when the reader is opened again. The index alone is no substitute: it
-lacks a damaged batch that only the compacted copy serves, and would count too few with nothing to show it. Refusing
-only the series the file holds is a possible later change. Pinned by
-`a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_a_whole_one_none`.
+A read of facts opens the compacted files whatever the series, so while one is damaged each reader refuses `facts` of
+every series. A broken state reads live values and fact counts in the same way, so it refuses those
+of every series too, one with no fact in the file included, whether or not a prefix is released; a reader whose state
+is whole still answers them. `series` answers, its `latest_t` without the damaged file, and refuses only where a file
+cannot be read at all. Over a released prefix this ends when the file is recorded lost; while the log still holds the
+file's facts that call is refused (`LogHolds`), and it ends when the reader is opened again. The index alone is no
+substitute: it lacks a damaged batch that only the compacted copy serves, and would count too few with nothing to show
+it. Refusing only the series the file holds is a possible later change. Pinned by
+`a_broken_state_refuses_every_live_value_and_fact_count_while_a_compacted_file_is_damaged`.
 **Provisional default (recommended).** As built. A reader that seeds a new state after a recorded loss would remove the
 searches, the count's read and the older reference together; it belongs with Q-13299.
 **Settle by.** The change that settles Q-13299.
