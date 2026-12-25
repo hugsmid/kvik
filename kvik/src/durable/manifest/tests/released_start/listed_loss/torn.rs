@@ -86,6 +86,39 @@ fn a_kill_at_each_manifest_append_beside_a_damaged_segment_starts_as_with_the_re
     }
 }
 
+/// As above over a store that recorded the loss, which holds part of the segment only.
+#[test]
+fn a_kill_at_each_manifest_append_after_a_part_of_a_listed_segment_is_recorded_lost_opens_with_the_loss()
+ {
+    let (r, id, loss, _) = super::recorded("torn-recorded");
+    let image = read_image(&manifest_bytes(&r.fs, &r.dir), &descriptor_id_of(&r)).unwrap();
+    let recorded = image
+        .records
+        .iter()
+        .position(|p| matches!(p.record.body, Body::LostRange(_)))
+        .unwrap();
+    for (i, p) in image.records.iter().enumerate().skip(1) {
+        let what = format!("record {i}");
+        let plain = starts(&r, id, p.offset, &what);
+        if i > recorded {
+            let first = plain[0].1.iter().map(|l| l.first).collect::<Vec<_>>();
+            let at = crate::Position {
+                generation: loss.first.0,
+                sequence: loss.first.1,
+            };
+            assert_eq!(first, [Some(at)], "{what}");
+        }
+        for torn in [1, 20] {
+            assert_eq!(
+                starts(&r, id, p.offset + torn, &what),
+                plain,
+                "{what}, {torn}"
+            );
+        }
+    }
+    assert!(recorded + 1 < image.records.len());
+}
+
 /// A segment listed and gone keeps the refusal over a torn tail (Q-8640).
 #[test]
 fn a_torn_tail_beside_a_listed_segment_with_no_file_still_refuses() {
