@@ -18016,14 +18016,25 @@ files, and a damaged one fails its first read (Q-7750). Until the file is record
 series directory, no new reader reads anything, the losses included.
 What a user meets: every read of a reader opened then, `losses` included, in another process or from the command line,
 fails with `Io`, "a compacted file could not be read over a released prefix", and the file's path; its `attention`, read
-from the manifest, still answers. The writer and the readers already open go on. It lasts until `record_file_lost` for
-the damaged file or the next series directory, which the loss makes due at once and which serves a new reader
-(Q-13718). `a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_the_run`.
-**Provisional default (recommended).** No change; the matrix allows that refusal, naming a file it damaged, and no
-other. Reading on without the file needs its definitions, which the registry file holds where it covers the file
-(Q-7855), and the newest value of each series it held, which nothing else holds: `live` would answer an older value or
-none, and a reader has no health to say so (Q-7750). A reader could go on if `live` of each such series answered
-`Corrupt` until the log gives it a newer value. Q-13718, now settled, ended most of the refusals.
+from the manifest, still answers. The writer goes on; a reader already open is Q-13848's.
+**Narrowed by Q-13718.** A run writes a directory at once after a loss, and it serves a new reader. What is left:
+- From the loss until that directory a new reader is refused, as above. The call's search for the times of the facts left
+  is in between (Q-13850).
+- It is refused for as long as no directory can be written or taken: free space is below the critical mark, the removal
+  of the voided ones keeps failing, the run ended its directories (Q-13849, or a lost file is back from its copy), or the
+  generation is a restored one, whose registry file is not the whole registry (Q-9020).
+- With a directory, `live` of a series whose newest value is in the damaged file fails with `Corrupt` and the file's path,
+  and so does a search that passes the file's period and cannot read which series it holds.
+- After the writer's next start, which reads the kept log alone, such a series may have an older live value or none
+  (Q-13299).
+`a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_the_run`,
+`a_new_reader_beside_a_damaged_file_is_refused_until_the_next_start_once_a_log_segment_is_damaged_too`,
+`live_of_a_series_in_a_damaged_file_not_recorded_lost_names_the_file`,
+`a_new_reader_reads_beside_a_loss_at_every_step_of_a_generated_history`.
+**Provisional default (recommended).** No change to what is left. The matrix waits for the directory and allows the
+refusal, naming a file it damaged, only in a run that can write none. Reading on without a directory needs the damaged
+file's definitions, which the registry file holds where it covers the file (Q-7855), and the newest value of each series
+it held, which nothing else holds; a reader has no health to say so (Q-7750).
 **Settle by.** The next review of a reader's start.
 
 ## Q-13115 — The repair turn and a loss whose finding is already seen (lead)
@@ -18134,6 +18145,7 @@ removed, and new readers read the kept log until the next start.
 **Provisional default (recommended).** As built. The segment is one the log still keeps, so the next start reads around
 the loss, and which series the lost records held is not always known. Alternative: judge every series again, as for a file
 whose index cannot be read.
+`a_new_reader_beside_a_damaged_file_is_refused_until_the_next_start_once_a_log_segment_is_damaged_too`.
 **Settle by.** Before self-repair is announced.
 
 ## Q-13850 — The latest `t` and the lateness reference of a series after one of its files is lost (lead)

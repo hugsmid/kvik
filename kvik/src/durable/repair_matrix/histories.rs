@@ -63,6 +63,10 @@ struct Cover {
     /// Reached only with a backup.
     copying: usize,
     restored: usize,
+    /// What the new readers met.
+    beside: usize,
+    refused: usize,
+    older: usize,
 }
 
 struct World {
@@ -102,7 +106,7 @@ impl World {
         let texts: Vec<String> = (n..n + 3).map(|k| format!("TAIL-{k:04}")).collect();
         self.p
             .tail(&texts.iter().map(String::as_str).collect::<Vec<_>>());
-        // A reader refused for a damaged file finds nothing (Q-13114).
+        // A reader refused for a damaged file, in a run that can write no series directory, finds nothing (Q-13114).
         if open && !self.p.refused() {
             self.p.damage_tail_read(n + 1);
         } else {
@@ -194,6 +198,9 @@ fn run(ops: &[Op], cover: &mut Cover) {
     }
     let repair = w.p.config.repair;
     w.p.restart_after(repair, |_| ());
+    cover.beside += w.p.met.beside.get();
+    cover.refused += w.p.met.refused.get();
+    cover.older += w.p.met.older.get();
 }
 
 /// Losses with their states, re-send requests, corruptions, alerts and health of the durable store equal the model's
@@ -236,6 +243,27 @@ fn generated_file_faults_reach_every_loss_state_of_a_store_with_no_backup() {
     ];
     assert!(least.iter().all(|n| *n >= 10), "{cover:?}");
     assert_eq!((cover.copying, cover.restored), (0, 0));
+}
+
+/// The compare opens a reader after every operation: beside a loss and another damaged file it reads from the directory
+/// of the run, and is refused by none of these faults.
+#[test]
+fn a_new_reader_reads_beside_a_loss_at_every_step_of_a_generated_history() {
+    let mut runner = TestRunner::deterministic();
+    let faults = prop_oneof![
+        (0..FILES).prop_map(|f| Op::Damage(f, false)),
+        (0..FILES).prop_map(Op::FileLost),
+        Just(Op::Minutes(3)),
+    ];
+    let strat = proptest::collection::vec(faults, 8..16);
+    let mut cover = Cover::default();
+    for _ in 0..16 {
+        let ops = strat.new_tree(&mut runner).unwrap().current();
+        run(&ops, &mut cover);
+    }
+    eprintln!("{cover:?}");
+    assert!(cover.beside >= 50 && cover.older >= 50, "{cover:?}");
+    assert_eq!(cover.refused, 0);
 }
 
 fn agrees(ops: &[Op]) {

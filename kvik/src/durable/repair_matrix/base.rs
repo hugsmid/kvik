@@ -2,7 +2,7 @@
 //!
 //! Segment 0 holds the definitions and the tzdata entry, and is never damaged. Segments 1 to 3 compact to one file
 //! each. Segment 4 holds facts of two days at interleaved positions, so its run writes two files whose ranges
-//! overlap. Segment 5 is compacted too and never damaged or released: the highest sealed segment always stays
+//! overlap. A third series has facts in the damaged files' days alone, so that every loss may take its newest. Segment 5 is compacted too and never damaged or released: the highest sealed segment always stays
 //! (`docs/spec.md` §7). The segment above it stays open.
 
 use std::path::Path;
@@ -43,6 +43,26 @@ pub(super) const UPPER: usize = 4;
 /// How many files have a role.
 pub(super) const FILES: usize = 5;
 
+/// The role of the file that holds the facts of a day.
+fn role_of(day: i64) -> Option<usize> {
+    match day {
+        8 => Some(ONE),
+        7 => Some(TWO),
+        6 => Some(2),
+        5 => Some(LOWER),
+        4 => Some(UPPER),
+        _ => None,
+    }
+}
+
+/// A fact of the history, and the role of its file.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Past {
+    pub(super) series: SeriesId,
+    pub(super) t: i64,
+    pub(super) role: Option<usize>,
+}
+
 /// Whether the compacted segments are on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Base {
@@ -57,6 +77,8 @@ pub(super) struct Built {
     pub(super) wall: Timestamp,
     pub(super) power: SeriesId,
     pub(super) note: SeriesId,
+    pub(super) spare: SeriesId,
+    pub(super) facts: Vec<Past>,
 }
 
 impl Built {
@@ -148,23 +170,29 @@ struct Builder {
     rig: ChunkRig,
     twin: Twin,
     rows: i64,
+    facts: Vec<Past>,
 }
 
 impl Builder {
-    /// One batch with a fact of each of `days`, counted back from `T0`.
+    /// One batch with a fact of each of `days`, counted back from `T0`, then one of the third series for each day of a
+    /// role, the earlier day first. The model has those as facts of the first series: it writes a file a series.
     fn batch(&mut self, days: &[i64]) {
-        let times: Vec<(i64, i64)> = days
-            .iter()
-            .map(|&d| {
-                self.rows += 1;
-                (d, T0 - d * DAY + self.rows * 1_000_000_000)
-            })
-            .collect();
-        let power = self.rig.ids[0];
-        let rs: Vec<Reading> = times
-            .iter()
-            .map(|&(_, t)| Reading::new(power, Timestamp(t), Value::F64(t as f64)))
-            .collect();
+        let mut spare = days.to_vec();
+        spare.retain(|d| role_of(*d).is_some());
+        spare.sort_by_key(|d| std::cmp::Reverse(*d));
+        spare.dedup();
+        let of = |series, days: Vec<i64>| days.into_iter().map(move |d| (series, d));
+        let rows = of(self.rig.ids[0], days.to_vec()).chain(of(self.rig.ids[2], spare));
+        let mut times = Vec::new();
+        let mut rs = Vec::new();
+        for (series, d) in rows {
+            self.rows += 1;
+            let t = T0 - d * DAY + self.rows * 1_000_000_000;
+            times.push((d, t));
+            rs.push(Reading::new(series, Timestamp(t), Value::F64(t as f64)));
+            let role = role_of(d);
+            self.facts.push(Past { series, t, role });
+        }
         let got = commit(&self.rig.w, &rs, Some(&self.rig.clock));
         self.twin.batch(&times, &got);
     }
@@ -215,12 +243,15 @@ fn build() -> Built {
         rig,
         twin: Twin::new(T0),
         rows: 0,
+        facts: Vec::new(),
     };
     let value = ValueType::F64;
     let power = SeriesSpec::new("plant/line-1/power", Kind::Gauge { value }, "kW");
     b.rig.define(&power);
     b.rig
         .define(&SeriesSpec::new("plant/line-1/note", Kind::Text, ""));
+    let spare = SeriesSpec::new("plant/line-1/spare", Kind::Gauge { value }, "kW");
+    b.rig.define(&spare);
     b.batch(&[9]);
     for (run, day) in [(0, 8), (1, 7), (2, 6)] {
         b.seal_then(&[day]);
@@ -251,6 +282,8 @@ fn build() -> Built {
         wall,
         power: rig.ids[0],
         note: rig.ids[1],
+        spare: rig.ids[2],
+        facts: b.facts,
     }
 }
 

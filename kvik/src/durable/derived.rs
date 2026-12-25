@@ -171,6 +171,14 @@ impl SeriesFold {
         f.broken
     }
 
+    /// The last position of the batches taken, folded or waiting.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> (u32, u64) {
+        let f = lock(&self.fold);
+        let p = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
+        (p.generation, p.sequence)
+    }
+
     /// Breaks the fold for the rest of the run: it lacks facts the store holds.
     pub(crate) fn give_up(&self) {
         lock(&self.fold).broken = true;

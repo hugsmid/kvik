@@ -196,6 +196,32 @@ fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded()
     assert!(!p.excused(&refusal(&p, LOWER)));
 }
 
+/// Q-13849: damage in what the fold took ends the directories of the run, which its writer then removes.
+#[test]
+fn a_new_reader_beside_a_damaged_file_is_refused_until_the_next_start_once_a_log_segment_is_damaged_too()
+ {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.lose(ONE);
+    p.damage(TWO);
+    p.check(TWO);
+    assert!(!p.refused());
+    p.tail(&["TAIL-ONE", "TAIL-TWO", "TAIL-THREE"]);
+    let last = p.notes[2].1;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while p.w.made.fold.taken() < (last.generation, last.sequence) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    p.damage_tail_read(1);
+    assert!(p.w.made.fold.broken());
+    kvik_log::directory::void_series(&p.fs, Path::new(DIR)).unwrap();
+    assert!(p.refused());
+    p.compare();
+    assert_eq!(p.met.refused.get(), 1);
+    p.restart_after(quiet(), |_| ());
+    assert!(!p.refused());
+}
+
 /// Q-13114, Q-13718: the loss makes a series directory due, judged without the lost file, and the first one serves a new
 /// reader, which then opens no compacted file.
 #[test]
