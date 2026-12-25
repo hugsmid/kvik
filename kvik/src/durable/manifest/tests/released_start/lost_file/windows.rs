@@ -300,6 +300,12 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert_eq!(settled(&r, &w, id), whole);
     let again = root(&r);
     assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
+    // A stop before the start's own directory work is done leaves no series directory.
+    until("a series directory", || {
+        let early = reader(&r);
+        let _ = counts(&early, id);
+        early.seeded()
+    });
     w.shutdown().unwrap();
     // Q-13299: a reader that continues the directory this start wrote has the same latest state.
     let after = reader(&r);
