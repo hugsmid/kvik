@@ -1,23 +1,23 @@
 //! The losses the process found, met by the job (Q-1429, Q-2182, Q-13287): a discard answers those found before the
-//! facts of its next nodes are read, a checkpoint those above the K it starts from. A recorded loss counts while no
-//! batch of it was read whole (Q-13773); the lookups of the job's own reads may show that.
+//! facts of its next nodes are read, a checkpoint those above the K it starts from. A batch read whole since is not left
+//! out (Q-13773); the lookups of the job's own reads may show that.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::LeftOut;
 
 use super::{Job, State};
 use crate::durable::index::Stored;
+use crate::durable::loss::Served;
 use crate::durable::read::source::{Plan, each_row};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 
-/// The recorded losses the next nodes leave out ([`crate::durable::loss::Latch::left_out`]), and the latch's
-/// `held_cleared` before the cut their facts are read at.
+/// What the next nodes leave out ([`crate::durable::loss::Latch::met`]), and the latch's `held_cleared` before the cut
+/// their facts are read at.
 pub(super) struct Met {
-    left_out: Arc<[LostRange]>,
+    left_out: LeftOut,
     cleared: u64,
 }
 
@@ -54,7 +54,7 @@ impl Job {
         (found, cleared): (Vec<(LogPos, LogPos)>, u64),
         now: Duration,
     ) -> Result<bool, String> {
-        let left_out = self.latch.left_out(v.lost_ranges());
+        let left_out = self.latch.met(v.lost_ranges(), v.chunks(), &found);
         let files = st.files.as_mut().expect("started");
         let root = files.root();
         let k = root.checkpoint;
@@ -80,12 +80,11 @@ impl Job {
     }
 
     /// Whether what the nodes leave out is no longer what `met` says, at the cut of `v`: facts read since the losses
-    /// were met may enter no root, whose count would not be theirs.
+    /// were met may enter no root, which would not say so.
     pub(super) fn moved(&self, met: Option<&Met>, v: &View) -> bool {
         met.is_some_and(|m| {
-            let now = self.latch.left_out(v.lost_ranges());
-            m.cleared != self.latch.held_cleared()
-                || !(Arc::ptr_eq(&now, &m.left_out) || now == m.left_out)
+            let now = self.latch.left_out(v.lost_ranges(), Served::By(v.chunks()));
+            m.cleared != self.latch.held_cleared() || *now != m.left_out
         })
     }
 

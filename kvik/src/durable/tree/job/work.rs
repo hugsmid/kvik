@@ -178,8 +178,8 @@ impl InHand {
 pub(crate) enum Unit {
     More,
     Done,
-    /// It published nothing: what it read showed a recorded region read whole or lost again, so the next checkpoint
-    /// meets the losses anew (Q-13773).
+    /// It published nothing: a loss was found, or a lost region read whole or lost again, since it met the losses, so the
+    /// next checkpoint meets them anew (Q-13773).
     Stale,
 }
 

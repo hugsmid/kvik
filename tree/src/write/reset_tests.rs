@@ -25,7 +25,7 @@ fn start(
     reset: ResetStamp,
     reset_after: Option<PriorReset>,
 ) -> Result<(TreeFiles, StartReport), WriteError> {
-    start_with(fs, dir, reset, reset_after, &[])
+    start_with(fs, dir, reset, reset_after, &LeftOut::default())
 }
 
 pub(super) fn start_with(
@@ -33,7 +33,7 @@ pub(super) fn start_with(
     dir: &Path,
     reset: ResetStamp,
     reset_after: Option<PriorReset>,
-    lost: &[LostRange],
+    lost: &LeftOut,
 ) -> Result<(TreeFiles, StartReport), WriteError> {
     TreeFiles::start(
         fs.clone(),

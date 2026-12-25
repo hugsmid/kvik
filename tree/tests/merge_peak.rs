@@ -133,7 +133,7 @@ fn streamed_week_peak(week: &[(Part, Vec<u8>)]) -> (usize, usize) {
         wall: W + WEEK,
         now: Duration::ZERO,
         reset_after: None,
-        lost: &[],
+        lost: &kvik_tree::left_out::LeftOut::default(),
         released: false,
     };
     let (mut files, _) = TreeFiles::start(Arc::new(StdFs), &dir, id, opening, |_| false).unwrap();

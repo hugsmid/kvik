@@ -19,7 +19,7 @@ use super::dirty::{Dirty, Key};
 use super::read::{STRETCH_MAX, past_stretch};
 use super::stretch::Scanning;
 use crate::durable::index::Stored;
-use crate::durable::loss::Latch;
+use crate::durable::loss::{Latch, Served};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 use crate::durable::registry::Series;
@@ -638,7 +638,7 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
-        let left_out = self.latch.left_out(&self.latch.recorded());
+        let left_out = self.latch.left_out(&self.latch.recorded(), Served::AsMet);
         let released = super::stretch::ever_released(&self.dir, &self.env, &self.id.store_id);
         let at = Opening {
             released: released.map_err(|e| format!("tree start: {e}"))?,

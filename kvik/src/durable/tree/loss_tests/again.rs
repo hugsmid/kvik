@@ -1,5 +1,5 @@
-//! A recorded region that reads whole again, and one that is then lost again (Q-13773): the count of recorded losses
-//! a root's nodes leave out follows what the process has read, not the records alone.
+//! A recorded region that reads whole again, and one that is then lost again (Q-13773): what a root's nodes are taken
+//! to leave out follows what the process has read, not the records alone.
 
 use super::found::{Region, checkpoints, found_running, read_all};
 use super::*;
@@ -20,7 +20,8 @@ pub(super) fn recorded_once(name: &str, how: Start) -> (Store, Region, u8, Vec<S
     meet(&mut st, how);
     step(&st, Duration::ZERO);
     let now = root(&st);
-    assert!(now.covered.is_empty() && now.lost == 1, "{now:?}");
+    assert!(now.covered.is_empty(), "{now:?}");
+    assert!(leaves_out_the_records(&st), "{now:?}");
     st.w.shutdown().unwrap();
     let boot = match how {
         Start::Rebooted => 2,
@@ -55,7 +56,7 @@ pub(super) fn assert_day(st: &Store, served: bool, at: &str) -> Vec<String> {
 
 /// Opens the store; its reads equal the facts' before the job's first step, after it and once settled, then from
 /// nodes. Gives them and shuts it.
-fn assert_run(st: &mut Store, boot: u8, at: &str) -> Vec<String> {
+pub(super) fn assert_run(st: &mut Store, boot: u8, at: &str) -> Vec<String> {
     st.w = open(st, boot);
     let first = assert_day(st, false, &format!("{at}, before the first step"));
     step(st, Duration::ZERO);
@@ -92,7 +93,7 @@ fn a_tree_written_while_the_region_was_lost_is_written_again_once_it_reads_whole
         let (mut st, region, boot, before) = recorded_once(&format!("again-mirror-{how:?}"), how);
         let lost = assert_run(&mut st, boot, &format!("{how:?}, lost"));
         assert_ne!(lost, before);
-        assert_eq!(root(&st).lost, 1);
+        assert!(leaves_out_the_records(&st));
         region.reads_whole(&st.fs, &st.dir);
         let back = assert_run(&mut st, boot, &format!("{how:?}, whole"));
         assert_eq!(back, before);
@@ -183,7 +184,7 @@ fn a_start_seeded_above_a_region_that_reads_whole_discards_once() {
 }
 
 #[test]
-fn a_checkpoint_that_folds_the_region_before_the_scan_has_met_it_publishes_no_root_that_counts_it_lost()
+fn a_checkpoint_that_folds_the_region_before_the_scan_has_met_it_publishes_no_root_that_leaves_it_out()
  {
     let (mut st, region, boot) = seeded_above("again-gated");
     let old = root(&st);
@@ -268,18 +269,20 @@ fn a_loss_the_job_folded_without_and_withdrawn_before_any_answer_discards_the_tr
     st.w.shutdown().unwrap();
 }
 
-/// Q-13776: the root from before the record counts no loss, though its nodes leave the region out.
+/// Q-13776: a build that counted the records alone wrote no loss in the root, though its nodes leave the region out.
 #[test]
 fn a_reader_takes_no_root_from_before_a_discard_once_the_region_reads_whole() {
     let (mut st, region, before) = found_running("again-older-root");
     checkpoints(&st);
     let answered = root(&st);
-    assert!(answered.lost == 0 && !answered.covered.is_empty());
+    assert!(!answered.covered.is_empty());
     st.w.shutdown().unwrap();
+    rewrite_roots(&st, |r| r.lost = 0);
     meet(&mut st, Start::SameBoot);
     step(&st, Duration::ZERO);
     let discarded = root(&st);
-    assert!(discarded.lost == 1 && discarded.floor > answered.floor);
+    assert!(discarded.floor > answered.floor);
+    assert!(leaves_out_the_records(&st));
     region.reads_whole(&st.fs, &st.dir);
     let (got, want, used) = day(&st, &reader(&st));
     assert_eq!((&got, &want, used), (&before, &before, 0));
@@ -339,7 +342,7 @@ fn a_held_region_lost_in_the_run_and_met_only_by_a_lookup_is_in_no_window_or_buc
 }
 
 #[test]
-fn a_quarter_hour_written_again_over_a_held_region_lost_in_the_run_leaves_no_root_that_counts_it_whole()
+fn a_quarter_hour_written_again_over_a_held_region_lost_in_the_run_leaves_no_root_that_has_it_whole()
  {
     let (mut st, region, boot) = held_running("again-rewrite");
     let whole = root(&st);
@@ -348,7 +351,8 @@ fn a_quarter_hour_written_again_over_a_held_region_lost_in_the_run_leaves_no_roo
     st.emit(Intent::Normal, &[(4 * 3_600 - 60, Some(6.0))]);
     settle(&st);
     let after = root(&st);
-    assert!(after.floor > whole.floor && after.lost == 1, "{after:?}");
+    assert!(after.floor > whole.floor, "{after:?}");
+    assert!(leaves_out_the_records(&st), "{after:?}");
     let lost = assert_day(&st, true, "written again");
     assert!(lost[0].contains("count: 102"), "{}", lost[0]);
     st.w.shutdown().unwrap();

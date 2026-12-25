@@ -4,6 +4,7 @@
 
 mod finder;
 mod held;
+mod in_parts;
 mod regions;
 pub(crate) mod reports;
 mod served;
@@ -19,6 +20,8 @@ use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
+pub(crate) use held::Served;
+pub(crate) use in_parts::InParts;
 pub(crate) use regions::{Regions, recorded_holds};
 pub(crate) use reports::{Reported, Reports, StepError};
 pub(crate) use served::unserved;
@@ -51,8 +54,8 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
-    /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
-    /// read found whole (Q-13773).
+    /// Segments the lookups are to scan again, in order: those withdrawn, and those a lost region of which another read
+    /// found whole (Q-13773).
     scan_again: Vec<u64>,
     held: held::Held,
     standing: standing::Standing,
@@ -212,7 +215,11 @@ impl Latch {
             self.passed_over(mark, file_id, start, end);
             return true;
         }
-        self.covers(file_id, start, end)
+        let found = self.covers(file_id, start, end);
+        if found {
+            self.passed_over(mark, file_id, start, end);
+        }
+        found
     }
 
     /// The segments a read found a region in.

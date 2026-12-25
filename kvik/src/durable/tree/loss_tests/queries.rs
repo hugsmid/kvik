@@ -6,13 +6,14 @@ use kvik_log::reader::{FoundFact, Wanted, WantedAt, Within};
 use super::again::{seeded, seeded_above, settle};
 use super::found::Region;
 use super::*;
+use crate::durable::loss::Served;
 use crate::durable::read::view::View as Cut;
 use crate::durable::reader::facts::facts_of;
 use crate::durable::scan::{Gate, SCAN_GATES};
 use crate::durable::seed::tests::world::write_directory;
 
 /// Opens a seeded store whose scan below the seed does not begin.
-fn open_unscanned(st: &mut Store, boot: u8) {
+pub(super) fn open_unscanned(st: &mut Store, boot: u8) {
     let gates = || crate::durable::lock(&SCAN_GATES);
     gates().insert(st.dir.clone(), Arc::new(Gate::default()));
     st.w = open(st, boot);
@@ -68,7 +69,8 @@ fn each_kind_of_lookup_that_returns_a_fact_of_the_region_says_that_it_reads_whol
         assert!(r.seeded() && !r.latch().holds_any());
         let facts = by(&r, &v);
         assert!(facts.len() >= 2);
-        assert!(r.latch().left_out(v.lost_ranges()).is_empty());
+        let left_out = r.latch().left_out(v.lost_ranges(), Served::By(v.chunks()));
+        assert!(left_out.log().is_empty());
         r.end(v).unwrap();
         facts
     };
@@ -108,10 +110,10 @@ fn queries_over_a_region_that_reads_whole_cost_one_discard_however_many() {
 
 /// A shut store with a series directory, two adjacent batches of it lost under one record, and a range of event time
 /// that holds the facts of each alone, later batch first.
-fn two_lost(name: &str) -> (Store, [Region; 2], [TimeRange; 2]) {
+pub(super) fn two_lost(name: &str) -> (Store, [Region; 2], [TimeRange; 2]) {
     let mut st = whole(name);
     let regions = [1, 2].map(|after| Region::batch(&st.fs, &st.dir, after));
-    let ends = regions.each_ref().map(|r| r.positions(&st.fs, &st.dir));
+    let ends = regions.each_ref().map(|r| r.of_batch);
     assert_eq!(ends[1].1.sequence + 1, ends[0].0.sequence, "adjacent");
     for r in &regions {
         r.lost(&st.fs, &st.dir);
@@ -120,7 +122,7 @@ fn two_lost(name: &str) -> (Store, [Region; 2], [TimeRange; 2]) {
     meet(&mut st, Start::SameBoot);
     step(&st, Duration::ZERO);
     settle(&st);
-    assert_eq!(root(&st).lost, 1);
+    assert!(leaves_out_the_records(&st));
     st.w.shutdown().unwrap();
     write_directory(&env(&st, 1), &st.dir, usize::MAX);
     let now = st.clock.wall();

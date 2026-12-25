@@ -14,9 +14,9 @@ use kvik_tree::root::Root;
 use kvik_tree::set::{DAY, QUARTER, covered, served};
 use kvik_tree::write::Identity;
 
-use super::loss::Latch;
+use super::loss::{Latch, Served};
 use super::tree::dirty::{Dirty, DirtyIn};
-use super::tree::read::{Counted, Parts, TreeAt, count_lost, losses_fit};
+use super::tree::read::{Hashed, Parts, TreeAt, hash_of, losses_fit};
 use crate::env::Env;
 use crate::fold;
 use crate::wfold::{Source, Sourced};
@@ -33,7 +33,7 @@ const PER_DAY: usize = (DAY / QUARTER) as usize;
 pub(crate) struct TreeSeat {
     dirty: Arc<Dirty>,
     latch: Arc<Latch>,
-    counted: RefCell<Counted>,
+    hashed: RefCell<Hashed>,
     dir: PathBuf,
     env: Env,
     id: Identity,
@@ -56,7 +56,7 @@ impl TreeSeat {
         TreeSeat {
             dirty,
             latch,
-            counted: RefCell::default(),
+            hashed: RefCell::default(),
             dir: dir.to_path_buf(),
             env: env.clone(),
             id,
@@ -71,11 +71,11 @@ impl TreeSeat {
     /// Whether `root` serves `series` to a reader that has taken every fact through `head`: a root above it holds
     /// facts the reader has yet to take. A new store's root has the least K and covers everything. Its losses are
     /// judged as a reader's are, less one thing: the seat has no list of compacted files, so it refuses over a found
-    /// loss they serve (Q-10445) until a discard has answered it. The header and the reset stamp are defence: the root
+    /// loss they serve (Q-10445) until a discard has answered it, and goes by those the job then found served. The header and the reset stamp are defence: the root
     /// comes from this store's own job.
     fn fits(&self, root: &Root, series: u32, head: LogPos) -> bool {
         let recorded = self.latch.recorded();
-        let left_out = self.latch.left_out(&recorded);
+        let left_out = self.latch.left_out(&recorded, Served::AsMet);
         root.header.generation == self.id.generation
             && root.header.store_id == self.id.store_id
             && root.reset == self.id.reset
@@ -83,7 +83,7 @@ impl TreeSeat {
             && served(root, u64::from(series))
             && losses_fit(
                 root,
-                |k| count_lost(&self.counted, &left_out, k),
+                |k| hash_of(&self.hashed, &left_out, k),
                 |k, floor| self.latch.unanswered_below(&recorded, k, floor),
             )
     }

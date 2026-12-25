@@ -1,3 +1,4 @@
+use super::super::Served;
 use super::super::tests::{find, record};
 use super::*;
 
@@ -138,19 +139,24 @@ fn a_loss_withdrawn_between_the_cut_and_the_answer_is_not_answered_when_found_ag
 }
 
 #[test]
-fn a_withdrawn_loss_a_record_holds_is_counted_once() {
+fn a_withdrawn_loss_a_record_holds_is_answered_by_what_is_left_out_alone() {
     let recorded: Arc<[LostRange]> = [record(10, 10, 12), record(30, 30, 30)].into();
     let l = Latch::default();
     l.set_recorded(&recorded);
     let f = find(10, 12);
     l.note(std::slice::from_ref(&f));
     l.answer(l.found_ranges(), 5);
-    assert_eq!(l.left_out(&recorded).len(), 2);
+    let out = || {
+        let left_out = l.left_out(&recorded, Served::AsMet);
+        let spans = left_out.log().iter();
+        spans.map(|(a, _)| a.sequence).collect::<Vec<_>>()
+    };
+    assert_eq!(out(), [10, 30]);
     l.withdraw(f.file_id);
-    assert_eq!(l.left_out(&recorded)[..], recorded[1..], "by the count");
+    assert_eq!(out(), [30]);
     assert!(!l.unanswered_below(&recorded, at(99), 5), "alone");
     l.note(&[f]);
-    assert_eq!(l.left_out(&recorded).len(), 2);
+    assert_eq!(out(), [10, 30]);
 }
 
 #[test]

@@ -13,6 +13,7 @@ use crate::durable::repair_copy::fake::{Answer, Fake};
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::tree::job::latest_t;
+use crate::durable::tree::loss_tests::found::records_hash;
 use crate::durable::windows::{nodes::NODES_USED, window_of};
 use crate::read::{Aggregate, Window};
 use crate::series::ValueType;
@@ -149,7 +150,8 @@ fn settled(r: &Rig, w: &Writer, id: SeriesId) -> Vec<u64> {
     w.reader().unwrap();
     w.settle_store().unwrap();
     let lost = lost_count(r, &w.store_id);
-    assert_eq!(root(r).lost as usize, lost);
+    let k = root(r);
+    assert_eq!(k.lost, records_hash(&r.fs, &r.dir, k.checkpoint));
     let (got, want, used) = counts(&reader(r), id);
     let got = got.unwrap();
     assert_eq!(got, want.unwrap(), "with {lost} losses");
@@ -267,7 +269,7 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let rebuilt = settled(&r, &w, id);
     assert_eq!(rebuilt, [whole[0], whole[1] + 1, whole[2]]);
     let now = root(&r);
-    assert_eq!((old.lost, now.lost), (0, 1));
+    assert_eq!(old.lost, 0);
     assert!(now.floor > old.floor, "discarded");
     w.shutdown().unwrap();
 }
@@ -363,14 +365,14 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     let w = open(&r);
     assert_eq!(settled(&r, &w, id), whole);
     let built = root(&r);
-    assert_eq!((old.lost, built.lost), (0, 1));
+    assert_eq!(old.lost, 0);
     assert!(built.floor > old.floor, "discarded");
     w.shutdown().unwrap();
     drop(w);
     let w = open(&r);
     assert_eq!(settled(&r, &w, id), whole);
     let again = root(&r);
-    assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
+    assert_eq!((again.lost, again.floor), (built.lost, built.floor), "kept");
     // A shutdown before the derived files' start work is done writes none.
     directory_written(&r);
     w.shutdown().unwrap();
@@ -446,6 +448,7 @@ fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_co
     let (r, w, id, segments) = two_files("lost-window-prefix", true);
     let whole = settled(&r, &w, id);
     assert!(whole[2] > 0);
+    let store_id = w.store_id;
     w.shutdown().unwrap();
     drop(w);
     let mut a = appender(&r);
@@ -457,7 +460,7 @@ fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_co
     assert_eq!(settled(&r, &w, id), whole);
     // And the one by which the start joins them up to the kept log.
     let lost = root(&r).lost;
-    assert_eq!(lost as usize, segments.len() + 1);
+    assert_eq!(lost_count(&r, &store_id), segments.len() + 1);
     put(&w, id, WEEK);
     w.shutdown().unwrap();
     drop(w);
@@ -527,6 +530,38 @@ fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
         reader.latch().mark_damaged(f, "bad".into());
     }
     assert_eq!(counts(&reader, id).2, 0);
+}
+
+/// Q-10445, Q-13776: the nodes hold what the file serves, so the root says nothing of the loss.
+#[test]
+fn a_found_loss_a_compacted_file_serves_keeps_no_reader_and_no_deliverer_from_the_root() {
+    use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+    let (r, w, id, _) = two_files("lost-found-served-root", false);
+    let whole = settled(&r, &w, id);
+    let old = root(&r);
+    damage_batch(&r.fs, &r.dir, 5);
+    assert_eq!(read_all(&r.fs, &r.dir, &w.latch), 1);
+    assert_eq!(folded(&w, id), None, "the seat has no list of the files");
+    put(&w, id, WEEK);
+    w.settle_store().unwrap();
+    let new = root(&r);
+    assert!(new.floor > old.floor, "discarded for the seat (Q-13584)");
+    assert_eq!(new.lost, 0);
+    let more = [whole[0], whole[1] + 1, whole[2]];
+    let has_met = reader(&r);
+    read_all(&r.fs, &r.dir, has_met.latch());
+    for (who, r) in [
+        ("its own", w.reader().unwrap()),
+        ("a reader that has met it", has_met),
+        ("one that has not", reader(&r)),
+    ] {
+        let (got, want, used) = counts(&r, id);
+        let (got, want) = (got.unwrap(), want.unwrap());
+        assert_eq!((&got[..], &want[..]), (&more[..], &more[..]), "{who}");
+        assert!(used > 0, "{who}");
+    }
+    assert_eq!(folded(&w, id), Some(more.iter().sum()));
+    w.shutdown().unwrap();
 }
 
 #[test]

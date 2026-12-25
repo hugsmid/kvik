@@ -1,9 +1,11 @@
 //! Losses the reading process has found and no start has recorded (Q-13287).
 
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 
 use kvik_log::reader::{LogReader, ReadBatch, ReadEvent};
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::{LeftOut, Spans};
 
 use super::*;
 use crate::durable::loss::{Finder, Latch};
@@ -50,6 +52,8 @@ pub(in crate::durable) struct Region {
     file_id: u64,
     at: usize,
     good: Vec<u8>,
+    /// The positions of its batch.
+    pub(super) of_batch: (LogPos, LogPos),
 }
 
 impl Region {
@@ -66,6 +70,7 @@ impl Region {
             file_id: b.file_id,
             at,
             good: bytes[at..at + BAD.len()].to_vec(),
+            of_batch: (b.first, b.last),
         }
     }
 
@@ -74,14 +79,6 @@ impl Region {
         let batches = fact_batches(fs, dir);
         let b = batches.iter().nth_back(after).expect("a batch of facts");
         Region::of(fs, dir, b)
-    }
-
-    /// The positions of its batch, which reads whole.
-    pub(super) fn positions(&self, fs: &MemFs, dir: &Path) -> (LogPos, LogPos) {
-        let batches = fact_batches(fs, dir);
-        let here = |b: &&ReadBatch| b.file_id == self.file_id && b.offset as usize + 40 == self.at;
-        let b = batches.iter().find(here).expect("its batch");
-        (b.first, b.last)
     }
 
     pub(in crate::durable) fn lost(&self, fs: &MemFs, dir: &Path) {
@@ -100,6 +97,31 @@ fn segment(fs: &MemFs, dir: &Path, file_id: u64) -> std::path::PathBuf {
         p.starts_with(dir.join("log")) && p.to_string_lossy().contains(&id)
     };
     fs.paths().into_iter().find(named).unwrap()
+}
+
+/// The `lost` of a root at `k` whose nodes leave out every loss the manifest in `dir` records.
+pub(in crate::durable) fn records_hash(fs: &MemFs, dir: &Path, k: LogPos) -> u32 {
+    left_out_hash(fs, dir, [], k)
+}
+
+/// [`records_hash`], the ranges `found` left out too.
+pub(in crate::durable) fn left_out_hash(
+    fs: &MemFs,
+    dir: &Path,
+    found: impl IntoIterator<Item = (LogPos, LogPos)>,
+    k: LogPos,
+) -> u32 {
+    let id = kvik_log::store::read_descriptor(fs, dir).unwrap().store_id;
+    let bytes = fs.read(&dir.join(kvik_log::store::MANIFEST)).unwrap();
+    let manifest = kvik_log::manifest::read_manifest(&bytes, &id).unwrap();
+    let recorded: Vec<_> = manifest.lost_ranges().cloned().collect();
+    LeftOut::new(&recorded, found, &Spans::default()).hash_at(k)
+}
+
+/// The `lost` of a root whose nodes leave out `spans` of the log, all at or below its K.
+pub(super) fn spans_hash(spans: &[(LogPos, LogPos)]) -> u32 {
+    let k = spans.iter().map(|s| s.1).max().unwrap_or_default();
+    LeftOut::new(&[], spans.iter().copied(), &Spans::default()).hash_at(k)
 }
 
 /// Damages `b` on disk.
@@ -211,21 +233,32 @@ fn the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_lo
 
 /// The cut may hold facts the loss took, so the nodes folded from it are not taken for clean.
 #[test]
-fn a_loss_found_between_the_cut_and_the_discard_is_not_answered() {
-    let (st, _, _) = found_running("loss-between");
+fn a_checkpoint_whose_cut_is_before_a_loss_found_begins_again_and_answers_it_at_the_next_cut() {
+    let (st, region, _) = found_running("loss-between");
     let r = st.w.reader().unwrap();
-    let w = st.w.clone();
-    let late = Run::new(&st.dir, Point::TreeCut, move || found_loss_in(&w, 1, 1));
+    let old = root(&st);
+    let (w, cuts) = (st.w.clone(), Arc::new(AtomicUsize::new(0)));
+    let counted = cuts.clone();
+    let late = Run::new(&st.dir, Point::TreeCut, move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        found_loss_in(&w, 1, 1);
+    });
     step(&st, 2 * INTERVAL);
     drop(late);
+    assert_eq!(cuts.load(Ordering::Relaxed), 2);
     let first = root(&st);
-    assert!(!first.covered.is_empty());
-    assert_eq!(day(&st, &r).2, 0, "refused until the next checkpoint");
-    checkpoints(&st);
-    assert!(root(&st).floor > first.floor);
+    assert!(!first.covered.is_empty() && first.floor > old.floor);
+    let at = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let left_out = [(at(1), at(1)), region.of_batch];
+    assert_eq!(first.lost, spans_hash(&left_out), "both");
     let (got, want, used) = day(&st, &r);
     assert!(used > 0);
     assert_eq!(got, want);
+    checkpoints(&st);
+    assert_eq!(root(&st).floor, first.floor, "one discard");
     st.w.shutdown().unwrap();
 }
 
