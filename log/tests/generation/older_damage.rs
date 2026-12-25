@@ -239,6 +239,16 @@ fn a_loss_at_the_head_of_an_older_segment_is_one_loss_to_a_lookup_that_kept_the_
     }
 }
 
+/// The first damaged one keeps its trailer, and the restored end lies in it: at its first position, inside it, at its last.
+#[test]
+fn a_segment_that_reads_nothing_after_one_that_keeps_its_trailer_past_the_restored_end_is_no_loss_to_a_lookup()
+ {
+    let damages = [(1, Damage::Head(u16::MAX)), (2, Damage::End(0, Fill::Ones))];
+    for end in [14, 20, 25] {
+        check(&damages, [end, lasts()[1]], 1);
+    }
+}
+
 proptest! {
     #[test]
     fn every_position_of_a_damaged_older_segment_is_read_or_reported_never_both(

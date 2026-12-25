@@ -288,7 +288,7 @@ impl LogReader {
     /// The span a pass reports as lost where a lookup found `tail` at the end of segment `n`, with its segment; with no
     /// `tail`, for the head of `n`. A run of segments whose first positions do not read is lost at the end of the
     /// earliest with no seal that reads, of them or the segment before them ([`LogReader::open_end`] passes over the
-    /// rest), whatever trailers read between.
+    /// rest), whatever trailers read between, but for one at or past the restored end.
     pub(super) fn tail_lost(
         &self,
         n: SegmentName,
@@ -320,7 +320,10 @@ impl LogReader {
             };
             at = prev;
             if let Some(last) = self.trailer_last(prev)? {
-                if self.first_sequence(prev, &*f)?.is_some() {
+                // Nothing in force lies above a restored end.
+                let restored = self.cfg.set_aside.through_of(g);
+                if restored.is_some_and(|r| r <= last) || self.first_sequence(prev, &*f)?.is_some()
+                {
                     break last;
                 }
                 continue;
