@@ -26,10 +26,25 @@ const HERE: usize = if cfg!(test) { 4 } else { 256 };
 
 /// Jobs in a row that judge such items, after which the lock is held for the rest: a writer faster than they are
 /// waits for them.
-const ROUNDS: u32 = 16;
+const ROUNDS: u32 = if cfg!(test) { 3 } else { 16 };
 
 /// Items kept for one consumer, past which the start is judged under the lock.
-const KEPT: usize = 1 << 16;
+const KEPT: usize = if cfg!(test) { 48 } else { 1 << 16 };
+
+/// The calls that judge starts, and the starts so far.
+#[derive(Debug, Default)]
+pub(super) struct Judging {
+    /// The calls in progress, by consumer.
+    calls: BTreeMap<String, usize>,
+    /// The epoch given last.
+    epoch: u64,
+    /// The tests' oracle: every start is judged under the lock.
+    #[cfg(test)]
+    here: bool,
+    /// Jobs that failed, whose starts were judged under the lock.
+    #[cfg(test)]
+    failed: u64,
+}
 
 /// A consumer's gates being started.
 #[derive(Debug)]
@@ -94,15 +109,15 @@ fn plain(i: &Item) -> bool {
 impl Deliverer {
     /// A call that judges the starts of `name` begins; until it ends they are left to it.
     fn starter(&mut self, name: &str) {
-        *self.starters.entry(name.to_owned()).or_default() += 1;
+        *self.judging.calls.entry(name.to_owned()).or_default() += 1;
     }
 
     /// It ended, with the job of `claimed` unfinished.
     fn starter_gone(&mut self, name: &str, claimed: Option<u64>) {
-        if let Some(n) = self.starters.get_mut(name) {
+        if let Some(n) = self.judging.calls.get_mut(name) {
             *n -= 1;
             if *n == 0 {
-                self.starters.remove(name);
+                self.judging.calls.remove(name);
             }
         }
         if let Some(s) = self.start_of(name)
@@ -115,7 +130,7 @@ impl Deliverer {
     /// Judges every start under the lock, as the tests' oracle.
     #[cfg(test)]
     pub(crate) fn start_here(&mut self, here: bool) {
-        self.starts_here = here;
+        self.judging.here = here;
     }
 
     fn start_of(&mut self, name: &str) -> Option<&mut Start> {
@@ -125,15 +140,15 @@ impl Deliverer {
     /// Whether a call is there to judge a start of `name` off the lock.
     fn apart(&self, name: &str) -> bool {
         #[cfg(test)]
-        if self.starts_here {
+        if self.judging.here {
             return false;
         }
-        self.starters.contains_key(name)
+        self.judging.calls.contains_key(name)
     }
 
     fn next_epoch(&mut self) -> u64 {
-        self.starts += 1;
-        self.starts
+        self.judging.epoch += 1;
+        self.judging.epoch
     }
 
     pub(super) fn gate_starting(&self, name: &str) -> bool {
@@ -309,7 +324,7 @@ impl Deliverer {
             _ => {
                 #[cfg(test)]
                 {
-                    self.starts_failed += 1;
+                    self.judging.failed += 1;
                 }
                 self.gate_start_here(name, &start);
             }
@@ -389,7 +404,9 @@ impl Deliverer {
             }
             self.gate_judge(name, &row, Placed::ById);
         }
-        self.gate_timers_of(name, ctx, Placed::ById);
+        if let Some(floor) = self.gate_floor_now(ctx) {
+            self.gate_timers_of(name, floor, Placed::ById);
+        }
     }
 
     /// Queues a transition the queue already reaches past, at its place; whether it did. The queue may hold twice its
@@ -434,12 +451,28 @@ impl Deliverer {
     }
 
     pub(crate) fn starts_failed(&self) -> u64 {
-        self.starts_failed
+        self.judging.failed
     }
 
     /// Makes every job in progress begin again.
     pub(crate) fn void_starts(&mut self) {
         self.gate_starts_void();
+    }
+
+    /// Takes in a damaged region, of a segment no log has.
+    pub(crate) fn note_damage(&mut self) {
+        let region = kvik_log::scan::InvalidRegion {
+            start: 0,
+            end: 1,
+            last_sequence_before: None,
+            first_sequence_after: None,
+            cause: kvik_log::scan::LossCause::Corruption,
+        };
+        let file_id = u64::MAX;
+        self.take_events(
+            vec![super::ReadEvent::Corruption { file_id, region }],
+            self.head,
+        );
     }
 
     /// The states `name`'s core holds and its frontier.

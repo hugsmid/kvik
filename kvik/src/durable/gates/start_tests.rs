@@ -18,6 +18,7 @@ use crate::env::{Env, ManualClock};
 use crate::gate::{GateState, Input};
 
 mod differential;
+mod kept;
 
 const WAIT: Duration = Duration::from_secs(20);
 

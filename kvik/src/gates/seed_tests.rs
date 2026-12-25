@@ -578,6 +578,34 @@ fn a_failed_read_in_the_look_back_adds_nothing_of_the_gate() {
     assert!(core.defs.is_empty());
 }
 
+/// States renamed inside the look-back of a window wide enough to read history again after it: each reading takes the
+/// state it names as of the position read at.
+#[test]
+fn a_window_read_again_after_its_states_are_renamed_judges_as_the_present_code() {
+    let now = T0 + 9 * HOUR;
+    for limit in [1_200.0, 2_400.0, 3_600.0, 5_400.0, 7_200.0, 9_000.0] {
+        let mut log = Log::default();
+        log.define_sp(T0, S, params_of(2, None));
+        for k in 0..108 {
+            let t = T0 + k * 5 * MINUTE;
+            if k == 90 {
+                let mut sp = params_of(2, None);
+                sp.states.swap(0, 1);
+                log.define_sp(t, S, sp);
+            }
+            let v = Value::Str(NAMES[usize::from(k % 5 == 0)].into());
+            log.fact(S, t, t, v, Quality::Good);
+        }
+        let of = Aggregate::TimeInState(StateKey::Name("s0".into()));
+        let gate = Gate {
+            kind: Kind::Levels(vec![Level::at(limit).clear(limit).hold(HOUR, 30 * MINUTE)]),
+            ..above(3 * HOUR, of, 0)
+        };
+        log.watch(now, ConditionId(1), gate);
+        judged(&log, now + 4 * HOUR);
+    }
+}
+
 #[test]
 fn an_adopted_fold_is_the_fold_a_fresh_seed_builds() {
     let mut log = Log::default();

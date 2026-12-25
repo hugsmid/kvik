@@ -444,25 +444,31 @@ impl Deliverer {
         if !self.gating() {
             return;
         }
+        let Some(floor) = self.gate_floor_now(ctx) else {
+            return;
+        };
         for name in self.gate_names() {
-            self.gate_timers_of(&name, ctx, Placed::Last);
+            self.gate_timers_of(&name, floor, Placed::Last);
         }
     }
 
-    /// [`Deliverer::gate_timers`] for one consumer; none while its gates are being started.
-    pub(super) fn gate_timers_of(&mut self, name: &str, ctx: &Ctx<'_>, placed: Placed) {
-        let Some((f, p)) = self.floor(ctx) else {
-            return;
-        };
+    /// The instant gate timers fire under now; none while a batch below it is not taken.
+    pub(super) fn gate_floor_now(&mut self, ctx: &Ctx<'_>) -> Option<Nanos> {
+        let (f, p) = self.floor(ctx)?;
         if self.head < p {
-            return;
+            return None;
         }
         self.gate_floor = Some(f);
+        Some(f)
+    }
+
+    /// Fires the timers of one consumer due by `floor`; none while its gates are being started.
+    pub(super) fn gate_timers_of(&mut self, name: &str, floor: Nanos, placed: Placed) {
         if self.gate_starting(name) {
             return;
         }
         let at = (self.head, self.last_commit_time);
-        self.gate_call(name, at, placed, |core, h| core.advance(f, h));
+        self.gate_call(name, at, placed, |core, h| core.advance(floor, h));
     }
 
     /// How long the `kvik-deliver` thread may wait before a gate timer is due (design §4.2 Wake).

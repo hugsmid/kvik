@@ -95,7 +95,7 @@ impl Middle {
             return;
         }
         match &self.back {
-            Some(b) if t >= b.start && !self.front.is_empty() => self.back = None,
+            Some(b) if t >= b.start => self.back = None,
             _ => self.clear(),
         }
     }
