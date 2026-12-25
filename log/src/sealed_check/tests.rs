@@ -474,3 +474,85 @@ fn a_live_listed_segment_under_another_name_is_refused_until_its_release_is_reco
     );
     assert_eq!(duplicates(&fs, &[moved]), [(1, 5)]);
 }
+
+/// The unsealed segment `(generation, file_id)`.
+fn unsealed(fs: &MemFs, generation: u32, file_id: u64) -> PathBuf {
+    let name = SegmentName {
+        generation,
+        file_id,
+        sealed: false,
+    };
+    let path = PathBuf::from("log").join(name.to_string());
+    let h = FileHeader::new(kind::LOG_SEGMENT, generation, file_id, 0, STORE);
+    put(fs, &path, &h.encode());
+    path
+}
+
+#[test]
+fn any_other_file_beside_the_unsealed_segment_of_its_name_is_a_stray_and_misnamed_without_it() {
+    let segment_of = |store: u8, newer: bool| {
+        let mut h = FileHeader::new(kind::LOG_SEGMENT, 1, 3, 0, [store; 16]);
+        h.format_major += u8::from(newer);
+        [&h.encode()[..], &[1; 40]].concat()
+    };
+    for (what, bytes) in [
+        ("a changed copy", segment_of(7, false)),
+        ("another store's segment", segment_of(8, false)),
+        ("a changed copy of a later version", segment_of(7, true)),
+    ] {
+        let fs = marked(10);
+        segment(&fs, 1, 3, (1, 3));
+        for file_id in [10, 11] {
+            let open = unsealed(&fs, 1, file_id);
+            let file = copied(&fs, 1, file_id, &bytes);
+            let sealed = std::slice::from_ref(&file);
+            assert_eq!(duplicates(&fs, sealed), [(1, file_id)], "{what}");
+            assert!(is_stray(&fs, Path::new("log"), &file.0), "{what}");
+            check_near(&fs, DIR.as_ref()).unwrap();
+            // A drill passes no such file over.
+            assert!(check_store(&fs, DIR.as_ref()).is_err(), "{what}");
+            fs.remove_file(&open).unwrap();
+            assert!(check_sealed(&fs, STORE, sealed, |_| true).is_err());
+            assert!(!is_stray(&fs, Path::new("log"), &file.0), "{what}");
+            assert!(check_near(&fs, DIR.as_ref()).is_err(), "{what}");
+            fs.remove_file(&file.1).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_file_with_no_valid_header_beside_the_unsealed_segment_of_its_name_is_a_stray() {
+    for bytes in [&[][..], &[0xEE; 300]] {
+        let fs = marked(10);
+        let open = unsealed(&fs, 1, 10);
+        let file = copied(&fs, 1, 10, bytes);
+        let sealed = std::slice::from_ref(&file);
+        assert_eq!(duplicates(&fs, sealed), [(1, 10)]);
+        assert!(check_store(&fs, DIR.as_ref()).is_err());
+        fs.remove_file(&open).unwrap();
+        assert_eq!(duplicates(&fs, sealed), []);
+        check_store(&fs, DIR.as_ref()).unwrap();
+    }
+}
+
+#[test]
+fn a_later_version_under_its_own_name_refuses_beside_the_unsealed_segment_too() {
+    let fs = log_dir();
+    unsealed(&fs, 1, 5);
+    let mut h = FileHeader::new(kind::LOG_SEGMENT, 1, 5, 0, STORE);
+    h.format_major += 1;
+    let file = copied(&fs, 1, 5, &h.encode());
+    let r = check_sealed(&fs, STORE, &[file], |_| true);
+    assert!(matches!(r, Err(StoreError::Unsupported { .. })), "{r:?}");
+}
+
+#[test]
+fn a_file_replaced_by_its_segment_while_it_is_judged_is_left_to_its_own_checks() {
+    let fs = log_dir();
+    // The header read before the seal named another segment; the seal has taken the name since.
+    let (name, path) = segment(&fs, 1, 5, (1, 5));
+    let before = FileHeader::new(kind::LOG_SEGMENT, 1, 3, 0, STORE);
+    let manifest = OnDisk::beside(&fs, Path::new("log"), &STORE);
+    let got = judge(&fs, &STORE, &name, &path, Some(&before), &manifest);
+    assert!(matches!(got, Named::Unreadable), "{got:?}");
+}

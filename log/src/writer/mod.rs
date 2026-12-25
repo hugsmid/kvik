@@ -38,6 +38,9 @@
 //! log.shutdown().unwrap();
 //! ```
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 mod commit_clock;
 mod directories;
 pub mod fit;

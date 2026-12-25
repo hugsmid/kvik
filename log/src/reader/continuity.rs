@@ -250,7 +250,7 @@ impl LogReader {
         #[cfg(test)]
         self.verified.header_reads.fetch_add(1, Ordering::Relaxed);
         match self.named(n, head)? {
-            Named::Copy => return Ok(Base::Copy),
+            Named::Copy | Named::Beside(_) => return Ok(Base::Copy),
             Named::Own => {}
             Named::Unreadable | Named::Refused(_) => return Ok(Base::Unreadable),
         }

@@ -47,7 +47,7 @@ impl LogReader {
         let got = read_at_full(&*f, &mut head, 0).map_err(|_| Refused::Unreadable)?;
         match self.named(n, &head[..got]).map_err(Refused::Error)? {
             Named::Own => _ = self.keep_base(n, &head[..got]),
-            Named::Copy => return Err(Refused::Copy),
+            Named::Copy | Named::Beside(_) => return Err(Refused::Copy),
             Named::Unreadable if FileHeader::decode(&head).is_none() => {
                 return Err(Refused::Undecodable);
             }

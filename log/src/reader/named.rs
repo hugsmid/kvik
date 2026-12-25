@@ -60,6 +60,8 @@ impl LogReader {
                 self.verified.set_copy(n, named_by(&h));
                 Ok(Named::Copy)
             }
+            // Not remembered: it is judged by the unsealed file beside it, which the next seal takes away.
+            (Named::Beside(_), _) => Ok(Named::Copy),
             (judged, _) => Ok(judged),
         }
     }

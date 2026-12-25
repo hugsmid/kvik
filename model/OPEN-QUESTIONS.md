@@ -16103,15 +16103,24 @@ Test: `log/src/reader/tests/copies.rs`
 `a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`.
 **Settle by.** The next change to release holds.
 
-## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
-Durability. A start issues ids above every name in the directory, copies included. A copy that arrives while the writer
-runs may take the next id's sealed name; the seal of the segment of that id renames over it.
-The listing remembers what it judged by name and length, so a segment as long as the copy it replaced counts as the
+## Q-13691 — A file at a file id the running writer has yet to issue (lead)
+Durability. A file that arrives while the writer runs may take the next id's sealed name, and a start may find one under
+the name of a segment it has still to seal. Nobody has looked at what it holds.
+**Ruling.** kvik never deletes data by itself, so a seal replaces no file, whatever it is: a file under the sealed name is
+moved to `<segment>.kvl.aside-<n>`, the first `n` that is free, the directory is synced, and the segment then takes its
+name. Everything that lists a store's files skips the kept name, and nothing removes it. A file that cannot be moved
+blocks the seal (`SealBlocked`), which is tried again; commits go on until 8 seals are blocked, as for any blocked seal.
+A start names the kept files in its report (`StartReport::aside`).
+Until the seal, a file beside the `.open` of its name is certainly not that segment: a start, a reader's open, a refresh
+and the listing pass it over as a stray, also when it is a changed copy, another store's segment or has no valid header.
+A restore drill refuses it. With no such `.open` it is judged as before (Q-13688).
+The listing remembers what it judged by name and length, so a segment as long as the stray it displaced counts as the
 stray until another segment is sealed or the store starts again: it is listed and compacted later, and readers serve it.
-**Provisional default (recommended).** Accepted: the writer cannot foresee the file, and what is replaced is a copy. A
-start that finishes such a seal does the same.
-`kvik/tests/stray_copies_property.rs` puts no copy there.
-**Settle by.** The format freeze.
+Tests: `log/src/writer/aside_tests.rs`, `log/tests/seal_aside_crash.rs`; `log/tests/stray_copies.rs`
+`a_start_that_finishes_a_seal_keeps_the_file_under_the_sealed_name`,
+`a_running_writer_keeps_every_file_put_at_its_next_names`; `log/src/sealed_check/tests.rs`
+`any_other_file_beside_the_unsealed_segment_of_its_name_is_a_stray_and_misnamed_without_it`.
+**Settle by.** Settled.
 
 ## Q-13692 — A sealed segment's bytes under an unsealed name (lead)
 Durability. A copy named `<generation>-<file_id>.open` is not covered by the rule for sealed names.
@@ -16169,3 +16178,20 @@ good. Copies made by hand or by a sync tool take a near id, or an id some segmen
 **Provisional default (recommended).** Unchanged. A bound would take the ids to look for from the manifest's segments and
 the listing.
 **Settle by.** The format freeze.
+
+## Q-13839 — A rename that replaces nothing where the platform has none (lead)
+Durability. Linux and macOS rename a file only where the new name is free, in one step. Windows' standard library, other
+platforms and some file systems (`EINVAL`) offer none without unsafe code, and an `Fs` of an application may not either.
+**Provisional default (recommended).** There the name is looked for first and the file then renamed, so a file put under
+the name between the two calls, a few microseconds, is replaced. `Fs::rename_new` says so. A second name and an unlink
+would close it, but a crash between them leaves one segment under both its names.
+Test: `log/src/fs/rename_tests.rs` `rename_new_never_replaces_a_file`.
+**Settle by.** The first durability guarantee on a platform without the call.
+
+## Q-13840 — A file under the next id's unsealed name (lead)
+Durability. A file put at `<generation>-<file_id>.open` for an id the running writer has yet to create makes the creation
+fail, as it creates only new files. Nothing is replaced, but the failure is a fault: the store is read-only until the
+next start, which scans the file as an unsealed segment, and deletes it where it holds no batch.
+**Provisional default.** Unchanged. Taking the next id instead would keep the store writable; the start's rule for such a
+file (Q-13692) would have to change with it.
+**Settle by.** The format freeze, with Q-13692.

@@ -3,8 +3,9 @@ mod dirs_rig;
 
 use dirs_rig::*;
 use kvik_log::block::encode_block;
-use kvik_log::fs::OpenMode;
+use kvik_log::fs::{FaultOp, OpenMode, aside_name};
 use kvik_log::manifest::{RECORD_RESIDENCE, RECORD_SEALED};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig};
 use kvik_log::store::StoreError;
 use kvik_log::writer::OpenError;
 use sha2::{Digest, Sha256};
@@ -224,4 +225,144 @@ fn a_changed_copy_refuses_the_start_with_its_original_present_or_released() {
             other => panic!("{:?}", other.map(|_| ())),
         }
     }
+}
+
+/// A store whose writer stopped with one full segment not sealed, and that segment's name when it is.
+fn stopped_before_a_seal() -> (Rig, SegmentName) {
+    let mut r = Rig::new(cfg());
+    ingest(&mut r, 100, 0);
+    r.fs.fail_nth(FaultOp::Rename, ".kvl", 0, std::io::ErrorKind::ResourceBusy);
+    ingest(&mut r, 200, 1_000_000);
+    r.dirs = None;
+    r.w = None;
+    let all = names(&r);
+    let full = all
+        .iter()
+        .find(|n| !n.sealed && all.iter().any(|m| m.sealed && m.file_id > n.file_id));
+    let full = SegmentName {
+        sealed: true,
+        ..*full.expect("a segment left unsealed")
+    };
+    (r, full)
+}
+
+/// Files that are not the segment whose name they lie under.
+fn foreign(r: &Rig) -> Vec<(&'static str, Vec<u8>)> {
+    let copy = r.fs.read(&path(first_sealed(r))).unwrap();
+    let mut changed = copy.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let mut later = copy.clone();
+    later[200] ^= 1;
+    vec![
+        ("a copy", copy),
+        ("a copy with its last byte changed", changed),
+        ("a copy with a block changed", later),
+        ("garbage", vec![0xEE; 900]),
+        ("an empty file", Vec::new()),
+    ]
+}
+
+fn aside(r: &Rig, n: SegmentName, k: u32) -> Option<Vec<u8>> {
+    r.fs.read(&dir().join("log").join(aside_name(&n.to_string(), k)))
+}
+
+/// Every fact in the segments under their own names.
+fn facts(r: &Rig) -> usize {
+    batches(&r.fs).iter().map(|b| facts_of(&b.2).count()).sum()
+}
+
+#[test]
+fn a_start_that_finishes_a_seal_keeps_the_file_under_the_sealed_name() {
+    let (r, _) = stopped_before_a_seal();
+    for (what, bytes) in foreign(&r) {
+        let (mut r, n) = stopped_before_a_seal();
+        let before = facts(&r);
+        put(&r, n, &bytes);
+        assert_eq!(start(&mut r), [n], "{what}");
+        let report = r.w.as_ref().unwrap().start_report().clone();
+        assert!(report.to_seal.contains(&n.file_id), "{what}");
+        assert_eq!(report.losses, [], "{what}");
+        assert_eq!(report.aside, [""; 0], "{what}");
+        ingest(&mut r, 100, 2_000_000);
+        r.settle();
+        assert_eq!(aside(&r, n, 0).as_ref(), Some(&bytes), "{what}");
+        assert_eq!(
+            facts(&r),
+            before + (0..100).map(|k| 1 + k % 3).sum::<usize>()
+        );
+        let sealed = r.sealed();
+        assert!(sealed.iter().any(|s| s.file_id == n.file_id), "{what}");
+        let listed: Vec<_> = r.load().unwrap().segments().cloned().collect();
+        assert_eq!(listed, sealed, "{what}");
+        // The next start names the file and passes it over.
+        assert_eq!(start(&mut r), [], "{what}");
+        let report = r.w.as_ref().unwrap().start_report();
+        assert_eq!(report.aside, [aside_name(&n.to_string(), 0)], "{what}");
+    }
+}
+
+/// The highest sealed name the writer has yet to take: the segment created ahead of use.
+fn next_name(r: &Rig) -> SegmentName {
+    let top = names(r).into_iter().filter(|n| !n.sealed).max().unwrap();
+    SegmentName {
+        sealed: true,
+        ..top
+    }
+}
+
+#[test]
+fn a_running_writer_keeps_every_file_put_at_its_next_names() {
+    let mut r = stopped();
+    let foreign = foreign(&r);
+    start(&mut r);
+    let mut put_at = Vec::new();
+    for (k, (what, bytes)) in foreign.iter().enumerate() {
+        ingest(&mut r, 1, 1_000_000);
+        let first = next_name(&r);
+        for up in [0, 2] {
+            let n = SegmentName {
+                file_id: first.file_id + up,
+                ..first
+            };
+            put(&r, n, bytes);
+            put_at.push((n, *what, bytes));
+        }
+        ingest(&mut r, 100, 2_000_000 + k as i64 * 1_000_000);
+    }
+    r.settle();
+    for (n, what, bytes) in put_at {
+        assert_eq!(aside(&r, n, 0).as_ref(), Some(bytes), "{what} at {n}");
+        let segment = r.fs.read(&path(n)).unwrap();
+        assert_ne!(&segment, bytes, "{what} at {n}");
+    }
+    let listed: Vec<_> = r.load().unwrap().segments().cloned().collect();
+    assert_eq!(listed, r.sealed());
+}
+
+#[test]
+fn a_file_that_cannot_be_moved_holds_its_seal_back_and_no_commit() {
+    let mut r = stopped();
+    let bytes = r.fs.read(&path(first_sealed(&r))).unwrap();
+    start(&mut r);
+    ingest(&mut r, 1, 1_000_000);
+    let n = next_name(&r);
+    put(&r, n, &bytes);
+    r.fs.fail_nth(
+        FaultOp::Rename,
+        ".aside-",
+        0,
+        std::io::ErrorKind::PermissionDenied,
+    );
+    let before = facts(&r);
+    ingest(&mut r, 100, 2_000_000);
+    let w = r.w.as_ref().unwrap();
+    assert_eq!(w.fault(), None);
+    let held = kvik_log::writer::Reason::SealBlocked { file_id: n.file_id };
+    assert!(w.reasons().contains(&held));
+    assert!(r.q.is_empty() && facts(&r) > before + 100);
+    assert_eq!(r.fs.read(&path(n)).unwrap(), bytes);
+    r.clock.advance(kvik_log::writer::SEAL_RETRY_INTERVAL);
+    r.settle();
+    assert_eq!(aside(&r, n, 0), Some(bytes));
+    assert!(r.sealed().iter().any(|s| s.file_id == n.file_id));
 }

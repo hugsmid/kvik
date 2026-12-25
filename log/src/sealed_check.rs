@@ -16,7 +16,8 @@ use crate::store::StoreError;
 /// What the check found for the sealed segments of a store.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SealedCheck {
-    /// (generation, file id) of identical copies of another sealed segment, to be left out of the log.
+    /// (generation, file id) of files to be left out of the log: identical copies of another sealed segment, and what
+    /// lies beside the unsealed segment of its name.
     pub duplicates: Vec<(u32, u64)>,
 }
 
@@ -36,12 +37,20 @@ pub(crate) enum Named {
     Unreadable,
     /// An identical copy of the segment its header names.
     Copy,
+    /// Not the segment, whose unsealed file stands beside it: no part of the log, whatever it holds. With the error
+    /// that names it.
+    Beside(StoreError),
     /// A version refusal, or a header that names another segment or store.
     Refused(StoreError),
 }
 
 fn agrees(store_id: &[u8; 16], n: &SegmentName, h: &FileHeader) -> bool {
     h.store_id == *store_id && h.file_id == n.file_id && h.generation == n.generation
+}
+
+/// Whether the header at `path` agrees with `name` now.
+pub(crate) fn holds_own(fs: &dyn Fs, store_id: &[u8; 16], name: &SegmentName, path: &Path) -> bool {
+    header_of(fs, path).is_some_and(|h| is_own(store_id, name, &h))
 }
 
 /// The segment `h` names, sealed.
@@ -61,7 +70,8 @@ pub(crate) fn is_own(store_id: &[u8; 16], name: &SegmentName, h: &FileHeader) ->
 }
 
 /// Judges the sealed segment `name` at `path` by its `header`. `manifest` is asked only about one whose header
-/// disagrees.
+/// disagrees. A seal moves such a file aside before it takes the name (A.4), so beside the segment's `.open` it is not
+/// that segment.
 pub(crate) fn judge(
     fs: &dyn Fs,
     store_id: &[u8; 16],
@@ -70,8 +80,15 @@ pub(crate) fn judge(
     header: Option<&FileHeader>,
     manifest: &OnDisk<'_>,
 ) -> Named {
+    let misnamed = |detail| StoreError::SegmentMisnamed {
+        file: path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        detail,
+    };
     let Some(h) = header else {
-        return Named::Unreadable;
+        let e = misnamed("no valid header, and the unsealed segment is there".to_owned());
+        return beside(fs, store_id, name, path, e).unwrap_or(Named::Unreadable);
     };
     if is_own(store_id, name, h) {
         return Named::Own;
@@ -88,8 +105,12 @@ pub(crate) fn judge(
             Named::Refused(e)
         }
     };
+    let own_name = agrees(store_id, name, h);
     if let Err(e) = refuse_version(path, h) {
-        return refused(e);
+        return match own_name {
+            true => refused(e),
+            false => beside(fs, store_id, name, path, e).unwrap_or_else(refused),
+        };
     }
     if h.store_id == *store_id && is_copy(fs, path, h, manifest) {
         return Named::Copy;
@@ -107,12 +128,33 @@ pub(crate) fn judge(
             h.generation, name.generation
         )
     };
-    refused(StoreError::SegmentMisnamed {
-        file: path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        detail,
-    })
+    beside(fs, store_id, name, path, misnamed(detail)).unwrap_or_else(refused)
+}
+
+/// What a file under the sealed name `name` that is not that segment is when the segment is, or a moment ago was,
+/// unsealed: [`Named::Beside`] with its `.open` there; left to its own checks when a seal has just taken the name.
+/// `Err(e)` otherwise.
+fn beside(
+    fs: &dyn Fs,
+    store_id: &[u8; 16],
+    name: &SegmentName,
+    path: &Path,
+    e: StoreError,
+) -> Result<Named, StoreError> {
+    let unsealed = SegmentName {
+        sealed: false,
+        ..*name
+    };
+    if fs
+        .open(&path.with_file_name(unsealed.to_string()), OpenMode::Read)
+        .is_ok()
+    {
+        return Ok(Named::Beside(e));
+    }
+    if holds_own(fs, store_id, name, path) {
+        return Ok(Named::Unreadable);
+    }
+    Err(e)
 }
 
 /// Whether the file at `path` is an identical copy of the segment its header `h` names (A.12): the bytes are those of
@@ -157,13 +199,24 @@ fn is_copy(fs: &dyn Fs, path: &Path, h: &FileHeader, manifest: &OnDisk<'_>) -> b
 /// Checks the header of each sealed segment for which `unlisted` holds against its name; a caller includes the names
 /// recorded released, under which a copy may lie. A header that cannot be read or does not decode is left to the
 /// segment's own checks (`segment_unreadable`, `segment_damaged`). An identical copy of the segment its header names,
-/// present or recorded released, is a duplicate; any other disagreement refuses with
-/// [`StoreError::SegmentMisnamed`], but under a released name.
+/// present or recorded released, is a duplicate, and so is a file beside the unsealed segment of its name; any other
+/// disagreement refuses with [`StoreError::SegmentMisnamed`], but under a released name.
 pub fn check_sealed(
     fs: &dyn Fs,
     store_id: [u8; 16],
     sealed: &[(SegmentName, PathBuf)],
     unlisted: impl Fn(&SegmentName) -> bool,
+) -> Result<SealedCheck, StoreError> {
+    check(fs, store_id, sealed, unlisted, false)
+}
+
+/// [`check_sealed`]; with `strict`, a file beside its name's `.open` is refused too.
+fn check(
+    fs: &dyn Fs,
+    store_id: [u8; 16],
+    sealed: &[(SegmentName, PathBuf)],
+    unlisted: impl Fn(&SegmentName) -> bool,
+    strict: bool,
 ) -> Result<SealedCheck, StoreError> {
     let mut out = SealedCheck::default();
     let Some(log_dir) = sealed.first().and_then(|(_, p)| p.parent()) else {
@@ -174,7 +227,10 @@ pub fn check_sealed(
         let header = header_of(fs, path);
         match judge(fs, &store_id, name, path, header.as_ref(), &manifest) {
             Named::Own | Named::Unreadable => {}
-            Named::Copy => out.duplicates.push((name.generation, name.file_id)),
+            Named::Beside(e) if strict => return Err(e),
+            Named::Copy | Named::Beside(_) => {
+                out.duplicates.push((name.generation, name.file_id));
+            }
             Named::Refused(e) => return Err(e),
         }
     }
@@ -187,14 +243,14 @@ pub fn names_another(fs: &dyn Fs, path: &Path, name: &SegmentName) -> bool {
         .is_some_and(|h| (h.generation, h.file_id) != (name.generation, name.file_id))
 }
 
-/// Whether the sealed segment `n` in `log_dir` is an identical copy of another of its store.
+/// Whether the file under the sealed name `n` in `log_dir` is left out of the log, as [`check_sealed`] finds it.
 pub fn is_stray(fs: &dyn Fs, log_dir: &Path, n: &SegmentName) -> bool {
     let path = log_dir.join(n.to_string());
     header_of(fs, &path).is_some_and(|h| {
         let manifest = OnDisk::beside(fs, log_dir, &h.store_id);
         matches!(
             judge(fs, &h.store_id, n, &path, Some(&h), &manifest),
-            Named::Copy
+            Named::Copy | Named::Beside(_)
         )
     })
 }
@@ -328,7 +384,7 @@ impl<'a> OnDisk<'a> {
 }
 
 /// [`check_sealed`] for the store in `dir`, over every sealed segment not listed, or released, setting no duplicate
-/// aside: a restore drill's check. A reader's open runs [`check_near`].
+/// aside and passing no file over for the `.open` beside it: a restore drill's check. A reader's open runs [`check_near`].
 pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     let store_id = crate::store::read_descriptor(fs, dir)?.store_id;
     let log_dir = dir.join(crate::store::LOG_DIR);
@@ -343,9 +399,8 @@ pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
         })
         .collect();
     sealed.sort();
-    check_sealed(fs, store_id, &sealed, |n| {
-        manifest.ask(|m| !m.lists(n) || m.released(n))
-    })?;
+    let unlisted = |n: &SegmentName| manifest.ask(|m| !m.lists(n) || m.released(n));
+    check(fs, store_id, &sealed, unlisted, true)?;
     Ok(())
 }
 
@@ -380,7 +435,7 @@ pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
         };
         match judge(fs, &store_id, &name, &path, header.as_ref(), &manifest) {
             Named::Refused(e) => Err(e),
-            Named::Own | Named::Unreadable | Named::Copy => Ok(true),
+            Named::Own | Named::Unreadable | Named::Copy | Named::Beside(_) => Ok(true),
         }
     };
     let mut generation = mark.generation;

@@ -15,6 +15,7 @@ use crate::directory::logdir::{Group, Root, SegmentRecord};
 use crate::directory::{self, DerivedError, Family};
 use crate::manifest::read_manifest;
 use crate::name::SegmentName;
+use crate::sealed_check::holds_own;
 use crate::store::{LOG_DIR, MANIFEST, read_all};
 
 /// Group files read per step.
@@ -213,12 +214,23 @@ impl Directories {
 
     fn listing(&mut self, s: &mut Start) -> std::io::Result<()> {
         let fs = self.fs.clone();
+        // The start may have sealed a segment over a stray's name since: a stray is left out while it is still there.
+        let stray = |n: &(u64, u32)| {
+            self.strays.contains(n) && {
+                let name = SegmentName {
+                    generation: n.1,
+                    file_id: n.0,
+                    sealed: true,
+                };
+                !holds_own(&*fs, &self.store_id, &name, &self.path_of(n.0, n.1))
+            }
+        };
         let mut names: Vec<(u64, u32)> = fs
             .read_dir(&self.dir.join(LOG_DIR))?
             .into_iter()
             .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
             .map(|n| (n.file_id, n.generation))
-            .filter(|n| !self.strays.contains(n))
+            .filter(|n| !stray(n))
             .collect();
         names.sort_unstable();
         s.names = names;
