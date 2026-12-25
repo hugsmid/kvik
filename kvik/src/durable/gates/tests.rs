@@ -764,8 +764,8 @@ const DAY_SECS: i64 = 86_400;
 
 proptest::proptest! {
 
-    /// Q-2001: over histories spanning months, with backfills, future facts, bad facts and revisions, the bounded reads answer
-    /// as the whole series does.
+    /// Q-2001: over histories spanning months, with backfills, future facts, bad facts and revisions, the bounded reads
+    /// answer as the whole series does.
     #[test]
     fn bounded_history_reads_answer_as_the_whole_series_does(
         facts in proptest::collection::vec(

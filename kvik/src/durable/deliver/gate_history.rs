@@ -237,7 +237,9 @@ impl Deliverer {
     ) -> Option<String> {
         let through = core_pos(self.head);
         let h = LogHistory::new(self);
-        let whole = h.window(series, through, i64::MIN).ok()??;
+        // Apart, or the bounded reads would answer from it.
+        let whole = LogHistory::new(self);
+        let whole = whole.window(series, through, i64::MIN).ok()??;
         let w = &whole.replay;
         let mut pairs = vec![
             (

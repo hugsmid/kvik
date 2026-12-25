@@ -645,3 +645,29 @@ fn the_drawn_histories_start_gates_across_their_boundaries_and_move_them_after()
     assert!(crossed >= 8 && moved >= 24, "{crossed} {moved}");
     assert!((8..=56).contains(&redefined), "{redefined}");
 }
+
+/// Readings half an hour apart, and a staleness limit raised from ten minutes to an hour just before the watch: the
+/// model judges the look-back under the new limit, this core under the one at its start (Q-13799).
+#[test]
+fn a_limit_raised_inside_the_look_back_starts_a_gate_below_the_models_state() {
+    use kvik_model::gate::GateState::Level;
+    let now = T0 + 6 * HOUR;
+    let mut log = Log::default();
+    log.define_sp(T0, S, params_of(0, Some(10 * MINUTE)));
+    for k in 0..12 {
+        let t = T0 + k * 30 * MINUTE;
+        put(&mut log, t, t, 10.0);
+    }
+    log.define_sp(now - 10 * MINUTE, S, params_of(0, Some(HOUR)));
+    let mut gate = above(HOUR, Aggregate::Avg, HOUR);
+    if let Input::Window(w) = &mut gate.input {
+        w.min_coverage = 800;
+    }
+    log.watch(now, ConditionId(1), gate);
+    let until = now + MINUTE;
+    let (got, _) = judged(&log, until);
+    let model = judge(&log.entries, until).expect("valid log").transitions;
+    let starts = |t: &[Transition]| t.iter().map(|t| t.to.clone()).collect::<Vec<_>>();
+    assert_eq!(starts(&got), [Some(Level(0))]);
+    assert_eq!(starts(&model), [Some(Level(1))]);
+}
