@@ -421,6 +421,7 @@ impl Examine {
             Some(a @ (Asked::Whole | Asked::Resumed)) => {
                 self.read_for(j.file_id, j.why);
                 self.retry.remove(&j.file_id);
+                self.handed(j.file_id, false);
                 let mut ex = j.pass.examined(j.listed);
                 ex.rebuilt = a == Asked::Resumed;
                 self.examined.insert(j.file_id, ex);
