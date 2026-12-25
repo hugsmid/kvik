@@ -343,15 +343,14 @@ fn row(f: &FoundFact) -> Row {
 }
 
 /// One lookup, made again once when a segment was released, as a caller does; every range it calls complete holds
-/// what was written there. `None` if it could not be answered.
+/// what was written there.
 fn look(
     h: &History,
     l: &mut Lives,
     wanted: &[Wanted],
     within: Within,
     walked: Option<&Lookup>,
-) -> Result<Option<Lookup>, TestCaseError> {
-    let gone = |id: &u64| h.removed.contains(id);
+) -> Result<Lookup, TestCaseError> {
     let mut got = l.r.lookup_within(wanted, &NONE, within);
     if matches!(got, Err(ReaderError::Released { .. })) {
         prop_assert!(!h.released.is_empty());
@@ -359,9 +358,6 @@ fn look(
     }
     let got = match got {
         Ok(got) => got,
-        Err(ReaderError::Released { .. }) if l.took.iter().any(gone) => {
-            return Ok(None);
-        }
         Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
     };
     let found: BTreeSet<Row> = got.facts.iter().map(row).collect();
@@ -421,7 +417,7 @@ fn look(
         l.knew.extend(names.map(|n| n.file_id));
     }
     l.took.retain(|id| !h.released.contains(id));
-    Ok(Some(got))
+    Ok(got)
 }
 
 fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCaseError> {
@@ -454,8 +450,8 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
         kept: false,
         ..Lives::new(h.w.reader())
     };
-    let walked = look(h, &mut walks, &wanted, within, None)?.unwrap();
-    let built = look(h, &mut fresh, &wanted, within, Some(&walked))?.unwrap();
+    let walked = look(h, &mut walks, &wanted, within, None)?;
+    let built = look(h, &mut fresh, &wanted, within, Some(&walked))?;
     // Damage at positions the bounds leave out is met by the walk alone.
     let bounded = !h.damaged.is_empty() && (ask.above.is_some() || ask.upto.is_some());
     for (built, walked) in built.complete.iter().zip(&walked.complete) {
@@ -467,9 +463,7 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
     prop_assert_eq!(built.released, walked.released);
     prop_assert_eq!(&built.listed, &walked.listed);
     for (k, l) in lives.iter_mut().enumerate() {
-        let Some(got) = look(h, l, &wanted, within, Some(&walked))? else {
-            continue;
-        };
+        let got = look(h, l, &wanted, within, Some(&walked))?;
         for (i, w) in wanted.iter().enumerate() {
             if walked.complete[i] && got.complete[i] && !l.unmet(h) {
                 let of = |l: &Lookup| -> BTreeSet<Row> {
@@ -653,6 +647,45 @@ fn segments_released_below_and_above_one_that_is_gone_are_released() {
         (Op::Remove(0), None),
         (Op::Seal, None),
         (Op::Release(1), None),
+    ]);
+}
+
+/// The one gone with no record is of an older generation, and the reader stood before both.
+#[test]
+fn a_segment_released_above_one_of_before_a_restore_that_is_gone_is_released() {
+    let ask = Ask { series: 1, ..ALL };
+    let ops = |times, k| {
+        vec![
+            (Op::Restore, Some(Ask { times, ..ask })),
+            (Op::Remove(k), None),
+            (Op::Damage(8_351, Part::Trailer, 0), None),
+            (Op::Seal, Some(ask)),
+            (Op::ReleaseOwn(1), None),
+        ]
+    };
+    // The second reads facts of the one that goes.
+    for (times, k) in [Some((0, 0)), None]
+        .into_iter()
+        .flat_map(|t| (0..3).map(move |k| (t, k)))
+    {
+        history(ops(times, k));
+        let whole = ops(times, k).into_iter();
+        history(whole.filter(|o| !matches!(o.0, Op::Damage(..))).collect());
+    }
+    history(vec![
+        (Op::Seal, None),
+        (Op::Restore, None),
+        (
+            Op::Seal,
+            Some(Ask {
+                upto: Some(11_085),
+                ..ask
+            }),
+        ),
+        (Op::Write(2, 68, 0), None),
+        (Op::Remove(9_394), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), None),
     ]);
 }
 
