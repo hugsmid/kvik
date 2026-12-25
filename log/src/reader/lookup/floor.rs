@@ -30,7 +30,7 @@ pub(super) type Seals = HashMap<u64, (SegmentName, Seal)>;
 pub(super) enum Descent<'a> {
     /// A build, which gives each of them a slot.
     Build(&'a mut Seals),
-    /// A walk, which goes on to their indexes.
+    /// A walk, which goes on to their indexes: one it finds held is read under the name the listing gave.
     Walk,
     /// The names alone.
     Names,
@@ -96,10 +96,10 @@ impl LogReader {
         if let (Some(base), Some(last)) = (self.verified.base(key), self.verified.last(key)) {
             return Ok(Some((base, last)));
         }
-        let asked = n.file_id;
+        let asked = *n;
         let whole = match descent {
             Descent::Build(_) => true,
-            Descent::Walk => !self.caches.index.contains_key(&asked),
+            Descent::Walk => !self.caches.index.contains_key(&asked.file_id),
             Descent::Names => false,
         };
         let met = self.meet(n, mark_file, |n| self.read_seal(n, whole))?;
@@ -107,11 +107,11 @@ impl LogReader {
             return Ok(None);
         };
         let ends = seal.last.map(|last| (seal.base, last));
-        if whole {
+        if whole && (*n == asked || matches!(descent, Descent::Build(_))) {
             self.caches.put_index(n.file_id, seal.index.take());
         }
         if let Descent::Build(seals) = descent {
-            seals.insert(asked, (*n, seal));
+            seals.insert(asked.file_id, (*n, seal));
         } else if let Some((base, last)) = ends.filter(|e| e.0 > 0) {
             let key = (n.generation, n.file_id);
             self.verified.set_base(key, base);
