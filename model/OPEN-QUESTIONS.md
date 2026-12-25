@@ -18253,6 +18253,17 @@ Nothing in the engine puts a segment back yet; what first does must have running
 the segment to them.
 **Settle by.** The repair of a segment from its copy.
 
+## Q-13881 — The saved-points property asserted a reach that 256 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** From 256 cases up a part of `saved_points_follow_the_model` asserts that a check found a point voided above
+an earlier position by a recovery entry. About one generated history in fifty reaches that (130 of 6,144 over 24 seeds,
+2 to 14 of a part's 256), so 256 histories all miss it in about four runs in a thousand; no run of the 24 did.
+**Decision.** Fixed histories, compared as the property's own are, reach every case it counts at any number of cases. A
+quarter of the generated histories are aimed at that case, so the floor stays at 256 and no other claim changes.
+Tests: `reach::fixed_histories_reach_every_case_the_saved_points_property_counts` (`kvik/tests/saved_points/reach.rs`),
+`saved_points_follow_the_model_over_power_losses_and_damage_part_01` to `_part_16`.
+**Settle by.** Settled.
+
 ## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
 Recorded and settled by a fix round; test-only.
 **Scenario.** `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` compares the provisional stream's events of

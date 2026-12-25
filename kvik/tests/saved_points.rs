@@ -4,6 +4,8 @@
 //! before any fact.
 
 mod common;
+#[path = "saved_points/reach.rs"]
+mod reach;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -60,6 +62,19 @@ struct Seen {
     void_by_loss: u64,
     unknown: u64,
     started: u64,
+}
+
+impl Seen {
+    fn assert_reached(&self) {
+        assert!(
+            self.kept > 0
+                && self.void_by_entry > 0
+                && self.void_by_loss > 0
+                && self.unknown > 0
+                && self.started > 0,
+            "coverage: {self:?}"
+        );
+    }
 }
 
 struct Saved {
@@ -489,7 +504,10 @@ fn summary(ds: &[Delivery]) -> Vec<String> {
 }
 
 fn run(steps: &[Step], seen: &mut Seen) {
-    let mut rig = Rig::new();
+    run_on(Rig::new(), steps, seen);
+}
+
+fn run_on(mut rig: Rig, steps: &[Step], seen: &mut Seen) {
     for s in steps {
         rig.step(s, seen);
     }
@@ -531,7 +549,7 @@ fn saved_points_follow_the_model(part: u32) {
     });
     let seen = std::cell::RefCell::new(Seen::default());
     runner
-        .run(&proptest::collection::vec(arb_step(), 1..40), |steps| {
+        .run(&reach::arb_history(), |steps| {
             run(&steps, &mut seen.borrow_mut());
             Ok(())
         })
@@ -539,14 +557,7 @@ fn saved_points_follow_the_model(part: u32) {
     let seen = seen.into_inner();
     let cases = u64::from(runner.config().cases);
     if cases >= 256 {
-        assert!(
-            seen.kept > 0
-                && seen.void_by_entry > 0
-                && seen.void_by_loss > 0
-                && seen.unknown > 0
-                && seen.started > 0,
-            "coverage: {seen:?}"
-        );
+        seen.assert_reached();
     }
 }
 
