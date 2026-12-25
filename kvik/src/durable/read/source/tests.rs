@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
 use crate::config::LogConfig;
+use crate::durable::LOG_SKEW;
 use crate::durable::read::cache::{LEAST_MEMORY, Sizes};
 use crate::durable::read::latest::tests::{Rig, Step, steps};
 use crate::durable::reader::DurableReader;
@@ -775,9 +776,6 @@ mod listed;
 mod shelves;
 mod windows;
 
-/// The longest a seal and the series directory it triggers are waited for.
-const SEAL_WAIT: Duration = Duration::from_secs(5);
-
 /// The newest series directory generation in the store.
 fn newest_directory(rig: &Rig) -> Option<u64> {
     kvik_log::directory::generations(&*rig.env.fs, &rig.dir, kvik_log::directory::Family::Series)
@@ -785,30 +783,40 @@ fn newest_directory(rig: &Rig) -> Option<u64> {
         .map(|(id, _)| *id)
 }
 
-/// Waits until a series directory newer than `before` exists, or [`SEAL_WAIT`] passes.
-fn await_directory_after(rig: &Rig, before: Option<u64>) {
-    let end = std::time::Instant::now() + SEAL_WAIT;
-    while newest_directory(rig) <= before && std::time::Instant::now() < end {
+/// Longer than any run of the test, so that only [`seal_and_await_directory`] seals.
+const SEAL: Duration = Duration::from_secs(3_600);
+
+/// Makes the timed seal of everything committed due, and waits for the series directory it writes.
+fn seal_and_await_directory(rig: &Rig, skew: &AtomicU64) {
+    let before = newest_directory(rig);
+    skew.fetch_add(SEAL.as_nanos() as u64, Ordering::SeqCst);
+    let w = rig.store.as_ref().unwrap().writer().unwrap();
+    // The writer waits on the time it read before the skew: the mark sync gives it a turn now.
+    w.log().as_ref().unwrap().sync_mark().unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while newest_directory(rig) <= before {
+        assert!(
+            std::time::Instant::now() < end,
+            "the seal wrote no series directory"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-/// Whether some attempt of the shrunk history of the property (Q-1104) ends with a check before a start that
-/// skips for the store's directory over the damage, with every sync of the store taking `sync_delay`.
+/// Whether the shrunk history of the property (Q-1104) ends with a check before a start that skips for the store's
+/// directory over the damage, with every sync of the store taking `sync_delay`.
 ///
-/// With timed seals the clean stop before the damage can leave the store's own series directory through the damaged
-/// batch, and a fresh reader continues it before the start meets the damage (Q-1002); the check before the start
-/// then skips. Seals run on real time: the interval is long against the host's open and first emit (a short one
-/// seals before the newest batch exists, and the directory then misses it), the segments are the smallest allowed
-/// (a default segment's zero-fill alone outlasts a short interval on a slow host), and the history waits for the
-/// directory the seal writes. It repeats until one attempt reaches the skip; every attempt passes.
+/// The clean stop before the damage leaves the store's own series directory through the damaged batch, and a fresh
+/// reader continues it before the start meets the damage (Q-1002); the check before the start then skips. The seal
+/// that writes the directory comes due after the newest batch is committed, however long the open and the emit took:
+/// one before it leaves a directory that misses the batch.
 fn reaches_directory_over_damage(
     newest: &[(usize, i64, u8, u8, u64)],
     sync_delay: Duration,
 ) -> bool {
     let log = LogConfig {
         segment_size: 16 << 20,
-        seal_interval: Duration::from_millis(250),
+        seal_interval: SEAL,
         ..LogConfig::default()
     };
     let history = [
@@ -826,26 +834,24 @@ fn reaches_directory_over_damage(
         Step::Damage(64454, true),
         Step::Check,
     ];
-    (0..64).any(|_| {
-        // Log-only premise: the oracle needs the damage reported, which a compacted copy serves (Q-10445).
-        let mut rig = Rig::log_only("sources-over-damage", log.clone());
-        if !sync_delay.is_zero() {
-            rig.fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
-                std::thread::sleep(sync_delay)
-            })));
+    let skew = Arc::new(AtomicU64::new(0));
+    LOG_SKEW.set(Some(skew.clone()));
+    // Log-only premise: the oracle needs the damage reported, which a compacted copy serves (Q-10445).
+    let mut rig = Rig::log_only("sources-over-damage", log);
+    if !sync_delay.is_zero() {
+        rig.fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
+            std::thread::sleep(sync_delay)
+        })));
+    }
+    for s in &history {
+        if matches!(s, Step::Damage(..)) {
+            seal_and_await_directory(&rig, &skew);
         }
-        let mut before = None;
-        for s in &history {
-            match s {
-                Step::Emit(_, true) => before = newest_directory(&rig),
-                Step::Damage(..) => await_directory_after(&rig, before),
-                _ => {}
-            }
-            rig.step(s).unwrap();
-        }
-        rig.shut();
-        rig.over_damage > 0
-    })
+        rig.step(s).unwrap();
+    }
+    rig.shut();
+    LOG_SKEW.set(None);
+    rig.over_damage > 0
 }
 
 /// In the second history the newest batch holds one reading, so the directory's `through` can equal the damaged
