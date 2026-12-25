@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
 
 use kvik_log::manifest::LostRange;
-use kvik_log::writer::lost_entries;
 
 use super::state::{State, Times};
 use super::{LogPos, SeriesFold, lock};
@@ -33,14 +32,6 @@ impl Drop for Held<'_> {
 }
 
 impl<'a> Held<'a> {
-    /// Whether a directory made from the fold counts position `at` already: a loss that begins there leaves the count
-    /// of some directories as it is, so only the void marker takes them out of use (Q-13846).
-    pub(crate) fn counts(&self, at: (u32, u64)) -> bool {
-        let at = log_pos_of(at);
-        let counted = lost_entries(&lock(&self.0.fold).counted);
-        counted.iter().any(|l| l.first <= at && at <= l.last)
-    }
-
     /// Nothing was recorded, but the void marker may exist: the directories on disk are removed and one is written.
     pub(crate) fn unrecorded(self) {
         let fold = self.0;

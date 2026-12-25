@@ -328,12 +328,13 @@ impl State {
         self.candidate = None;
         // No fact is later, so the next good one above it is the live fact.
         self.unsure_until = Some(self.latest_t.unwrap_or(i64::MIN));
-        if self.pending.is_some() || self.last_ahead.is_some() || self.pending_more {
+        if self.pending.is_some() || self.last_ahead.is_some() {
             self.pending = None;
             self.last_ahead = None;
             self.pending_more = true;
             self.ahead_lost = true;
         }
+        debug_assert!(self.ahead_lost || !self.pending_more);
         self.bad.clear();
         self.bad_unknown = self.latest_t;
         self.counts_unknown = true;

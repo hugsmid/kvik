@@ -1,7 +1,7 @@
 //! The series directory written after a file is recorded lost while the store runs, and who starts from it (`format.md`
 //! A.18, Q-13718).
 
-use super::windows::{WEEK, files_of, open, put, reader, width};
+use super::windows::{WEEK, files_of, open, put, reader, sealed_of, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
@@ -10,8 +10,11 @@ use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{self, Family};
 use kvik_log::writer::{lost_below, lost_entries};
 
+mod append;
 mod left;
+mod memory;
 mod process;
+mod unread;
 
 const ONE: &str = "a/b/one";
 const TWO: &str = "a/b/two";
@@ -199,29 +202,49 @@ fn a_second_file_lost_under_the_same_positions_leaves_no_directory_with_its_entr
     open(&r).shutdown().unwrap();
     assert_eq!(candidate(&taken(&r, &id).unwrap(), ids[1]), Some(13));
     let clean = r.fs.snapshot();
-    let (mut marked, mut recorded, mut quiet) = (0, 0, 0);
-    for n in 0..1_024 {
-        if quiet == QUIET {
-            break;
-        }
+    let (mut marked, mut recorded) = (0, 0);
+    // Whether the call ended before the crash that `plan` makes.
+    let mut killed = |what: &str, plan: &dyn Fn(&MemFs)| {
         let run = on(&r, clean.snapshot());
         let w = open(&run);
-        run.fs.crash_after(n);
+        plan(&run.fs);
         let _ = w.record_file_lost(call(&files[1]));
         drop(w);
-        quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
+        let ended = !run.fs.crashed();
+        run.fs.set_sync_hook(None);
         run.fs.restart();
         let m = read_manifest(&manifest_bytes(&run.fs, &run.dir), &id).unwrap();
         let lost = m.lost_ranges().count() == 2;
         marked += usize::from(!lost && directory::series_voided(&run.fs, &run.dir));
         recorded += usize::from(lost);
         if let Some(d) = taken(&run, &id) {
-            assert!(!lost || candidate(&d, ids[1]) != Some(13), "{n}");
+            assert!(!lost || candidate(&d, ids[1]) != Some(13), "{what}");
         }
         // Not recorded lost, the damaged file fails the read.
         if lost {
-            assert_eq!(new_reader(&run, &ids).0, [None, Some(4)], "{n}");
+            assert_eq!(new_reader(&run, &ids).0, [None, Some(4)], "{what}");
         }
+        ended
+    };
+    let mut quiet = 0;
+    for n in 0..1_024 {
+        if quiet == QUIET {
+            break;
+        }
+        let ended = killed(&format!("{n}"), &|fs| fs.crash_after(n));
+        quiet = if ended { quiet + 1 } else { 0 };
+    }
+    // The writer's threads move the points above by timing, and may move them all past the few between the marker and
+    // the record: these count from the marker's own sync.
+    for n in 0..8 {
+        killed(&format!("marker and {n}"), &|fs| {
+            let (at, once) = (fs.clone(), std::sync::Once::new());
+            fs.set_sync_hook(Some(Arc::new(move |p| {
+                if p.ends_with("series.void") {
+                    once.call_once(|| at.crash_after(n));
+                }
+            })));
+        });
     }
     assert!(marked > 0 && recorded > 0, "{marked}, {recorded}");
 }

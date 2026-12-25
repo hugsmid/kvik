@@ -195,6 +195,9 @@ impl Writer {
         drop(job);
         if let Ok(chunks) = left {
             self.times_left(fold, chunks);
+        } else {
+            // Its bounds stand, and the next directory does not wait for the report.
+            drop(fold);
         }
         retired.map_err(|_| self.append_failed())?;
         self.report_of(&ids).map(|r| (Some(r), abandoned))
@@ -235,7 +238,8 @@ impl Writer {
             let (a, z) = l.extent();
             a <= first && first <= z
         };
-        let covered = held.counts(first) || d.appender().catalogue().losses().any(recorded);
+        // Every loss the fold counts is a record of the catalogue's manifest.
+        let covered = d.appender().catalogue().losses().any(recorded);
         if covered && kvik_log::directory::mark_series_void(&*self.env.fs, &self.dir).is_err() {
             held.unrecorded();
             return Err(self.append_failed());
@@ -253,7 +257,7 @@ impl Writer {
     /// The series the file may have held: those of its index, else those whose names its layout does not leave out.
     fn series_lost(&self, c: &Catalogue, desc: &FileDescription) -> LostSeries {
         let key = (desc.generation, desc.file_id);
-        if let Some(s) = times_in(&*self.env.fs, &self.dir, self.store_id, key) {
+        if let Some(s) = times_in(&*self.env.fs, &self.dir, self.store_id, key, |_| true) {
             return LostSeries::These(s.into_keys().collect());
         }
         let names = Relisted::of(c, desc.file_ref(), 0);

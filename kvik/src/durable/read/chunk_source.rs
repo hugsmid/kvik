@@ -462,13 +462,14 @@ fn open_live(
     Ok((path, CompactedFile::open(At(file, len), &id, None)))
 }
 
-/// The least and greatest `t` of each series the index of compacted file `file_id` lists; `None` where the file or its
-/// index cannot be read.
+/// The least and greatest `t` of each series of `wanted` the index of compacted file `file_id` lists; `None` where the
+/// file or its index cannot be read.
 pub(crate) fn times_in(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     (generation, file_id): (u32, u64),
+    wanted: impl Fn(u32) -> bool,
 ) -> Option<BTreeMap<u32, (i64, i64)>> {
     let file = fs
         .open(&final_path(dir, generation, file_id), OpenMode::Read)
@@ -481,7 +482,7 @@ pub(crate) fn times_in(
     };
     let index = CompactedFile::open(At(file, len), &id, None).and_then(|f| f.index());
     let mut out = BTreeMap::new();
-    for e in index.ok()? {
+    for e in index.ok()?.iter().filter(|e| wanted(e.series_id)) {
         let (a, z) = out.entry(e.series_id).or_insert((e.min_t, e.max_t));
         (*a, *z) = ((*a).min(e.min_t), (*z).max(e.max_t));
     }

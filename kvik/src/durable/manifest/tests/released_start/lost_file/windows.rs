@@ -44,14 +44,28 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
     (r, w, ids[0], segments)
 }
 
-/// [`two_files`] of `facts`: of each segment's three, the series and `t`, the last put once it seals and so in
-/// the next. The first two segments are compacted, by week.
+/// [`two_files`] of `facts`. The first two segments are compacted, by week.
 pub(super) fn files_of(
     name: &str,
     released: bool,
     series: &[&str],
     facts: &[[(usize, i64); 3]],
 ) -> (Rig, Arc<Writer>, Vec<SeriesId>, Vec<FileDescription>) {
+    let (r, w, ids) = sealed_of(name, series, facts);
+    let segments = compact_and_release(&r, &w, 2, released);
+    if released {
+        unlink(&r, &segments);
+    }
+    (r, w, ids, segments)
+}
+
+/// A store with a sealed segment for each of `facts`: of its three, the series and `t`, the last put once it seals and
+/// so in the next.
+pub(super) fn sealed_of(
+    name: &str,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -74,11 +88,7 @@ pub(super) fn files_of(
             w.log().as_ref().unwrap().stats().sealed_segments > k as u64
         });
     }
-    let segments = compact_and_release(&r, &w, 2, released);
-    if released {
-        unlink(&r, &segments);
-    }
-    (r, w, ids, segments)
+    (r, w, ids)
 }
 
 pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {

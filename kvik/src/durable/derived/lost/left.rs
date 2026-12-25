@@ -4,7 +4,7 @@
 //! A new `DurableReader` is refused beside a second damaged file (Q-13114), so the sources are read directly, and no
 //! file met damaged here is marked: a check or a reader does that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kvik_log::facts::FactRow;
@@ -71,8 +71,12 @@ enum Stop {
     Unread,
 }
 
-/// The least and greatest `t` of each series of a live file; `None` once it could not be read.
-type Indexes = BTreeMap<u64, Option<BTreeMap<u32, (i64, i64)>>>;
+/// What the index of each live file read says of the series judged, and of no other: a file may list many more.
+struct Indexes {
+    judged: BTreeSet<u32>,
+    /// The least and greatest `t` of each; `None` once the file could not be read.
+    files: BTreeMap<u64, Option<BTreeMap<u32, (i64, i64)>>>,
+}
 
 impl Judged<'_> {
     /// Finds the times of the facts left of each series judged. One whose facts left cannot all be read as far back as
@@ -97,7 +101,11 @@ impl Judged<'_> {
                 })
             })
             .collect();
-        let (mut indexes, mut rounds) = (Indexes::new(), 0);
+        let mut indexes = Indexes {
+            judged: looks.iter().map(|l| l.id).collect(),
+            files: BTreeMap::new(),
+        };
+        let mut rounds = 0;
         for group in looks.chunks_mut(GROUP) {
             left.group(group, &mut log, &mut indexes, &mut rounds, through, |l| {
                 self.found(l.id, l.got);
@@ -247,9 +255,10 @@ impl Left<'_> {
     ) -> Result<(), Stop> {
         let mut hold = Vec::new();
         for f in self.chunks.files().iter().filter(|f| self.may_hold(f, w)) {
-            let index = indexes.entry(f.file_id).or_insert_with(|| {
+            let index = indexes.files.entry(f.file_id).or_insert_with(|| {
                 let key = (f.generation, f.file_id);
-                times_in(&*self.env.fs, self.dir, self.store_id, key)
+                let judged = |id| indexes.judged.contains(&id);
+                times_in(&*self.env.fs, self.dir, self.store_id, key, judged)
             });
             let index = index.as_ref().ok_or(Stop::Unread)?;
             if index

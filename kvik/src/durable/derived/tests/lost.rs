@@ -170,9 +170,8 @@ fn a_held_fold_gives_no_entries() {
     let lost = || fold.entries(last, T0).unwrap().lost.unwrap().len();
     assert_eq!(lost(), 1, "the start's");
     {
-        let held = fold.hold();
+        let _held = fold.hold();
         assert_eq!(fold.entries(last, T0), None);
-        assert!(held.counts(start.first) && !held.counts((0, h[1].first.sequence)));
     }
     assert_eq!(lost(), 1, "released, nothing recorded");
     assert!(!fold.take_judged());
@@ -180,7 +179,6 @@ fn a_held_fold_gives_no_entries() {
     held.judge(&these(&[1]), &recorded(h[1].first, h[1].last));
     assert_eq!(lost(), 2);
     assert!(fold.take_judged() && !fold.take_judged(), "asked once");
-    assert!(fold.hold().counts((0, h[1].first.sequence)));
     // A marker that failed: nothing is counted, and the directories are written again.
     fold.hold().unrecorded();
     assert_eq!(lost(), 2);
