@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -212,11 +212,16 @@ impl BackupSink for MemSink {
         prefix: &'a str,
         start_after: Option<&'a str>,
     ) -> SinkFuture<'a, ListPage> {
+        let from = match start_after {
+            Some(a) if a >= prefix => Bound::Excluded(a),
+            _ => Bound::Included(prefix),
+        };
         let r = self.call(|s| {
             let keys = s
                 .objects
-                .keys()
-                .filter(|k| k.starts_with(prefix) && start_after.is_none_or(|a| k.as_str() > a))
+                .range::<str, _>((from, Bound::Unbounded))
+                .map(|(k, _)| k)
+                .take_while(|k| k.starts_with(prefix))
                 .filter(|k| {
                     !matches!(
                         s.faults.get(*k),

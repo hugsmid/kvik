@@ -115,6 +115,7 @@ chunk-file-properties chunk file_properties
 files-records   files records
 files-manifest  files manifest
 files-critical  files manifest_critical
+files-parts     files restore_parts
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
@@ -165,6 +166,7 @@ kvik-tree-reads-blocks-1 kvik lib durable::tree::reads::blocks::the_block_cache_
 kvik-tree-reads-blocks-2 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_2
 kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_3
 kvik-tree-reads-blocks-4 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4
+kvik-restore-full kvik lib       --ignored the_150000_segment_bucket_restores_and_reads_the_same_as_its_source
 kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests:: durable::tree::dirty::within::

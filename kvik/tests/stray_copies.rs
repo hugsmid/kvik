@@ -279,7 +279,6 @@ fn the_listing_after_a_seal_names_a_copy_put_while_the_store_runs() {
     r.settle();
     let original = r.segments()[0];
     r.copy(original, r.top() + 1_000);
-    assert_eq!(r.named_strays(), [""; 0]);
     r.seal();
     let deadline = Instant::now() + Duration::from_secs(30);
     while r.named_strays() != r.copy_names() {

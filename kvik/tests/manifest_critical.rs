@@ -12,12 +12,10 @@ use kvik::{Live, OpenError, QueryError};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::record::{Body, Publish, Record};
-use kvik_files::restore::RestoreRecord;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::encode_block;
 use kvik_log::crc::crc32c;
 use kvik_log::manifest::{LossCause, LostRange, read_manifest};
-use kvik_log::mark::ResetStamp;
 use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, scan};
 
@@ -258,31 +256,6 @@ fn later(t: u8, epoch: u64) -> Vec<u8> {
     out
 }
 
-/// Part `i` of 2 of a restore record, at epoch `i`.
-fn restore_part(i: u8) -> Vec<u8> {
-    let body = RestoreRecord {
-        generation: 1,
-        stamp: ResetStamp {
-            sequence: 1,
-            nonce: 9,
-        },
-        source_generation: 0,
-        restored_end: (0, 0),
-        carried_ends: vec![],
-        losses: vec![],
-        acknowledgements: vec![],
-        entry_losses: vec![],
-        files: vec![],
-        file_losses: vec![],
-        file_loss_acks: vec![],
-        log_loss_acks: Vec::new(),
-        drill: false,
-    }
-    .to_body();
-    let whole = record(u64::from(i), body);
-    with_value(&whole, 19, &[i, 0, 0, 0, 2, 0, 0, 0])
-}
-
 /// The records of `blocks` in place of every record of the manifest, the rest of the file zeroed.
 fn with_head(m: &[u8], blocks: &[&[u8]]) -> Vec<u8> {
     let mut out = [&m[..64], &blocks.concat()].concat();
@@ -307,9 +280,8 @@ fn a_store_whose_manifest_holds_a_reserved_type_or_field_does_not_open_and_no_by
         let run = [later(0x2D, 1), later(0x2D, 2), record(3, Body::Empty)];
         let run = with_head(m, &run.each_ref().map(Vec::as_slice));
         let second = 64 + later(0x2D, 1).len();
-        let parts = with_head(m, &[&restore_part(1), &restore_part(2)]);
         let (c, d) = ("block type 0x2c", "block type 0x2d");
-        let (f, g) = ("field 4 of entry type 33", "field 19 of entry type 37");
+        let f = "field 4 of entry type 33";
         vec![
             ("joined", c, joined.clone()),
             ("joined after damage", c, damaged(joined, 64)),
@@ -318,10 +290,9 @@ fn a_store_whose_manifest_holds_a_reserved_type_or_field_does_not_open_and_no_by
             ("snapshot, part 2 damaged", d, damaged(run, second)),
             ("made from the log", f, from_log.clone()),
             ("made from the log after damage", f, damaged(from_log, 64)),
-            ("restore in parts", g, parts),
         ]
     };
-    for i in 0..8 {
+    for i in 0..7 {
         let w = World::new(&format!("reserved{i}"));
         block_on(w.open().shutdown()).unwrap();
         let (path, epoch, end) = manifest(&w);

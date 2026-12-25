@@ -10,6 +10,7 @@ use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::name;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
+use kvik_files::restore::record_bytes;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{OpenMode, read_exact};
 use kvik_log::name::SegmentName;
@@ -47,6 +48,8 @@ pub struct Uploader<S, E, M> {
     attempt: u32,
     awaiting: Option<Awaiting>,
     pub(super) progress: Progress,
+    /// The last epoch of the snapshot `progress.restore_bytes` was counted at.
+    restore_counted: u64,
     /// A higher generation claimed, once found (Q-265).
     superseded: Option<u32>,
     /// V-1: the files whose object this process verified in this bucket, by the copy it reported.
@@ -166,6 +169,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             attempt: 0,
             awaiting: None,
             progress: Progress::default(),
+            restore_counted: 0,
             superseded: None,
             seen: BTreeMap::new(),
             diverged: None,
@@ -614,6 +618,11 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
         self.progress.queued_files = q.len() as u64;
         self.progress.queued_bytes = bytes;
+        // Every live file is walked, so only when a record was added.
+        if snap.last_epoch() != self.restore_counted {
+            self.progress.restore_bytes = record_bytes(snap);
+            self.restore_counted = snap.last_epoch();
+        }
         if let Some(c) = self.cursor.as_ref() {
             self.progress.queued_records = c.pending.len() as u64;
         }

@@ -115,6 +115,8 @@ pub mod reason {
     pub const FILES_REFUSED: u16 = 21;
     /// The manifest nears the length a reader refuses.
     pub const MANIFEST_LONG: u16 = 22;
+    /// The backup is near the size past which it cannot be restored.
+    pub const RESTORE_LIMIT_NEAR: u16 = 23;
     /// A copy of a log segment lies under a further name.
     pub const STRAY_FILE: u16 = 24;
     /// A write of a consumer's cursor file is slow.

@@ -191,6 +191,9 @@ pub struct Progress {
     pub queued_bytes: u64,
     /// Records queued.
     pub queued_records: u64,
+    /// At least the bytes the manifest of a restore from this backup takes once all of it is uploaded
+    /// ([`kvik_files::restore::record_bytes`]; Q-13746).
+    pub restore_bytes: u64,
     /// Files uploaded.
     pub uploaded_files: u64,
     /// Bytes uploaded.

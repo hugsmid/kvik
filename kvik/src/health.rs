@@ -157,6 +157,13 @@ pub enum Reason {
         /// The last error.
         error: String,
     },
+    /// The backup is near the size past which this version cannot restore it (spec §8 Restore step 1, Q-13746).
+    RestoreLimitNear {
+        /// At least what a restore of the backup writes to its manifest, in bytes.
+        bytes: u64,
+        /// The most a restore can write there.
+        limit: u64,
+    },
     /// The bucket was refused at attach.
     BackupRefused(BackupRefusal),
     /// A restore claimed a higher generation in the attached bucket: this store is retired and read-only until the
@@ -372,6 +379,11 @@ impl fmt::Display for Reason {
             } => write!(
                 f,
                 "backup stalled with {queued_files} files queued: {error}"
+            ),
+            Reason::RestoreLimitNear { bytes, limit } => write!(
+                f,
+                "the backup will soon be too large to restore: a restore writes a list of {bytes} bytes, and none \
+                 is possible once it is over {limit} bytes"
             ),
             Reason::BackupRefused(r) => write!(f, "backup refused: {r}"),
             Reason::Superseded { generation } => {

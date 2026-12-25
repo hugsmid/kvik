@@ -295,6 +295,17 @@ pub enum RestoreError {
         /// Why.
         source: RecordError,
     },
+    /// The restore record is larger than the new manifest, or one block of it, holds: this build cannot restore the
+    /// backup (Q-13746).
+    #[error(
+        "the restore record takes {bytes} bytes and at most {limit} fit: this version cannot restore the backup"
+    )]
+    RecordTooLarge {
+        /// Its size.
+        bytes: u64,
+        /// The most that fits.
+        limit: u64,
+    },
     /// Appending to the new manifest failed.
     #[error(transparent)]
     Append(#[from] AppendError),

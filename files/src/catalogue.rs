@@ -20,6 +20,7 @@ mod cold;
 mod loss;
 mod relist;
 mod restate;
+mod restored;
 mod withdrawn;
 use cold::check_gone;
 
@@ -32,7 +33,7 @@ use crate::layout::CompactedLayout;
 use crate::quarantine::Quarantine;
 use crate::record::{Body, Rebuild, Record, RecordError, record_type};
 use crate::residence::Residence;
-use crate::restore::RestoreRecord;
+use crate::restore::{Joining, RestoreRecord};
 use crate::tier::{CopyVerified, DeepCopy, TierGone};
 use crate::withdrawn::SegmentWithdrawn;
 
@@ -177,6 +178,8 @@ pub struct Catalogue {
     restores: Vec<RestoreRecord>,
     /// The identities of losses only a restore record names.
     carried_losses: BTreeSet<RecordPosition>,
+    /// The parts read of a restore record whose later parts are still to come, and whether a rebuild carried them.
+    joining: Option<(Joining, bool)>,
     /// Publish record field 3 of each compacted file that has one (Q-1850).
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
@@ -217,7 +220,7 @@ impl Catalogue {
         Self::default()
     }
 
-    /// The fold of `records`, in order.
+    /// The fold of `records`, in order. Records that end inside a restore record in parts are refused.
     pub fn replay<'a>(
         records: impl IntoIterator<Item = &'a Record>,
     ) -> Result<Self, CatalogueError> {
@@ -226,6 +229,7 @@ impl Catalogue {
         for r in records {
             c.apply(r)?;
         }
+        c.check_restore_whole()?;
         c.defer_acks = false;
         c.refresh_acks();
         Ok(c)
@@ -241,6 +245,7 @@ impl Catalogue {
         for r in records {
             c.apply_as(r, true)?;
         }
+        c.check_restore_whole()?;
         c.defer_acks = false;
         c.refresh_acks();
         Ok(c)
@@ -263,6 +268,7 @@ impl Catalogue {
                 last: self.last_epoch,
             });
         }
+        self.check_between_parts(&r.body)?;
         let trusted = unlisted_ok || r.old_epoch.is_some();
         if !trusted {
             self.check_none_withdrawn(&r.body)?;
@@ -304,23 +310,10 @@ impl Catalogue {
             b @ Body::Other {
                 record_type: record_type::RESTORE,
                 ..
-            } => {
-                let rr = restore_of(b)?;
-                if rr.generation != r.generation {
-                    return Err(CatalogueError::Restore(RecordError::Invalid(
-                        "a restore record of another generation than its record",
-                    )));
-                }
-                // A generation begins with its one restore record; a rebuilt manifest carries it (spec §8 Generations).
-                if r.old_epoch.is_none() && !self.restores.is_empty() {
-                    return Err(CatalogueError::Restore(RecordError::Invalid(
-                        "a second restore record",
-                    )));
-                }
-                let listed: Vec<FileDescription> =
-                    rr.files.iter().map(|f| f.description.clone()).collect();
-                self.check_publish(&listed, &[], None)
-            }
+            } => match self.check_restore(r, b)? {
+                Some(listed) => self.check_publish(&listed, &[], None),
+                None => Ok(()),
+            },
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
                     return if self.is_withdrawn(c.file.file_ref()) {
@@ -371,8 +364,7 @@ impl Catalogue {
                 record_type: record_type::RESTORE,
                 ..
             } => {
-                let rr = restore_of(b)?;
-                self.apply_restore(r.epoch, r.written_at, rr, r.old_epoch.is_some());
+                self.apply_restore_record(r, b, unlisted_ok || r.old_epoch.is_some())?;
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
@@ -498,34 +490,6 @@ impl Catalogue {
             Some(e) if e.description != *d => Err(CatalogueError::Conflict(d.file_ref())),
             _ => Ok(()),
         }
-    }
-
-    /// A carried restore record gives its files' copies and no verified mark, as a carried copy-verified record
-    /// (`spec.md` §7 Manifest, Q-295).
-    fn apply_restore(&mut self, epoch: u64, written_at: i64, rr: RestoreRecord, carried: bool) {
-        for f in &rr.files {
-            let e = self.enter(&f.description, Some(epoch), Tier::Hot);
-            e.tier = f.tier;
-            e.restatement = e.restatement.max(f.copy.restatement);
-            e.deep = Some(f.copy.clone());
-            if !carried {
-                e.verified.insert(Tier::Deep);
-                e.deep_verified_at.get_or_insert(epoch);
-            }
-        }
-        for l in rr.losses.iter().chain(&rr.file_losses) {
-            self.record_loss(epoch, epoch, written_at, l);
-            self.carried_losses.insert(l.identity);
-        }
-        for (identity, file_id) in &rr.file_loss_acks {
-            self.see_carried_file_loss(*identity, *file_id);
-        }
-        let log_seen = rr.log_loss_acks.iter().map(|id| Corruption::Loss(*id));
-        self.seen.extend(log_seen);
-        for a in &rr.acknowledgements {
-            self.record_ack(epoch, a, None, None);
-        }
-        self.restores.push(rr);
     }
 
     /// Checks a record that publishes `published` and retires `retired`; `relist` is whether a listing of a file again is
@@ -826,12 +790,6 @@ fn ids_of(kind: u8) -> (FileRef, FileRef) {
             file_id: u64::MAX,
         },
     )
-}
-
-fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {
-    RestoreRecord::from_body(b)
-        .unwrap_or(Err(RecordError::Invalid("not a restore record")))
-        .map_err(CatalogueError::Restore)
 }
 
 fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {

@@ -73,7 +73,7 @@ pub(super) fn verify_manifest(
                         }
                     }
                     record_type::RESTORE => {
-                        if let Some(Err(e)) = RestoreRecord::from_body(&p.record.body) {
+                        if let Some(Err(e)) = PartRecord::from_body(&p.record.body) {
                             let (c, d) = map_record_error(e);
                             row.fail(ResultKind::Error, c, d);
                             break;
@@ -96,6 +96,13 @@ pub(super) fn verify_manifest(
                     );
                     break;
                 }
+            }
+            if cat.restore_unfinished() {
+                row.fail(
+                    ResultKind::Error,
+                    "A.14",
+                    "MANIFEST ends inside a restore record in parts",
+                );
             }
         }
         Err(e) => {

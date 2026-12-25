@@ -222,6 +222,7 @@ fn table() -> Vec<(Reason, Option<u16>)> {
         ),
         (Reason::FilesRefused { free: 1 }, Some(21)),
         (Reason::ManifestLong { bytes: 1 }, Some(22)),
+        (Reason::RestoreLimitNear { bytes: 3, limit: 4 }, Some(23)),
         (Reason::StrayFile { file: e() }, Some(24)),
         (
             Reason::CursorWriteSlow {
@@ -253,10 +254,7 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
     let (level, codes) = status(&all, Duration::ZERO);
     assert_eq!(level, health::CRITICAL);
-    assert_eq!(
-        codes,
-        (2..=22).chain([24, 25, 0xffff]).collect::<Vec<u16>>()
-    );
+    assert_eq!(codes, (2..=25).chain([0xffff]).collect::<Vec<u16>>());
     assert_eq!(status(&[], WAIT_ATTENTION), (health::OK, Vec::new()));
 }
 

@@ -63,6 +63,74 @@ fn a_kept_damaged_file_is_a_warning_and_a_copy_being_written_is_not_judged() {
     assert!(row(".copy.tmp").starts_with(&format!("{seg}.copy.tmp,copy,ok,")));
 }
 
+/// `format.md` A.14 `0x25` field 19: parts not all there are never passed as a torn tail or as no restore record.
+#[test]
+fn a_manifest_that_ends_inside_a_restore_record_in_parts_is_an_error() {
+    use kvik_files::catalogue::Tier;
+    use kvik_files::desc::{FileClass, FileDescription, kind};
+    use kvik_files::record::Record;
+    use kvik_files::restore::{RestoreRecord, RestoredFile};
+    use kvik_files::tier::DeepCopy;
+    let file = |file_id: u64| RestoredFile {
+        description: FileDescription {
+            kind: kind::LOG_SEGMENT,
+            class: FileClass::None,
+            generation: 0,
+            file_id,
+            range: Some(((0, file_id), (0, file_id))),
+            hash: [4; 32],
+            inputs: Vec::new(),
+        },
+        tier: Tier::Hot,
+        copy: DeepCopy {
+            size: 1,
+            sha256: [9; 32],
+            restatement: 0,
+        },
+    };
+    let bodies = RestoreRecord {
+        generation: 1,
+        stamp: kvik_log::mark::ResetStamp {
+            sequence: 1,
+            nonce: 9,
+        },
+        source_generation: 0,
+        restored_end: (0, 1),
+        carried_ends: Vec::new(),
+        losses: Vec::new(),
+        acknowledgements: Vec::new(),
+        entry_losses: Vec::new(),
+        files: vec![file(900), file(901)],
+        file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
+        drill: false,
+    }
+    .to_bodies(200);
+    let row = |parts: usize, torn: usize| {
+        let g = GoldenStore::new();
+        let mut man = g.read("MANIFEST");
+        for (e, b) in (1_000..).zip(&bodies).take(parts) {
+            man.extend(Record::new(e, 1, 0, b.clone()).encode().unwrap());
+        }
+        man.truncate(man.len() - torn);
+        g.write("MANIFEST", &man);
+        let (out, _) = g.run("verify --no-lease --format csv");
+        out.lines()
+            .find(|l| l.starts_with("MANIFEST,"))
+            .unwrap()
+            .to_owned()
+    };
+    let ends = "ends inside a restore record in parts";
+    assert_eq!(bodies.len(), 2);
+    assert!(row(2, 0).starts_with("MANIFEST,manifest,ok,"));
+    for (parts, torn) in [(1, 0), (2, 16)] {
+        let r = row(parts, torn);
+        assert!(r.starts_with("MANIFEST,manifest,error,A.14,"), "{r}");
+        assert!(r.contains(ends), "{r}");
+    }
+}
+
 #[test]
 fn csv_and_jsonl_emit_one_row_per_file() {
     let g = GoldenStore::new();

@@ -188,6 +188,7 @@ pub fn reason_name(id: u16) -> String {
         reason::MANIFEST_HELD => "manifest_held".into(),
         reason::FILES_REFUSED => "files_refused".into(),
         reason::MANIFEST_LONG => "manifest_long".into(),
+        reason::RESTORE_LIMIT_NEAR => "restore_limit_near".into(),
         reason::STRAY_FILE => "stray_file".into(),
         reason::OTHER => "other".into(),
         other => format!("reason_{other}"),
