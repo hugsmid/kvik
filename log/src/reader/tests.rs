@@ -151,4 +151,5 @@ mod position_at;
 mod search_holding;
 mod segments_fill;
 mod spans_lookup;
+mod whole_batches;
 mod within_and_estimate;

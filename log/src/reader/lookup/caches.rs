@@ -259,32 +259,42 @@ impl Caches {
         self.note_held(0);
     }
 
-    /// The last position of the mapped batches of a segment, up to the mark, whose commit time is at or before `at`;
+    /// The mapped batches of a segment up to the mark, in file order, each with the last of its positions that stands:
     /// positions a later recovery entry of the segment voids are passed over, as they are given again to batches
     /// committed after it (Q-1064).
+    pub(super) fn standing<'a>(
+        &'a self,
+        file_id: u64,
+        q: &Query<'_>,
+    ) -> impl Iterator<Item = (&'a Span, u64)> + use<'a> {
+        let (generation, last_sequence) = (q.generation, q.last_sequence);
+        let map = self.maps.get(&file_id).map(|c| &c.value);
+        let (batches, recoveries) =
+            map.map_or((&[][..], &[][..]), |m| (&m.batches[..], &m.recoveries[..]));
+        let above = |s: &Span| s.generation == generation && s.last > last_sequence;
+        let end = batches.iter().position(above).unwrap_or(batches.len());
+        batches[..end].iter().enumerate().filter_map(|(j, s)| {
+            let kept = recoveries
+                .iter()
+                .filter(|(k, after)| *k > j && after.generation == s.generation)
+                .map(|(_, after)| after.sequence)
+                .fold(s.last, u64::min);
+            (kept >= s.first).then_some((s, kept))
+        })
+    }
+
+    /// The last position of the mapped batches of a segment, up to the mark, whose commit time is at or before `at`.
     pub(in crate::reader) fn last_committed(
         &self,
         file_id: u64,
         at: i64,
         q: &Query<'_>,
     ) -> Option<Position> {
-        let m = &self.maps.get(&file_id)?.value;
-        m.batches
-            .iter()
-            .enumerate()
-            .take_while(|(_, s)| !(s.generation == q.generation && s.last > q.last_sequence))
-            .filter(|(_, s)| s.commit_time <= at)
-            .filter_map(|(j, s)| {
-                let kept = m
-                    .recoveries
-                    .iter()
-                    .filter(|(k, after)| *k > j && after.generation == s.generation)
-                    .map(|(_, after)| after.sequence)
-                    .fold(s.last, u64::min);
-                (kept >= s.first).then_some(Position {
-                    generation: s.generation,
-                    sequence: kept,
-                })
+        self.standing(file_id, q)
+            .filter(|(s, _)| s.commit_time <= at)
+            .map(|(s, sequence)| Position {
+                generation: s.generation,
+                sequence,
             })
             .last()
     }
