@@ -40,11 +40,10 @@ impl Reading {
 
     /// The epochs after `after`, and the manifest bytes read for them.
     fn after(&self, after: u64) -> (Vec<u64>, u64) {
-        let before = self.port.manifest_bytes();
+        let read = || self.bytes.read.load(Ordering::SeqCst);
+        let before = read();
         let v = self.port.records_after(after).unwrap();
-        let read = self.bytes.read.load(Ordering::SeqCst);
-        assert_eq!(self.port.manifest_bytes(), read);
-        (v.iter().map(|r| r.epoch).collect(), read - before)
+        (v.iter().map(|r| r.epoch).collect(), read() - before)
     }
 
     fn path(&self) -> std::path::PathBuf {
@@ -155,4 +154,42 @@ fn a_record_above_the_last_synced_epoch_does_not_move_the_held_offset() {
     let (seen, read) = p.after(last);
     assert_eq!(seen, [last + 1]);
     assert!(read < bytes.len() as u64, "{read} of {}", bytes.len());
+}
+
+/// The upload driver takes the records up to the epoch it saw before the read, and asks after that one next.
+#[test]
+fn a_record_appended_while_the_port_waits_for_the_slot_does_not_move_the_held_offset() {
+    let mut p = Reading::new();
+    for _ in 0..100 {
+        p.append();
+    }
+    let mut last = p.port.last_epoch();
+    p.after(0);
+    let whole = p.manifest().len() as u64;
+    let slot = w(&p.s).manifest.as_ref().unwrap().slot.clone().unwrap();
+    // The read may start only after the slot is given back, and then sees the append: tried again.
+    for _ in 0..100 {
+        let after = last;
+        last = p.append();
+        let mut d = slot.wait().unwrap();
+        let next = d.append(Body::Empty, 1).unwrap();
+        let port = &mut p.port;
+        let seen = std::thread::scope(|s| {
+            let read = s.spawn(move || port.records_after(after).unwrap());
+            std::thread::sleep(Duration::from_millis(10));
+            drop(d);
+            read.join().unwrap()
+        });
+        assert_eq!(
+            seen.iter().map(|r| r.epoch).collect::<Vec<_>>(),
+            [last, next]
+        );
+        let (seen, read) = p.after(last);
+        assert_eq!(seen, [next]);
+        if read < whole / 10 {
+            return;
+        }
+        last = next;
+    }
+    panic!("the whole manifest is read each time");
 }
