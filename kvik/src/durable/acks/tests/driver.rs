@@ -367,6 +367,21 @@ fn repair_done_s_note_ends_with_the_closing_record() {
 }
 
 #[test]
+fn repair_done_that_meets_another_closing_leaves_no_note() {
+    let (r, clock) = rig_clock("note-closed", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    let other = w.clone();
+    when_losses_read(move || {
+        clock.advance(DAY);
+        assert_eq!(other.drive_repair(), 1);
+    });
+    w.repair_done(id).unwrap();
+    assert!(!w.driver.noted(id));
+    assert_eq!(closings(&w), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn a_loss_with_no_file_is_never_guarded() {
     let (r, _) = rig_clock("no-file", RepairConfig::default());
     let (w, _) = recorded_loss(&r);

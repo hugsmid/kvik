@@ -20,6 +20,8 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 use kvik_log::writer::Reason as LogReason;
 
+mod held_back;
+
 /// On the log's own clock: a segment holding a batch is sealed this long after it came into use.
 const SEAL: Duration = Duration::from_millis(200);
 

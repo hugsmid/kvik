@@ -17,7 +17,8 @@ use kvik_log::writer::Fault as LogFault;
 
 #[cfg(test)]
 thread_local! {
-    /// Set by tests: run once by this thread's next repair step, between its read of the losses and its append.
+    /// Set by tests: run once by this thread's next repair step, between its read of the losses and its append, or by
+    /// its next `repair_done`, between its read of them and its note.
     pub(crate) static LOSSES_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
