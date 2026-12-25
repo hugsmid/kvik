@@ -462,7 +462,7 @@ impl LogReader {
         {
             // Kept whatever the answer: the next lookup asks again.
             map.end = Some(tail);
-            match self.tail_lost(n, Some(tail), &until, map.to_mark) {
+            match self.tail_lost_now(n, Some(tail), &until, map.to_mark) {
                 Ok(lost) => lost_ends[0] = lost,
                 Err(_) => read = None,
             }
@@ -470,7 +470,7 @@ impl LogReader {
         // A pass may give a loss at the head of `n` at the end of an earlier segment, which this lookup may have taken
         // from what it kept of it.
         if map.regions.iter().any(|r| r.0 == HEADER_LEN as u64) {
-            match self.tail_lost(n, None, &until, None) {
+            match self.tail_lost_now(n, None, &until, None) {
                 Ok(lost) => lost_ends[1] = lost,
                 Err(_) => read = None,
             }

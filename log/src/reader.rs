@@ -893,10 +893,7 @@ impl LogReader {
         self.view.caught_up |= !more;
         // A refresh that stopped short of the mark has not read all it shows.
         self.mark_counter = if more { 0 } else { mark.counter };
-        if self.lost_stale {
-            self.lost = self.manifest.lost.clone();
-            self.lost_stale = false;
-        }
+        self.take_losses();
         self.state.durable = if more {
             self.view.taken
         } else {

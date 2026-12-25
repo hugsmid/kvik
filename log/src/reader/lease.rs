@@ -38,6 +38,18 @@ impl LogReader {
         Ok(())
     }
 
+    /// Takes the lost ranges of the manifest held; whether they are other than those of before.
+    pub(super) fn take_losses(&mut self) -> bool {
+        if !std::mem::take(&mut self.lost_stale) {
+            return false;
+        }
+        let new = self.lost != self.manifest.lost;
+        if new {
+            self.lost = self.manifest.lost.clone();
+        }
+        new
+    }
+
     /// Whether the writer of this process announced an epoch above the one held.
     pub(super) fn announced(&self) -> bool {
         self.cfg
@@ -102,10 +114,7 @@ impl LogReader {
         // Q-7170: with no handle nothing is announced, so the manifest is not known to be current.
         self.follow_manifest(self.local().is_some() && self.cfg.published.is_some())?;
         // A cut held from here names this manifest's epoch, so it carries its lost ranges (L-2).
-        if self.lost_stale {
-            self.lost = self.manifest.lost.clone();
-            self.lost_stale = false;
-        }
+        self.take_losses();
         self.renew(self.manifest.epoch, self.state.generation)?;
         Ok(true)
     }

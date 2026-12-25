@@ -123,7 +123,7 @@ impl LogReader {
     }
 
     /// Forgets an absent slot and the absent ones beside it; with `released`, also those that the manifest, as held,
-    /// names released, which are not counted as vanished.
+    /// names released, which are not counted as vanished and go alone where one beside them has to stay.
     fn forget_run(&mut self, slot: u32, generation: u32, released: bool, mark: (u32, u64)) -> Left {
         let served = self.served.contains_key(&generation);
         let named = |r: &LogReader, n: SegmentName| {
@@ -142,13 +142,18 @@ impl LogReader {
         // Its absent neighbours go with it, so that the gap is between two that are there.
         let mut run = vec![slot];
         let mut beside = [None, None];
-        for (down, there) in [true, false].into_iter().zip(&mut beside) {
+        let mut held = false;
+        'run: for (down, there) in [true, false].into_iter().zip(&mut beside) {
             let mut at = slot;
             loop {
                 let Some(spans) = self.caches.spans() else {
                     return Left::GivenUp;
                 };
                 if spans.name(at).is_none_or(|n| stays(self, n)) {
+                    if released && at != slot {
+                        held = true;
+                        break 'run;
+                    }
                     return Left::Stays;
                 }
                 let (below, above) = spans.neighbours(at);
@@ -169,13 +174,13 @@ impl LogReader {
         let names = run
             .iter()
             .filter_map(|&k| self.caches.spans().and_then(|s| s.name(k)));
-        let (gone, vanished): (Vec<_>, Vec<_>) = names.partition(|&n| named(self, n));
+        let (gone, mut vanished): (Vec<_>, Vec<_>) = names.partition(|&n| named(self, n));
         let floored = self
             .caches
             .slots
             .as_ref()
             .is_some_and(|s| s.floor.is_some());
-        if floored && beside[0].is_none() && !vanished.is_empty() {
+        if floored && !held && beside[0].is_none() && !vanished.is_empty() {
             // The segments below the floor are not known: the gap before `above` would go unnoted (Q-13723).
             self.caches.drop_slots();
             return Left::GivenUp;
@@ -183,9 +188,20 @@ impl LogReader {
         // Read before any slot is forgotten: without them the gap could not be noted. One that records alone made
         // needs none: a caller that does not serve it is told ([`LogReader::released_past`]).
         let [below, above] = beside;
-        let ends = self.ends_beside((below, above), (below.is_some(), below.is_some()));
-        let Some(ends) = ends.or_else(|| vanished.is_empty().then_some((None, None))) else {
-            return Left::Stays;
+        let ends = (!held)
+            .then(|| self.ends_beside((below, above), (below.is_some(), below.is_some())))
+            .flatten();
+        let ends = match ends {
+            Some(ends) => ends,
+            None if released || vanished.is_empty() => {
+                vanished.clear();
+                run.retain(|&k| {
+                    let n = self.caches.spans().and_then(|s| s.name(k));
+                    n.is_some_and(|n| named(self, n))
+                });
+                (None, None)
+            }
+            None => return Left::Stays,
         };
         for (i, &k) in run.iter().enumerate() {
             // The gap that stays is noted with the last of them.
@@ -267,7 +283,12 @@ impl LogReader {
                 }
                 Ok(Some(Judged::Hole { .. })) => {}
                 Err(ReaderError::SegmentMissing { file_id }) => {
-                    if let Err(e) = self.unless_released(file_id, hole.generation) {
+                    // With the slot below it gone too, that one is judged first: told alone, this would be the answer
+                    // to every lookup.
+                    let below = self.caches.spans().and_then(|s| s.slot_of(hole.prev));
+                    if below.is_none_or(|k| self.slot_there(k, seen))
+                        && let Err(e) = self.unless_released(file_id, hole.generation)
+                    {
                         self.release_slots(mark.segment());
                         return Err(e);
                     }

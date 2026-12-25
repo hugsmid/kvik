@@ -371,7 +371,7 @@ impl LogReader {
             return Ok(Step::Again);
         };
         // A copy has no slot, or the original's: one put right since is a segment the summary lacks.
-        if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back(last) {
+        if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back(last, mark) {
             // Where building it again fails, the next lookup is to build it.
             self.caches.drop_slots();
             return Ok(Step::Again);
@@ -437,9 +437,10 @@ impl LogReader {
 
     /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864); [`AWAY_TRIED`] are tried a
     /// call, in turn, none of them below the summary's floor. It stays one to try until the summary holds it: it may leave
-    /// again before that is built. One above the slot of `last` is left to be met by name. One released since is not
-    /// looked for; the manifest is read for that only where one is there.
-    fn one_is_back(&mut self, last: SegmentName) -> bool {
+    /// again before that is built. One above the slot of `last` is left to be met by name, up to the mark's segment, which
+    /// a restore may leave below it. One released since is not looked for; the manifest is read for that only where one is
+    /// there.
+    fn one_is_back(&mut self, last: SegmentName, mark: &MarkSlot) -> bool {
         if self.caches.away.is_empty() {
             return false;
         }
@@ -480,7 +481,7 @@ impl LogReader {
                     continue;
                 }
                 self.gone.is_back(n);
-                if file_id <= last.file_id {
+                if file_id <= last.file_id || file_id > mark.file_id {
                     self.caches.back.push(name);
                     back = true;
                 }

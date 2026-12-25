@@ -442,15 +442,14 @@ fn row(f: &FoundFact) -> Row {
 }
 
 /// One lookup, made again once when a segment was released, as a caller does; every range it calls complete holds
-/// what was written there. `None` if it could not be answered.
+/// what was written there.
 fn look(
     h: &History,
     l: &mut Lives,
     wanted: &[Wanted],
     within: Within,
     walked: Option<&Lookup>,
-) -> Result<Option<Lookup>, TestCaseError> {
-    let gone = |id: &u64| h.held_back(id);
+) -> Result<Lookup, TestCaseError> {
     let mut got = l.r.lookup_within(wanted, &NONE, within);
     if matches!(got, Err(ReaderError::Released { .. })) {
         prop_assert!(!h.released.is_empty());
@@ -458,9 +457,6 @@ fn look(
     }
     let got = match got {
         Ok(got) => got,
-        Err(ReaderError::Released { .. }) if l.took.iter().any(gone) => {
-            return Ok(None);
-        }
         Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
     };
     let found: BTreeSet<Row> = got.facts.iter().map(row).collect();
@@ -498,8 +494,10 @@ fn look(
             }
             let id = f.file_id;
             if h.released.contains(&id) {
+                // Recorded lost before, to a reader that read the rest of its segment then.
+                let cut = h.cut.contains(&f.at) && l.knew.contains(&id);
                 prop_assert!(
-                    got.released.is_some() || unmet(&id),
+                    got.released.is_some() || cut || unmet(&id),
                     "{:?} released, not said",
                     f
                 );
@@ -523,7 +521,7 @@ fn look(
         l.knew.extend(names.map(|n| n.file_id));
     }
     l.took.retain(|id| !h.released.contains(id));
-    Ok(Some(got))
+    Ok(got)
 }
 
 fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCaseError> {
@@ -556,8 +554,8 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
         kept: false,
         ..Lives::new(h.w.reader())
     };
-    let walked = look(h, &mut walks, &wanted, within, None)?.unwrap();
-    let built = look(h, &mut fresh, &wanted, within, Some(&walked))?.unwrap();
+    let walked = look(h, &mut walks, &wanted, within, None)?;
+    let built = look(h, &mut fresh, &wanted, within, Some(&walked))?;
     // Damage at positions the bounds leave out is met by the walk alone.
     let bounded = !h.damaged.is_empty() && (ask.above.is_some() || ask.upto.is_some());
     for (built, walked) in built.complete.iter().zip(&walked.complete) {
@@ -569,9 +567,7 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
     prop_assert_eq!(built.released, walked.released);
     prop_assert_eq!(&built.listed, &walked.listed);
     for (k, l) in lives.iter_mut().enumerate() {
-        let Some(got) = look(h, l, &wanted, within, Some(&walked))? else {
-            continue;
-        };
+        let got = look(h, l, &wanted, within, Some(&walked))?;
         for (i, w) in wanted.iter().enumerate() {
             if walked.complete[i] && got.complete[i] && !l.unmet(h) {
                 let of = |l: &Lookup| -> BTreeSet<Row> {
@@ -585,7 +581,9 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
                 let hurt = !h.damaged.is_empty() && !(h.removed.is_empty() && h.lost.is_empty());
                 // The new readers begin above the damage below the bound, where a summary that begins lower reads it.
                 let under = |id| within.above.is_some_and(|a| h.end_of(id) <= Some(a));
-                let below = k == 0 && h.damaged.iter().any(|&id| under(id));
+                // The walk of one that stood begins lower too where it holds the end of a segment since cut short.
+                let lower = k == 0 || !h.cut.is_empty();
+                let below = lower && h.damaged.iter().any(|&id| under(id));
                 prop_assert!(
                     stood || hurt || below,
                     "reader {}: {:?} is incomplete only here",

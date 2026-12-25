@@ -18327,7 +18327,10 @@ missing between its last batch and the first of segment 3. After a sealed segmen
 position, a pass reports the same gap as a hole, which the store's readers pass over.
 **Provisional default (recommended).** They are reported as lost at the end of segment 1, so that the loss is not silent
 and a lookup is incomplete until it is taken as lost. The next start records the same positions. Pinned as
-`a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`.
+`a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`. Before a lookup says so it reads the
+losses the manifest records again, which a reader that makes lookups alone takes up with its lease, and looks again for
+the segments it found absent, one of which may be back: `a_loss_recorded_since_is_not_taken_for_a_lost_tail_below_it`
+and `a_segment_that_is_back_bounds_the_damaged_one_below_it`.
 **Cost.** A segment that ends with no seal that reads is judged again at every lookup. In the mark's generation that is a
 probe of the next segment and a read of its header for each segment awaiting its seal, and a read of the manifest where
 positions are missing before that one, also once a record names them. A segment with a region at its head costs each
@@ -18741,6 +18744,7 @@ a listing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
 `a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
+`a_segment_above_a_restored_mark_is_read_once_it_is_back`,
 `a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or

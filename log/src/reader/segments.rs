@@ -65,6 +65,14 @@ impl Gone {
         self.set().remove(&of);
     }
 
+    /// Forgets every segment of `generation`, for each to be looked for again; whether there was one.
+    pub(super) fn forget(&self, generation: u32) -> bool {
+        let mut set = self.set();
+        let before = set.len();
+        set.retain(|of| of.0 != generation);
+        set.len() < before
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.set().len()

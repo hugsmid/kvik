@@ -285,11 +285,33 @@ impl LogReader {
         Ok(None)
     }
 
+    /// [`LogReader::tail_lost`], judged again before it says that any are lost: by the losses the manifest records now, of
+    /// which a reader that makes lookups alone holds those of its last lease (L-2), and with each segment found absent
+    /// before looked for, as one may be back (Q-13864).
+    pub(super) fn tail_lost_now(
+        &mut self,
+        n: SegmentName,
+        tail: Option<Unsealed>,
+        until: &Until,
+        to_mark: Option<ToMark>,
+    ) -> Result<Option<(u64, u64, u64)>, ReaderError> {
+        let lost = self.tail_lost(n, tail, until, to_mark)?;
+        if lost.is_none() {
+            return Ok(lost);
+        }
+        let absent = self.gone.forget(n.generation);
+        let recorded = self.take_manifest().is_ok() && self.take_losses();
+        if !absent && !recorded {
+            return Ok(lost);
+        }
+        self.tail_lost(n, tail, until, to_mark)
+    }
+
     /// The span a pass reports as lost where a lookup found `tail` at the end of segment `n`, with its segment; with no
     /// `tail`, for the head of `n`. A run of segments whose first positions do not read is lost at the end of the
     /// earliest with no seal that reads, of them or the segment before them ([`LogReader::open_end`] passes over the
     /// rest), whatever trailers read between, but for one at or past the restored end.
-    pub(super) fn tail_lost(
+    fn tail_lost(
         &self,
         n: SegmentName,
         tail: Option<Unsealed>,

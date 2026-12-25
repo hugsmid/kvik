@@ -60,6 +60,45 @@ fn segments_released_below_and_above_one_that_is_gone_are_released() {
     ]);
 }
 
+/// The one gone with no record is of an older generation, and the reader stood before both.
+#[test]
+fn a_segment_released_above_one_of_before_a_restore_that_is_gone_is_released() {
+    let ask = Ask { series: 1, ..ALL };
+    let ops = |times, k| {
+        vec![
+            (Op::Restore, Some(Ask { times, ..ask })),
+            (Op::Remove(k), None),
+            (Op::Damage(8_351, Part::Trailer, 0), None),
+            (Op::Seal, Some(ask)),
+            (Op::ReleaseOwn(1), None),
+        ]
+    };
+    // The second reads facts of the one that goes.
+    for (times, k) in [Some((0, 0)), None]
+        .into_iter()
+        .flat_map(|t| (0..3).map(move |k| (t, k)))
+    {
+        history(ops(times, k));
+        let whole = ops(times, k).into_iter();
+        history(whole.filter(|o| !matches!(o.0, Op::Damage(..))).collect());
+    }
+    history(vec![
+        (Op::Seal, None),
+        (Op::Restore, None),
+        (
+            Op::Seal,
+            Some(Ask {
+                upto: Some(11_085),
+                ..ask
+            }),
+        ),
+        (Op::Write(2, 68, 0), None),
+        (Op::Remove(9_394), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), None),
+    ]);
+}
+
 /// Facts were taken from the last of the three segments alone.
 #[test]
 fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
@@ -201,4 +240,60 @@ fn a_segment_lost_above_a_prefix_released_in_two_generations_holds_back_only_rea
     }
     let mut new = h.w.reader();
     assert!(new.position_at(i64::MIN, &NONE).unwrap().complete);
+}
+
+/// The mark's own file id is below the restored segments' until the first write.
+#[test]
+fn a_segment_above_a_restored_mark_is_read_once_it_is_back() {
+    let one = Ask { series: 1, ..ALL };
+    let bounded = Ask {
+        times: Some((0, 15_141)),
+        above: Some(20_187),
+        ..one
+    };
+    let ops = vec![
+        (Op::Restore, Some(bounded), vec![]),
+        (Op::Lose(0), None, vec![]),
+        (Op::Remove(1), Some(one), vec![]),
+        (Op::Return(0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+}
+
+/// The reader took the manifest in before the loss: with it, the segment below ends where its batches do.
+#[test]
+fn a_loss_recorded_since_is_not_taken_for_a_lost_tail_below_it() {
+    let ops = vec![
+        (Op::Restore, None, vec![]),
+        (Op::Lose(1), None, vec![]),
+        (Op::Damage(0, Part::Trailer, 0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+}
+
+/// Found absent once, and back when the one below it loses its end.
+#[test]
+fn a_segment_that_is_back_bounds_the_damaged_one_below_it() {
+    for k in 0..4 {
+        let ops = vec![
+            (Op::Seal, None, vec![]),
+            (Op::Seal, None, vec![]),
+            (Op::Remove(52_273), None, vec![(0, 0)]),
+            (Op::Return(0), None, vec![]),
+            (Op::Seal, None, vec![]),
+            (Op::Damage(k, Part::Trailer, 0), None, vec![]),
+        ];
+        through_as_of(ops, (4 << 20, None)).unwrap();
+    }
+}
+
+/// The last batch of the one released was recorded lost before, and the reader stood then.
+#[test]
+fn a_fact_cut_off_before_the_release_of_its_segment_is_not_missed() {
+    let one = Ask { series: 1, ..ALL };
+    let times = Some((53_168, 5_858));
+    history(vec![
+        (Op::Drop(18_382), Some(one)),
+        (Op::ReleaseOwn(2), Some(Ask { times, ..one })),
+    ]);
 }

@@ -14,11 +14,20 @@ fn above_whole(h: &History, bound: Position) -> (u64, bool) {
     let mut below = below.filter(|(id, end)| **end <= bound && sound(id));
     let from = below.next().map_or(0, |e| *e.0);
     let hurt = |id: &u64| *id > from && there(id) && h.damaged.contains(id);
-    let lost = |id: &u64, end: &Position| h.removed.contains(id) && *end > bound;
-    (
-        from,
-        !ends.iter().any(|(id, end)| lost(id, end) || hurt(id)),
-    )
+    // The segments missing side by side leave one hole, with what they were cut by before; it is judged whole (Q-13724).
+    let ids: BTreeSet<u64> = h.facts.iter().map(|f| f.file_id).collect();
+    let past = |id: &u64| h.facts.iter().any(|f| f.file_id == *id && f.at > bound);
+    let mut runs = vec![(false, false)];
+    for id in &ids {
+        if there(id) {
+            runs.push((false, false));
+        } else if let Some((removed, over)) = runs.last_mut() {
+            *removed |= h.removed.contains(id);
+            *over |= past(id);
+        }
+    }
+    let lost = runs.contains(&(true, true));
+    (from, !lost && !ends.keys().any(hurt))
 }
 
 /// One bound after another, against what was written above it: the walk begins at the same segment as the summary, so it
@@ -46,13 +55,11 @@ fn above_bounds(
         };
         let (from, sound) = above_whole(&h, bound);
         for mut l in [Lives::new(h.w.reader()), Lives::walks(h.w.reader())] {
-            let got = look(&h, &mut l, &wanted, within, None)?.unwrap();
+            let got = look(&h, &mut l, &wanted, within, None)?;
             prop_assert!(!sound || got.complete == [true; 4], "above {:?}", bound);
         }
         for l in &mut lives {
-            let Some(got) = look(&h, l, &wanted, within, None)? else {
-                continue;
-            };
+            let got = look(&h, l, &wanted, within, None)?;
             // A summary that begins lower still reads the damaged segments below the bound, and nothing says of a
             // segment gone above the one it begins at that it ended below the bound (Q-13724).
             let held = l.took.iter().any(|id| h.dropped.contains(id))
