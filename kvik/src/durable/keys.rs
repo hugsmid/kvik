@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use kvik_log::reader::{FoundFact, LogReader, Lookup, Wanted, Within};
+use kvik_log::reader::{FoundFact, LogReader, Lookup, ReaderError, Wanted, Within};
 use kvik_log::writer::Position as LogPos;
 
 use super::history::Key;
@@ -80,6 +80,16 @@ pub(crate) struct OnLog<'a> {
 }
 
 impl OnLog<'_> {
+    fn lookup(
+        &mut self,
+        wanted: &[Wanted],
+        skipped: &dyn Fn(u64, u64, u64) -> bool,
+        within: Within,
+    ) -> Result<Lookup, ReaderError> {
+        self.latch.followed_by(self.reader);
+        self.reader.lookup_within(wanted, skipped, within)
+    }
+
     fn skip(lost: &Regions, latch: &Latch, file_id: u64, start: u64, end: u64) -> bool {
         latch.judge(|f, a, z| lost.covers(f, a, z), file_id, start, end)
     }
@@ -153,7 +163,7 @@ impl OnLog<'_> {
         let mut out = Found::default();
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
+        match self.lookup(&wanted, &skipped, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -190,7 +200,7 @@ impl OnLog<'_> {
         }];
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
+        match self.lookup(&wanted, &skipped, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -265,7 +275,7 @@ impl OnLog<'_> {
         }];
         let (lost, latch) = (self.lost, self.latch);
         let skipped = |f, a, z| chunks.below(f) || OnLog::skip(lost, latch, f, a, z);
-        self.reader.lookup_within(&wanted, &skipped, within).ok()
+        self.lookup(&wanted, &skipped, within).ok()
     }
 }
 

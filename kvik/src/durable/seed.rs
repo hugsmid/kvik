@@ -177,4 +177,4 @@ impl Seed {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::durable) mod tests;

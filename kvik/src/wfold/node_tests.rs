@@ -2,13 +2,15 @@
 
 use super::tests::{CAP, Op, Spans, Store, T0, g, gauge, kinds, ops_within, oracle, steps};
 use super::units::{Coalesce, minute_floor};
-use super::{Evaluated, Fold, RAW_WIDTH, SEED_SPAN, Source, Sourced};
+use super::{Evaluated, Fold, RAW_WIDTH, SEED_READ_MAX, SEED_SPAN, Source, Sourced};
 use crate::fold::{self, Reading};
 use kvik_model as km;
 use kvik_model::summary::Params;
 use kvik_model::types::{DAY, HOUR, MINUTE, Nanos, QUARTER, SECOND};
 use kvik_tree as kt;
 use proptest::prelude::*;
+
+mod bounded;
 
 /// An hour edge: `T0` is 17 s past it.
 const H0: Nanos = T0 - 17 * SECOND;
@@ -32,6 +34,19 @@ enum Mask {
         seed: u64,
         one_in: u64,
     },
+    /// Declines whole UTC days, one in `one_in`, drawn by `seed`.
+    Days {
+        seed: u64,
+        one_in: u64,
+    },
+    /// Declines every unit that touches `[from, to)`.
+    Gap(Nanos, Nanos),
+    /// Declines every unit that touches the first quarter of one of the `.1` hours from `.0`.
+    FirstQuarters(Nanos, i64),
+}
+
+fn drawn(x: u64, one_in: u64) -> bool {
+    !(x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40).is_multiple_of(one_in)
 }
 
 impl Mask {
@@ -39,11 +54,16 @@ impl Mask {
         match self {
             Mask::Never => false,
             Mask::Always => true,
-            Mask::Drawn { seed, one_in } => {
-                let x = ((from / QUARTER) as u64 ^ seed ^ ((to - from) as u64))
-                    .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                !(x >> 40).is_multiple_of(one_in)
-            }
+            Mask::Drawn { seed, one_in } => drawn(
+                (from / QUARTER) as u64 ^ seed ^ ((to - from) as u64),
+                one_in,
+            ),
+            Mask::Days { seed, one_in } => drawn(from.div_euclid(DAY) as u64 ^ seed, one_in),
+            Mask::Gap(a, b) => to <= a || b <= from,
+            Mask::FirstQuarters(a, n) => !(0..n).any(|h| {
+                let q = a + h * HOUR;
+                from < q + QUARTER && q < to
+            }),
         }
     }
 }
@@ -166,7 +186,10 @@ fn run(
                     prop_assert!(to <= minute_floor(now));
                 }
                 prop_assert_eq!((e.reopened, e.nodes), (reads, taken));
-                if !short || e.complete {
+                if e.deferred {
+                    prop_assert!(f.bounded && width > SEED_READ_MAX);
+                    prop_assert_eq!((e.complete, reads), (false, 0));
+                } else if !short || e.complete {
                     prop_assert!(e.complete);
                     let all = src.store.all();
                     let want = oracle(p, &all, width, now);
@@ -194,6 +217,38 @@ fn widths() -> impl Strategy<Value = Nanos> {
         1 => 30 * DAY..=WIDEST,
         1 => Just(WIDEST),
     ]
+}
+
+/// [`histories`] over widths past a day, with masks that decline whole days: some evaluations of a bounded fold need
+/// more readings than it may ask for.
+fn gapped() -> impl Strategy<Value = (Params, Nanos, Vec<Op>, Vec<Mask>)> {
+    let width = prop_oneof![
+        1 => DAY + 1..2 * DAY,
+        6 => 2 * DAY..8 * DAY,
+        1 => 8 * DAY..=WIDEST,
+    ];
+    let mask = (0u8..4, any::<u64>());
+    (
+        kinds(),
+        width,
+        any::<bool>(),
+        steps(),
+        prop::collection::vec(mask, 1..5),
+    )
+        .prop_map(|(p, width, deep, steps, masks)| {
+            let span = if deep { width } else { 6 * HOUR } + 10 * MINUTE;
+            let ops = ops_within(&p, width, span, 2 * DAY, &steps);
+            let masks = masks
+                .into_iter()
+                .map(|(m, seed)| match m {
+                    0 => Mask::Never,
+                    1 => Mask::Always,
+                    2 => Mask::Drawn { seed, one_in: 8 },
+                    _ => Mask::Days { seed, one_in: 3 },
+                })
+                .collect();
+            (p, width, ops, masks)
+        })
 }
 
 /// A drawn history: parameters, width, its operations and the masks in turn. Half the wide histories reach over the
@@ -238,6 +293,41 @@ proptest! {
         }
         run(&mut f, &p, width, &ops, &masks)?;
     }
+
+    /// The same for a bounded fold, which has a value whenever it was not deferred (Q-12926).
+    #[test]
+    fn a_bounded_fold_fed_nodes_with_gaps_equals_the_models_window_or_is_deferred(
+        (p, width, ops, masks) in gapped(),
+        small in any::<bool>(),
+    ) {
+        let mut f = Fold::new(3, p, width).bounded();
+        if small {
+            f = f.with_coalesce(Coalesce { minutes: 2, quarters: 3 });
+        }
+        run(&mut f, &p, width, &ops, &masks)?;
+    }
+}
+
+#[test]
+fn the_drawn_gaps_defer_a_seed_and_a_held_fold_and_are_recovered_from() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    let (mut seeds, mut held, mut back) = (0, 0, 0);
+    for _ in 0..128 {
+        let (p, width, ops, masks) = gapped().new_tree(&mut runner).unwrap().current();
+        let mut f = Fold::new(3, p, width).bounded();
+        let es = run(&mut f, &p, width, &ops, &masks).unwrap();
+        seeds += u32::from(es.first().is_some_and(|e| e.deferred));
+        for w in es.windows(2) {
+            held += u32::from(!w[0].deferred && w[1].deferred);
+            back += u32::from(w[0].deferred && !w[1].deferred);
+        }
+    }
+    assert!(
+        seeds >= 8 && held >= 8 && back >= 8,
+        "{seeds} {held} {back}"
+    );
 }
 
 #[test]
@@ -357,10 +447,14 @@ fn a_dirtied_hour_asks_for_its_node_again_and_reads_it_when_declined() {
     src.mask = Mask::Never;
     src.put(&mut f, hour.0 + 9 * SECOND, g(2000.0));
     let e = f.node(now + 2, &mut src);
-    assert_eq!(
-        src.asked(),
-        [Ask::Declined(hour.0, hour.1), Ask::Read(hour.0, hour.1)]
-    );
+    // No quarter of it either: it is read at once.
+    let quarters = (0..4).map(|k| (hour.0 + k * QUARTER, hour.0 + (k + 1) * QUARTER));
+    let mut want: Vec<Ask> = std::iter::once(hour)
+        .chain(quarters)
+        .map(|(a, b)| Ask::Declined(a, b))
+        .collect();
+    want.push(Ask::Read(hour.0, hour.1));
+    assert_eq!(src.asked(), want);
     assert_eq!(e.node, oracle(&p, &src.store.all(), width, now + 2));
 }
 

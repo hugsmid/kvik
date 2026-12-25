@@ -36,6 +36,10 @@ pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
 /// an interval series is asked for an interval length where that is longer.
 pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
 
+/// Most window time a bounded fold reads as readings in one evaluation, over the units its source answers no node for;
+/// the minutes and part quarters at the window's edges are not counted (Q-12926).
+pub(crate) const SEED_READ_MAX: Nanos = 24 * HOUR;
+
 /// Readings behind an interval series' window that its fold keeps before it drops them together.
 const GONE: usize = 64;
 
@@ -62,13 +66,16 @@ pub(crate) struct Sourced {
 }
 
 /// One evaluation: the window's node, whether every source answer it used was complete, the calls for readings made
-/// and the units taken as nodes.
+/// and the units taken as nodes. `deferred`: a bounded fold would have read more than [`SEED_READ_MAX`], so it read
+/// nothing; `node` is then empty and `complete` false, and the next evaluation tries again (Q-12926).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Evaluated {
     pub node: kt::Node,
     pub complete: bool,
     pub reopened: u32,
+    /// For the tests: no statistic counts it.
     pub nodes: u32,
+    pub deferred: bool,
 }
 
 /// A fold of one series over one width.
@@ -79,6 +86,7 @@ pub(crate) struct Fold {
     np: kt::Params,
     width: Nanos,
     coalesce: Coalesce,
+    bounded: bool,
     seeded: bool,
     /// An answer behind the held state was incomplete: the next evaluation seeds again.
     partial: bool,
@@ -87,6 +95,8 @@ pub(crate) struct Fold {
     units: VecDeque<Unit>,
     /// The merge of the units between the first and the last; for an interval series, of its readings wholly inside.
     middle: Middle,
+    /// Hours of the middle were split into quarters, which are hours again once every unit is clean.
+    split: bool,
     /// Readings at or after the units' end; for an interval series every reading from the last start's reach.
     ahead: Vec<Reading>,
     /// The last reading before the first unit, unless `before_dirty`.
@@ -94,12 +104,18 @@ pub(crate) struct Fold {
     before_dirty: bool,
     last_now: Nanos,
     #[cfg(test)]
-    seed_peak: usize,
-    #[cfg(test)]
-    unit_peak: usize,
+    seed_peak: SeedPeak,
     /// The fold as it was before Q-13449, in place of this one: the oracle of the gates' tests.
     #[cfg(test)]
     present: Option<Box<present::Fold>>,
+}
+
+/// The most a seed held at once: raw readings, and units with the nodes gathered for it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SeedPeak {
+    pub readings: usize,
+    pub units: usize,
 }
 
 impl Fold {
@@ -112,21 +128,27 @@ impl Fold {
             params,
             width,
             coalesce: Coalesce::default(),
+            bounded: false,
             seeded: false,
             partial: false,
             units: VecDeque::new(),
             middle: Middle::default(),
+            split: false,
             ahead: Vec::new(),
             before: None,
             before_dirty: false,
             last_now: Nanos::MIN,
             #[cfg(test)]
-            seed_peak: 0,
-            #[cfg(test)]
-            unit_peak: 0,
+            seed_peak: SeedPeak::default(),
             #[cfg(test)]
             present: present::on().then(|| Box::new(present::Fold::new(series, params, width))),
         }
+    }
+
+    /// Bounds the readings of one evaluation by [`SEED_READ_MAX`]: one that needs more is deferred.
+    pub(crate) fn bounded(mut self) -> Self {
+        self.bounded = true;
+        self
     }
 
     #[cfg(test)]
@@ -182,6 +204,7 @@ impl Fold {
         self.partial = false;
         self.units = VecDeque::new();
         self.middle.clear();
+        self.split = false;
         self.ahead = Vec::new();
         self.before = None;
         self.before_dirty = false;
@@ -208,16 +231,19 @@ impl Fold {
             self.reset();
         }
         let node = if self.interval() {
-            self.interval_node(start, now, &mut reader)
+            Some(self.interval_node(start, now, &mut reader))
         } else {
             self.minute_node(start, now, &mut reader)
         };
+        // A deferral read nothing, so it leaves nothing held in doubt.
         self.partial = !reader.complete;
+        let deferred = node.is_none();
         Evaluated {
-            node,
-            complete: reader.complete,
+            node: node.unwrap_or_else(|| kt::Node::empty(self.np.kind, start, now)),
+            complete: reader.complete && !deferred,
             reopened: reader.calls,
             nodes: reader.nodes,
+            deferred,
         }
     }
 
@@ -280,14 +306,27 @@ impl Fold {
         n
     }
 
-    fn minute_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
+    /// `None`: deferred, before any reading was asked for.
+    fn minute_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> Option<kt::Node> {
         let lo = minute_floor(start);
         let hi = minute_floor(now).saturating_add(MINUTE);
+        // Advancing over a long gap would enter a unit for each minute of it.
+        let left = |u: &Unit| hi.saturating_sub(u.end) > SEED_READ_MAX;
+        if self.bounded && self.units.back().is_some_and(left) {
+            self.reset();
+        }
         let seeding = !self.seeded;
-        if !seeding {
-            self.advance(lo, hi);
+        if seeding {
+            if !self.seed(lo, hi, rd) {
+                return None;
+            }
         } else {
-            self.seed(lo, hi, rd);
+            self.advance(lo, hi);
+            if !self.ask_middle(rd) {
+                // The minutes entered while it waits are not kept raw.
+                self.fold_middle();
+                return None;
+            }
         }
         let reopened = self.reopen_head(lo, rd);
         if self.before_dirty {
@@ -299,14 +338,21 @@ impl Fold {
             // Room for the minutes a seed held before they were merged.
             self.units.shrink_to_fit();
         }
-        self.evaluate(start, now)
+        Some(self.evaluate(start, now))
     }
 
     /// Reads `[lo, hi)` and what lies ahead: a wide fold's hours each into its node, the minutes short of one raw.
-    fn seed(&mut self, lo: Nanos, hi: Nanos, rd: &mut Reader<'_>) {
+    /// False when a bounded fold would have to read more than [`SEED_READ_MAX`]: it has read nothing.
+    fn seed(&mut self, lo: Nanos, hi: Nanos, rd: &mut Reader<'_>) -> bool {
         let wide = !self.narrow();
         let mut units: VecDeque<Unit> = VecDeque::new();
         let mut probe = wide.then(|| Probe::new(lo, hi));
+        if self.bounded
+            && let Some(p) = &mut probe
+            && !p.gather(rd)
+        {
+            return false;
+        }
         let mut at = lo;
         while at < hi {
             // Up to an hour's edge, so that every later range is one hour or the tail short of it.
@@ -324,9 +370,8 @@ impl Fold {
                     }
                     #[cfg(test)]
                     {
-                        self.seed_peak = self
-                            .seed_peak
-                            .max(units::raw_readings(&units) + s.within.len());
+                        let held = units::raw_readings(&units) + s.within.len();
+                        self.seed_peak.readings = self.seed_peak.readings.max(held);
                     }
                     match &mut hour {
                         Some(h) => h.push(kt::fold(&self.np, at, to, &s.within)),
@@ -348,14 +393,83 @@ impl Fold {
             }
             #[cfg(test)]
             {
-                self.unit_peak = self.unit_peak.max(units.len());
+                let gathered = probe.as_ref().map_or(0, |p| p.gathered.len());
+                self.seed_peak.units = self.seed_peak.units.max(units.len() + gathered);
             }
         }
         self.units = units;
         self.middle.clear();
+        self.split = false;
         self.ahead = rd.read(hi, Nanos::MAX).within;
         self.before_dirty = false;
         self.seeded = true;
+        true
+    }
+
+    /// Asks for the nodes of the dirty units between the first and the last; false when a bounded fold would still
+    /// have to read more than [`SEED_READ_MAX`]. The nodes answered are kept either way. An hour declined is split
+    /// where some of its quarters are answered, as a seed would take it; past the bound none is, so a fold deferred
+    /// again and again does not grow.
+    fn ask_middle(&mut self, rd: &mut Reader<'_>) -> bool {
+        let last = self.units.len() - 1;
+        if last < 2 || self.narrow() {
+            return true;
+        }
+        // What the merge covers holds no dirty unit.
+        self.middle.pass(self.units[1].start);
+        let (from, to) = self.middle.span().unwrap_or((Nanos::MAX, Nanos::MIN));
+        let lead = self.units.partition_point(|u| u.start < from).min(last);
+        let next = self.units.partition_point(|u| u.end <= to).max(lead).max(1);
+        let within = |unread: Nanos| unread <= SEED_READ_MAX;
+        let mut unread: Nanos = 0;
+        let mut split = VecDeque::new();
+        for i in (1..lead).chain(next..last) {
+            let u = &mut self.units[i];
+            if u.dirty() && u.end - u.start > MINUTE {
+                u.node = rd.node(u.start, u.end);
+            }
+            if !u.dirty() {
+                continue;
+            }
+            let mut open = u.end - u.start;
+            if open == HOUR && within(unread) {
+                let quarters = [0, 1, 2, 3].map(|k| {
+                    let start = u.start + k * QUARTER;
+                    Unit::asked(start, start + QUARTER, rd.node(start, start + QUARTER))
+                });
+                let left = quarters.iter().filter(|q| q.dirty()).count();
+                if left < quarters.len() {
+                    open = QUARTER * left as Nanos;
+                    split.push_back((i, quarters));
+                }
+            }
+            unread = unread.saturating_add(open);
+        }
+        if !split.is_empty() {
+            self.split = true;
+            let units = std::mem::take(&mut self.units);
+            self.units.reserve(units.len() + 3 * split.len());
+            for (i, u) in units.into_iter().enumerate() {
+                match split.pop_front_if(|(k, _)| *k == i) {
+                    Some((_, quarters)) => self.units.extend(quarters),
+                    None => self.units.push_back(u),
+                }
+            }
+        }
+        !self.bounded || within(unread)
+    }
+
+    /// Of a deferred fold: folds the clean units between the first and the last, drops their readings and coalesces
+    /// them.
+    fn fold_middle(&mut self) {
+        let last = self.units.len() - 1;
+        for u in self.units.range_mut(1..last).filter(|u| !u.dirty()) {
+            u.node(&self.np);
+            u.raw = None;
+        }
+        units::coalesce_ends(&self.np, self.coalesce, &mut self.units);
+        // Coalescing may merge a unit in the merge with one not.
+        self.middle.clear();
     }
 
     /// Folds the units that entered the middle or were touched there, and brings its merge up to them.
@@ -375,9 +489,6 @@ impl Fold {
         let next = self.units.partition_point(|u| u.end <= to).max(lead);
         for i in (1..lead).chain(next.max(1)..last) {
             let u = &mut self.units[i];
-            if u.dirty() && !narrow && u.end - u.start > MINUTE {
-                u.node = rd.node(u.start, u.end);
-            }
             if u.dirty() {
                 u.raw = Some(rd.read(u.start, u.end).within);
             }
@@ -388,6 +499,9 @@ impl Fold {
         }
         // Before coalescing, which could merge a unit already in the merge with one not.
         let followed = self.middle.follow(&self.np, &Mid(&self.units));
+        if std::mem::take(&mut self.split) {
+            units::join_quarters(&self.np, &mut self.units);
+        }
         if !narrow {
             units::coalesce_ends(&self.np, self.coalesce, &mut self.units);
         }
@@ -488,16 +602,9 @@ impl Fold {
         self.units.iter().map(|u| (u.start, u.end)).collect()
     }
 
-    /// Most raw readings a seed held at once.
     #[cfg(test)]
-    pub(crate) fn seed_peak(&self) -> usize {
+    pub(crate) fn seed_peak(&self) -> SeedPeak {
         self.seed_peak
-    }
-
-    /// Most units a seed held at once.
-    #[cfg(test)]
-    pub(crate) fn unit_peak(&self) -> usize {
-        self.unit_peak
     }
 
     /// Units held, raw or as nodes.
@@ -598,6 +705,8 @@ impl Reader<'_> {
 struct Probe {
     at: Nanos,
     limit: Nanos,
+    /// Nodes a bounded seed was answered before it reads, in order.
+    gathered: VecDeque<kt::Node>,
 }
 
 impl Probe {
@@ -607,24 +716,52 @@ impl Probe {
         Probe {
             at: from.saturating_add(to_edge),
             limit: hi - MINUTE,
+            gathered: VecDeque::new(),
         }
+    }
+
+    /// Asks for the unit at the walk's place and moves past it, or past one quarter when it is not answered.
+    fn ask(&mut self, rd: &mut Reader<'_>) -> Option<kt::Node> {
+        let from = self.at;
+        for len in [HOUR, QUARTER] {
+            let end = from.saturating_add(len);
+            if from.rem_euclid(len) == 0
+                && end <= self.limit
+                && let Some(n) = rd.node(from, end)
+            {
+                self.at = end;
+                return Some(n);
+            }
+        }
+        self.at = from.saturating_add(QUARTER);
+        None
+    }
+
+    /// Walks the whole window; false as soon as more than [`SEED_READ_MAX`] of its aligned quarters went unanswered.
+    fn gather(&mut self, rd: &mut Reader<'_>) -> bool {
+        let mut unread: Nanos = 0;
+        while self.at.saturating_add(QUARTER) <= self.limit {
+            match self.ask(rd) {
+                Some(n) => self.gathered.push_back(n),
+                None => unread += QUARTER,
+            }
+            if unread > SEED_READ_MAX {
+                return false;
+            }
+        }
+        self.at = Nanos::MAX;
+        true
     }
 
     /// The first node answered for a unit starting before `to`.
     fn next_before(&mut self, to: Nanos, rd: &mut Reader<'_>) -> Option<kt::Node> {
+        if self.gathered.front().is_some_and(|n| n.start < to) {
+            return self.gathered.pop_front();
+        }
         while self.at < to {
-            let from = self.at;
-            for len in [HOUR, QUARTER] {
-                let end = from.saturating_add(len);
-                if from.rem_euclid(len) == 0
-                    && end <= self.limit
-                    && let Some(n) = rd.node(from, end)
-                {
-                    self.at = end;
-                    return Some(n);
-                }
+            if let Some(n) = self.ask(rd) {
+                return Some(n);
             }
-            self.at = from.saturating_add(QUARTER);
         }
         None
     }

@@ -2,6 +2,7 @@
 
 use super::loss::Regions;
 use super::seed::Seed;
+use super::wfold_tree::TreeSeat;
 
 mod below_fold;
 mod passed;
@@ -380,18 +381,22 @@ impl Writer {
         let tree_off = tree::gauge::tree_off();
         #[cfg(not(feature = "unstable-tree-gauges"))]
         let tree_off = false;
+        let tree_id = {
+            let ds = writer.directory_start();
+            kvik_tree::write::Identity {
+                generation: ds.generation,
+                reset: ds.stamp.unwrap_or_default(),
+                store_id: descriptor.store_id,
+            }
+        };
+        latch.set_recorded(&recorded);
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
             let job = Arc::new(tree::Job::new(tree::job::Parts {
                 dir: dir.clone(),
                 env: env.clone(),
                 latch: latch.clone(),
-                recorded: recorded.to_vec(),
-                id: kvik_tree::write::Identity {
-                    generation: ds.generation,
-                    reset: ds.stamp.unwrap_or_default(),
-                    store_id: descriptor.store_id,
-                },
+                id: tree_id,
                 reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
                     prior: ds.prior_stamp.unwrap_or_default(),
                     after,
@@ -724,6 +729,18 @@ impl Writer {
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
+        }
+        // Not before those marks: with a rebuild owed the root's nodes may be wrong. No window is evaluated until a
+        // consumer is taken, which the open's return allows.
+        if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
+            let latch = w.latch.clone();
+            h.tree(TreeSeat::new(
+                w.dirty.clone(),
+                latch,
+                &w.dir,
+                &w.env,
+                tree_id,
+            ));
         }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {

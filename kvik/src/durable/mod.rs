@@ -98,6 +98,7 @@ mod tree;
 mod waiting;
 #[cfg(test)]
 mod wakes_tests;
+mod wfold_tree;
 pub(crate) mod windows;
 
 use std::collections::{BTreeMap, VecDeque};

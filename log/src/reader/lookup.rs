@@ -328,6 +328,16 @@ pub(super) struct SegmentRead {
 pub const TAIL: u64 = u64::MAX;
 
 impl LogReader {
+    /// Has the next lookup scan again the segments added to `whole` since the last call: a list that only grows, of
+    /// those that a device read found whole. A lookup that passed a region over keeps it, and would not see that its
+    /// bytes read whole since (Q-10420).
+    pub fn scan_again(&mut self, whole: &[u64]) {
+        for &file_id in whole.get(self.caches.whole_seen..).unwrap_or_default() {
+            self.caches.take_map(file_id);
+        }
+        self.caches.whole_seen = whole.len();
+    }
+
     /// The facts in the `wanted` ranges in the local log up to the durable mark. `lost(file_id, start, end)` names
     /// the invalid regions whose positions the caller takes as lost (`spec.md` §3 Recovery rule 2), and a region it
     /// refuses that runs to the segment's end is offered again with `end` [`TAIL`]; any other region

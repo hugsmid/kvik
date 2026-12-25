@@ -111,6 +111,8 @@ pub(in crate::reader) struct Caches {
     pub(super) vanished: u64,
     /// The mark's reset stamp and generation the maps and the summary were taken under.
     pub(super) under: Option<(crate::mark::ResetStamp, u32)>,
+    /// How much of [`LogReader::scan_again`]'s list the maps have followed.
+    pub(super) whole_seen: usize,
     pub(super) tick: u64,
     pub(super) bytes: usize,
     /// What [`SPANS_BYTES`] leaves of [`LOOKUP_CACHE_BYTES`], [`SPANS_BYTES`] and [`PIECE`]; other values in tests
@@ -152,6 +154,7 @@ impl Default for Caches {
             given_up: false,
             vanished: 0,
             under: None,
+            whole_seen: 0,
             tick: 0,
             bytes: 0,
             cap: LOOKUP_CACHE_BYTES - SPANS_BYTES,

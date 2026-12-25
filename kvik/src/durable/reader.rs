@@ -425,8 +425,8 @@ impl DurableReader {
             &self.dir,
             &self.env,
             self.store_id,
-            v.cut(),
-            (v.lost_ranges(), v.log_released),
+            v,
+            &self.latch,
         )
     }
 
@@ -463,6 +463,11 @@ impl DurableReader {
     #[cfg(test)]
     pub(crate) fn tree_blocks_held(&self) -> usize {
         super::lock(&self.tree).blocks_held()
+    }
+
+    /// The losses its process found.
+    pub(crate) fn latch(&self) -> &Arc<Latch> {
+        &self.latch
     }
 
     /// The tree's read counters: cuts served from a root, and parts found damaged.

@@ -158,6 +158,7 @@ impl Fold {
             complete: reader.complete,
             reopened: reader.calls,
             nodes: 0,
+            deferred: false,
         }
     }
 

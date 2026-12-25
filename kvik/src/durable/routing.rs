@@ -366,13 +366,16 @@ fn route_err(s: &str) -> Error {
 
 /// The routing change that adds `funnel` as funnel `id` of `consumer`, with `emits` in force, checked against the
 /// registry as the model backend checks it; the caller has checked a pattern against the grammar (spec §4 Funnel).
-/// An operator needs a width of at most `MAX_WIDTH` and an aggregate the kind allows.
+/// An operator needs an aggregate the kind allows and a width of at most `NARROW_MAX`,
+/// or of at most `WINDOW_MAX` where stored nodes serve it: `tree`, whether the store has a summary tree, and a series
+/// that is not an interval series and stores its quarter-hours (Q-8112; zero is refused before this).
 pub(crate) fn add_change(
     registry: &Registry,
     consumer: &str,
     id: u32,
     funnel: &Funnel,
     emits: Selection,
+    tree: bool,
 ) -> Result<Routing, Error> {
     crate::rules::funnel_parameters(funnel)?;
     let selection = match &funnel.series {
@@ -445,7 +448,7 @@ pub(crate) fn add_change(
         }
     };
     let operator = match (&funnel.operator, &condition) {
-        (Some(op), Some((_, s))) => Some(operator_in(op, s)?),
+        (Some(op), Some((_, s))) => Some(operator_in(op, s, tree)?),
         _ => None,
     };
     let condition = condition.map(|(rc, _)| rc);
@@ -461,8 +464,28 @@ pub(crate) fn add_change(
     })
 }
 
-/// Widest funnel window (Q-8112): the gates' look-back; wider windows come with roadmap 7.3.
-pub(crate) const MAX_WIDTH: i64 = 86_400_000_000_000;
+/// Widest window of a funnel that stored nodes do not serve (Q-8112).
+pub(crate) const NARROW_MAX: i64 = 86_400_000_000_000;
+
+/// Widest funnel window (Q-8112).
+pub(crate) const WINDOW_MAX: i64 = 400 * NARROW_MAX;
+
+/// Why a funnel window wider than [`NARROW_MAX`] is not served, if it is not.
+fn wide_refusal(width: i64, p: &kvik_model::summary::Params, tree: bool) -> Option<&'static str> {
+    if width > WINDOW_MAX {
+        Some("a funnel window wider than 400 days (Q-8112)")
+    } else if p.interval.is_some() {
+        Some("a funnel window wider than 24 hours over an interval series (Q-12759)")
+    } else if !p.stores(1) {
+        Some(
+            "a funnel window wider than 24 hours over a series without an expected interval of at most 60 s (Q-12927)",
+        )
+    } else if !tree {
+        Some("a funnel window wider than 24 hours in a store without a summary tree (Q-12931)")
+    } else {
+        None
+    }
+}
 
 /// The model backend's order of refusals: the state value's, then the kind's, and a forecast series' after both.
 fn aggregate_allowed(
@@ -480,12 +503,14 @@ fn aggregate_allowed(
 fn operator_in(
     op: &Operator,
     s: &crate::durable::registry::Series,
+    tree: bool,
 ) -> Result<RouteOperator, Error> {
     let width = convert::dur_nanos(op.width, "width")?;
-    if width > MAX_WIDTH {
-        return Err(Error::NotSupportedYet(
-            "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",
-        ));
+    let p = params(&s.def);
+    if width > NARROW_MAX
+        && let Some(why) = wide_refusal(width, &p, tree)
+    {
+        return Err(Error::NotSupportedYet(why));
     }
     let (aggregate, state) = aggregate_code(&op.aggregate, Some(&s.spec))?;
     Ok(RouteOperator {

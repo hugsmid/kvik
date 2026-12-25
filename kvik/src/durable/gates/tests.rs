@@ -234,6 +234,25 @@ fn a_window_cadence_below_one_second_is_refused_and_one_second_is_taken() {
     assert!(w.watch("c", "w", &g(1_000)).is_ok());
 }
 
+/// Q-12930: from facts alone, whatever its width.
+#[test]
+fn a_gate_window_wider_than_a_day_is_taken_and_in_force_after_a_second_watch() {
+    let (w, _) = open("gates-wide");
+    let s = gauge(&w, "hall/air/humidity");
+    w.take_consumer("c", Start::Now, &Select::None).unwrap();
+    let day = Duration::from_secs(86_400);
+    for (name, width) in [("over", day + Duration::from_nanos(1)), ("month", 30 * day)] {
+        let g = Gate::levels(
+            Input::window(s, width, crate::read::Aggregate::Avg),
+            [Level::above(1.0)],
+        );
+        let id = w.watch("c", name, &g).unwrap();
+        let before = head(&w);
+        assert_eq!(w.watch("c", name, &g).unwrap(), id);
+        assert_eq!(head(&w), before, "nothing is written");
+    }
+}
+
 /// Q-8390: a reader must never judge a watch entry with a window as a value gate.
 #[test]
 fn a_watch_entry_with_a_window_is_judged_as_a_window_never_as_a_value() {

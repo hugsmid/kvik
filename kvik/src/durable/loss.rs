@@ -3,17 +3,19 @@
 //! that finds them for `losses` and `health` (Q-927), and the [`Latch`] holds what every finder of the process found.
 
 mod finder;
+mod held;
 mod regions;
 pub(crate) mod reports;
 mod served;
 pub(crate) mod stage;
+mod standing;
 mod watch;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kvik_log::manifest::LostRange;
-use kvik_log::reader::TAIL;
+use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
@@ -51,6 +53,11 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
+    /// read found whole (Q-13773).
+    scan_again: Vec<u64>,
+    held: held::Held,
+    standing: standing::Standing,
     /// Copies of a log segment the latest look at the log directory found, by the name they lie under (Q-13694).
     strays: std::collections::BTreeSet<(u32, u64)>,
     /// Rung at each new mark, while a backup is attached: its thread repairs the file.
@@ -72,11 +79,14 @@ impl State {
         let now = || Duration::from_nanos(self.clock.as_ref().map_or(0, |c| c.monotonic().0));
         let since = since.unwrap_or_else(now);
         self.damaged.insert(file, (error, since));
+        self.standing.changed();
         self.bell.clone()
     }
 
     fn repaired(&mut self, file: (u32, u64)) {
-        self.damaged.remove(&file);
+        if self.damaged.remove(&file).is_some() {
+            self.standing.changed();
+        }
         *self.repairs.entry(file).or_default() += 1;
     }
 }
@@ -136,6 +146,11 @@ impl Latch {
             // A region met again holds no fact a reader still took: its closed range was handed on when first met.
             if grew && f.closed.0 <= f.closed.1 {
                 s.closed.push(f.closed);
+            }
+            s.lose_held(f.closed.0, f.closed.1);
+            // A region at the tail is met again with a later last position.
+            if grew || !s.found.iter().any(|f| f.kind == l.kind && covers(f, l)) {
+                s.standing.changed();
             }
             hold(&mut s.found, l);
         }
@@ -231,7 +246,11 @@ impl Latch {
             // found loss; damage below a valid batch is never read again and stays NotAvailable (Q-1101).
             return self.lock().regions.holds_start(file_id, start);
         }
-        recorded(file_id, start, end) || self.covers(file_id, start, end)
+        if recorded(file_id, start, end) {
+            self.passed_over(file_id, start, end);
+            return true;
+        }
+        self.covers(file_id, start, end)
     }
 
     /// The segments a read found a region in.
@@ -244,9 +263,19 @@ impl Latch {
     /// already handed on stay taken.
     pub(crate) fn withdraw(&self, file_id: u64) {
         let mut s = self.lock();
+        let s = &mut *s;
         s.regions.withdraw(file_id);
-        s.found.retain(|f| f.file_id != Some(file_id));
+        s.found.retain(|f| {
+            let kept = f.file_id != Some(file_id);
+            if !kept {
+                s.standing.withdrawn(f);
+                s.held.read_whole(s.standing.recorded(), f);
+            }
+            kept
+        });
         s.withdrawn.push(file_id);
+        s.scan_again.push(file_id);
+        s.standing.changed();
     }
 
     /// The segments withdrawn after the first `*seen`, which then counts them all.
@@ -255,6 +284,11 @@ impl Latch {
         let new = s.withdrawn.get(*seen..).unwrap_or_default().to_vec();
         *seen = s.withdrawn.len();
         new
+    }
+
+    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did.
+    pub(crate) fn followed_by(&self, reader: &mut LogReader) {
+        reader.scan_again(&self.lock().scan_again);
     }
 
     /// Every loss found.
@@ -314,6 +348,7 @@ impl Latch {
         let mut s = self.lock();
         s.damaged.remove(&file);
         s.gone.insert(file);
+        s.standing.changed();
     }
 
     /// Takes back [`Latch::mark_lost`]: the copy of `file` is swapped in and it is listed again (Q-12876), so it serves
@@ -322,6 +357,7 @@ impl Latch {
         let mut s = self.lock();
         s.repaired(file);
         s.gone.remove(&file);
+        s.standing.changed();
     }
 
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
@@ -374,7 +410,10 @@ impl Latch {
 
     /// Notes that a read refused compacted file `file` as a version refusal, for the rest of the process run.
     pub(crate) fn mark_unsupported(&self, file: (u32, u64)) {
-        self.lock().unsupported.insert(file);
+        let mut s = self.lock();
+        if s.unsupported.insert(file) {
+            s.standing.changed();
+        }
     }
 
     /// Every compacted file a read refused as a version refusal.

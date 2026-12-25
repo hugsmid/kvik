@@ -20,8 +20,9 @@ use crate::backend::Error;
 use crate::consume::{DeliveryId, Start};
 use crate::durable::clock::Clocks;
 use crate::durable::loss::Latch as LossLatch;
+use crate::durable::wfold_tree::TreeSeat;
 use crate::env::Env;
-use crate::health::{ConsumerStats, DeliveryStats};
+use crate::health::{ConsumerStats, DeliveryStats, Reason};
 use kvik_log::writer::Position as LogPos;
 
 /// The deliverer of a writer with what its calls share: the writer's progress, the clocks and a cursor file fault.
@@ -210,6 +211,7 @@ impl Hub {
         d.note_acked(acked);
         let owed = std::mem::take(&mut *lock(&self.owed));
         d.owed.append(owed);
+        d.at(mono);
         let ctx = Ctx {
             watch: watch.as_ref(),
             env: &self.env,
@@ -232,6 +234,12 @@ impl Hub {
         let mut s = lock(&self.published).delivery();
         s.slow_path += self.age_slow.load(Ordering::Relaxed);
         s
+    }
+
+    /// Deliveries and evaluations made without data that could not be read, and the reason for a window's deferral that
+    /// has lasted.
+    pub(crate) fn doubts(&self) -> ((u64, u64), Option<Reason>) {
+        lock(&self.published).doubts()
     }
 
     /// Damaged regions a consumer's read met that no scanning reader of the process has reported to `latch` by now
@@ -354,6 +362,11 @@ impl Hub {
     #[cfg(test)]
     pub(crate) fn last_tick(&self) -> Instant {
         *lock(&self.last_tick)
+    }
+
+    /// Gives the window folds the stored nodes of `seat`.
+    pub(crate) fn tree(&self, seat: TreeSeat) {
+        lock(&self.deliverer).tree = Some(seat);
     }
 
     /// Records a cursor file fault. The run that noted it wakes every consumer ([`Deliverer::take_wakers`]).

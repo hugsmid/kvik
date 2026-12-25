@@ -412,7 +412,7 @@ impl Deliverer {
                         Some(c) => self.outranked(key, p, c, read),
                         None => (false, false),
                     };
-                    self.unchecked += u64::from(unchecked);
+                    self.doubted.deliveries += u64::from(unchecked);
                     fact_outranked = outranked;
                     let rec = Arc::new(FactRec {
                         stored: Stored {

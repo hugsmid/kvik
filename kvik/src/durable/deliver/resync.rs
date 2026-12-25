@@ -10,6 +10,7 @@ use kvik_model::condition::{ConditionState as MState, Runner};
 
 use super::catch_read::{Job, ReadBack, just_failed};
 use super::confirm::{state_in, state_out};
+use super::doubt::Doubt;
 use super::gate_history::log_pos;
 use super::gates::{GatePoint, transition_delivery};
 use super::intake::Catch;
@@ -66,7 +67,8 @@ impl Deliverer {
         let mut states = Vec::new();
         let mut runners = BTreeMap::new();
         let mut emitted = BTreeMap::new();
-        self.incomplete.set(false);
+        let mut doubt = Doubt::default();
+        self.take_doubt();
         let latches = self
             .consumers
             .get(name)
@@ -87,13 +89,17 @@ impl Deliverer {
                         .filter(|l| l.incarnation == f.incarnation)
                         .map(|l| state_in(l.state));
                     let history = self.resume_history(c, s, ctx);
-                    let mut runner = Runner::resume(
-                        cond.clone(),
-                        ctx.mono,
-                        self.value_of(f, s, ctx.now).0,
-                        latch.as_ref(),
-                        history,
-                    );
+                    let mut value = self.value_of(f, s, ctx.now).0;
+                    if self.deferred.replace(false) {
+                        doubt.deferred = true;
+                        // Not known, which is not "no value": on change goes on from its latch, as a threshold does
+                        // without a value (Q-12929).
+                        if let Some(MState::Value(latched)) = &latch {
+                            value = *latched;
+                        }
+                    }
+                    let mut runner =
+                        Runner::resume(cond.clone(), ctx.mono, value, latch.as_ref(), history);
                     if let Some(since) = self.scheduled_since(c, s, ctx.now) {
                         runner.on_scheduled(since);
                     }
@@ -112,7 +118,7 @@ impl Deliverer {
                 condition,
             });
         }
-        let unchecked = self.incomplete.get();
+        doubt.incomplete = self.take_doubt().incomplete;
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
@@ -124,9 +130,9 @@ impl Deliverer {
             gates: Vec::new(),
             gate_frontier: None,
             reset,
-            unchecked,
+            unchecked: doubt.any(),
         });
-        self.unchecked += u64::from(unchecked);
+        self.doubted.delivery(doubt);
         self.gate_resynced(name);
         let rt = self.consumers.get_mut(name).expect("looked up above");
         rt.evaluated = runners.keys().map(|id| (*id, ctx.now)).collect();
@@ -352,12 +358,14 @@ impl Deliverer {
             .map(|(id, r)| (*id, r.state()))
             .collect();
         for (id, state) in changed {
+            self.take_doubt();
             let window = self
                 .view
                 .funnels(name)
                 .find(|(i, _)| *i == id)
                 .and_then(|(_, f)| self.value_of(f, f.condition_series()?, ctx.now).1);
-            self.emit_trigger(name, id, state, TriggerCause::Reattach, false, window);
+            let doubt = self.take_doubt();
+            self.emit_trigger(name, id, state, TriggerCause::Reattach, doubt, window);
         }
     }
 

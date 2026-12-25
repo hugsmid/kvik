@@ -550,12 +550,33 @@ enum Live { Value(Fact), None, Unknown }
 - A windowed funnel (`operator` with a rolling width) is evaluated by a fold per series and width, seeded by its
   first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
   deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
-  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
-  evaluation until nothing reads its series and width or a reset drops the folds: the results are unchanged, each read counts in
-  `slow_path`, a funnel fold's read also in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises.
-  A shed fold costs a read of its whole window at each evaluation (measured about 35 times the held cost on a store
-  with a released log, growing as the window fills, Q-9851): watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window at each evaluation,
+  from the facts and, for a funnel, from the summary tree where it answers, until nothing reads its series and width or
+  a reset drops the folds: the results are unchanged, each read of facts counts in `slow_path`, a funnel fold's read also
+  in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises. A window read from facts costs
+  about 35 times the held cost (measured on a store with a released log, growing as the window fills, Q-9851); one read
+  from the tree about 3 ms an evaluation at 30 days and 30 ms at 400 (`docs/measurements/wide-operators.md`, Q-8116):
+  watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
   of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
+- A funnel's operator may be up to 24 hours wide on any series it is allowed on, and up to 400 days wide (Q-8112) where
+  the summary tree serves it. On the durable backend a width above 24 hours is refused `NotSupportedYet`, with the
+  reason, over an interval series (Q-12759), over a series with no expected interval or one above 60 s (Q-12927), and in
+  a store opened with its tree off (Q-12931); so is any width above 400 days. A gate's window has no such limit:
+  it is made of facts, whatever its width (Q-12930).
+- The window of a wide operator is made of the tree's quarter-hours, and an evaluation reads at most 24 hours of it as
+  facts (Q-12926). While the tree cannot answer enough of the rest (the first moments after a start, a rebuild, a
+  backfill over more than a day of the window, or from the moment a loss below the tree's checkpoint is found or
+  recorded until the tree has been written again without it, spec §5.6), the evaluation is **deferred**: it has no
+  value, reads no fact and moves no threshold or on-change condition, and the next evaluation tries again, so it ends by
+  itself once the tree is back. `window_deferred` and `evaluations_unchecked` count it. What is delivered meanwhile is
+  flagged `unchecked`: a stale-for trigger, which has no value, and a resync, in which a threshold or on-change
+  condition keeps its latched state (Q-12929). A crossing that begins and ends inside a deferral is not delivered.
+  Health does not degrade for it (Q-12928) until a window has been deferred at every evaluation for more than two
+  checkpoint intervals, 30 minutes: `WindowDeferred` then names how many windows, the width of the one deferred longest
+  and for how long, until an evaluation has a value (Q-13583). A backfill of a wide window after the tree was discarded
+  can take hours. A tree that stays behind is `TreeBehind`. Opening the store with its tree off leaves a wide operator
+  in force deferred until it is opened with the tree again: its evaluations and flagged deliveries count in
+  `LocalDataUnreadable` too.
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
@@ -583,7 +604,7 @@ A funnel's numbers and times, checked alike on both backends before its series a
 |---|---|
 | levels, dead-band | finite; the clear level at or below the activation level, the dead-band at least 0 |
 | `n` of held-for and stale-for | 0 to `i64::MAX` ns (about 292 years) |
-| an operator's width | above 0, to `i64::MAX` ns; the durable backend takes at most 24 hours, else `NotSupportedYet` (Q-8112) |
+| an operator's width | above 0, to `i64::MAX` ns; the durable backend takes at most 24 hours, or 400 days where the summary tree serves it (above), else `NotSupportedYet` (Q-8112) |
 
 ### Gates
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
@@ -1056,6 +1077,9 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held,
         // OutOfSpace, Failed, Stopped (a step panicked: no more compaction until the next open, Q-4111)
+    WindowDeferred { windows: u64, width: Duration, lasting: Duration },
+        // funnel windows wider than 24 hours (each a series and a width) without a value for more than 30 minutes
+        // together, as the summary tree does not answer; `width` and `lasting` are of the one deferred longest (Q-12928, Q-13583)
     FilesRefused { free: u64 },    // the disk takes no new log segment though `free` bytes are free, as without inodes or over a quota (Q-13813)
     ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
     CursorWriteSlow { consumer: String, waited: Duration },  // a cursor file write, or a wait for one, over a second; the longest (Q-13319)
@@ -1194,7 +1218,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // DeliveryStats { refresh_errors /* reads of the log that failed, tried again */, corruptions /* invalid regions the
 //               delivery reader passed over */, slow_path /* reads of the log for facts outside the deliverer's recent
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
-//               evaluations without every fact they rest on, delivered or not */, regions_unread /* damaged regions a
+//               evaluations without every fact they rest on, delivered or not */, window_deferred /* of those, evaluations of a
+//               window wider than 24 hours put off until the tree answers, Q-12926; a window put off for
+//               more than 30 minutes together is `Reason::WindowDeferred` */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
 //               /* gate and condition transitions judged during a catch-up and not delivered, below */, gates_reseeded /* starts whose gates
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` or

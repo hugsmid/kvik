@@ -60,7 +60,7 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
 - [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
 - [x] 5.4 Live state and windowed operators over recent facts (live staleness: Q-16, Q-140; funnel
-  windows up to 24 hours, Q-8112)
+  windows up to 24 hours from recent facts, Q-8112; wider ones are 7.3)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks. Releases in the crash
   differential and the delivery benchmarks ([container run](measurements/5.5-delivery.md)) are recorded; open: Q-12812
   and Q-12814
@@ -99,7 +99,9 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
   `docs/format-tree.md`; exact node fields, signed zeros and distinct state names settled in Q-180 to Q-182)
 - [x] 7.1b Stored levels, tree files, checkpoints, rebuild-equals-live (moved from 7.1)
 - [ ] 7.2 Late and corrected data; revisions
-- [ ] 7.3 Calendar levels; windowed operators over the tree
+- [ ] 7.3 Calendar levels; windowed operators over the tree (as built: funnel operators up to 400 days from stored
+  quarter-hours, Q-8112; left: calendar levels, operators wider than 24 hours over interval series and series that
+  store no quarter-hours, Q-12759 and Q-12927, and gate windows wider than 24 hours, Q-12930)
 - [ ] 7.4 **Gate** — tree looked at as a whole
 
 ## 8. Tiers and backup

@@ -125,14 +125,32 @@ fn a_funnel_duration_past_292_years_is_refused_alike() {
     });
 }
 
-/// Q-8112: the durable backend holds a funnel's window to 24 hours, the model backend to the time range.
+/// Q-8112: the durable backend holds a funnel's window to 400 days, or to 24 hours where no stored node serves it, the
+/// model backend to the time range.
 #[test]
-fn a_funnel_window_over_a_day_is_refused_by_the_durable_backend_only() {
+fn a_funnel_window_past_its_limit_is_refused_by_the_durable_backend_only() {
     for b in BACKENDS {
         let (s, _clock) = store_on(b, "edge-funnel-wide");
         let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
+        let plain = block_on(s.define_series(plain("p/g/b"))).unwrap();
         let c = take(&s, "c");
-        for d in [DAY + ns(1), ns(LONGEST)] {
+        let (day, most) = (Operator::rolling(Aggregate::Count, DAY), 400 * DAY);
+        assert_eq!(
+            routed(&c, on(plain, Some(day), Condition::above(1.0))),
+            Ok(())
+        );
+        let taken = Operator::rolling(Aggregate::Count, most);
+        assert_eq!(
+            routed(&c, on(id, Some(taken), Condition::above(1.0))),
+            Ok(())
+        );
+        let past = [
+            (plain, DAY + ns(1)),
+            (plain, ns(LONGEST)),
+            (id, most + ns(1)),
+            (id, ns(LONGEST)),
+        ];
+        for (id, d) in past {
             let wide = Operator::rolling(Aggregate::Count, d);
             let got = routed(&c, on(id, Some(wide), Condition::above(1.0)));
             match b {

@@ -332,11 +332,18 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
-| Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (provisional, lead) |
+| Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (settled, lead) |
 | Q-12757 | live-54 §9; Q-12756 | A window fold keeps the merge of its middle between evaluations (provisional, lead) |
 | Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
-| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
+| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (settled, lead) |
+| Q-12926 | §6 Conditions; Q-12756 | How much of a wide window one evaluation may read as readings (ruled by the lead) |
+| Q-12927 | §6 Conditions; Q-8112 | A wide operator over a series that stores no quarter-hours (ruled by the lead) |
+| Q-12928 | §6 Conditions; Q-12926, Q-750 | Whether a deferred window evaluation degrades health (ruled by the lead) |
+| Q-12929 | §6 Restart and resume; Q-12926 | What an on-change condition resumes from when its window is deferred (ruled by the lead) |
+| Q-12930 | §6 Gates; Q-8112 | Gate windows wider than 24 hours on the durable backend (ruled by the lead) |
+| Q-12931 | §6 Conditions; Q-8112 | A wide operator in a store without a summary tree (ruled by the lead) |
+| Q-12932 | §5.6; Q-12756, Q-1830 | How a reader in the writer's process takes the tree and what is dirty over it (ruled by the lead) |
 | Q-12976 | `format.md` A.7; Q-253, Q-4141 | The `written` commit flag refused until its level is built (provisional, lead) |
 | Q-12977 | `format.md` A.14; Q-7300 | Which reserved bytes of a manifest record are refused when set (provisional, lead) |
 | Q-12978 | `format.md` A.1, A.2 | Undefined block and header flags stay unread (provisional, lead) |
@@ -390,12 +397,25 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13455 | §7 Readers; Q-13152 | A sealed segment replaced by a shorter one with no loss recorded (lead's default, open) |
 
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
-| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (provisional) |
+| Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (ruled by the lead) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
 | Q-13289 | §6, §8; Q-1006, Q-4401 | A running reader after a loss is recorded over a released prefix (provisional) |
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 | Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
+| Q-13578 | §5.6; Q-13287 | A found loss refuses the whole root, not the parts or nodes it touches (provisional, lead) |
+| Q-13579 | §5.6; Q-13287 | A reader process cannot see that the tree was written again for a loss it found (provisional, lead) |
+| Q-13580 | §6 Conditions; Q-13287, Q-750 | Facts the deliverer holds in memory from a range found lost since (provisional, lead) |
+| Q-13581 | §5.6; Q-10445 | A backfill that starts below facts a compacted copy alone serves (settled, lead) |
+| Q-13582 | §5.6; Q-10420, Q-2182 | A tree written again for a loss whose segment then reads whole (settled, lead) |
+| Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
+| Q-13584 | §5.6; Q-13287, Q-10445 | A found loss that live compacted files serve discards the tree (provisional, lead) |
+| Q-13773 | §5.6, §7; `format-tree.md` T.12; Q-12661 | A recorded region that reads whole again, and the tree (provisional, lead) |
+| Q-13774 | §7; Q-12671, Q-12661 | A scan or a reader that meets a recorded region that reads whole voids the series directories (provisional, lead) |
+| Q-13775 | §5.6; Q-13773, Q-13288 | What the count of losses left out cannot tell (provisional, lead) |
+| Q-13776 | §5.6; Q-13582 | A loss answered but never recorded, whose region the next start reads whole (provisional, lead) |
+| Q-13777 | §5.6; Q-13582 | A loss the tree job folded without, withdrawn before a discard answered it (provisional, lead) |
+
 | Q-13406 | §6 Gates, Resume; §3 Order of a start | How long the commit times a gate replay reads are held (provisional, lead) |
 | Q-13407 | §6 Gates, Resume; §7 Release | A gate checkpoint in a released segment (provisional, lead) |
 | Q-13408 | §6 Gates, Identity; §2.1 Labels; Q-1582 | A batch of label changes alone moves a gate replay's frontier (provisional, lead) |
@@ -6169,8 +6189,10 @@ Decided with the fix round of roadmap 7.1b step 3 (`job.rs` `checkpoint_at`), pr
 **Scenario.** A loss found this run below the root's K discards the tree (Q-1429). The comparison is with the
 manifest's lost ranges as they were at opening, so the same loss discarded the tree again at every later checkpoint
 that left a part.
-**Decision (provisional).** The job remembers the ranges of the losses each discard answered, and discards again only
-for a loss outside them. Test: `a_loss_found_while_running_discards_the_tree_once`.
+**Decision (provisional).** The process remembers the ranges of the losses the last discard answered, and the floor it
+raised, and discards again only for a loss outside them. Only losses found before the checkpoint's cut was taken are
+answered: the cut may hold facts of a later one. Until the discard no node is read over the loss (Q-13287). Tests:
+`a_loss_found_while_running_discards_the_tree_once`, `a_loss_found_between_the_cut_and_the_discard_is_not_answered`.
 
 ## Q-2183 — A checkpoint with nothing to write
 Decided with the fix round of roadmap 7.1b step 3 (`job.rs` `checkpoint_at`), provisional.
@@ -9029,11 +9051,29 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1630 | 5.3 step 5 | Provisional: the durable backend sends no resync for a lost range at the tail to a consumer at the position before it |
 | Q-1631 | 5.3 step 5, before it compares whole histories | Open: the model is wrong on the last position (no recovery entry on another boot after a lost entry, against §3 Recovery rule 3), and the history cuts a batch the mark was synced past; until ruled the history property stops restarting and comparing deliveries once an entry is lost |
 | Q-2010 | 5.3 step 2 | Decided by the lead: a point that answered unknown may later answer void above |
-| Q-12756 | 7.3 | With the tree-backed source: whether the seam is enough for it |
-| Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
-| Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
-| Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
-| Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
+| Q-12756 | 7.3 | Settled with the tree-backed source: the seam was enough for it |
+| Q-12757 | 10.1 | Whether merging the whole middle at each minute is cheap enough past 30 days on the target hardware |
+| Q-12758 | 10.1 | Met before the tree-backed source was built and with it; again on the target hardware |
+| Q-12759 | 7.3 | With the first caller that needs an operator over an interval series wider than 24 hours |
+| Q-12760 | 7.3 | Settled with the tree-backed source: no version covers the prior reading, and nothing is keyed by one |
+| Q-12926 | 7.3 | With wide operators in use: from the measured cost of an evaluation while the tree is behind |
+| Q-12927 | 7.3 | With the first caller that needs a wide operator over a state, or a gauge read less than once a minute |
+| Q-12929 | 7.3 | With wide operators in use |
+| Q-12930 | 7.3 | With a gate window over stored nodes as of an older position |
+| Q-12931 | 7.3 | With wide operators in use |
+| Q-12932 | 7.3 | With wide operators in use: whether anything else in the process should read the tree this way |
+| Q-13578 | 7.3 | With a store large enough that one damaged batch makes its charts too slow |
+| Q-13579 | 8.5 | With the change that records a loss while the store runs |
+| Q-13580 | 8.5 | With the change that records a loss while the store runs |
+| Q-13581 | 9.1 | Settled: the backfill takes the newest time of the compacted files too |
+| Q-13582 | 8.5 | Settled: the withdrawal of an answered loss discards the tree |
+| Q-13583 | 7.4 | With a backfill measured on the target hardware |
+| Q-13584 | 7.4 | With a backfill measured on the target hardware |
+| Q-13773 | 8.5 | With the next change to the tree root's format |
+| Q-13774 | 8.5 | With the next change to the scan below a seed |
+| Q-13775 | 8.5 | With the next change to the tree root's format, or a run that shows one of them |
+| Q-13776 | 8.5 | With the next change to the tree root's format, or with the change that records a loss while the store runs |
+| Q-13777 | 8.5 | With the next change to the tree job's reads of facts |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -12016,7 +12056,10 @@ property's floor.
 A 30-day average as a gate input would seed by reading 30 days of facts.
 **Provisional default (recommended).** A constant of 24 hours (the gates' look-back and `conditions.replay_max` span);
 a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead. Built
-for funnels only: a gate's window has no cap, and by the ruling on Q-13449 gets none.
+for funnels only: a gate's window has no cap, and by the ruling on Q-13449 gets none (Q-12930).
+**Since.** A funnel operator goes to 400 days where stored nodes serve it: not over an interval series (Q-12759) or a
+series that stores no quarter-hours (Q-12927), nor in a store without a tree (Q-12931). Those keep the 24 hours. Pinned
+in `an_operator_of_400_days_is_accepted_and_one_nanosecond_more_is_refused`.
 **Settle by.** Roadmap 7.3 (calendar levels, windowed operators over the tree).
 
 ## Q-8117 — Several facts of one series in one batch
@@ -12086,7 +12129,12 @@ Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.
 The deliverer's half of `limits.window_memory` holds its recent facts and the window folds of funnels and gates.
 **Provisional default (recommended).** One budget for both: the recent facts yield first, down to half of it, then the
 fold holding the most bytes, of either set, is shed and reads its window from the facts at each evaluation (live-54 §3.5).
-**Settle by.** The tree-backed source (Q-8180), which would let a shed fold read cheaply (cost: Q-9851).
+**Since.** A shed fold of a funnel takes stored nodes where the tree answers. Its evaluation, once a second, measured
+0.7 to 0.9 ms at 24 hours, 3 ms at 30 days and 30 ms at 400 days (a container run,
+`docs/measurements/wide-operators.md`). A fold of 400 days holds 6.3 MB, so five of them fill the deliverer's half on the
+minimal class (32 MiB). A gate's shed fold still reads facts. The split stays.
+Pinned in `a_shed_wide_fold_reads_nodes_and_sends_the_same_triggers`.
+**Settle by.** Wide operators in use on the minimal class (cost: Q-9851).
 
 ## Q-9851 — The running cost of a shed window fold
 A shed fold reads its whole window at each evaluation: about 35 times the held cost on a store with a released log.
@@ -13019,9 +13067,13 @@ process, so a region the page cache made degraded the store with nothing a perso
 (recommended).** The examination reads the segment from the device with its cache dropped; a hash equal to the
 record's with no invalid region withdraws the found loss from the latch and every finder, counts it in
 `ScrubStats.transient`, and health returns to `Ok`. Open beside it, as before: the reader that passed the region is
-not given its facts again, and the closed ranges already handed to the writer stay taken. Pinned by
-`row_1_a_whole_segment_records_nothing_withdraws_the_span_and_counts_transient`. **Settle by.** The examination's
-review.
+not given its facts again, and the closed ranges already handed to the writer stay taken. Lookups of facts scan the
+segment again: one that had passed the region over kept it in its map of the segment, so that every later one was
+`NotAvailable`, or without the region's facts if a record held it, for the life of the process. Pinned by
+`row_1_a_whole_segment_records_nothing_withdraws_the_span_and_counts_transient` and, in `log/src/reader/tests`,
+`a_segment_to_scan_again_gives_the_facts_of_a_region_that_reads_whole_since`; in the tree's,
+`a_recorded_loss_withdrawn_in_the_run_that_found_it_is_in_the_facts_and_the_nodes_again`. **Settle by.** The
+examination's review.
 
 ## Q-10421 — An invalid region in a segment whose hash is the record's
 Lead, durability. A segment sealed with a batch that never verified has the recorded hash, so a copy holds the same
@@ -15537,7 +15589,7 @@ none for a series whose only fact is there), while a start from the whole log an
 way the start gives the same answers. The loss is still reported as recorded, so no loss is hidden, and Q-12661 does
 not reach it, as nothing gives the fold the region. **Provisional default (recommended).** Leave it: the region is
 reported lost and is answered as lost. Alternative: the background scan, meeting a recorded region that verifies,
-voids the directories, so the next start reads the whole log. **Settle by.** The next change to the scan below a seed.
+voids the directories, so the next start reads the whole log. **Settle by.** Settled by Q-13774, which takes the alternative.
 
 ## Q-12687 — When a reader checks a sealed segment's name (lead)
 Lead, format. A.12 had a reader compare every unlisted sealed segment's header with its name when it opens: one file
@@ -15825,18 +15877,21 @@ rebuild may stand in for several.
 **Settle by.** The next public API review.
 
 ## Q-12756 — Stored nodes reach a window fold through its source (lead)
-Lead, structure. Open.
+Lead, structure. Settled.
 **Scenario.** A funnel operator over 30 days needs its window at every evaluation. The window fold (`kvik/src/wfold/`)
 holds quarters and hours already, and gets them by reading their facts. Stored nodes could reach it through a second
 fold type with its own request protocol, or through the source it has.
-**Provisional default (adopted).** One fold. `Source` has a provided method `node(series, from, to)`, asked for the
+**Decision.** One fold. `Source` has a provided method `node(series, from, to)`, asked for the
 aligned hours and quarters of a wide fold's middle at a seed and for a dirty one later; `None`, the default, means the
 readings are asked for as before. The answer is the bare fold over the unit's readings. A window evaluation, which has
 edge stretches and may hold a value from before its start, must not be given: the fold adds the stretches itself. The
 minutes holding the window's edges are always read. A source as of an older position (a replay's, a gate's) never
 overrides the method.
-Pinned in `a_fold_fed_nodes_equals_the_models_window_at_every_step`.
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3).
+The seam was enough for the stored tree. Its source (`kvik/src/durable/wfold_tree.rs`) wraps the deliverer's source of
+facts, passes every call for readings through, and answers `node` from one cut an evaluation (Q-12932). Only the
+funnels' window folds are given it.
+Pinned in `a_fold_fed_nodes_equals_the_models_window_at_every_step`,
+`the_tree_backed_fold_equals_the_fact_backed_fold_and_the_model_at_every_evaluation` and `a_replay_never_asks_the_tree`.
 
 ## Q-12757 — A window fold keeps the merge of its middle between evaluations (lead)
 Lead, cost and memory. Open.
@@ -15848,8 +15903,11 @@ them changes: a touch inside them, a minute entered or left, a reset. The merge 
 result is the same. The median is then 2 to 4 µs at every width. An evaluation that finds the node dropped merges the
 units again, about 0.3 ms at 30 days and 4 ms at 400 days: once a minute, and after each late fact in the middle.
 Merges held per day or per hour of the middle would bound that too; not built, since no caller needs it yet.
+With the tree-backed source on a real store (a container run, `docs/measurements/wide-operators.md`) the median is 2 to
+4 µs at every width, and the evaluation that crosses a minute 0.3 to 0.4 ms at 24 hours, 0.5 to 0.6 ms at 30 days and
+2.7 to 3.2 ms at 400 days: once a minute, so still not built.
 Pinned in `a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset`.
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3), from its operators' measured cost.
+**Settle by.** Gate 10.1, from the crossing's cost on the target hardware.
 
 ## Q-12758 — The bar for building the tree-backed source on the window fold (lead)
 Lead, cost. Open.
@@ -15861,7 +15919,9 @@ Set before the figures were known. All three hold in a container run (`docs/meas
 for series that are not interval series, provided the source never lets a fold wider than 24 hours seed from readings
 without a bound (1.6 s and a heap peak of 694 MB at 400 days). The bar says nothing of the evaluation that crosses a
 minute, which does grow with the width (Q-12757).
-**Settle by.** The step that builds the tree-backed source (roadmap 7.3).
+The source is built on it, and the ratio holds on a real store: 3.0 to 3.4 µs at 30 days against 2.9 to 3.3 µs at
+24 hours (`docs/measurements/wide-operators.md`).
+**Settle by.** The target hardware, at 10.1.
 
 ## Q-12759 — Interval series and stored nodes in a window fold (lead)
 Lead, memory. Open.
@@ -15869,19 +15929,136 @@ Lead, memory. Open.
 intervals its edges cut and waits for each reading to be ready, so the fold keeps every reading of the window and holds
 no units: 16.6 MB for one series at 30 days, 0.55 MB at 24 hours (measured in a container). Stored nodes do not help.
 **Provisional default (recommended).** Operators over interval series keep the 24-hour cap (Q-8112) when it is lifted
-for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own.
-Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node`.
-**Settle by.** The step that lifts the cap (roadmap 7.3).
+for the others. Holding such a series in units, with only its edges raw, is a change of the fold of its own. The cap is
+lifted for the others, and `route` refuses a wider one over an interval series `NotSupportedYet`.
+Pinned in `a_narrow_or_interval_fold_never_asks_for_a_node` and
+`a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`.
+**Settle by.** The first caller that needs one (roadmap 7.3).
+
+## Q-12926 — How much of a wide window one evaluation may read as readings (lead)
+Lead, memory and cost. Ruled: the default is confirmed.
+**Scenario.** An operator over 400 days evaluates once a second. The stored tree is discarded, or a storm has marked the
+series, so no node is answered. Seeding the fold from readings takes 1.6 s and a heap peak of 694 MB, 111 ms and 48 MB at
+30 days (`docs/measurements/window-fold-nodes.md`), and every incomplete answer repeats it.
+**Ruled.** An evaluation of a funnel's fold reads at most 24 hours of window time as readings:
+the hours and quarters its source answered no node for. The minutes and part quarters at the window's edges are not
+counted. The nodes are asked for first; past the bound the evaluation is deferred: it reads nothing, has no value, is
+counted among the unchecked evaluations, and the next one tries again, so it recovers by itself once the nodes are back.
+A fold already held keeps its units and the nodes it was given, and counts as a seed does: an hour declined for one late
+fact is split into its quarters, of which only those unanswered count and are read. 24 hours is what a 24-hour operator
+reads at its seed today, 4.1 ms and a 1.6 MB peak. A deferred evaluation is not free where the marks are in the newest
+days: the older days' nodes are read first, 25 ms at 400 days and 2 ms at 30 days, once a second for a fold not held
+(`docs/measurements/wide-operators.md`). Live rolling windows and gate windows are not bounded by this.
+Pinned in `a_wide_seed_without_nodes_reads_nothing_and_is_deferred`,
+`a_wide_seed_with_gaps_of_exactly_the_bound_is_read_and_one_quarter_more_is_deferred`,
+`a_held_fold_counts_and_reads_the_quarters_of_a_dirtied_hour_as_a_fresh_seed_does` and
+`a_storm_over_a_held_wide_fold_defers_before_reading_and_keeps_its_units`.
+**Settle by.** Wide operators in use (roadmap 7.3): counting the cut's marks before any node is read would make a deferral
+cheap, and one window of the tree for a whole evaluation a seed (one is taken for each day now).
+
+## Q-12927 — A wide operator over a series that stores no quarter-hours (lead)
+Lead, API. Ruled: the default is confirmed.
+**Scenario.** An operator is routed over 30 days of a door's state, which has no expected interval, or of a gauge read
+every five minutes. The tree stores a quarter-hour only for a series with an expected interval of at most 60 s (spec
+§5.1), so no node of these is ever answered and every evaluation would be deferred (Q-12926).
+**Ruled.** Refused `NotSupportedYet` at `route`, naming the reason, when wider than 24 hours.
+The check is made once: raising a series' expected interval above 60 s later, which the durable backend does not support
+yet, would leave a funnel in force deferred, counted in `window_deferred` and in health (Q-12928), until it is lowered
+again or the funnel is removed. Such series have few readings, so a bound on readings in place of window time would
+serve them; not built.
+Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`.
+**Settle by.** The first caller that needs one (roadmap 7.3).
+
+## Q-12928 — Whether a deferred window evaluation degrades health (lead)
+Lead, health. Ruled: the default is confirmed, with a reason of its own for a deferral that lasts.
+**Scenario.** A store with a 30-day operator starts. Until the start's scan has ended, every evaluation of it is deferred
+(Q-12926) and counted in `evaluations_unchecked`, and the resync is flagged `unchecked`. Both counts feed
+`LocalDataUnreadable`, which holds until the next start: every start would degrade health for its whole run although
+no data is unreadable.
+**Ruled.** A deferral is counted in `evaluations_unchecked` and in `window_deferred`, and a
+delivery it affects is flagged `unchecked` and counted. `LocalDataUnreadable` leaves out the evaluations and deliveries
+of which it is the only cause; one that also met data it could not read is counted there. A tree that stays behind has
+its own reason, `TreeBehind`.
+Only a deferral that passes by itself is left out. In a store opened with its tree off (Q-12931), or over a series that no
+longer stores quarter-hours (Q-12927), no node will ever be answered: an operator over 30 days that was to raise an alarm
+never can, so its evaluations and deliveries count in `LocalDataUnreadable` and hold health degraded until the next start.
+A deferral that will end can still take long: after a discard a 400-day operator waits for a backfill, inferred at about a
+day, beside checkpoints that succeed, so `TreeBehind` is silent. One that outlasts two checkpoint intervals is therefore
+`WindowDeferred`, which names the width and how long (Q-13583); with the tree off it is given beside
+`LocalDataUnreadable`, which names no cause to act on.
+Pinned in `a_deferred_evaluation_changes_no_condition_and_recovers_once_the_tree_is_back`,
+`real_damage_under_a_wide_window_still_degrades_health`, `a_deferral_that_no_tree_can_end_degrades_health`,
+`a_deferral_over_a_series_without_quarter_hours_does_not_pass_but_one_before_the_scan_does` and
+`a_deferral_with_the_tree_off_names_its_width_in_health`.
+
+## Q-12929 — What an on-change condition resumes from when its window is deferred (lead)
+Lead, delivery. Ruled: the default is confirmed.
+**Scenario.** An on-change condition over 30 days last delivered 20. The store restarts and the resync is made before the
+tree answers. Resumed from "no value", it would send a transition to none, and then 20 again once the tree is back.
+**Ruled.** Its value now is not known, so it goes on from its latch: the resync carries the
+latched value, no transition, and is flagged `unchecked`. The first evaluation that has a value compares it with the
+latch by the dead-band. With no latch the resync carries no value, as a transition. A threshold keeps its latch without a
+value already (§6 Restart and resume), and a deferred evaluation, which has no value, moves neither condition. A
+crossing that begins and ends while evaluations are deferred is not seen.
+Pinned in `a_deferred_resync_keeps_a_threshold_and_an_on_change_latch`,
+`a_deferred_count_does_not_clear_a_condition` and
+`wide_funnels_deliver_what_the_model_delivers_across_restarts_storms_and_checkpoints`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12930 — Gate windows wider than 24 hours on the durable backend (lead)
+Lead, API. Ruled first that `watch` refuses them, then by the ruling on Q-13449 that it does not: no window, hold or
+cadence the spec allows is refused.
+**Scenario.** Q-8112 capped an operator's window at 24 hours. A gate over 30 days seeds from 30 days of facts, as a gate
+is replayed as of its cursor, where stored nodes do not serve it (Q-12756).
+**Decision.** A gate's window is taken at any width up to ten years, and is judged from facts alone. What a wide one
+costs at a watch is measured in `docs/measurements/gate-seed-cost.md`; it is judged off the writer's lock (Q-13449).
+**Pinned by.** `a_gate_window_wider_than_a_day_is_taken_and_in_force_after_a_second_watch` and
+`a_gate_duration_at_ten_years_is_taken_and_past_it_refused`.
+
+## Q-12931 — A wide operator in a store without a summary tree (lead)
+Lead, API. Ruled: the default is confirmed.
+**Scenario.** A store is opened with its tree off and an operator over 30 days is routed. No node will ever be answered.
+**Ruled.** Refused `NotSupportedYet` at `route`. A funnel routed while the tree was on stays in
+force when the store is opened without it: routing it again returns its id, and its evaluations are deferred and counted,
+in health too (Q-12928), until the tree is on again.
+Pinned in `a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree`
+and `a_wide_funnel_in_force_is_returned_unchanged_when_routed_again`.
+**Settle by.** Wide operators in use (roadmap 7.3).
+
+## Q-12932 — How a reader in the writer's process takes the tree and what is dirty over it (lead)
+Lead, correctness. Ruled: the default is confirmed, its first limit replaced by Q-13287.
+**Scenario.** A window fold in the writer's process is offered a stored quarter-hour. It must not take one that lacks a
+fact the fold has been told of. A reader in another process reads the log above the root's K for that; the writer holds
+the marks in memory. Read one after the other, the marks and the root can miss each other: a checkpoint publishes a root
+at a higher K, clears the marks it covered, and a reader that finds the mark gone still holds the root from before, so
+the fact is in neither. A set read before the scan of the log at a start has ended is short by every fact above K.
+**Ruled.** The dirty set holds the root its marks are over. A checkpoint clears its marks and
+replaces the root under one lock, and a reader takes both under that lock, once for a whole evaluation, so no order of
+separate reads is needed. The set gives no root until a start's scan has ended, or a start has found nothing to scan. A
+merge, a rebuild, a backfill or a discard replaces the root with the marks as they were. A quarter-hour without a mark at
+itself, its day or its series then holds the same readings at every position from the root's K on. A root whose K is above
+the position the reader has taken is not used; the next evaluation takes both again.
+One evaluation takes one such cut, not one for each unit: a 400-day seed asks for about 48,000 units. The tree stores no
+hour, so an hour is the merge of its four quarter-hours (spec §5.3) and is not answered unless all four are.
+A loss found or recorded at or below the root's K keeps every node from an evaluation from the next one on, until a
+checkpoint has discarded the tree and written it again (Q-13287). One limit stands: the parts a funnel's folds have
+opened are let go only when a fold next takes a cut, so a part merged away meanwhile keeps its descriptor and its bytes
+on disk until a late fact, a new fold or a stop: at most the parts of one root.
+Pinned in `a_checkpoints_root_and_its_clearing_are_seen_together`,
+`dirty_in_says_nothing_before_the_start_scan_has_filled_the_set`,
+`a_wide_window_is_deferred_until_the_start_scan_has_read_its_last_piece` and
+`a_tree_discarded_for_a_loss_answers_nothing_until_it_is_written_again`.
+**Settle by.** Wide operators in use (roadmap 7.3).
 
 ## Q-12760 — The version of a prior reading behind a stored node (lead)
-Lead, correctness of caches. Open.
+Lead, correctness of caches. Settled.
 **Scenario.** (Raised as Q-8682.) A span's version (spec §5.6) does not cover the reading before the span, which the
 edge stretch uses. A cache keyed by the version would serve a stale window after a late fact replaced that reading.
-**Provisional default (adopted).** Nothing changes in the window fold: `Source::node` carries no version, the fold
-keeps the prior reading itself and is told of every change by `touched`, so no stale answer can come of it. The step
-that builds the tree-backed source decides whether a span's version covers the prior reading, before anything is keyed
-by it.
-**Settle by.** That step (roadmap 7.3).
+**Decision.** A span's version does not cover the prior reading, and nothing is keyed by a version. `Source::node`
+carries none. The stored nodes an evaluation takes are dropped with it, and the fold keeps the prior reading itself and
+is told of every change by `touched`, so no stale answer can come of it. A cache that outlives an evaluation must not be
+keyed by the version alone.
+Pinned in `the_tree_backed_fold_equals_the_fact_backed_fold_and_the_model_at_every_evaluation`.
 
 ## Q-12766 — When late data merges a settled period again (lead)
 Decided with the late-data merge trigger, provisional. The design's question on when a merged period overlaid by late
@@ -17878,7 +18055,8 @@ released, and a reader that continued it gave none for them.
 **Provisional default (applied).** The start reads the released facts whose series have none later in the kept log and
 folds them, so the next reader has nothing to look up (Q-13621). A series with a later kept fact is marked unsure up to
 its greatest released `t`, read from the files' indexes, until a later good fact. A file that cannot be read leaves the
-run without a series directory. A marked series has no last arrival in the directory, so the next start asks the log.
+run without a series directory. A marked series has no last arrival in the directory, so the next start asks the log;
+one folded has its released facts'.
 **Pinned by.** `live_after_a_restart_over_a_released_prefix_is_as_before_the_release` and
 `released_start/live_released/directory.rs`.
 **Settle by.** The first release that can release log segments.
@@ -18045,19 +18223,43 @@ count of 103 where its own facts give 101, and holds no recorded loss, though it
 damage before its first window. That lasts until the writer's process meets the damage, not only until the next
 start: a start records what it finds in the segments above the last sealed one, and damage in a sealed segment below a
 seeded start's directory is met only by its background scan, which a short run may not finish (Q-1115).
-**Provisional default.** Q-2182 stands: the writer's next checkpoint discards the tree for a loss its process found,
-once, and until then the tree may answer; a reader process over damage no start has recorded takes the tree. The start
-that records the loss finds the count different and discards the tree again, at the price of one more rebuild. The
-alternative is that a process refuses the tree once it has itself found a loss at or below K: each would then agree
-with its own facts, but not with a process that has not read the damage. Pinned, the writer:
-`a_loss_found_while_running_discards_the_tree_once`; the reader:
-`a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts`.
-**Settle by.** The change that records a loss while the store runs, or the first report of such a read.
+**Ruled.** The alternative first set down here. A process, writer or reader, that has itself found a loss at or below a
+root's K takes no node of that root from the moment it finds it, and its answers carry the loss as answers from facts
+do. One rule judges a root for a reader's cut and for the deliverer's window folds: the root's `lost` equals the count
+of recorded losses at or below its K (Q-13286), and the process has found none there that is neither recorded nor
+answered. A discard answers the losses found before the cut its checkpoint reads was taken, for nodes from the
+discarding root's floor on (Q-2182), so the writer's process takes the tree again once it is written again. A checkpoint
+also answers, without a discard, the losses found before its cut that lie above the K it starts from, or all of them
+where the tree is empty: no node has held their facts, and to refuse the new root would put wide operators off for an
+interval, then for a whole backfill. A window fold drops the nodes it holds at the first evaluation after a loss is
+found or recorded. What the nodes of a wide operator no longer give is deferred (Q-12926). A found loss whose positions
+live compacted files serve (Q-10445) is none to a reader. The writer's process treats it as any other: the deliverer
+has no list of those files and refuses at once, and the next checkpoint discards the tree and rebuilds it, so delivery
+defers and readers take facts until the backfill is done, over damage that lost no fact (Q-13584).
+Limits. A process that has not read the damage cannot know. The likely one is a reader process seeded above the damage;
+what it answers is not measured: every reader opened over damage in the tests was unseeded and found it before its first
+window. An evaluation already running when the loss is found may
+finish on the nodes it has. A read of facts that passes over a range the process has found lost is complete, so a
+delivery made from facts over such a range is not flagged `unchecked`; health names the loss.
+Pinned, readers, in `kvik/src/durable/tree/loss_tests/found.rs`:
+`a_reader_that_found_a_loss_no_start_has_recorded_answers_a_day_from_the_facts`,
+`a_reader_that_has_not_read_the_damage_answers_from_the_tree`,
+`the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`,
+`a_loss_found_between_the_cut_and_the_discard_is_not_answered`,
+`a_loss_found_above_the_trees_k_costs_no_discard_and_no_refusal`,
+`a_loss_found_under_an_empty_tree_is_answered_by_the_first_checkpoint`,
+`a_live_chart_after_a_found_loss_gives_what_a_new_chart_gives_from_facts`; and
+`a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree` and
+`an_answer_kept_for_one_root_over_a_found_loss_is_not_taken_for_a_root_of_another_k`. Delivery, in
+`kvik/src/durable/deliver/wide_tests/losses.rs` and `kvik/src/durable/wfold_tree/tests/losses.rs`. The writer's discard:
+`a_loss_found_while_running_discards_the_tree_once`. Generated histories of losses beside the reads of facts:
+`wide_windows_over_losses_give_what_the_facts_give_or_are_deferred`.
 
 ## Q-13288 — Two changes to the lost ranges that leave their count equal (lead)
-Lead, reads. The root holds a count, not the records. A recorded region that later reads whole and is then lost again
-(as in Q-12661) leaves the count as it was, and so does a manifest rebuild that drops one record when another is added
-before the tree is next compared. The nodes may then differ from the facts while the counts agree.
+Lead, reads. The root holds a count, not the records. A manifest rebuild that drops one record when another is added before
+the tree is next compared leaves the count as it was. The nodes may then differ from the facts while the counts agree.
+A recorded region that reads whole and is then lost again did so too; since Q-13773 each of the two moves the count
+once the process has read the region. What is left of that case is in Q-13775.
 **Provisional default.** Accepted: it needs two faults below one K with no checkpoint or start between them. The
 alternative is a hash of the records, which does fit four bytes but turns a harmless rewrite of a record into a rebuild.
 **Settle by.** The next change to the tree root's format, or a run that shows it.
@@ -19432,6 +19634,186 @@ most a second later, sees that the handle's file has no name and opens the new o
 **Provisional default (recommended).** Leave it. The poll would have to ask the file system for the handle's link count
 each time, for a file nothing in the store deletes, to save at most a second.
 **Settle by.** The next change to the reader's mark poll.
+
+## Q-13578 — A found loss refuses the whole root (lead)
+Lead, reads. A loss is a range of positions. Which periods and series its facts had is not known, and a part, unlike a
+root, names no position its nodes leave out.
+**Provisional default (adopted).** The rule is per root: a loss at or below its K refuses every node of it, also of
+series the loss never touched. The cost is charts from facts, and wide operators deferred, over the whole store until the
+tree is written again. The alternative, a part judged by the positions it was folded through, would keep parts older than
+the loss, but a late fact lets a part of any age hold any position up to K.
+**Settle by.** A store large enough that one damaged batch makes its charts too slow.
+
+## Q-13579 — A reader process and a tree written again for a loss it found (lead)
+Lead, reads. A reader process finds damage. The writer finds it too, discards the tree and writes it again without the
+lost facts. The root says how many recorded losses its nodes leave out, not which found ones, so the reader cannot tell
+that tree from the one before.
+**Provisional default (adopted).** The reader process answers from facts until the loss is recorded or the process ends:
+slower, never wrong. It lists the tree's directory at each such read, as over any root that does not fit (Q-13291).
+It also walks its list of compacted files again for each root listed, in memory: the kept answer is for one root.
+Pinned in `the_writers_reader_takes_the_tree_again_once_a_checkpoint_has_answered_the_loss`.
+**Settle by.** The change that records a loss while the store runs.
+
+## Q-13580 — Facts the deliverer holds in memory from a range found lost since (lead)
+Lead, delivery. The deliverer keeps each series' recent facts in memory. A range it has read is then found lost: a window
+over those facts still counts them, where a reader that reads the log now does not.
+**Provisional default (adopted).** Unchanged: the facts were read whole, and the next start reads without them. A window
+fold no longer takes them from stored nodes (Q-13287), but does from memory. Dropping them there would be a change of its
+own.
+**Settle by.** The change that records a loss while the store runs.
+
+## Q-13581 — A backfill that starts below facts a compacted copy alone serves (lead)
+Lead, reads, correctness. Found while testing Q-13287, not caused by it. A backfill started at the latest `t` the latest
+values give each series. After a restart over a released prefix whose range is recorded lost while live compacted files
+serve it (Q-10445), that latest `t` was lower than the latest fact served: the tree was written as covering the days
+above it with no entry, and a window over them counted 0 where the facts count 2.
+**Settled.** Closed by Q-13286 and Q-11597: a backfill also takes a series' newest time from the compacted files its cut
+serves. Without that the pin below counts 0 where the facts count 2.
+**Pinned by.**
+`a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_counts_what_its_copies_serve`.
+
+## Q-13582 — A tree written again for a loss whose segment then reads whole (lead)
+Lead, reads. Not caused by Q-13287. A read finds a region lost, a checkpoint discards the tree and writes it again
+without the region's facts, and a device read then finds the segment whole (Q-10420). Facts hold the region again; the
+nodes did not, and nothing marked them.
+**Settled.** A loss withdrawn after a checkpoint answered it stands like one found, by the rule of Q-13287: no node of the
+root is taken, and the next checkpoint discards the tree, once, after which the nodes hold the region again. It also
+stands if the same damage is found again before that checkpoint. A loss withdrawn that no node was written without
+needs nothing. If a recorded range holds the loss, the withdrawal says that the range reads whole (Q-13773), and the
+count alone tells.
+**Pinned by.**
+`a_found_loss_withdrawn_after_a_checkpoint_answered_it_discards_the_tree_once_and_the_nodes_hold_the_region_again`,
+`a_funnel_takes_no_node_over_a_found_loss_withdrawn_after_it_was_answered` and `kvik/src/durable/loss/standing/tests.rs`.
+
+## Q-13583 — How long a window's deferral lasts before it is a health reason (lead)
+Lead, health. Two cases set the bound. With every stored part damaged, a wide funnel has no value until the first
+checkpoint writes them again, at most an interval and 20 s after a start (300 s without a value measured, with no
+checkpoint made in that time): that is for no one to act on. After a discard a backfill over 30 days of 20 series is
+inferred at hours, and over 400 days at about a day: an alarm that rests on it is silent all that time.
+**Provisional default (adopted).** More than two checkpoint intervals, 30 minutes. One interval lies on the edge of the
+first case; at three (45 minutes, as for `TreeBehind`) the second is said later for no gain. The time is from the first
+deferral in a row of a window, a series and a width, to its latest, not to now: a window no one has evaluated since the
+tree came back is not known to be deferred still. A value ends the row, and a window no runner reads is forgotten. A
+start begins a new count.
+Pinned in `kvik/src/durable/deliver/wide_tests/lasting.rs`:
+`a_deferral_over_every_damaged_part_ends_before_it_is_a_health_reason`,
+`a_deferral_that_outlasts_two_intervals_is_a_health_reason_that_names_the_width_and_how_long`,
+`the_reason_goes_with_the_first_evaluation_that_has_a_value`,
+`a_funnel_not_evaluated_since_the_tree_came_back_is_not_reported` and
+`a_removed_funnel_leaves_no_lasting_deferral`.
+**Settle by.** A backfill measured on the target hardware (gate 7.4).
+
+## Q-13584 — A found loss that live compacted files serve discards the tree (lead)
+Lead, reads, delivery. The writer's process finds a damaged batch below the root's K whose facts a live compacted file
+still serves (Q-10445). No fact is lost, and a reader stays on the tree. The deliverer defers the fold of a wide window
+at once, and the next checkpoint discards the tree and rebuilds it. Measured on a small store: the floor rose from 0 to
+4 and health was `Ok` throughout. Over 400 days the backfill is inferred at about a day (Q-13583), all for damage that
+cost nothing, with `WindowDeferred` after 30 minutes the only sign. The discard is older than Q-13287, which adds the
+deliverer's refusal before it.
+**Provisional default (adopted).** Unchanged: slower, never wrong.
+**Recommended.** The job judges with the compacted files of its cut, which it has at hand, discards only for what they
+do not serve, and marks what they do as answered, so that the deliverer takes the tree again at that checkpoint. It
+must then discard if such a file is later found damaged or recorded lost, so it is a change of its own.
+**Settle by.** A backfill measured on the target hardware (gate 7.4).
+
+## Q-13773 — A recorded region that reads whole again, and the tree (lead)
+Lead, reads, correctness. A start records a region lost and its tree is written without it. The region then reads whole
+(as in Q-12661), the tree takes its facts, and it is lost again. One recorded range holds each find, so the manifest's
+count never moved: the root was kept and a calendar day gave a count of 103 where the facts gave 101. The other way
+round failed too: a tree written while the region was lost gave 101 once the facts gave 103.
+**Provisional default (adopted).** `lost` counts the recorded losses the nodes leave out, and a range of the log counts
+as left out until the process has read whole a batch that reaches it; a find that takes that batch away makes it count
+again, and so does a lookup that passes the batch over as a recorded loss, for no scan reads it a second time. Only the
+batches that begin in the region passed over are taken away: a range of which one batch stays lost would otherwise
+change at every lookup. A lookup keeps the regions it passed over, so once another read finds a batch of the range whole
+the lookups scan its segment again; without that they would take the batch away at every use, a discard each time. The
+start's reads, the scan below a seed, each round of a reader and the tree job's own reads of facts all say what they
+read. The writer's start, its checkpoints, a reader's cut and the deliverer's folds compare by that one
+rule, so each change of the region costs one discard, and a region that stays readable one in all. A task of the job
+whose own reads change the answer publishes nothing and begins again. A record of a compacted file always counts, and a
+row a compacted file serves says nothing of the log (Q-10445). The bytes of a root are unchanged. Roots an older build
+wrote while such a region read whole are trusted, as directories of before Q-12661 are: one whose nodes hold the
+region and that counts it lost is discarded once if the region reads whole at the next start, and is wrong if it is
+lost again by then.
+The alternative, to discard whenever a scan takes a batch of a recorded range, discards at every start for as long as
+the region reads whole, and misses the facts a checkpoint or a backfill reads by itself.
+**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs` and `walks.rs`, `kvik/src/durable/loss/held.rs`, the
+generated histories of `wide_windows_over_losses_restored_and_lost_again_give_what_the_facts_give`,
+`a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole` and, in `sql/tests/statements.rs`,
+`sql_windows_and_buckets_over_a_region_lost_twice_give_what_the_facts_give`.
+**Settle by.** The next change to the tree root's format.
+
+## Q-13774 — A directory written above a recorded region that reads whole again (lead)
+Lead, durability. Q-12671 left this case: a start seeded above the region answers without its facts. With Q-13773 it
+also costs the tree: such a start does not know that the region reads whole, so it counts one loss over a root that
+counts none, and would discard the tree at every start.
+**Provisional default (adopted).** The alternative of Q-12671. Once the background scan, or any read of the writer's
+process, has met a batch of a recorded range that reads whole, the fold writes no series directory and those on disk
+are removed, so the next start reads the whole log. The start that meets it still answers its latest values without
+the region. A run stopped before its scan has come to the region leaves the directory, and the next start tries again.
+**Pinned by.** `a_scan_that_meets_a_recorded_region_that_reads_whole_voids_the_directory` and
+`a_start_seeded_above_a_region_that_reads_whole_discards_once`.
+**Settle by.** The next change to the scan below a seed.
+
+## Q-13775 — What the count of losses left out cannot tell (lead)
+Lead, reads. Limits of Q-13773.
+1. A swap: of two recorded ranges one reads whole and the other is lost, and between two starts they change places. The
+   count is equal and the tree is kept (as Q-13288).
+   So it is when one start records a loss that a checkpoint had already answered and reads another recorded range whole.
+2. A range of several batches of which only some read whole counts as not left out. If more or fewer of them read whole
+   later, the count does not move.
+3. When the segment of a region that reads whole is released, later starts no longer read it and count it as lost: one
+   more discard, with no wrong answer.
+4. While a region reads whole every start reads the whole log: the accepted cost of Q-12661, now also after a scan has
+   met the region.
+5. Facts the tree job read whole, whose region is lost and met by another read of the process before the job has said
+   what it read, are held as read whole although lost. The next start counts the region and discards the tree.
+6. What the process holds as read whole from a row of the tree job, or from a withdrawal, does not say where its batch
+   lies. If no scan of the process has read that batch, a lookup that passes it over does not take it away, and the
+   nodes keep its facts until a scan finds it lost or the next start.
+7. The deliverer and the decisions take a region as lost only if their start passed it over or the process found it. A
+   recorded region that this start read whole and that is lost since is unreadable to them, not lost, and their lookups
+   say nothing of it: a wide window may be answered from nodes that hold it until a reader's or the job's lookup or a
+   scan meets it.
+8. A query's lookup that returns the facts of a recorded region says nothing either. Measured: a start seeded above a
+   region that reads whole, its tree written while the region was lost, gave a count of 101 from nodes where the facts
+   gave 103. It lasts until the scan below the seed has come to the region. A seeded reader process has no such scan and
+   stays so until the writer has written the tree again. So does a process whose lookups scan the segment again of
+   themselves after the bytes have come back, until its next scan or start.
+**Provisional default (adopted).** Accepted: 1 and 2 need several changes of the disk below one K with no read between
+them, 5 needs the loss to fall within one read of the job, and 6 and 7 need a region that has come back to be lost again
+within the run. For 1 and 2 a hash of the ranges left out, with the batches read whole in each, would tell them apart,
+in four bytes that then mean something else.
+**Recommended for 8.** Let the reader's lookups note the rows they return from the log inside a recorded range, as the
+tree job does for its own. It closes the case but lets any query cause a discard, so it is a change of its own.
+**Settle by.** The next change to the tree root's format, or a run that shows one of them.
+
+## Q-13776 — A loss answered but never recorded, whose region the next start reads whole (lead)
+Lead, reads, correctness. A process finds a loss, a checkpoint discards the tree and writes it again without the region,
+and the process ends before any start has recorded the loss. The next start reads the region whole. The nodes leave its
+facts out, and nothing on disk says so: a found loss is not in the root's `lost`. By reading. A reader process that opens
+over the region read whole, before the writer's next checkpoint, is in the same place.
+One case of it was measured and is closed. A start records the loss and discards the tree, and the region then reads
+whole. A new reader counts no loss, refuses the newest root, which counts one, and took the root from before the start,
+which counts none: 101 where the facts gave 103. A reader now takes no root of another floor than the newest
+(`format-tree.md` T.12).
+**Provisional default (adopted).** Left as it is. It needs damage that comes and goes across a restart.
+**Recommended.** Let `lost` count the found losses the nodes were written without too. The next start then counts fewer
+and discards, at the cost of a second discard whenever the start does not count the loss the same way.
+**Pinned by.** The closed case: `a_reader_takes_no_root_from_before_a_discard_once_the_region_reads_whole`.
+**Settle by.** The next change to the tree root's format, or the change that records a loss while the store runs.
+
+## Q-13777 — A loss the tree job folded without, withdrawn before a discard answered it (lead)
+Lead, reads, correctness. Found with Q-13582. A loss is found after a checkpoint has taken its losses and before the
+checkpoint or the backfill reads the facts. The nodes are written without the region; the segment then reads whole and
+the loss is withdrawn before the next checkpoint. No discard had answered it, so by Q-13582 alone it would need
+nothing, and the nodes would lack the region for good.
+**Provisional default (adopted).** The tree job notes every loss that stands before and after each of its reads of facts. A
+loss so noted and then withdrawn counts as one answered: the next checkpoint discards the tree. The note does not ask
+whether the read was of the loss's days, so a withdrawal can cost a discard that was not needed.
+**Pinned by.** `a_loss_the_job_folded_without_and_withdrawn_before_any_answer_discards_the_tree` and
+`a_loss_withdrawn_after_the_job_folded_without_it_stands_until_the_next_discard`.
+**Settle by.** The next change to the tree job's reads of facts.
 
 ## Q-13703 — Whether a burst of eight is enough for staggered loads just under a slow device's rate (lead)
 Lead, default. How often 75 staggered 1 Hz series are held on a device at the 10 ms ceiling depends on how their phases

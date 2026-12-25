@@ -180,13 +180,26 @@ pub enum Reason {
         /// Readings recorded with a check unmade for want of local data, this run: the duplicate check, the
         /// lateness reference (Q-925), or both, each reading counted once.
         readings: u64,
-        /// Deliveries flagged unchecked, this run.
+        /// Deliveries flagged unchecked, this run, without those only a deferred window that the summary tree will end
+        /// made so (Q-12928).
         deliveries: u64,
-        /// Condition evaluations made without every fact they rest on, delivered or not, this run.
+        /// Condition evaluations made without every fact they rest on, delivered or not, this run, without those only
+        /// deferred until the summary tree answers (Q-12928).
         evaluations: u64,
         /// Damaged regions passed over that no lost range records: those the start passed over, and those met
         /// since by a consumer's read of the log that no loss this process reports stands for (Q-929).
         regions: u64,
+    },
+    /// Windows of funnels wider than 24 hours have had no value for more than two checkpoint intervals (30 minutes)
+    /// together: the summary tree does not answer enough of them (spec §2.4, Q-12928). Cleared by the first evaluation
+    /// that has a value.
+    WindowDeferred {
+        /// How many windows, each a series and a width; funnels that share one count once.
+        windows: u64,
+        /// The width of the one deferred longest.
+        width: Duration,
+        /// The time between the first and the latest of its deferrals in a row.
+        lasting: Duration,
     },
     /// The summary tree's checkpoints are failing or overdue: reads stay correct, and slow down as they take more
     /// from facts (design 7.1b section 5).
@@ -386,6 +399,17 @@ impl fmt::Display for Reason {
                 f,
                 "local data unreadable: {readings} readings recorded unchecked, {deliveries} deliveries and \
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
+            ),
+            Reason::WindowDeferred {
+                windows,
+                width,
+                lasting,
+            } => write!(
+                f,
+                "{windows} windows wider than 24 h without a value until the summary tree answers: the one \
+                 deferred longest is {} h wide, for {} s",
+                (width.as_secs() / 360) as f64 / 10.0,
+                lasting.as_secs()
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
             Reason::CursorWriteSlow { consumer, waited } => write!(
@@ -926,6 +950,9 @@ pub struct DeliveryStats {
     pub unchecked: u64,
     /// Condition evaluations made without every fact they rest on, whether or not they delivered (Q-750).
     pub evaluations_unchecked: u64,
+    /// Of those, evaluations of a window wider than 24 hours put off, without a value, until the summary tree can answer
+    /// enough of it (Q-12926). They degrade health only where no tree can end it (Q-12928).
+    pub window_deferred: u64,
     /// Damaged regions a consumer's read of the log passed over that the store's start had not (Q-750).
     pub regions_unread: u64,
     /// Transitions of gates and conditions judged while their consumer was behind or its queue full, and not
@@ -952,8 +979,8 @@ pub struct DeliveryStats {
     pub window_bytes: u64,
     /// Reads of the deliverer's facts made by funnel window evaluations; a gate fold's reads show in `slow_path` only (Q-9852).
     pub window_reopens: u64,
-    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
-    /// evaluation (live-54 §3.5).
+    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window at each evaluation, from
+    /// the facts and, for a funnel, the summary tree where it answers (`docs/api.md`).
     pub window_shed: u64,
 }
 

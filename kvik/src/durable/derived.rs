@@ -162,6 +162,8 @@ impl SeriesFold {
         let Some(latch) = self.latch.get() else {
             return;
         };
+        // Q-13774: the fold may have been seeded above a region that reads whole again, whose facts it then lacks.
+        f.broken |= latch.holds_any();
         let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
         for (first, last) in latch.closed_since(&mut f.closed_seen) {
             if first <= taken && !positions_recorded(&f.recorded, first, last) {
@@ -567,13 +569,13 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
 }
 
 /// Whether a lost range in `found` begins at or below `through` and no lost range of the manifest holds it.
-pub(crate) fn lost_since(
-    found: &[crate::health::LossReport],
+pub(crate) fn lost_since<'a>(
+    found: impl IntoIterator<Item = &'a crate::health::LossReport>,
     recorded: &[LostRange],
     through: LogPos,
 ) -> bool {
     found
-        .iter()
+        .into_iter()
         .filter(|l| l.kind == LossKind::DataLost)
         .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
         .any(|(first, last)| first <= through && !positions_recorded(recorded, first, last))

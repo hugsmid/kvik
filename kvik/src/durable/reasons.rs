@@ -74,12 +74,14 @@ struct Losses {
     error: Option<String>,
 }
 
-/// The deliverer's counts of decisions made without data and of regions nothing stands for (Q-750, Q-929).
-#[derive(Clone, Copy, Debug, Default)]
+/// The deliverer's counts of decisions made without data and of regions nothing stands for (Q-750, Q-929), and a
+/// window put off for long (Q-13583).
+#[derive(Clone, Debug, Default)]
 struct Unchecked {
     deliveries: u64,
     evaluations: u64,
     regions: u64,
+    deferral: Option<Reason>,
 }
 
 /// Who asks.
@@ -172,6 +174,7 @@ impl Sources {
         }
         let slow = r.hub.upgrade().and_then(|h| h.slow_cursor_write());
         out.extend(slow.map(|(consumer, waited)| Reason::CursorWriteSlow { consumer, waited }));
+        out.extend(d.deferral);
         let behind = self.tree.as_ref().and_then(|t| t.behind());
         out.extend(behind.map(|cause| Reason::TreeBehind { cause }));
         let wall = r.env.clock.wall().0;
@@ -293,10 +296,11 @@ impl Sources {
         let Some(hub) = self.reports.hub.upgrade() else {
             return Unchecked::default();
         };
-        let s = hub.delivery_stats();
+        let ((deliveries, evaluations), deferral) = hub.doubts();
         Unchecked {
-            deliveries: s.unchecked,
-            evaluations: s.evaluations_unchecked,
+            deferral,
+            deliveries,
+            evaluations,
             regions: hub.regions_unreported(&self.reports.latch),
         }
     }
@@ -378,7 +382,9 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::StrayFile { .. } => reason::STRAY_FILE,
         Reason::CursorWriteSlow { .. } => reason::CURSOR_WRITE_SLOW,
         Reason::Superseded { .. } => return None,
-        Reason::Other { .. } | Reason::ClockSkew(_) => reason::OTHER,
+        Reason::WindowDeferred { .. } | Reason::Other { .. } | Reason::ClockSkew(_) => {
+            reason::OTHER
+        }
     })
 }
 

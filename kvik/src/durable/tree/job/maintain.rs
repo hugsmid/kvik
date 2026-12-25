@@ -69,8 +69,10 @@ impl Job {
             scrub_due,
             merge,
             fill,
+            met,
             ..
         } = st;
+        let moved = || self.moved(met.as_ref(), v);
         let files = files.as_mut().expect("started");
         match *phase {
             Phase::Floors => {
@@ -94,6 +96,9 @@ impl Job {
                     };
                     let mut rb = rebuild_of(r, v, &scope, &open)?;
                     rb.close = open;
+                    if moved() {
+                        return Ok(Unit::Stale);
+                    }
                     files
                         .rebuild_newest_first(v.cut().durable, rb, |_| Vec::new(), wall, now)
                         .map_err(err)?;
@@ -101,14 +106,18 @@ impl Job {
             }
             Phase::Repair => {
                 if scrub_due.is_none_or(|d| d <= now) {
-                    if repair_one(files, r, v, wall, now)? {
-                        return Ok(Unit::More);
+                    match repair_one(files, r, v, &moved, wall, now)? {
+                        Unit::Done => {}
+                        repaired => return Ok(repaired),
                     }
                     *scrub_due = Some(now + SCRUB);
                 }
                 *phase = Phase::Backfill;
             }
             Phase::Backfill => {
+                if moved() {
+                    return Ok(Unit::Stale);
+                }
                 let walk = match fill.take() {
                     Some(f) => Some(f),
                     None => backfill_next(files.root(), wall)
@@ -195,16 +204,17 @@ fn rebuild_of(r: &DurableReader, v: &View, sc: &Scope<'_>, ids: &[u64]) -> Resul
 }
 
 /// Rebuilds the period of the first part the scrub finds damaged, widened to the live parts it overlaps (section 7);
-/// false when the scrub finds none.
+/// `Done` when the scrub finds none.
 fn repair_one(
     files: &mut TreeFiles,
     r: &DurableReader,
     v: &View,
+    moved: &impl Fn() -> bool,
     wall: i64,
     now: Duration,
-) -> Result<bool, String> {
+) -> Result<Unit, String> {
     let Some(&bad) = files.scrub().first() else {
-        return Ok(false);
+        return Ok(Unit::Done);
     };
     let (period, retire) = files
         .damaged_period(bad)
@@ -223,8 +233,11 @@ fn repair_one(
     };
     let mut rb = rebuild_of(r, v, &scope, &served(v, &root))?;
     rb.retire = retire;
+    if moved() {
+        return Ok(Unit::Stale);
+    }
     files.rebuild(v.cut().durable, rb, wall, now).map_err(err)?;
-    Ok(true)
+    Ok(Unit::More)
 }
 
 /// The quarter-hour level's id and full range.

@@ -59,14 +59,14 @@ fn a_resend_after_a_seeded_start_on_that_directory_is_a_duplicate() {
 }
 
 #[test]
-fn an_unread_series_has_no_last_arrival_at_the_next_seeded_start() {
-    let (_, w, ids) = on_its_directory("live-directory-arrival", 2, false);
+fn a_series_with_released_facts_alone_has_their_last_arrival_at_the_next_seeded_start() {
+    let (r, w, ids) = on_its_directory("live-directory-arrival", 2, false);
     let hub = w.hub().unwrap();
     let arrival = |id: SeriesId| hub.run(move |d, _| d.arrival_taken(id.0));
-    assert_eq!(
-        ids.iter().map(|id| arrival(*id)).collect::<Vec<_>>(),
-        [None; 2]
-    );
+    for id in &ids {
+        let last = history(&r, *id).last().unwrap().received_at;
+        assert_eq!(arrival(*id), Some(last.0));
+    }
     assert!(arrival(kept(&ids)).is_some_and(|t| t > 0));
     w.shutdown().unwrap();
 }

@@ -12,7 +12,7 @@ use crate::durable::index::pos;
 use crate::durable::loss::Regions;
 use crate::durable::registry::Registry;
 use crate::durable::routing::View;
-use crate::health::{ConsumerStats, DeliveryStats};
+use crate::health::{ConsumerStats, DeliveryStats, Reason};
 use crate::pattern;
 
 /// The series a consumer may emit now.
@@ -62,6 +62,8 @@ struct Consumer {
 #[derive(Debug, Default)]
 pub(crate) struct Published {
     delivery: DeliveryStats,
+    unreadable: (u64, u64),
+    deferral: Option<Reason>,
     unread: Regions,
     /// [`Deliverer::view_changes`] when the funnels were counted and `emits` resolved.
     view: Option<u64>,
@@ -88,6 +90,8 @@ impl Published {
             self.unread.clone_from(&d.unread.borrow());
         }
         self.delivery = delivery;
+        self.unreadable = d.unreadable();
+        self.deferral = d.lasting_deferral();
         // A consumer once known stays, so an equal count is the same consumers in the same order.
         if self.view == Some(d.view_changes) && self.consumers.len() == d.consumers.len() {
             for (p, rt) in self.consumers.values_mut().zip(d.consumers.values()) {
@@ -115,6 +119,11 @@ impl Published {
 
     pub(super) fn delivery(&self) -> DeliveryStats {
         self.delivery.clone()
+    }
+
+    /// Deliveries and evaluations for `Reason::LocalDataUnreadable`, and the reason for a deferral that has lasted.
+    pub(super) fn doubts(&self) -> ((u64, u64), Option<Reason>) {
+        (self.unreadable, self.deferral.clone())
     }
 
     pub(super) fn unread(&self) -> Regions {

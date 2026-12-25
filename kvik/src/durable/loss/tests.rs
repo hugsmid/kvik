@@ -186,7 +186,7 @@ fn a_recovery_entry_naming_a_tail_is_a_possible_loss_until_a_void_takes_it() {
     assert!(f.losses(&[]).is_empty());
 }
 
-fn find(first: u64, last: u64) -> Find {
+pub(super) fn find(first: u64, last: u64) -> Find {
     let mut f = Finder::default();
     let found = f.apply(
         &[
@@ -545,7 +545,7 @@ fn data_lost_count(losses: &[crate::health::LossReport]) -> usize {
         .count()
 }
 
-fn record(identity: u64, first: u64, last: u64) -> kvik_log::manifest::LostRange {
+pub(super) fn record(identity: u64, first: u64, last: u64) -> kvik_log::manifest::LostRange {
     kvik_log::manifest::LostRange {
         positions: None,
         identity: (0, identity),
