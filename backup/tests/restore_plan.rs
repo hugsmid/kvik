@@ -17,6 +17,8 @@ use proptest::prelude::*;
 
 #[path = "restore_plan/files_back.rs"]
 mod files_back;
+#[path = "restore_plan/given_up.rs"]
+mod given_up;
 #[path = "restore_plan/withdrawn.rs"]
 mod withdrawn;
 
@@ -642,12 +644,23 @@ enum Gap {
     Plain,
 }
 
+/// What the source holds or recorded of a segment beside its file.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    Nothing,
+    Loss,
+    LossOfItsFirst,
+    LossOfItsLast,
+    Compacted,
+}
+
 #[derive(Clone, Debug)]
 struct Gen {
     history: History,
     after: Vec<RecordPosition>,
     /// For each segment: id, first and last sequence, copied.
     segments: Vec<(u64, u64, u64, bool)>,
+    /// Recorded losses, and segments that compacted files hold (Q-13889).
     losses: Vec<(u64, u64)>,
 }
 
@@ -660,11 +673,24 @@ fn gap() -> impl Strategy<Value = Gap> {
     ]
 }
 
+fn beside() -> impl Strategy<Value = Beside> {
+    prop_oneof![
+        6 => Just(Beside::Nothing),
+        1 => Just(Beside::Loss),
+        1 => Just(Beside::LossOfItsFirst),
+        1 => Just(Beside::LossOfItsLast),
+        2 => Just(Beside::Compacted),
+    ]
+}
+
 /// A generation-0 history: segments with gaps between them, copies made late and in any order, and perhaps a whole
 /// rebuilt manifest after some record.
 fn history() -> impl Strategy<Value = Gen> {
     (
-        proptest::collection::vec((gap(), 1u64..4, 1u64..6, prop::bool::weighted(0.8)), 1..10),
+        proptest::collection::vec(
+            (gap(), 1u64..4, 1u64..6, prop::bool::weighted(0.7), beside()),
+            1..10,
+        ),
         proptest::collection::vec(any::<prop::sample::Index>(), 10),
         proptest::option::of(any::<prop::sample::Index>()),
     )
@@ -675,7 +701,7 @@ fn history() -> impl Strategy<Value = Gen> {
             let mut segments = Vec::new();
             let mut losses = Vec::new();
             let mut next = 1u64;
-            for (i, (g, gap_len, len, copied)) in segs.into_iter().enumerate() {
+            for (i, (g, gap_len, len, copied, beside)) in segs.into_iter().enumerate() {
                 let id = i as u64 + 1;
                 if i > 0 || !matches!(g, Gap::Recovery) {
                     match g {
@@ -693,7 +719,22 @@ fn history() -> impl Strategy<Value = Gen> {
                     }
                 }
                 h.seal(seg(0, id, next, next + len - 1));
-                segments.push((id, next, next + len - 1, copied));
+                let (first, last) = (next, next + len - 1);
+                segments.push((id, first, last, copied));
+                let lost = match beside {
+                    Beside::Nothing => None,
+                    Beside::Loss | Beside::Compacted => Some((first, last)),
+                    Beside::LossOfItsFirst => Some((first, first)),
+                    Beside::LossOfItsLast => Some((last, last)),
+                };
+                if let Some((a, b)) = lost {
+                    if matches!(beside, Beside::Compacted) {
+                        given_up::publish(&mut h, given_up::compacted(id, a, b));
+                    } else {
+                        h.lose((0, a), (0, b));
+                    }
+                    losses.push((a, b));
+                }
                 next += len;
             }
             for (k, (id, _, _, copied)) in segments.iter().enumerate() {

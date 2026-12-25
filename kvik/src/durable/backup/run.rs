@@ -183,6 +183,10 @@ impl Run {
             lock(&self.shared).stuck = None;
         }
         self.publish(driver, |s| s.idle = matches!(step, Step::Idle));
+        if let Some(c) = &checker {
+            // Also those the uploads go on without, which no step reports.
+            driver.take_damaged().into_iter().for_each(|f| c.suspect(f));
+        }
         let wait = match step {
             Step::Progress => return Ok(Duration::ZERO),
             Step::Idle => {
@@ -203,9 +207,6 @@ impl Run {
                 }
                 // A file that stalls the uploads does not stop the check.
                 if let Some(c) = checker {
-                    if let UploadError::LocalHash { file } = &e {
-                        c.suspect(*file);
-                    }
                     uploads.check = c.one_file(&e).then_some(false);
                 }
                 self.tuning.fail_retry

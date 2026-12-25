@@ -29,12 +29,16 @@ impl Pause for ClockPause {
 }
 
 fn restore_paused(r: &Rig, dir: &str, sink: Arc<MemSink>) -> Position {
+    let mut env = r.env();
+    // No two restores have one nonce: a report tells its own losses by the stamp.
+    let seed = dir.bytes().fold(1, |a, b| a * 31 + u64::from(b));
+    env.entropy = Arc::new(crate::env::FixedEntropy::new(seed));
     block_on(restore(
         dir.into(),
         sink,
         &Encryption::Key(KEY),
         &RestoreMode::Full.into(),
-        &r.env(),
+        &env,
         &ClockPause(r.clock.clone()),
     ))
     .unwrap()

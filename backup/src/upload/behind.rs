@@ -1,0 +1,146 @@
+//! The files the uploads leave behind because their local bytes do not read as listed (`spec.md` §8 Continuous
+//! backup): one failing file holds back no other file, and stays owed until it goes up or other files hold its facts.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use kvik_files::catalogue::{Catalogue, FileEntry};
+use kvik_files::desc::{FileRef, kind};
+
+use super::UploadError;
+
+/// Whether `e` is the failure of one local file, not of the bucket or the store.
+fn of_one_file(e: &UploadError) -> Option<FileRef> {
+    match e {
+        UploadError::LocalHash { file }
+        | UploadError::TooLarge { file, .. }
+        | UploadError::LocalFile { file, .. } => Some(*file),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+struct Failed {
+    restatement: u32,
+    text: String,
+    /// `None` once a step has reported it: the file is tried again.
+    error: Option<UploadError>,
+}
+
+/// What an upload found of a log segment's local file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Absent,
+    /// Its hash is wrong; `recorded` once the manifest has said so too.
+    Damaged {
+        recorded: bool,
+    },
+}
+
+/// See the module documentation. Kept for the process: after a restart each file is tried once more.
+#[derive(Debug, Default)]
+pub(super) struct Behind {
+    failed: BTreeMap<FileRef, Failed>,
+    /// Segments no upload can take from the local disk, under the restatement tried.
+    unsound: BTreeMap<FileRef, (u32, Found)>,
+    /// The files found damaged and not yet told.
+    damaged: Vec<FileRef>,
+}
+
+impl Behind {
+    /// Notes the failure of `e`'s local file; an error that is not one comes back.
+    pub(super) fn note(&mut self, e: &FileEntry, error: UploadError) -> Result<(), UploadError> {
+        let f = e.description.file_ref();
+        if of_one_file(&error) != Some(f) {
+            return Err(error);
+        }
+        let found = match &error {
+            UploadError::LocalHash { .. } => Some(Found::Damaged { recorded: false }),
+            UploadError::LocalFile { source, .. } if source.kind() == io::ErrorKind::NotFound => {
+                Some(Found::Absent)
+            }
+            _ => None,
+        };
+        if matches!(found, Some(Found::Damaged { .. })) {
+            self.damaged.push(f);
+        }
+        match found.filter(|_| f.kind == kind::LOG_SEGMENT) {
+            Some(x) => self.unsound.insert(f, (e.restatement, x)),
+            None => self.unsound.remove(&f),
+        };
+        let failed = Failed {
+            restatement: e.restatement,
+            text: error.to_string(),
+            error: Some(error),
+        };
+        self.failed.insert(f, failed);
+        Ok(())
+    }
+
+    /// Whether `e` failed since the queue was last tried through.
+    pub(super) fn tried(&self, e: &FileEntry) -> bool {
+        self.failed
+            .get(&e.description.file_ref())
+            .is_some_and(|x| x.restatement == e.restatement && x.error.is_some())
+    }
+
+    /// The file went up.
+    pub(super) fn done(&mut self, f: FileRef) {
+        self.failed.remove(&f);
+        self.unsound.remove(&f);
+    }
+
+    /// Forgets the failures of files no longer owed.
+    pub(super) fn keep(&mut self, owed: impl Fn(FileRef) -> bool) {
+        self.failed.retain(|f, _| owed(*f));
+    }
+
+    /// The first failure, once every file has been tried: each is tried again from the next step.
+    pub(super) fn report(&mut self) -> Option<UploadError> {
+        let mut errors = self.failed.values_mut().map(|x| x.error.take());
+        let first = errors.next().flatten();
+        errors.for_each(drop);
+        first
+    }
+
+    /// The first failure of a file still owed.
+    pub(super) fn text(&self) -> Option<&str> {
+        self.failed.values().next().map(|x| x.text.as_str())
+    }
+
+    /// Whether the segment `e` is known not to read as listed from the local disk.
+    pub(super) fn unsound(&self, e: &FileEntry, on_disk: impl Fn() -> bool) -> bool {
+        match self.unsound.get(&e.description.file_ref()) {
+            Some((r, _)) if *r != e.restatement => false,
+            Some((_, Found::Absent)) => !on_disk(),
+            Some((_, Found::Damaged { .. })) => true,
+            None => false,
+        }
+    }
+
+    /// Forgets what a record settled since: a file retired or restated, or one whose recorded damage was cleared, as
+    /// it was mended in place.
+    pub(super) fn follow(&mut self, snap: &Catalogue) {
+        self.unsound.retain(|f, (r, found)| {
+            if !snap
+                .file(*f)
+                .is_some_and(|e| e.is_live() && e.restatement == *r)
+            {
+                return false;
+            }
+            let now = snap.hot_finding(*f).is_some();
+            match found {
+                Found::Damaged { recorded } if *recorded && !now => false,
+                Found::Damaged { recorded } => {
+                    *recorded = now;
+                    true
+                }
+                Found::Absent => true,
+            }
+        });
+    }
+
+    pub(super) fn take_damaged(&mut self) -> Vec<FileRef> {
+        std::mem::take(&mut self.damaged)
+    }
+}

@@ -1864,6 +1864,9 @@ to change the frozen port: `ManifestPort::records_after` returns an error for a 
 read, never skipping it, and `DirectPort` does so; the driver then fails and uploads no later record (§8
 Generations). This is the contract the store's own port (roadmap 6.3c) keeps. Pinned through `DirectPort` by
 `backup/tests/upload.rs` `a_damaged_record_stops_the_upload_of_those_after_it_through_the_direct_port`.
+**Amended (lead).** The queue is no longer only what the snapshot shows. A file that is damaged or missing here is left
+behind: it stays queued and named, those after it go up, and the records that need it wait. A log segment left behind that
+losses and sound compacted files hold in full is given up, and leaves the queue and the records' wait together (Q-13889).
 **Model.** Not modelled.
 
 ## Q-283 — The attach probe
@@ -13031,7 +13034,9 @@ no attach, so no upload runs in the store; the test moves to the backup half of 
 quarantined segment is never released while a backup holds it". Without a backup a quarantined segment that a
 compacted run covers leaves by the ordinary release, as the step that records the loss assumes (Q-10259); pinned by
 `a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_no_backup`. One not covered is never
-compacted, so never released. **Settle by.** The attach step's merge.
+compacted, so never released. **Amended (lead).** With the attach built, the stall is of the file and no longer of the
+queue: what is above it goes up, `BackupStalled` names it while its facts are nowhere else, and the stall ends once they
+are (Q-13889). **Settle by.** The attach step's merge.
 
 ## Q-11572 — The reason a failed tier gives its files
 Lead, durability. A residence record or TIER GONE that damages files placed on a tier recorded each finding with no
@@ -18248,6 +18253,25 @@ forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reade
 generation, was never held by one. With no gap to say so, that reader still answers without it until its summary is built again.
 Nothing in the engine puts a segment back yet; what first does must have running readers build their summaries again, or name
 the segment to them.
+**Settle by.** The repair of a segment from its copy.
+
+## Q-13889 — A restore over a segment the source gave up (lead)
+Durability. A segment is damaged or gone before its upload, and the uploads go on above it once compacted files hold all
+its facts. A restore installs log segments only (Q-11440), so those facts do not come back; ending the restored log below
+the segment would set aside every later one too, for ever, although they are in the bucket.
+**Provisional default (recommended).** The restored log goes on above the segment where a copied one stands above it in its
+generation, and the restore record names its positions lost in the bucket, but for those a source loss holds already. With
+nothing copied above it, the log ends below it as before, and nothing is named: those positions are the lag of the backup.
+Alternative: install the compacted files that hold the facts, which waits for a restore that installs such files.
+Tests: `backup/tests/restore_plan/given_up.rs`, `kvik/src/durable/backup/tests/damaged.rs`.
+**Settle by.** The restore of compacted files, or the format freeze.
+
+## Q-13890 — The release beside a segment that was given up (lead)
+Durability. On a store with a backup a segment leaves by its verified copy, and one given up has none. The release holds it
+as not copied, and holds every later segment while the damaged file is still on disk, as a release goes in log order.
+**Provisional default (recommended).** Left held, and `docs/api.md` says so: disk use grows from there until a repair
+brings the segment back, and nothing is deleted whose only other copy is a derived file. Alternative: release it as a
+store without a backup does, once the compacted files that hold it are verified in the bucket.
 **Settle by.** The repair of a segment from its copy.
 
 ## Q-13891 — What a live session is told when its reader takes a restored store (lead)

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kvik_files::bucket_loss::lost_with;
+use kvik_files::bucket_loss::{held_elsewhere, lost_with};
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::quarantine::{Quarantine, Reason};
@@ -11,6 +11,7 @@ use kvik_files::release::live_meeting;
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::CopyVerified;
 
+use super::behind::Behind;
 use super::driver::Cursor;
 use crate::uploaded::{UploadedRecord, opens_manifest};
 
@@ -43,40 +44,59 @@ fn barred(e: &FileEntry, snap: &Catalogue) -> bool {
 }
 
 /// Whether the file can never be copied: barred, or judged lost in the bucket with no local file to send again
-/// (Q-12778). A record that waited for it would end the backup of every later one, and its own upload would fail
-/// every step.
+/// (Q-12778), or given up. A record that waited for it would end the backup of every later one, and its own upload
+/// would fail every step.
 fn uncopyable(
     e: &FileEntry,
     snap: &Catalogue,
+    behind: &Behind,
     on_disk: &impl Fn(&FileDescription) -> bool,
 ) -> bool {
     let d = &e.description;
-    barred(e, snap) || (snap.bucket_finding(d.file_ref()).is_some() && !on_disk(d))
+    barred(e, snap)
+        || (snap.bucket_finding(d.file_ref()).is_some() && !on_disk(d))
+        || given_up(e, snap, behind, on_disk)
+}
+
+/// Whether the file is a log segment damaged or absent here whose facts are safe without it.
+pub(super) fn given_up(
+    e: &FileEntry,
+    snap: &Catalogue,
+    behind: &Behind,
+    on_disk: &impl Fn(&FileDescription) -> bool,
+) -> bool {
+    let d = &e.description;
+    d.kind == kind::LOG_SEGMENT
+        && !copied(e)
+        && behind.unsound(e, || on_disk(d))
+        && held_elsewhere(snap, d.file_ref())
 }
 
 /// Whether every live file `r` names that has a local path is verified in deep, or can never be.
 pub(super) fn ready(
     r: &Record,
     snap: &Catalogue,
+    behind: &Behind,
     on_disk: impl Fn(&FileDescription) -> bool,
 ) -> bool {
     names(r).into_iter().filter(|f| uploaded(*f)).all(|f| {
         snap.file(f)
-            .is_none_or(|e| !e.is_live() || copied(e) || uncopyable(e, snap, &on_disk))
+            .is_none_or(|e| !e.is_live() || copied(e) || uncopyable(e, snap, behind, &on_disk))
     })
 }
 
 /// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
 /// facts and what a restore reads, then by ascending position (Q-280). A file that can never be copied is
 /// left out.
-pub(super) fn queue(
-    snap: &Catalogue,
+pub(super) fn queue<'a>(
+    snap: &'a Catalogue,
+    behind: &Behind,
     on_disk: impl Fn(&FileDescription) -> bool,
-) -> Vec<&FileEntry> {
+) -> Vec<&'a FileEntry> {
     let mut q: Vec<&FileEntry> = snap
         .live()
         .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
-        .filter(|e| !uncopyable(e, snap, &on_disk))
+        .filter(|e| !uncopyable(e, snap, behind, &on_disk))
         .collect();
     q.sort_by_key(|e| {
         let d = &e.description;
@@ -179,15 +199,25 @@ fn listed(c: &Cursor, e: &FileEntry) -> bool {
     e.published.is_none_or(|p| p <= c.uploaded)
 }
 
-/// Whether the segment is released, its object judged lost or damaged, and its positions in the bucket all the same:
-/// in compacted files that are each sent. Every file that meets it counts, as files of one run hold different series
-/// (Q-12783, Q-13558).
-fn held_in_bucket(c: &Cursor, e: &FileEntry, snap: &Catalogue) -> bool {
+/// Whether the segment never goes up, being released with its object judged lost or damaged, or `given_up`, and its
+/// positions are in the bucket all the same: in compacted files that are each sent, or named by losses that are. Every
+/// file that meets it counts, as files of one run hold different series (Q-12783, Q-13558).
+fn held_in_bucket(c: &Cursor, e: &FileEntry, snap: &Catalogue, given_up: bool) -> bool {
     let f = e.description.file_ref();
     let judged = snap.released().contains_key(&f) && snap.bucket_finding(f).is_some();
-    let Some(range) = e.description.range.filter(|_| judged && listed(c, e)) else {
+    let never = judged || given_up;
+    let Some(range) = e.description.range.filter(|_| never && listed(c, e)) else {
         return false;
     };
+    if given_up && lost_with(snap, f, |_| false).is_empty() {
+        return snap
+            .losses()
+            .filter(|l| {
+                let log = l.log.as_ref();
+                log.is_some_and(|r| r.first <= range.1 && range.0 <= r.last)
+            })
+            .all(|l| l.epochs.iter().all(|x| *x <= c.uploaded));
+    }
     let mut holders = BTreeSet::new();
     for h in live_meeting(snap, range).filter(|h| h.description.kind == kind::COMPACTED) {
         let r = h.description.file_ref();
@@ -200,8 +230,12 @@ fn held_in_bucket(c: &Cursor, e: &FileEntry, snap: &Catalogue) -> bool {
 }
 
 /// The last position of the longest run of live log segments, from the first, whose sealed-segment and
-/// copy-verified records are both uploaded, or whose positions the bucket holds in compacted files.
-pub(super) fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
+/// copy-verified records are both uploaded, or whose positions the bucket holds otherwise.
+pub(super) fn backed_up_through(
+    c: &Cursor,
+    snap: &Catalogue,
+    given_up: impl Fn(&FileEntry) -> bool,
+) -> Option<(u32, u64)> {
     let mut segs: Vec<&FileEntry> = snap
         .live()
         .filter(|e| e.description.kind == kind::LOG_SEGMENT)
@@ -209,7 +243,7 @@ pub(super) fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u6
     segs.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
     let mut through = None;
     for e in segs {
-        if !sent(c, e) && !held_in_bucket(c, e, snap) {
+        if !sent(c, e) && !held_in_bucket(c, e, snap, given_up(e)) {
             break;
         }
         if let Some((_, last)) = e.description.range {

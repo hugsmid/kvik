@@ -210,9 +210,12 @@ fn report(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> io::Result<RestoreRe
             passed_over: m.passed_over,
         }),
         unnamed_files: found.findings.unnamed,
-        lost: found
-            .lost
+        // The planner's own losses, of segments the source gave up (Q-13889), then those of the fetches.
+        lost: r
+            .losses
             .iter()
+            .filter(|l| l.stamp == Some(r.stamp))
+            .chain(&found.lost)
             .map(|l| RestoreLoss {
                 file_id: l.file_id,
                 first: position(l.first),

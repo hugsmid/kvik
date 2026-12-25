@@ -1293,7 +1293,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
   `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced or released; one
-  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls with no call that ends it (Q-10379), and is
+  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload leaves it out of the bucket for good (Q-10379, Q-13889), and is
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
   whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
@@ -1547,7 +1547,16 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
   records go up in order, after an outage `backed_up_through` waits until the segment queue has emptied once, though
-  the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
+  the segment objects are already in the bucket (Q-11551). A file that is damaged or missing here, or that the disk
+  fails to read, is left behind and tried again while the files after it go up. Uploads then stall, with
+  `UploadError::LocalFile { file, source }` or `LocalHash` as the error, which names the first such file, and no
+  record that publishes or lists it goes up, so the restore point waits too. That ends when the file reads whole
+  again, or, for a log segment, once recorded losses and sound compacted files together hold every position of it: it
+  is then given up, the records go on without it, `backed_up_through` passes it, and `SegmentDamaged` stays. A restore
+  from the bucket goes on above such a segment, while a later one was copied, and names its positions in `lost` and as
+  `data_lost` of the restored store (Q-13889). The release leaves the segment, and every later one while its file is
+  still on disk, as they are: their local copies stay until a repair brings the segment back (Q-13890).
+  A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 - **The check of the bucket** (spec §8 Hashes, Self-repair). Once per `scrub.period` the `kvik-backup` thread lists the

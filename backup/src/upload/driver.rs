@@ -17,7 +17,8 @@ use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
 use sha2::{Digest, Sha256};
 
-use super::queue::{backed_up_through, fresh_copy, queue, ready, take};
+use super::behind::Behind;
+use super::queue::{backed_up_through, fresh_copy, given_up, queue, ready, take};
 use super::{BackupDriver, Progress, Refused, Step, UploadConfig, UploadError};
 use crate::claim;
 use crate::envelope::{Envelope, EnvelopeError};
@@ -57,6 +58,7 @@ pub struct Uploader<S, E, M> {
     pub(super) top: u64,
     /// The epoch of the latest marker followed by a claims read that found none (A1.4).
     pub(super) vouched: u64,
+    behind: Behind,
 }
 
 /// Where the record uploads stand: read from the bucket at the first step, then kept (Q-282).
@@ -130,9 +132,14 @@ pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
 }
 
-/// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
+/// A local file that does not read, or is too large for one object, is reported by name, so the stall says which
+/// (backup-81d 3.6).
 fn named(e: Stop, d: &FileDescription) -> Stop {
     match e {
+        Stop::Fail(UploadError::Io(source)) => Stop::Fail(UploadError::LocalFile {
+            file: d.file_ref(),
+            source,
+        }),
         Stop::Fail(UploadError::Envelope(EnvelopeError::TooLarge { size })) => {
             Stop::Fail(UploadError::TooLarge {
                 file: d.file_ref(),
@@ -171,6 +178,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             diverged: None,
             top: 0,
             vouched: 0,
+            behind: Behind::default(),
         }
     }
 
@@ -196,7 +204,14 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         match self.advance(now).await {
             Ok(moved) => {
                 self.attempt = 0;
-                self.progress.failing_since = None;
+                match self.behind.text() {
+                    // Progress above a file left behind ends no failure.
+                    Some(text) => {
+                        self.progress.last_error = Some(text.into());
+                        self.progress.failing_since.get_or_insert(now);
+                    }
+                    None => self.progress.failing_since = None,
+                }
                 if moved { Step::Progress } else { Step::Idle }
             }
             Err(Stop::Retry(error)) => {
@@ -246,24 +261,36 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             return Ok(true);
         }
         self.vouch_marker(snap.generation()).await?;
-        let front = self.cursor.as_ref().and_then(|c| c.pending.front());
-        if let Some(u) = front
-            && ready(&u.record, snap, |d| self.on_disk(d))
-            // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
-            && !(u.record.epoch == snap.last_epoch() && u.record.body == Body::Empty)
-        {
-            let u = u.clone();
-            self.upload_record(&u, now).await?;
-            return Ok(true);
+        loop {
+            // Asked again after each file left behind: giving one up may let its record go.
+            let front = self.cursor.as_ref().and_then(|c| c.pending.front());
+            if let Some(u) = front
+                && ready(&u.record, snap, &self.behind, |d| self.on_disk(d))
+                // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
+                && !(u.record.epoch == snap.last_epoch() && u.record.body == Body::Empty)
+            {
+                let u = u.clone();
+                self.upload_record(&u, now).await?;
+                return Ok(true);
+            }
+            let queued = queue(snap, &self.behind, |d| self.on_disk(d));
+            self.behind
+                .keep(|f| queued.iter().any(|e| e.description.file_ref() == f));
+            let Some(e) = queued.into_iter().find(|e| !self.behind.tried(e)).cloned() else {
+                return self
+                    .behind
+                    .report()
+                    .map_or(Ok(false), |x| Err(Stop::Fail(x)));
+            };
+            match self.upload_file(&e, snap, now).await {
+                Ok(()) => {
+                    self.behind.done(e.description.file_ref());
+                    return Ok(true);
+                }
+                Err(Stop::Fail(x)) => self.behind.note(&e, x).map_err(Stop::Fail)?,
+                Err(stop) => return Err(stop),
+            }
         }
-        let Some(e) = queue(snap, |d| self.on_disk(d))
-            .first()
-            .map(|e| (*e).clone())
-        else {
-            return Ok(false);
-        };
-        self.upload_file(&e, snap, now).await?;
-        Ok(true)
     }
 
     /// `STORE` before any other object (spec §8 Deep). `Ok(true)` if it was uploaded now.
@@ -344,6 +371,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 
     fn refresh(&mut self, snap: &Catalogue) -> Out<()> {
+        self.behind.follow(snap);
         let Some(c) = self.cursor.as_mut() else {
             return Ok(());
         };
@@ -425,8 +453,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
                 _ => {}
             }
         }
-        let path = self.local_path(d)?;
-        let plain = self.read_local(path).map_err(|e| named(e, d))?;
+        let plain = self
+            .local_path(d)
+            .and_then(|p| self.read_local(p))
+            .map_err(|e| named(e, d))?;
         if sha256(&plain) != d.hash {
             return Err(Stop::Fail(UploadError::LocalHash { file: d.file_ref() }));
         }
@@ -603,7 +633,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 
     fn count_queue(&mut self, snap: &Catalogue) {
-        let q: Vec<FileDescription> = queue(snap, |d| self.on_disk(d))
+        let q: Vec<FileDescription> = queue(snap, &self.behind, |d| self.on_disk(d))
             .iter()
             .map(|e| e.description.clone())
             .collect();
@@ -622,7 +652,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     fn update_progress(&mut self, snap: &Catalogue) {
         self.count_queue(snap);
         if let Some(c) = self.cursor.as_ref() {
-            self.progress.backed_up_through = backed_up_through(c, snap);
+            let given_up = |e: &FileEntry| {
+                given_up(e, snap, &self.behind, &|d: &FileDescription| {
+                    self.on_disk(d)
+                })
+            };
+            let through = backed_up_through(c, snap, given_up);
+            self.progress.backed_up_through = through;
         }
     }
 }
@@ -645,5 +681,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
 
     fn recount(&mut self) {
         self.count_queue(&self.manifest.snapshot());
+    }
+
+    fn take_damaged(&mut self) -> Vec<FileRef> {
+        self.behind.take_damaged()
     }
 }
