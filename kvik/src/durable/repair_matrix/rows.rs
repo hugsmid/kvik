@@ -196,61 +196,60 @@ fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded()
     assert!(!p.excused(&refusal(&p, LOWER)));
 }
 
-/// Q-13114, Q-13718: a directory written later in the writer's run counts the losses its start read, so none serves a
-/// new reader until the store is opened again.
+/// Q-13114, Q-13718: the loss makes a series directory due, judged without the lost file, and the first one serves a new
+/// reader, which then opens no compacted file.
 #[test]
-fn a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whatever_it_writes() {
+fn a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_the_run() {
     let mut p = Pair::new(Base::Released, quiet());
     p.w.shutdown().unwrap();
-    p.config.log.seal_interval = Duration::from_millis(200);
     // No merge replaces the damaged files as the clock moves.
     p.config.compaction.enabled = false;
     LOG_ON_ENV_CLOCK.set(true);
     p.w = Writer::open(&p.config).unwrap();
     LOG_ON_ENV_CLOCK.set(false);
     p.tasks = Tasks::new(&p.w, &p.config);
-    let newest = |p: &Pair| -> Option<PathBuf> {
+    let directories = |p: &Pair| -> BTreeSet<PathBuf> {
         let all = p.fs.paths().into_iter();
         all.filter(|f| f.extension().is_some_and(|e| e == "sdir"))
-            .max()
+            .collect()
     };
-    let until = |f: &dyn Fn() -> bool| {
+    let until = |what: &str, f: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !f() {
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < deadline, "{what}");
+            p.clock.advance(Duration::from_millis(100));
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    // Seals and waits for the directory that covers it.
-    let writes = |p: &Pair| {
-        let before = newest(p);
-        let (at, text) = (p.clock.wall(), Value::Text("LATER".into()));
-        base::commit(&p.w, &[Reading::new(Built::get().note, at, text)], None);
-        until(&|| {
-            p.clock.advance(Duration::from_secs(60));
-            newest(p) != before
-        });
+    let read = |p: &Pair| -> Result<bool, String> {
+        let r = p.reader()?;
+        let losses = r.losses().map_err(|e| e.to_string())?;
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].recorded);
+        Ok(r.seeded())
     };
-    let refused = |p: &Pair| {
-        let read = p.reader().map(|r| r.losses().map_err(|e| e.to_string()));
-        let e = read.and_then(|r| r).err();
-        e.is_some_and(|e| e.contains("could not be read over a released prefix"))
-    };
-    writes(&p);
-    // The twin takes no part: it has none of the texts above.
+    // The start's own work is done: no write but the loss's is due.
+    until("the start's directory", &|| {
+        p.reader().is_ok_and(|r| r.losses().is_ok() && r.seeded())
+    });
+    // The twin takes no part.
     for role in [ONE, TWO] {
-        p.poke(role);
-        p.tasks.check(p.file(role).file_id);
+        let f = p.file(role);
+        p.fs.poke(
+            &final_path(Path::new(DIR), f.generation, f.file_id),
+            64,
+            b"XXXXXXXX",
+        );
+        p.tasks.check(f.file_id);
     }
+    let before = directories(&p);
     p.w.record_file_lost(p.call(ONE)).unwrap();
-    for _ in 0..3 {
-        writes(&p);
-        assert!(refused(&p));
-    }
+    until("the next directory", &|| directories(&p) != before);
+    assert_eq!(read(&p), Ok(true));
     assert_eq!(p.reader().unwrap().attention(), p.w.attention());
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
-    until(&|| !refused(&p));
+    until("a read after the restart", &|| read(&p).is_ok());
 }
 
 #[test]

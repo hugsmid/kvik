@@ -24,9 +24,9 @@ use std::sync::atomic::Ordering;
 
 type Counts = Result<Vec<u64>, String>;
 
-const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
+pub(super) const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
-fn open(r: &Rig) -> Arc<Writer> {
+pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
     let w = Writer::open(&r.config);
     HAND_STEPPED_AT_OPEN.set(false);
@@ -36,24 +36,35 @@ fn open(r: &Rig) -> Arc<Writer> {
 /// A compacted run whose facts lie two weeks apart, the positions of one file inside the range of the other's, under
 /// a tree only the test steps; its segments, released and unlinked or kept.
 fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+    let facts = [
+        [(0, 2 * WEEK), (0, 1), (0, 2)],
+        [(0, 3), (0, 2 * WEEK + 1), (0, 4)],
+    ];
+    let (r, w, ids, segments) = files_of(name, released, &["a/b/c"], &facts);
+    (r, w, ids[0], segments)
+}
+
+/// [`two_files`] of `facts`: of each segment's three, the series and `t`, the last put once it seals and so in
+/// the next. The first two segments are compacted, by week.
+pub(super) fn files_of(
+    name: &str,
+    released: bool,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>, Vec<FileDescription>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
     let w = open(&r);
-    let spec = SeriesSpec::new(
-        "a/b/c",
-        Kind::Gauge {
-            value: ValueType::F64,
-        },
-        "W",
-    )
-    .expected_interval(Duration::from_secs(5));
-    let id = w.define(&spec).unwrap();
-    let put = |t: i64| put(&w, id, t);
-    for (k, ts) in [[2 * WEEK, 1, 2], [3, 2 * WEEK + 1, 4]]
-        .into_iter()
-        .enumerate()
-    {
+    let define = |name: &&str| {
+        let value = ValueType::F64;
+        let spec = SeriesSpec::new(*name, Kind::Gauge { value }, "W");
+        w.define(&spec.expected_interval(Duration::from_secs(5)))
+            .unwrap()
+    };
+    let ids: Vec<SeriesId> = series.iter().map(define).collect();
+    let put = |(series, t): (usize, i64)| put(&w, ids[series], t);
+    for (k, ts) in facts.iter().copied().enumerate() {
         put(ts[0]);
         put(ts[1]);
         r.clock.advance(SEAL + Duration::from_secs(1));
@@ -67,7 +78,7 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
     if released {
         unlink(&r, &segments);
     }
-    (r, w, id, segments)
+    (r, w, ids, segments)
 }
 
 fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
@@ -75,16 +86,16 @@ fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }
 
-fn width(f: &FileDescription) -> u64 {
+pub(super) fn width(f: &FileDescription) -> u64 {
     f.range.map_or(0, |(a, b)| b.1 - a.1)
 }
 
-fn reader(r: &Rig) -> Arc<DurableReader> {
+pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
 }
 
 /// Waits until this run's series directory is on disk, so that a reader opened next continues it.
-fn directory_written(r: &Rig) {
+pub(super) fn directory_written(r: &Rig) {
     until("a series directory", || {
         r.clock.advance(Duration::from_millis(100));
         let next = reader(r);

@@ -16,8 +16,11 @@ use kvik_log::store::LOG_DIR;
 use super::acks::identities;
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
+use super::derived::lost::LostSeries;
 use super::manifest::{DriveError, StoreManifest};
+use super::read::chunk_source::series_in;
 use super::release::DeviceReadBack;
+use super::tree::Relisted;
 use super::*;
 use crate::lost::{
     Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss,
@@ -176,14 +179,62 @@ impl Writer {
             stamp: None,
             positions: Some(positions),
         };
-        d.append(Body::LostRange(lost), wall)
-            .map_err(|_| self.append_failed())?;
+        self.append_loss(&mut d, &judged.desc, lost, wall)?;
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
         self.latch.mark_lost((judged.desc.generation, f.file_id));
         let ids = naming(d.appender().catalogue(), f);
         drop(d);
         drop(job);
         self.report_of(&ids).map(|r| (Some(r), abandoned))
+    }
+
+    /// W2, and the series directory's fold judged without the file before the loss counts in one (`format.md` A.18,
+    /// Q-13718). Before the retire, whose failure leaves the loss recorded.
+    fn append_loss(
+        &self,
+        d: &mut StoreManifest,
+        desc: &FileDescription,
+        lost: LostRange,
+        wall: i64,
+    ) -> Result<(), RecordLostError> {
+        let series = self.series_lost(d.appender().catalogue(), desc);
+        let held = self.made.fold.hold();
+        let first = lost.first;
+        let recorded = |l: &Loss| {
+            let (a, z) = l.extent();
+            a <= first && first <= z
+        };
+        let covered = held.counts(first) || d.appender().catalogue().losses().any(recorded);
+        if covered && kvik_log::directory::mark_series_void(&*self.env.fs, &self.dir).is_err() {
+            held.unrecorded();
+            return Err(self.append_failed());
+        }
+        if d.append(Body::LostRange(lost.clone()), wall).is_err() {
+            if covered {
+                // The record may be there all the same.
+                self.made.fold.give_up();
+            }
+            return Err(self.append_failed());
+        }
+        held.judge(&series, &lost);
+        Ok(())
+    }
+
+    /// The series the file may have held: those of its index, else those whose names its layout does not leave out.
+    fn series_lost(&self, c: &Catalogue, desc: &FileDescription) -> LostSeries {
+        let key = (desc.generation, desc.file_id);
+        if let Some(s) = series_in(&*self.env.fs, &self.dir, self.store_id, key) {
+            return LostSeries::These(s);
+        }
+        let names = Relisted::of(c, desc.file_ref(), 0);
+        // Not waited for under the manifest slot; without the names every series is judged.
+        let out = self.decider.try_lock().map(|d| {
+            let all = d.registry.iter();
+            all.filter(|x| !names.holds(&x.def.name))
+                .map(|x| x.def.id)
+                .collect()
+        });
+        LostSeries::Not(out.unwrap_or_default())
     }
 
     /// Refuses `Backup` while a copy of the live file `f` may still come: asked before a known damaged file is read and

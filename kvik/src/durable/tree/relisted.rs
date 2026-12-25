@@ -40,7 +40,8 @@ impl Relisted {
             .collect()
     }
 
-    fn holds(&self, name: &str) -> bool {
+    /// Whether the file may hold a series named `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
         self.names
             .as_ref()
             .is_none_or(|(a, b)| a.as_str() <= name && name <= b.as_str())

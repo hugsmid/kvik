@@ -3,6 +3,7 @@
 //! directory records, each read with the file reader's checks (`format-compacted.md` B.1). A file that fails a check
 //! is marked damaged (C2b2) and every read over it is an error naming it, never fewer rows (V-4).
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -459,6 +460,26 @@ fn open_live(
         file_id: f.file_id,
     };
     Ok((path, CompactedFile::open(At(file, len), &id, None)))
+}
+
+/// The series the index of compacted file `file_id` lists; `None` where the file or its index cannot be read.
+pub(crate) fn series_in(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    (generation, file_id): (u32, u64),
+) -> Option<BTreeSet<u32>> {
+    let file = fs
+        .open(&final_path(dir, generation, file_id), OpenMode::Read)
+        .ok()?;
+    let len = file.len().ok()?;
+    let id = Identity {
+        store_id,
+        generation,
+        file_id,
+    };
+    let index = CompactedFile::open(At(file, len), &id, None).and_then(|f| f.index());
+    Some(index.ok()?.iter().map(|e| e.series_id).collect())
 }
 
 pub(crate) type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
