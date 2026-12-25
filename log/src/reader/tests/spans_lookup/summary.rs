@@ -190,7 +190,7 @@ fn a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again() {
     let mut r = w.reader();
     let wanted = [all_of(1)];
     assert_eq!(look(&mut r, &wanted).released, None);
-    assert!(r.caches.stood.contains(&all[0].file_id));
+    assert!(r.caches.stood.contains_key(&all[0].file_id));
     let bounded = after(&w, all[2]);
     let short = after(&w, all[1]);
     record_released(&w.fs, &all[..3]);
@@ -211,7 +211,7 @@ fn a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again() {
     assert!(
         all[..3]
             .iter()
-            .all(|n| !r.caches.stood.contains(&n.file_id))
+            .all(|n| !r.caches.stood.contains_key(&n.file_id))
     );
     // Every later lookup whose bounds admit what was released says so, even one of other times.
     assert_eq!(look(&mut r, &elsewhere).released, got.released);

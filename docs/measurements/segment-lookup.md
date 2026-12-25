@@ -55,8 +55,9 @@ Medians, the worst run in brackets, in milliseconds.
 ## Reading them
 - The warm budget for an hour of one series and for a fact at a time is a median of 5 ms. All six figures at 105,120
   segments are within it, the slowest at 2.1 ms.
-- The tables are of `f19d45a9`. The warm runs were made again after later fixes to the reader, on a store built anew:
-  1.31, 2.04 and 2.71 ms for an hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
+- The columns headed *before* are of `01361147`. All others, warm, cold and the rows of the first read, are of
+  `f19d45a9`. The warm runs alone were made again, after `e14b29c8`, on a store built anew: 1.31, 2.04 and 2.71 ms for an
+  hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
 - The whole program again at `c04810cf`, on a store built anew of 105,120 segments, medians for recent, middle and old: an
   hour 1.14, 1.46 and 1.44 ms warm and 13.0, 11.1 and 11.3 ms cold, `at` 0.21, 0.50 and 0.52 ms warm and 4.6, 4.1 and
   4.3 ms cold. The first read took 1.7 s warm and 13.9 s cold and added 9.1 to 10.9 MB, most often 9.3 MB; the first after
@@ -72,6 +73,7 @@ Medians, the worst run in brackets, in milliseconds.
   a median of 5.4 ms when read soon after the page cache had been dropped, 2.0 ms with it filled.
 
 ## Limits
-One container and one virtual disk; no run on dedicated hardware. One shape of store: a series that is silent for most of
-the segments, facts that arrive late and compacted stores were not measured. `at` still searches back from the time asked
-for in doubling spans, so a series silent for long before it costs more than here.
+Nothing here was measured again after those runs; the reader has changed since. One container and one virtual disk; no
+run on dedicated hardware. One shape of store: a series that is silent for most of the segments, facts that arrive late
+and compacted stores were not measured. `at` still searches back from the time asked for in doubling spans, so a series
+silent for long before it costs more than here.

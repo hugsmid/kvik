@@ -332,13 +332,13 @@ fn a_segment_taken_from_then_released_leaves_the_next_lookup_complete() {
     let all = w.sealed();
     let mut r = w.reader();
     let first = r.lookup(&wanted, &|_, _, _| false).unwrap();
-    assert!(first.complete == [true] && r.caches.stood.contains(&all[0].file_id));
+    assert!(first.complete == [true] && r.caches.stood.contains_key(&all[0].file_id));
     super::continuity::list_sealed(&w.fs, &all);
     super::continuity::record_released(&w.fs, &all[..1]);
     w.fs.remove_file(&w.path(all[0])).unwrap();
     let again = r.lookup(&wanted, &|_, _, _| false).unwrap();
     assert_eq!(again.complete, [true]);
-    assert!(!r.caches.stood.contains(&all[0].file_id));
+    assert!(!r.caches.stood.contains_key(&all[0].file_id));
 }
 
 #[test]

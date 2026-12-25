@@ -49,7 +49,7 @@ pub struct Planned {
 #[derive(Debug, Default)]
 pub struct Ran {
     failed: Vec<usize>,
-    took: Vec<u64>,
+    took: Vec<SegmentName>,
 }
 
 impl Planned {
@@ -91,6 +91,7 @@ impl Planned {
             generation: self.generation,
             last_sequence: self.last_sequence,
             mark_file: self.mark_file,
+            planned_end: Some(job.batch_bytes + HEADER_LEN as u64),
             lost,
             budget: &self.budget,
             above: self.above,
@@ -114,7 +115,7 @@ impl Planned {
                 Some(()) => {
                     out.segments_listed += 1;
                     if out.facts.len() > before {
-                        ran.took.push(job.name.file_id);
+                        ran.took.push(job.name);
                     }
                 }
                 None => {
@@ -242,10 +243,13 @@ impl LogReader {
         ran: Ran,
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<(), ReaderError> {
-        self.caches.stood.extend(ran.took);
+        for n in ran.took {
+            self.caches.stood.insert(n.file_id, n.generation);
+        }
         if out.overflowed {
             return Ok(());
         }
+        let mark = (planned.generation, planned.mark_file);
         let start = out.facts.len();
         for k in ran.failed {
             let job = &planned.jobs[k];
@@ -253,13 +257,20 @@ impl LogReader {
             let query = planned.query(job, lost);
             let read = self.lookup_segment(job.name, ScanLimit::End, &query, &mut out.facts);
             if out.facts.len() > before {
-                self.caches.stood.insert(job.name.file_id);
+                self.caches
+                    .stood
+                    .insert(job.name.file_id, job.name.generation);
             }
-            if !read {
-                self.released_under(job.name)?;
+            if !read.whole {
+                self.released_under(job.name, mark)?;
                 for &i in &job.candidates {
                     out.complete[i] = false;
                 }
+            }
+            if let Some(n) = read.moved
+                && !self.end_explained(n, mark, lost)?
+            {
+                out.complete.fill(false);
             }
             self.caches.trim();
             if planned.budget.over() {

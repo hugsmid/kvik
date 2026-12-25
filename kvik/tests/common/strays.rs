@@ -208,13 +208,15 @@ impl Rig {
         panic!("{:?} not released: {m:?}", self.segments());
     }
 
-    /// Wakes the job, and waits until its release figures stand still.
+    /// Wakes the job, and waits until it neither reads nor writes and its release figures stand still: a merge under way
+    /// comes before a release, and a stop throws it away.
     fn quiet(&mut self) {
         self.settle();
         let (mut last, mut same) = (None, 0);
         for _ in 0..400 {
             let m = self.store().stats().maintenance;
             let now = (
+                (m.bytes_read, m.bytes_written, m.work_time),
                 m.released_segments,
                 m.awaiting_release_bytes,
                 m.awaiting_release,

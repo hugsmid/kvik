@@ -144,11 +144,7 @@ impl LogReader {
                 Ok(Step::Again) => Gaps::Again,
                 Ok(Step::GivenUp) => Gaps::GivenUp,
                 Err(ReaderError::SegmentMissing { file_id }) => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(file_id, mark.generation)
-                    {
-                        return Err(e);
-                    }
+                    self.unless_released(file_id, mark.generation)?;
                     p.out.complete.fill(false);
                     return Ok(true);
                 }
@@ -164,7 +160,7 @@ impl LogReader {
                 Gaps::GivenUp => return Ok(false),
             }
         }
-        if self.adrift(mark.generation) {
+        if self.adrift(mark.segment()) {
             p.out.complete.fill(false);
         }
         let Some(within) = self.plan_chosen(p, &seen)? else {
@@ -214,12 +210,13 @@ impl LogReader {
     }
 
     /// Whether a segment a fact was taken from is gone though the summary never held it, and no record says why.
-    pub(super) fn adrift(&mut self, generation: u32) -> bool {
+    pub(super) fn adrift(&mut self, mark: (u32, u64)) -> bool {
         let Some(slots) = self.caches.slots.as_mut().filter(|s| !s.adrift.is_empty()) else {
             return false;
         };
-        let adrift = std::mem::take(&mut slots.adrift);
-        let still = self.unreleased(adrift.clone(), generation);
+        let mut adrift = std::mem::take(&mut slots.adrift);
+        let still = self.unreleased(adrift.clone(), mark);
+        adrift.retain(|id| self.caches.stood.contains_key(id));
         if still && let Some(slots) = &mut self.caches.slots {
             slots.adrift = adrift;
         }
@@ -330,11 +327,7 @@ impl LogReader {
             Ok(false) => {}
             Ok(true) => p.out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, p.mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, p.mark.generation)?;
                 p.out.complete.fill(false);
             }
             Err(e) => return Err(e),
@@ -350,11 +343,7 @@ impl LogReader {
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, mark.generation)?;
                 p.out.complete.fill(false);
                 return Ok(());
             }
@@ -367,7 +356,7 @@ impl LogReader {
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         let ids = |of: &[SegmentName]| of.iter().map(|n| n.file_id).collect::<Vec<_>>();
         self.caches.by_slots = false;
-        if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.generation) {
+        if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.segment()) {
             self.caches.listed = Some(ids(&names));
             #[cfg(test)]
             {
@@ -452,6 +441,7 @@ impl LogReader {
             generation: mark.generation,
             last_sequence: mark.last_sequence,
             mark_file: mark.file_id,
+            planned_end: None,
             lost: p.lost,
             budget: &p.budget,
             above: p.within.above,
@@ -461,13 +451,18 @@ impl LogReader {
         let before = p.out.facts.len();
         let read = self.lookup_segment(name, limit, &query, &mut p.out.facts);
         if p.out.facts.len() > before {
-            self.caches.stood.insert(name.file_id);
+            self.caches.stood.insert(name.file_id, name.generation);
         }
-        if !read {
-            self.released_under(name)?;
+        if !read.whole {
+            self.released_under(name, mark.segment())?;
             for i in candidates {
                 p.out.complete[i] = false;
             }
+        }
+        if let Some(n) = read.moved
+            && !self.end_explained(n, mark.segment(), p.lost)?
+        {
+            p.out.complete.fill(false);
         }
         // After each segment, so that a lookup over many segments holds at most the bound too.
         self.caches.trim();

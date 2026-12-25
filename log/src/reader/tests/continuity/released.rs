@@ -114,7 +114,7 @@ fn position_at_after_a_release_of_segments_an_earlier_lookup_read_is_complete() 
     assert_eq!(after.position, before.position);
 }
 
-fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Counting>) {
+pub(super) fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Counting>) {
     let c = Arc::new(Counting {
         inner: fs.clone(),
         manifest_opens: std::sync::atomic::AtomicU64::new(0),

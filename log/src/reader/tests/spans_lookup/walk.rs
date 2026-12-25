@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 
+use super::replaced::drop_last;
 use super::*;
+
+mod histories;
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -21,6 +24,12 @@ enum Op {
     Remove(u16),
     /// Puts a removed segment back as it was.
     Return(u16),
+    /// Records every position of a sealed segment lost and removes it.
+    Lose(u16),
+    /// The same with a loss that is short by its first position or, if set, its last.
+    LosePart(u16, bool),
+    /// Replaces a sealed segment by one without its last batch, recorded lost.
+    Drop(u16),
     /// Damages a byte of a sealed segment, in the part of it given.
     Damage(u16, Part, u16),
     Restore,
@@ -62,6 +71,9 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (1u8..4).prop_map(Op::ReleaseOwn),
         2 => any::<u16>().prop_map(Op::Remove),
         2 => any::<u16>().prop_map(Op::Return),
+        3 => any::<u16>().prop_map(Op::Lose),
+        1 => (any::<u16>(), any::<bool>()).prop_map(|(n, last)| Op::LosePart(n, last)),
+        2 => any::<u16>().prop_map(Op::Drop),
         2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
         1 => Just(Op::Restore),
     ]
@@ -103,6 +115,10 @@ struct History {
     /// The removed ones' files, and those put back since.
     away: BTreeMap<u64, (SegmentName, Vec<u8>)>,
     returned: BTreeSet<u64>,
+    /// Removed with all of it recorded lost.
+    lost: BTreeSet<u64>,
+    /// The positions of batches a segment was replaced without.
+    cut: BTreeSet<Position>,
     damaged: BTreeSet<u64>,
     /// The segments in use when a restore took them away.
     dropped: BTreeSet<u64>,
@@ -118,6 +134,8 @@ impl History {
             removed: BTreeSet::new(),
             away: BTreeMap::new(),
             returned: BTreeSet::new(),
+            lost: BTreeSet::new(),
+            cut: BTreeSet::new(),
             damaged: BTreeSet::new(),
             dropped: BTreeSet::new(),
         };
@@ -175,13 +193,22 @@ impl History {
         let below: BTreeSet<u64> = (self.facts.iter().map(|f| f.file_id))
             .filter(|id| *id < self.w.mark().file_id)
             .collect();
-        let sealed = |id: &u64| {
-            let gone = self.removed.contains(id) || self.released.contains(id);
-            gone || self.w.sealed().iter().any(|n| n.file_id == *id)
-        };
+        let sealed = |id: &u64| self.gone(id) || self.w.sealed().iter().any(|n| n.file_id == *id);
         while !below.iter().all(sealed) {
             std::thread::yield_now();
         }
+    }
+
+    /// Whether a reader that took a fact from the segment is held back by its absence, now or before it came back.
+    fn held_back(&self, id: &u64) -> bool {
+        let gone = [&self.removed, &self.dropped, &self.returned];
+        gone.iter().any(|of| of.contains(id)) || self.lost.contains(id) && self.beside_untold(*id)
+    }
+
+    /// Whether the segment was taken away, by a restore apart.
+    fn gone(&self, id: &u64) -> bool {
+        let of = [&self.removed, &self.released, &self.lost];
+        of.into_iter().any(|s| s.contains(id))
     }
 
     fn apply(mut self, op: Op) -> History {
@@ -237,6 +264,43 @@ impl History {
                     self.returned.insert(id);
                 }
             }
+            Op::Lose(k) | Op::LosePart(k, _) => {
+                if !sealed.is_empty() {
+                    let n = *pick(k, &sealed);
+                    let of = self.facts.iter().filter(|f| f.file_id == n.file_id);
+                    let of = of.filter(|f| !self.cut.contains(&f.at));
+                    let of: Vec<u64> = of.map(|f| f.at.sequence).collect();
+                    let (first, last) = (of[0], of[of.len() - 1]);
+                    let (range, into) = match op {
+                        Op::LosePart(_, true) => ((first, last - 1), &mut self.removed),
+                        Op::LosePart(..) => ((first + 1, last), &mut self.removed),
+                        _ => ((first, last), &mut self.lost),
+                    };
+                    if range.0 <= range.1 {
+                        record_lost_in(&self.w.fs, n.generation, n.file_id, range);
+                    }
+                    into.insert(n.file_id);
+                    remove(&self.w, &[n]);
+                }
+            }
+            Op::Drop(k) => {
+                let more = |n: &&SegmentName| {
+                    let of = self.facts.iter().filter(|f| f.file_id == n.file_id);
+                    let of = of.filter(|f| !self.cut.contains(&f.at));
+                    let calls: BTreeSet<i64> = of.map(|f| f.committed).collect();
+                    calls.len() > 1 && !self.damaged.contains(&n.file_id)
+                };
+                let more: Vec<_> = sealed.iter().filter(more).collect();
+                if !more.is_empty() {
+                    let n = **pick(k, &more);
+                    let (first, last) = drop_last(&self.w, n);
+                    record_lost_in(&self.w.fs, n.generation, n.file_id, (first, last));
+                    self.cut.extend((first..=last).map(|sequence| Position {
+                        generation: n.generation,
+                        sequence,
+                    }));
+                }
+            }
             Op::Damage(k, part, at) => {
                 let whole: Vec<_> = sealed
                     .iter()
@@ -254,10 +318,9 @@ impl History {
                 self.away.clear();
                 let kept: BTreeSet<u64> = sealed.iter().map(|n| n.file_id).collect();
                 (self.w, _) = restore(self.w, self.generation);
-                self.facts.retain(|f| {
-                    let id = &f.file_id;
-                    kept.contains(id) || self.removed.contains(id) || self.released.contains(id)
-                });
+                let mut facts = std::mem::take(&mut self.facts);
+                facts.retain(|f| kept.contains(&f.file_id) || self.gone(&f.file_id));
+                self.facts = facts;
             }
         }
         self
@@ -276,11 +339,37 @@ impl History {
         self.w.fs.poke(&path, at, &[!bytes[at]]);
     }
 
-    /// Whether a reader that took a fact from `file_id` may have found it gone.
-    fn gone(&self, file_id: &u64) -> bool {
-        [&self.removed, &self.dropped, &self.returned]
-            .iter()
-            .any(|of| of.contains(file_id))
+    /// Whether where the lost segment `file_id` began or ended cannot be told (Q-13453): it was the last of its
+    /// generation, one above it is released, one missing beside it is not accounted for or does not read, or it is the
+    /// lowest above a prefix released in a newer generation too.
+    fn beside_untold(&self, file_id: u64) -> bool {
+        let of = |id: u64| {
+            let f = self.facts.iter().find(|f| f.file_id == id);
+            f.map(|f| f.at.generation)
+        };
+        let g = of(file_id);
+        let own = |id: &u64| of(*id) == g;
+        let sealed = self.w.sealed();
+        let mut there = sealed.iter().map(|n| n.file_id).filter(own);
+        let below = there.clone().rfind(|id| *id < file_id);
+        let above = there.find(|id| *id > file_id);
+        let mark = self.w.mark();
+        let above = above.or((g == Some(mark.generation)).then_some(mark.file_id));
+        let Some(above) = above else {
+            return true;
+        };
+        let mut missing = self
+            .removed
+            .range(below.unwrap_or(0)..above)
+            .filter(|id| own(id));
+        let mut released = self.released.range(file_id..).filter(|id| own(id));
+        let under = self.released.range(below.unwrap_or(0)..file_id).any(own);
+        let newer = self.released.iter().any(|id| of(*id) > g);
+        missing.next().is_some()
+            || released.next().is_some()
+            || (under && newer)
+            || self.damaged.contains(&above)
+            || below.is_some_and(|id| self.damaged.contains(&id))
     }
 
     /// Whether nothing could tell that `file_id` is missing: no segment lies below it, or its neighbours' positions do
@@ -332,7 +421,10 @@ impl Lives {
     /// Whether a segment is back that its summary, built while that was away, may never have met, with no gap to say
     /// so (Q-13864).
     fn unmet(&self, h: &History) -> bool {
-        self.kept && !h.returned.is_subset(&self.knew)
+        self.kept
+            && h.returned
+                .difference(&h.lost)
+                .any(|id| !self.knew.contains(id))
     }
 }
 
@@ -351,7 +443,7 @@ fn look(
     within: Within,
     walked: Option<&Lookup>,
 ) -> Result<Option<Lookup>, TestCaseError> {
-    let gone = |id: &u64| h.removed.contains(id);
+    let gone = |id: &u64| h.held_back(id);
     let mut got = l.r.lookup_within(wanted, &NONE, within);
     if matches!(got, Err(ReaderError::Released { .. })) {
         prop_assert!(!h.released.is_empty());
@@ -404,6 +496,9 @@ fn look(
                     "{:?} released, not said",
                     f
                 );
+                continue;
+            }
+            if h.lost.contains(&id) || h.cut.contains(&f.at) {
                 continue;
             }
             let passed = walked.is_some_and(|c| c.complete[i]);
@@ -479,9 +574,8 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
                 prop_assert_eq!(of(&got), of(&walked));
             }
             if walked.complete[i] && !got.complete[i] {
-                let gone = |id| h.gone(id);
-                let stood = l.took.iter().any(gone);
-                let hurt = !h.damaged.is_empty() && !h.removed.is_empty();
+                let stood = l.took.iter().any(|id| h.held_back(id));
+                let hurt = !h.damaged.is_empty() && !(h.removed.is_empty() && h.lost.is_empty());
                 prop_assert!(
                     stood || hurt,
                     "reader {}: {:?} is incomplete only here",
@@ -505,9 +599,10 @@ fn find(l: &mut Lives, at: i64) -> Result<CommitFind, ReaderError> {
 /// The last position committed by a time, by readers that may hold a summary, against a new one's listing.
 fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), TestCaseError> {
     let want = h.w.reader().position_at(at, &NONE).unwrap();
-    for l in lives {
-        let gone = |id| h.gone(id);
-        let stood = l.took.iter().any(gone);
+    // Q-13453: a summary cannot note the gap a lost segment leaves beside one that no longer reads.
+    let beside = h.lost.iter().any(|id| h.beside_untold(*id));
+    for (k, l) in lives.iter_mut().enumerate() {
+        let stood = l.took.iter().any(|id| h.held_back(id));
         let got = match find(l, at) {
             Ok(got) => got,
             Err(ReaderError::Released { .. }) if stood => continue,
@@ -520,7 +615,7 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             prop_assert!(got.released <= want.released, "at {}", at);
         }
         // A gap above the answer, which a listing passes over.
-        let told = !h.removed.is_empty() || stood;
+        let told = !h.removed.is_empty() || stood || (k == 0 && beside);
         prop_assert!(got.complete || !want.complete || told, "at {}", at);
     }
     Ok(())
@@ -596,124 +691,6 @@ fn history(ops: Vec<(Op, Option<Ask>)>) {
     for block_len in [None, Some(2)] {
         through(ops.clone(), 4 << 20, (4 << 20, block_len)).unwrap();
     }
-}
-
-#[test]
-fn a_segment_of_an_older_generation_released_after_a_restore_is_released() {
-    history(vec![(Op::Restore, Some(ALL)), (Op::Release(1), None)]);
-}
-
-#[test]
-fn a_segment_released_above_the_restored_ones_is_released() {
-    let write = (Op::Write(3, 40, 0), None);
-    history(vec![
-        write,
-        (Op::Seal, None),
-        (Op::Restore, None),
-        write,
-        (Op::Seal, None),
-        write,
-        (Op::Seal, Some(ALL)),
-        (Op::ReleaseOwn(1), Some(ALL)),
-    ]);
-    // The one below it is damaged once it is in the summary.
-    history(vec![
-        (Op::Restore, Some(ALL)),
-        (Op::Damage(17, Part::Header, 0), None),
-        (Op::Seal, Some(ALL)),
-        (Op::ReleaseOwn(1), None),
-    ]);
-    // One of the two is not in the summary yet.
-    history(vec![
-        (Op::Restore, None),
-        (Op::Seal, None),
-        (Op::Write(1, 1, 0), Some(ALL)),
-        (Op::Seal, None),
-        (Op::ReleaseOwn(2), None),
-    ]);
-}
-
-#[test]
-fn a_release_of_every_sealed_segment_is_said() {
-    history(vec![(Op::Restore, None), (Op::Release(3), None)]);
-}
-
-/// Between them one is gone with no record, and the summary holds none of them.
-#[test]
-fn segments_released_below_and_above_one_that_is_gone_are_released() {
-    history(vec![
-        (Op::Write(1, 24, 0), None),
-        (
-            Op::Release(2),
-            Some(Ask {
-                upto: Some(0),
-                ..ALL
-            }),
-        ),
-        (Op::Remove(0), None),
-        (Op::Seal, None),
-        (Op::Release(1), None),
-    ]);
-}
-
-/// Facts were taken from the last of the three segments alone.
-#[test]
-fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
-    for k in 700..740 {
-        let at = |k| Ask {
-            series: 1,
-            times: Some((k, k + 3)),
-            ..ALL
-        };
-        history(vec![
-            (Op::Restore, Some(at(2_000))),
-            (Op::Remove(1), None),
-            (Op::Release(1), Some(at(k))),
-        ]);
-    }
-}
-
-/// Q-13864: it was found back by a [`LogReader::position_at`], which builds no summary, and was gone again when a lookup
-/// built one.
-#[test]
-fn a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back() {
-    let one = |upto| {
-        Some(Ask {
-            series: 1,
-            upto,
-            ..ALL
-        })
-    };
-    for block_len in [None, Some(2)] {
-        let ops = vec![
-            (Op::Remove(0), one(Some(0)), vec![]),
-            (Op::Release(1), None, vec![]),
-            (Op::Remove(0), None, vec![(0, 0)]),
-            (Op::Return(0), None, vec![(0, 0)]),
-            (Op::Remove(0), None, vec![]),
-            (Op::Seal, one(None), vec![]),
-            (Op::Return(0), one(None), vec![]),
-        ];
-        through_as_of(ops, (4 << 20, block_len)).unwrap();
-    }
-}
-
-/// Q-13864: no lookup met that the lowest was gone before another, back, had the summary built again.
-#[test]
-fn a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back() {
-    let at = |k| {
-        Some(Ask {
-            times: Some((k, k)),
-            ..ALL
-        })
-    };
-    history(vec![
-        (Op::Seal, at(800)),
-        (Op::Remove(0), None),
-        (Op::Remove(1), at(1_500)),
-        (Op::Return(1), at(1_500)),
-        (Op::Return(0), Some(ALL)),
-    ]);
 }
 
 proptest! {

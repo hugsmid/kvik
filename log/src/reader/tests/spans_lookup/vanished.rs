@@ -523,3 +523,61 @@ fn a_segment_gone_unnoticed_is_not_forgotten_by_builds_that_fail() {
     assert!(whole(&got) && !got.facts.is_empty());
     assert!(r.caches.away.is_empty());
 }
+
+/// Facts were taken from each while it was the mark's, and it went before the summary took it (Q-13151).
+#[test]
+fn segments_gone_before_the_summary_took_them_are_forgotten_one_by_one_as_they_are_lost() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let mut r = w.reader();
+    let wanted = [all_of(1)];
+    let mut gone = Vec::new();
+    for sealed in [5, 7] {
+        w.advance(100);
+        let open = w.mark().file_id;
+        look(&mut r, &wanted);
+        assert!(r.caches.stood.contains_key(&open));
+        w.seal(sealed - gone.len());
+        let n = *w.sealed().iter().find(|n| n.file_id == open).unwrap();
+        gone.push((n, w.sequences(n)));
+        remove(&w, &[n]);
+        assert!(!whole(&look(&mut r, &wanted)));
+    }
+    assert!(gone[0].0.file_id + 1 < gone[1].0.file_id);
+    for (k, &(n, (first, last))) in gone.iter().enumerate() {
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            let all = k + 1 == gone.len();
+            assert_eq!(whole(&look(&mut r, &wanted)), all, "{k}");
+            assert!(!r.caches.stood.contains_key(&n.file_id));
+        }
+    }
+    let new = look(&mut w.reader(), &wanted);
+    assert!(whole(&new) && look(&mut r, &wanted).facts == new.facts);
+}
+
+/// What stood under a copy's name cannot be told from the copy, so the losses heal only a reader that took nothing there
+/// (Q-13151, Q-13455).
+#[test]
+fn a_reader_stays_incomplete_over_copies_whose_places_are_lost_and_a_new_one_does_not() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let mut r = w.reader();
+    let wanted = [all_of(1)];
+    assert!(whole(&look(&mut r, &wanted)));
+    let copy = w.fs.read(&w.path(all[6])).unwrap();
+    let gone: Vec<_> = all[2..5].iter().map(|&n| (n, w.sequences(n))).collect();
+    for &(n, _) in &gone {
+        remove(&w, &[n]);
+        put_back(&w, n, &copy);
+    }
+    for (k, &(n, (first, last))) in gone.iter().enumerate() {
+        assert!(!whole(&look(&mut w.reader(), &wanted)), "{k}");
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            assert!(!whole(&look(&mut r, &wanted)), "{k}");
+        }
+    }
+    assert!(whole(&look(&mut w.reader(), &wanted)));
+}

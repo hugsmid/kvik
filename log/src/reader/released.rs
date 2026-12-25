@@ -23,24 +23,43 @@ impl LogReader {
         }
     }
 
+    /// Fails with `Released` if [`LogReader::missing_or_released`] finds segment `file_id` released.
+    pub(super) fn unless_released(
+        &mut self,
+        file_id: u64,
+        generation: u32,
+    ) -> Result<(), ReaderError> {
+        match self.missing_or_released(file_id, generation) {
+            e @ ReaderError::Released { .. } => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Forgets each segment a lookup took a fact from that is unlisted because the manifest names it released: its
-    /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
+    /// facts are the compacted files' now (RC-18), and each that recorded losses hold (Q-13151). Whether one is gone with
+    /// no such record (Q-1066).
     pub(super) fn unreleased_gone(
         &mut self,
         listed: &std::collections::HashSet<u64>,
-        generation: u32,
+        mark: (u32, u64),
     ) -> bool {
         let gone = self.caches.stood_beside(listed);
-        self.unreleased(gone, generation)
+        self.unreleased(gone, mark)
     }
 
     /// [`LogReader::unreleased_gone`] of the segments `gone`.
-    pub(super) fn unreleased(&mut self, gone: Vec<u64>, generation: u32) -> bool {
-        let gone = self.unrecorded(gone, generation);
+    pub(super) fn unreleased(&mut self, gone: Vec<u64>, mark: (u32, u64)) -> bool {
+        let gone = self.unrecorded(gone, mark.0);
+        let gone = self.unlost(gone, mark);
+        self.unserved(&gone, mark.0)
+    }
+
+    /// Whether the segments `gone`, which no record accounts for, hold lookups back; if not, they are forgotten.
+    pub(super) fn unserved(&mut self, gone: &[u64], generation: u32) -> bool {
         // Q-11921: the caller serves part of this generation; the range hole check judges the gap.
         let served = self.served.contains_key(&generation);
         if served {
-            for file_id in &gone {
+            for file_id in gone {
                 self.caches.stood.remove(file_id);
             }
         }
@@ -68,13 +87,17 @@ impl LogReader {
 
     /// `Released` when segment `n`, which a read could not read, is absent by name, or a copy lies there, and the
     /// manifest names it released (RC-18, Q-7837); otherwise the read stays incomplete.
-    pub(super) fn released_under(&mut self, n: SegmentName) -> Result<(), ReaderError> {
+    pub(super) fn released_under(
+        &mut self,
+        n: SegmentName,
+        mark: (u32, u64),
+    ) -> Result<(), ReaderError> {
         if self.stands(n.file_id, n.generation)? {
             return Ok(());
         }
         match self.missing_or_released(n.file_id, n.generation) {
             e @ ReaderError::Released { .. } => {
-                self.release_slots();
+                self.release_slots(mark);
                 Err(e)
             }
             _ => Ok(()),

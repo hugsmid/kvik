@@ -961,6 +961,7 @@ mod files;
 mod lease;
 mod lookup;
 mod lookup_at;
+mod lost;
 mod lost_tail;
 mod manifest;
 mod missing_end;

@@ -1,0 +1,204 @@
+//! Single histories, each through a reader with a summary and one without.
+
+use super::*;
+
+#[test]
+fn a_segment_of_an_older_generation_released_after_a_restore_is_released() {
+    history(vec![(Op::Restore, Some(ALL)), (Op::Release(1), None)]);
+}
+
+#[test]
+fn a_segment_released_above_the_restored_ones_is_released() {
+    let write = (Op::Write(3, 40, 0), None);
+    history(vec![
+        write,
+        (Op::Seal, None),
+        (Op::Restore, None),
+        write,
+        (Op::Seal, None),
+        write,
+        (Op::Seal, Some(ALL)),
+        (Op::ReleaseOwn(1), Some(ALL)),
+    ]);
+    // The one below it is damaged once it is in the summary.
+    history(vec![
+        (Op::Restore, Some(ALL)),
+        (Op::Damage(17, Part::Header, 0), None),
+        (Op::Seal, Some(ALL)),
+        (Op::ReleaseOwn(1), None),
+    ]);
+    // One of the two is not in the summary yet.
+    history(vec![
+        (Op::Restore, None),
+        (Op::Seal, None),
+        (Op::Write(1, 1, 0), Some(ALL)),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(2), None),
+    ]);
+}
+
+#[test]
+fn a_release_of_every_sealed_segment_is_said() {
+    history(vec![(Op::Restore, None), (Op::Release(3), None)]);
+}
+
+/// Between them one is gone with no record, and the summary holds none of them.
+#[test]
+fn segments_released_below_and_above_one_that_is_gone_are_released() {
+    history(vec![
+        (Op::Write(1, 24, 0), None),
+        (
+            Op::Release(2),
+            Some(Ask {
+                upto: Some(0),
+                ..ALL
+            }),
+        ),
+        (Op::Remove(0), None),
+        (Op::Seal, None),
+        (Op::Release(1), None),
+    ]);
+}
+
+/// Facts were taken from the last of the three segments alone.
+#[test]
+fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
+    for k in 700..740 {
+        let at = |k| Ask {
+            series: 1,
+            times: Some((k, k + 3)),
+            ..ALL
+        };
+        history(vec![
+            (Op::Restore, Some(at(2_000))),
+            (Op::Remove(1), None),
+            (Op::Release(1), Some(at(k))),
+        ]);
+    }
+}
+
+/// Q-13864: it was found back by a [`LogReader::position_at`], which builds no summary, and was gone again when a lookup
+/// built one.
+#[test]
+fn a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back() {
+    let one = |upto| {
+        Some(Ask {
+            series: 1,
+            upto,
+            ..ALL
+        })
+    };
+    for block_len in [None, Some(2)] {
+        let ops = vec![
+            (Op::Remove(0), one(Some(0)), vec![]),
+            (Op::Release(1), None, vec![]),
+            (Op::Remove(0), None, vec![(0, 0)]),
+            (Op::Return(0), None, vec![(0, 0)]),
+            (Op::Remove(0), None, vec![]),
+            (Op::Seal, one(None), vec![]),
+            (Op::Return(0), one(None), vec![]),
+        ];
+        through_as_of(ops, (4 << 20, block_len)).unwrap();
+    }
+}
+
+/// Q-13864: no lookup met that the lowest was gone before another, back, had the summary built again.
+#[test]
+fn a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back() {
+    let at = |k| {
+        Some(Ask {
+            times: Some((k, k)),
+            ..ALL
+        })
+    };
+    history(vec![
+        (Op::Seal, at(800)),
+        (Op::Remove(0), None),
+        (Op::Remove(1), at(1_500)),
+        (Op::Return(1), at(1_500)),
+        (Op::Return(0), Some(ALL)),
+    ]);
+}
+
+/// Q-13452: the map taken under the mark is dropped, and the gap after the segment cannot be judged (Q-7517).
+#[test]
+fn a_segment_mapped_under_the_mark_and_sealed_with_a_damaged_trailer_reads_as_in_a_new_reader() {
+    let one = Ask { series: 1, ..ALL };
+    history(vec![
+        (Op::Write(2, 4, 0), Some(one)),
+        (Op::Seal, None),
+        (Op::Damage(27, Part::Trailer, 0), None),
+    ]);
+}
+
+/// Q-13453: the summary has known where the damaged segment ended, so that it cannot note the gap beside it.
+#[test]
+fn a_segment_lost_beside_one_that_no_longer_reads_holds_back_a_reader_with_a_summary() {
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    let first = Ask {
+        series: 1,
+        times: Some((0, 0)),
+        ..ALL
+    };
+    for (op, ask) in [
+        (Op::Damage(0, Part::Header, 0), None),
+        (Op::Seal, None),
+        (Op::Seal, Some(first)),
+        (Op::Damage(56_655, Part::Trailer, 0), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), None),
+    ] {
+        h = h.apply(op);
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask).unwrap();
+        }
+    }
+    let at = h.facts[0].committed;
+    check_as_of(&mut h, &mut lives, at).unwrap();
+    h = h.apply(Op::Lose(21_534));
+    let id = *h.lost.first().unwrap();
+    assert!(lives.iter().all(|l| !l.took.contains(&id)));
+    for at in [i64::MIN, i64::MAX] {
+        check_as_of(&mut h, &mut lives, at).unwrap();
+    }
+    assert!(h.w.reader().position_at(i64::MIN, &NONE).unwrap().complete);
+    let [by_summary, by_walk] = &mut lives;
+    assert!(!find(by_summary, i64::MIN).unwrap().complete);
+    assert!(find(by_walk, i64::MIN).unwrap().complete);
+}
+
+/// Q-13453: the released prefix has one end for all generations, here that of the newer one.
+#[test]
+fn a_segment_lost_above_a_prefix_released_in_two_generations_holds_back_only_readers_that_took_from_it()
+ {
+    let one = Ask { series: 1, ..ALL };
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    for (op, ask) in [
+        (Op::Seal, None),
+        (Op::Restore, Some(one)),
+        (Op::Release(1), None),
+        (Op::Seal, None),
+        (Op::ReleaseOwn(1), Some(one)),
+        (Op::Lose(0), None),
+    ] {
+        h = h.apply(op);
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask).unwrap();
+        }
+    }
+    let id = *h.lost.first().unwrap();
+    let mark = h.w.mark().segment();
+    for at in [i64::MIN, i64::MAX] {
+        check_as_of(&mut h, &mut lives, at).unwrap();
+    }
+    check(&mut h, &mut lives, ALL).unwrap();
+    for l in &mut lives {
+        assert!(l.took.contains(&id));
+        assert!(!l.r.wholly_lost(id, 0, mark).unwrap());
+        assert!(!find(l, i64::MIN).unwrap().complete);
+    }
+    let mut new = h.w.reader();
+    assert!(new.position_at(i64::MIN, &NONE).unwrap().complete);
+}

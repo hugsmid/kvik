@@ -238,8 +238,10 @@ pub(super) struct Query<'a> {
     pub(super) ranges: Vec<(i64, i64)>,
     pub(super) generation: u32,
     pub(super) last_sequence: u64,
-    /// The file id of the mark's segment.
+    /// The file id of the mark's segment; 0 in a restored store before its first commit.
     pub(super) mark_file: u64,
+    /// Where the segment's batches ended when its read was planned, if it was apart from the reader.
+    pub(super) planned_end: Option<u64>,
     pub(super) lost: &'a dyn Fn(u64, u64, u64) -> bool,
     pub(super) budget: &'a Budget,
     /// Facts are kept above this position and at or below `upto` only.
@@ -310,6 +312,16 @@ impl Query<'_> {
     }
 }
 
+/// What a lookup's read of one segment came to.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SegmentRead {
+    /// Every batch that may hold a wanted fact was read, and only lost regions were met.
+    pub(super) whole: bool,
+    /// The sealed segment, if it ends elsewhere than when the reader last knew it: the positions from its new end to
+    /// the next segment are for the caller to judge ([`LogReader::end_explained`]).
+    pub(super) moved: Option<SegmentName>,
+}
+
 /// The `end` of a region offered to `lost` again because no batch lies above it in its segment.
 pub const TAIL: u64 = u64::MAX;
 
@@ -341,29 +353,29 @@ impl LogReader {
         Ok(out)
     }
 
-    /// Reads one segment for `query`; returns whether every batch that may hold a wanted fact was read and only lost
-    /// regions were met. Batches a lookup has read before are read again only when their event times may hold a
-    /// wanted key ([`SegmentMap`]); batches appended since are scanned a part at a time and added to the map.
+    /// Reads one segment for `query`. Batches a lookup has read before are read again only when their event times may
+    /// hold a wanted key ([`SegmentMap`]); batches appended since are scanned a part at a time and added to the map. The
+    /// map of a sealed segment that ends elsewhere now is dropped, and the segment mapped afresh (Q-13152).
     pub(super) fn lookup_segment(
         &mut self,
         name: SegmentName,
         limit: ScanLimit,
         query: &Query<'_>,
         facts: &mut Vec<FoundFact>,
-    ) -> bool {
+    ) -> SegmentRead {
         let file_id = name.file_id;
         let Ok(Some((n, f))) = self.open_segment(name) else {
-            return false;
+            return SegmentRead::default();
         };
         let len = match limit {
             ScanLimit::Mark(m) => m.max(HEADER_LEN as u64),
             ScanLimit::End => match f.len() {
                 Ok(l) => l,
-                Err(_) => return false,
+                Err(_) => return SegmentRead::default(),
             },
         };
         if len > super::MAX_SEGMENT_FILE {
-            return false;
+            return SegmentRead::default();
         }
         let id = SegmentIdentity {
             store_id: self.store_id,
@@ -372,7 +384,25 @@ impl LogReader {
         };
         let first = facts.len();
         let mut map = self.caches.take_map(file_id);
-        if map.resume.is_some_and(|r| r.offset > len) {
+        let before_mark = query.mark_file == 0 || file_id < query.mark_file;
+        let settled = matches!(limit, ScanLimit::End) && before_mark;
+        let key = Ended {
+            len,
+            sealed: n.sealed,
+            generation: query.generation,
+            mark_file: query.mark_file,
+        };
+        let shorter = map.resume.is_some_and(|r| {
+            r.offset > len
+                || settled
+                    && n.sealed
+                    && match map.ended {
+                        Some(e) if e.sealed => e.len != len,
+                        // Taken before it was sealed: a seal that kept every batch starts at or past it (Q-13452).
+                        _ => seal_start(&*f).is_none_or(|start| r.offset > start),
+                    }
+        });
+        if shorter {
             map = SegmentMap::default();
         }
         let mut stale = map.batches.iter().any(|s| query.may_hold(s)) && header(&*f, &id).is_none();
@@ -399,8 +429,7 @@ impl LogReader {
             facts.truncate(first);
             map = SegmentMap::default();
         }
-        let key = (len, query.generation, query.mark_file);
-        let settled = matches!(limit, ScanLimit::End) && file_id < query.mark_file;
+        let fresh = map.resume.is_none();
         let mut read = if settled && map.ended == Some(key) {
             Some(map.end.take().map_or(Reached::Limit, Reached::Unsealed))
         } else {
@@ -422,6 +451,9 @@ impl LogReader {
             file_id: query.mark_file,
             last_sequence: query.last_sequence,
         };
+        // Whatever is told of the losses there: the next lookup scans no more of it.
+        let ended = settled && matches!(read, Some(Reached::Limit | Reached::Unsealed(_)));
+        map.ended = Some(key).filter(|_| ended);
         let mut lost_ends = [None; 2];
         if let Some(Reached::Unsealed(tail)) = read
             && until.is_past(n)
@@ -441,9 +473,17 @@ impl LogReader {
                 Err(_) => read = None,
             }
         }
-        if settled && matches!(read, Some(Reached::Limit | Reached::Unsealed(_))) {
-            map.ended = Some(key);
+        let mut moved = shorter;
+        // Where no seal reads, `tail_lost` judges what is missing up to the next segment.
+        if settled && matches!(read, Some(Reached::Limit)) {
+            let held = self.caches.index.get(&file_id);
+            let end = held.and_then(|c| Some(c.value.as_ref()?.batch_bytes + HEADER_LEN as u64));
+            let elsewhere = |end: u64| map.resume.is_none_or(|r| r.offset != end);
+            moved |= fresh && end.is_some_and(elsewhere);
+            // Another lookup may have mapped it afresh since, or its index be gone (Q-13455).
+            moved |= query.planned_end.is_some_and(elsewhere);
         }
+        let moved = Some(n).filter(|n| moved && settled && n.sealed);
         let whole = read.is_some()
             && lost_ends
                 .iter()
@@ -453,7 +493,10 @@ impl LogReader {
                 (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
             });
         self.caches.put_map(file_id, map);
-        whole
+        if let Some(n) = moved {
+            self.end_moved(n);
+        }
+        SegmentRead { whole, moved }
     }
 }
 
@@ -469,10 +512,11 @@ mod slots;
 mod wanted;
 use append::{Reached, scan_new, void_above};
 pub(super) use caches::Caches;
-use caches::{Cached, SegmentMap, Span};
+use caches::{Cached, Ended, SegmentMap, Span};
 use estimate::note;
 use listed::Listed;
 pub use listed::{Planned, Ran};
 pub(super) use seal::trailer_of;
-use seal::{SealIndex, of};
+use seal::{SealIndex, of, seal_start};
+pub(super) use slots::TRIED;
 pub(in crate::reader) use wanted::BySeries;

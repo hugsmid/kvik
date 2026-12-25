@@ -111,19 +111,22 @@ fn two_missing_last_segments_are_one_range() {
     assert_eq!(spans, [(old[3].file_id, HEAD, HEAD)]);
 }
 
-/// A copy counts as absent to a lookup; a pass refuses it.
+/// A copy counts as absent to a lookup and to a pass.
 #[test]
 fn a_lookup_over_a_last_segment_that_is_a_copy_of_another_is_incomplete_until_its_positions_are_taken_as_lost()
  {
     let log = log(0);
     let old = log.segments(0);
     let copy = log.bytes(old[3]);
+    let last = log.layout(old[4]);
     log.remove(old[4]);
     let path = log_path(&old[4].to_string());
     let f = log.fs.open(&path, OpenMode::CreateNew).unwrap();
     f.write_at(&copy, 0).unwrap();
     f.sync_all().unwrap();
-    assert!(log.reader().refresh().is_err());
+    let (all, spans) = log.read();
+    assert_eq!(missing(&all), [Lost(0, last.first(), Some(last.last()))]);
+    assert_eq!(spans, [(old[4].file_id, HEAD, HEAD)]);
     let mut r = log.reader();
     for _ in 0..2 {
         assert!(!log.looks_whole(&mut r, &[]));

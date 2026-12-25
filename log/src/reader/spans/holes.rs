@@ -137,7 +137,7 @@ impl SealedSpans {
     ) -> Pushed {
         let (base, last) = self.news(slot, s);
         let read = s.trusted().filter(|_| self.is_opaque(slot));
-        if !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
+        if !room(self.room_for(slot, read.map_or(&[], |(r, _)| r.records))) {
             return Pushed::Full;
         }
         let (prev, next) = self.neighbours(slot);
@@ -163,9 +163,40 @@ impl SealedSpans {
         if let Some(e) = self.opaque.get_mut(&slot) {
             (e.base, e.last) = (e.base || base, e.last || last);
         }
-        if let Some(r) = read {
+        if let Some((r, last)) = read {
             self.opaque.remove(&slot);
-            self.summarise(slot, s, &r);
+            self.summarise(slot, s, &r, last);
+        }
+        self.settle(room)
+    }
+
+    /// Takes `last` as the last sequence of a slot whose segment was replaced under its name, and notes the gap after it
+    /// again, up to `above`, the base of the slot after it. Its block keeps its spans, which only widens them (Q-12836).
+    pub(in crate::reader) fn reend(
+        &mut self,
+        slot: u32,
+        last: Option<u64>,
+        above: Option<u64>,
+        room: &mut dyn FnMut(usize) -> bool,
+    ) -> Pushed {
+        let Some(n) = self.name(slot).filter(|_| self.is_present(slot)) else {
+            return Pushed::Taken;
+        };
+        if !room(self.room_for(slot, &[])) {
+            return Pushed::Full;
+        }
+        if let Some(e) = self.opaque.get_mut(&slot) {
+            e.last = last.is_some();
+        }
+        self.holes.retain(|h| h.prev != n.file_id);
+        let end = End {
+            generation: n.generation,
+            file_id: n.file_id,
+            last_sequence: last,
+        };
+        match self.neighbours(slot).1.and_then(|k| self.name(k)) {
+            None => self.end = Some(end),
+            Some(n) => self.note(&end, n.generation, n.file_id, above.unwrap_or(0)),
         }
         self.settle(room)
     }

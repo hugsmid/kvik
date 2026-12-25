@@ -15,7 +15,7 @@ use crate::reader::segments::up_to;
 use crate::reader::spans::SealedSpans;
 
 /// How many ids between two segments of an older generation, or in a gap, are tried by name.
-pub(super) const TRIED: usize = 4096;
+pub(in crate::reader) const TRIED: usize = 4096;
 /// The most forgotten names a lookup tries: 4,096 took 13 ms.
 const AWAY_TRIED: usize = 128;
 
@@ -103,17 +103,15 @@ impl LogReader {
         loop {
             let mut names = listed.clone();
             self.fill_to_mark(&mut names, mark)?;
-            self.fill_above(&mut names, mark)?;
-            if let Some(past) = self.past {
-                names.retain(|n| (n.generation, n.file_id) > past);
-            }
-            self.without_copies(&mut names, mark.file_id);
+            self.leave_out(&mut names, mark);
             *seen = Seen::default();
             if mark.file_id > 0 && names.last().is_some_and(|n| n.file_id > mark.file_id) {
                 // Ids of this generation lie above every restored one (Q-268): these are not in order.
                 self.caches.give_up();
                 return Ok(Step::GivenUp);
             }
+            self.fill_above(&mut names, mark)?;
+            self.leave_out(&mut names, mark);
             self.caches.drop_slots();
             self.caches.slots = Some(Slots {
                 spans: self.caches.no_spans(),
@@ -147,6 +145,14 @@ impl LogReader {
         }
     }
 
+    /// Takes the segments that are not the reader's to read out of `names`: those before its start, and copies.
+    fn leave_out(&mut self, names: &mut Vec<SegmentName>, mark: &MarkSlot) {
+        if let Some(past) = self.past {
+            names.retain(|n| (n.generation, n.file_id) > past);
+        }
+        self.without_copies(names, mark.file_id);
+    }
+
     /// Gives the sealed segments of `names` up to the first one that is not a slot each; `None` if the summary is given
     /// up.
     fn fill_slots(
@@ -172,11 +178,7 @@ impl LogReader {
                     break;
                 }
                 Put::Absent => {
-                    if let e @ ReaderError::Released { .. } =
-                        self.missing_or_released(n.file_id, n.generation)
-                    {
-                        return Err(e);
-                    }
+                    self.unless_released(n.file_id, n.generation)?;
                 }
                 Put::GivenUp => return Ok(None),
             }
@@ -198,11 +200,11 @@ impl LogReader {
         let there = |id: u64| {
             slots.spans.slot_of(id).is_some() || seen.tail.iter().any(|n| n.file_id == id)
         };
-        let stood = self.caches.stood.iter().copied();
+        let stood = self.caches.stood.keys().copied();
         let gone: Vec<u64> = stood.filter(|&id| !there(id)).collect();
         let mut adrift = Vec::new();
         for id in gone {
-            if self.unreleased(vec![id], mark.generation) {
+            if self.unreleased(vec![id], mark.segment()) {
                 adrift.push(id);
             }
         }
@@ -294,7 +296,7 @@ impl LogReader {
         }
         let mut ids = self.listed_ids(mark.generation, mark.file_id)?;
         ids.insert(mark.file_id);
-        ids.extend(self.caches.stood.range(past.clone()));
+        ids.extend(self.caches.stood.range(past.clone()).map(|(id, _)| *id));
         let _ = self.take_manifest();
         if let Some(released) = &self.manifest.released {
             let of = |id| (mark.generation, id);
@@ -379,7 +381,7 @@ impl LogReader {
         }
         // Once every id has its slot, so that the lookup after this one meets none of them.
         if let Some(e @ ReaderError::Released { .. }) = seen.released.take() {
-            self.release_slots();
+            self.release_slots(mark.segment());
             return Err(e);
         }
         self.without_copies(&mut seen.tail, mark.file_id);
@@ -391,13 +393,17 @@ impl LogReader {
 
     /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864); [`AWAY_TRIED`] are tried a
     /// call, in turn. It stays one to try until the summary holds it: it may leave again before that is built. One above
-    /// the slot of `last` is left to be met by name. One released since is not looked for, and the manifest, as held
-    /// then, says so.
+    /// the slot of `last` is left to be met by name. One released since is not looked for; the manifest is read for that
+    /// only where one is there.
     fn one_is_back(&mut self, last: SegmentName) -> bool {
         if self.caches.away.is_empty() {
             return false;
         }
-        let _ = self.take_manifest();
+        let released = |r: &LogReader, n: &(u32, u64)| {
+            let of = r.manifest.released.as_ref();
+            of.is_some_and(|r| r.segments.contains(n))
+        };
+        let mut asked = false;
         let (away, after) = (&self.caches.away, self.caches.away_after);
         let next = away.range((Excluded(after), Unbounded));
         let turn = next.chain(away.range(..=after)).take(AWAY_TRIED);
@@ -405,12 +411,8 @@ impl LogReader {
         for n in turn.copied().collect::<Vec<_>>() {
             self.caches.away_after = n;
             let (generation, file_id) = n;
-            let released = self.manifest.released.as_ref();
             let known = self.caches.spans().and_then(|s| s.slot_of(file_id));
-            if known.is_some()
-                || self.past.is_some_and(|past| n <= past)
-                || released.is_some_and(|r| r.segments.contains(&n))
-            {
+            if known.is_some() || self.past.is_some_and(|past| n <= past) || released(self, &n) {
                 self.caches.away.remove(&n);
                 continue;
             }
@@ -423,6 +425,13 @@ impl LogReader {
             if self.verified.copy_of(name).is_none()
                 && matches!(self.open_sealed(name), Ok(Some(_)))
             {
+                if !std::mem::replace(&mut asked, true) {
+                    let _ = self.take_manifest();
+                }
+                if released(self, &n) {
+                    self.caches.away.remove(&n);
+                    continue;
+                }
                 self.gone.is_back(n);
                 if file_id <= last.file_id {
                     self.caches.back.push(name);
@@ -469,7 +478,7 @@ impl LogReader {
                 return;
             }
         }
-        if self.caches.stood.contains(&file_id)
+        if self.caches.stood.contains_key(&file_id)
             && let Some(s) = &mut self.caches.slots
         {
             s.adrift.push(file_id);

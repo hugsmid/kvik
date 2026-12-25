@@ -118,7 +118,9 @@ impl LogReader {
                     *name = original;
                     got = read(original);
                 }
-                None if self.caches.stood.contains(&name.file_id) => return Ok(Met::Unreadable),
+                None if self.caches.stood.contains_key(&name.file_id) => {
+                    return Ok(Met::Unreadable);
+                }
                 None => return Ok(Met::Copy),
             }
         }
