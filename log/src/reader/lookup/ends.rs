@@ -131,18 +131,33 @@ impl LogReader {
                 }
                 // Of one that left since, the next one tells.
                 let slot = self.caches.spans().and_then(|s| s.slot_of(n.file_id));
-                let left = slot.is_some_and(|k| !self.slot_there(k, &Seen::none()));
+                let left = match slot {
+                    Some(k) => !self.slot_there(k, &Seen::none()),
+                    // Let go since `lows` was taken, by a release that another slot outlived.
+                    None => !tail.contains(&n),
+                };
                 match self.next_there(n.file_id, tail).filter(|_| left) {
                     Some(next) if next.generation == n.generation => n = next,
                     _ => {
                         if let Some(s) = stands {
-                            // The last of its generation, and released: so is what lay below it (Q-13248).
-                            if left
-                                && let e @ ReaderError::Released { .. } =
-                                    self.missing_or_released(n.file_id, n.generation)
-                            {
-                                self.release_slots();
-                                return Err(e);
+                            // None of its generation is there: as a new reader is told, unless this one knows more
+                            // (Q-13248).
+                            if left {
+                                match self.missing_or_released(n.file_id, n.generation) {
+                                    e @ ReaderError::Released { .. } => {
+                                        self.release_slots();
+                                        let spans = self.caches.spans();
+                                        if spans.and_then(|s| s.slot_of(n.file_id)).is_none() {
+                                            return Err(e);
+                                        }
+                                    }
+                                    ReaderError::SegmentMissing { file_id }
+                                        if !self.caches.stood.contains(&file_id) =>
+                                    {
+                                        break;
+                                    }
+                                    _ => {}
+                                }
                             }
                             let told = (&mut p.out.hole, &mut p.out.complete[..]);
                             self.take_standing(s, p.mark.generation, told)?;

@@ -641,6 +641,24 @@ fn a_lowest_segment_gone_below_a_released_generation_leaves_no_hole() {
     ]);
 }
 
+/// Those above a released one are gone with no record, the last of them after the reader last looked (Q-13248).
+#[test]
+fn segments_gone_with_no_record_above_a_released_one_leave_no_hole() {
+    let of = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Remove(32701), None),
+        (Op::Restore, None),
+        (Op::Release(1), Some(of(Some((2163, 8652))))),
+        (Op::Remove(0), None),
+        (Op::Write(3, 11, 0), Some(of(Some((6588, 2196))))),
+    ]);
+}
+
 /// Q-7517: a gap is not judged below a segment whose header does not read, so only a reader that holds the zeroed one's
 /// trailer knows of its positions.
 #[test]

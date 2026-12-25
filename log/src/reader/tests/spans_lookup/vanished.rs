@@ -258,3 +258,102 @@ fn a_hole_below_a_released_generation_stands_until_its_segments_leave() {
     let fresh = look(&mut w.reader(), &recent);
     assert_eq!((got.released, got.facts), (fresh.released, fresh.facts));
 }
+
+/// Q-13248: a fact was taken from the segment gone above it, so its slot stays and the hole below it stands.
+#[test]
+fn a_released_segment_that_cannot_be_let_go_is_not_said_at_every_lookup() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let (mut w, one) = restore(w, 1);
+    w.seal(6);
+    let (mut w, two) = restore(w, 2);
+    w.seal(8);
+    let all = w.sealed();
+    let (b0, b1, b2) = (all[3], all[4], all[5]);
+    let recent = times_of(&w, all[7]);
+    let ends = one.ends().iter().chain(two.ends()).cloned().collect();
+    let (mut r, _) = watched(&mut w, SetAside::new(ends));
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    assert!(!look(&mut r, &times_of(&w, b2)).facts.is_empty());
+    let (gone, below) = (times_of(&w, b0), w.sequences(b0).1);
+    let last = w.sequences(b1).1;
+    remove(&w, &[b0]);
+    assert!(!whole(&look(&mut r, &gone)));
+    record_released_through(&w.fs, &[(b1, last)]);
+    remove(&w, &[b1, b2]);
+    for _ in 0..3 {
+        let got = look(&mut r, &recent);
+        assert_eq!(got.complete, [false; 4]);
+        let hole = got.hole.unwrap();
+        let through = (hole.first.sequence, hole.last.sequence);
+        assert_eq!((hole.file_id, hole.first.generation), (b1.file_id, 1));
+        assert_eq!(through, (1, below));
+    }
+}
+
+/// Q-13248: a slot of a later generation, let go while one that stays is judged, is not judged as if it were there.
+#[test]
+fn a_released_segment_let_go_beside_one_that_stays_is_said_once() {
+    let mut w = Timed::new();
+    let mut ends = Vec::new();
+    for generation in 1..=3 {
+        w.seal(3 * generation as usize);
+        let aside;
+        (w, aside) = restore(w, generation);
+        ends.extend(aside.ends().iter().cloned());
+    }
+    w.seal(12);
+    let all = w.sealed();
+    let recent = times_of(&w, all[11]);
+    let (mut r, _) = watched(&mut w, SetAside::new(ends));
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    look(&mut r, &times_of(&w, all[5]));
+    let lasts = [4, 10].map(|k| (all[k], w.sequences(all[k]).1));
+    for k in [3, 9] {
+        let gone = times_of(&w, all[k]);
+        remove(&w, &[all[k]]);
+        assert!(!whole(&look(&mut r, &gone)));
+    }
+    record_released_through(&w.fs, &lasts);
+    remove(&w, &[all[4], all[5], all[10]]);
+    let got = r.lookup(&recent, &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    for _ in 0..2 {
+        let got = look(&mut r, &recent);
+        assert_eq!(got.complete, [false; 4]);
+        assert_eq!(got.hole.unwrap().file_id, all[4].file_id);
+    }
+}
+
+/// Q-13248: a reader that took nothing from it is told no more than a new one.
+#[test]
+fn the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it() {
+    for taken in [false, true] {
+        let mut w = Timed::new();
+        w.seal(3);
+        let restored = w.sealed();
+        let (mut w, _) = restore(w, 1);
+        w.seal(5);
+        let recent = times_of(&w, w.sealed()[4]);
+        let mut r = w.reader();
+        assert!(whole(&look(&mut r, &[all_of(9)])));
+        if taken {
+            assert!(!look(&mut r, &times_of(&w, restored[2])).facts.is_empty());
+        }
+        let gone = times_of(&w, restored[0]);
+        remove(&w, &restored[..2]);
+        assert!(!whole(&look(&mut r, &gone)));
+        remove(&w, &restored[2..]);
+        let fresh = look(&mut w.reader(), &recent);
+        assert!(whole(&fresh) && fresh.hole.is_none());
+        for _ in 0..2 {
+            let got = look(&mut r, &recent);
+            assert_eq!(got.complete, [!taken; 4]);
+            assert_eq!(
+                got.hole.map(|h| h.file_id),
+                taken.then_some(restored[2].file_id)
+            );
+            assert_eq!((got.released, &got.facts), (fresh.released, &fresh.facts));
+        }
+    }
+}

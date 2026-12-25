@@ -365,13 +365,14 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13021 | §3 Recovery; Q-7770 | An unseeded open over a listed segment that is gone (lead's default, open) |
 | Q-13246 | §8 Corrupt block; Q-221 | Which segments are never examined for a hole (lead's default, open) |
 | Q-13247 | `format.md` A.14 `0x23`; Q-13019 | When the loss of a file that is gone counts as recorded (lead's default, open) |
-| Q-13248 | §7 Readers; Q-13020 | Tests that pinned a hole at the bottom of the log as none (lead's default, open) |
+| Q-13248 | §7 Readers; Q-13020 | Tests that pinned a hole at the bottom of the log as none, and what a generation's lowest segment tells once it left (lead's default, open) |
 | Q-13249 | §4 Resync | What the deliverer drops after its reader starts again (lead's default, open) |
 | Q-13250 | §3 Recovery; Q-937, Q-12742 | A damaged region past a segment's last batch that held no position (lead's default, open) |
 | Q-13251 | §3 Recovery; Q-12742 | Tests that pinned a loss at a segment's end as reported to the mark (lead's default, open) |
 | Q-13252 | §8 Corrupt block; Q-12736, Q-13018 | A test of the check on a store without the chunk job (lead's default, open) |
 | Q-13253 | §4 Overflow; `api.md` Live sessions | What live consumers and sessions do at a hole below the head (lead's default, open) |
 | Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (lead's default, open) |
+| Q-13255 | §7 Readers; Q-12937, Q-13248 | A segment recorded released that a reader cannot let go (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15631,10 +15632,26 @@ record: `a_listed_prefix_that_is_gone_is_released_with_or_without_its_record`,
 **Provisional default (recommended).** Changed with Q-13020: the first is now `the_lowest_listed_segment_gone_is_a_hole`,
 the last `a_vanished_segment_nothing_was_taken_from_is_a_gap_in_the_middle_and_at_the_bottom`. Two of the store's that
 pinned the same are changed with them: `a_lowest_segment_a_read_took_nothing_from_is_not_available_once_removed` and
-`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`. A reader that still holds the last segment of a
-generation as its lowest, once that is released, learns so before it judges what lies below: the record accounts for the
-positions, as it does for a reader opened since, and the lookup ends with `Released` (Q-12937). Pinned as
-`a_lowest_segment_gone_below_a_released_generation_leaves_no_hole`.
+`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
+
+What a living reader makes of the lowest segment it holds of a generation, against the walk and a new reader:
+
+| The lowest segment | New reader | Living reader |
+|---|---|---|
+| is there | names the hole below it, if its header reads | the same |
+| left, and one of its generation is there above it | judges by that one | the same |
+| left with none of its generation there, recorded released | whole, and says the release | `Released` once (Q-12937), then the same |
+| the same, but it cannot be let go (Q-13255) | whole, and says the release | the hole, incomplete |
+| left with none there and no record, no fact taken from it | whole, no hole | the same |
+| the same, a fact taken from it | whole, no hole | the hole, incomplete: it knows that facts stood there (Q-1066) |
+
+So a segment that left tells a living reader no more than a new one is told, unless a fact was taken from it. Pinned as
+`a_lowest_segment_gone_below_a_released_generation_leaves_no_hole`,
+`a_hole_below_a_released_generation_stands_until_its_segments_leave`,
+`segments_gone_with_no_record_above_a_released_one_leave_no_hole`,
+`a_released_segment_that_cannot_be_let_go_is_not_said_at_every_lookup`,
+`a_released_segment_let_go_beside_one_that_stays_is_said_once` and
+`the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it`.
 **Settle by.** Review.
 
 ## Q-13249 — What the deliverer drops after its reader starts again (lead)
@@ -15684,4 +15701,12 @@ Lead, reads. Once a lookup has taken a fact from a segment, a later one that nee
 `NotAvailable` until the reader is opened again. A segment damaged in place reads again once its loss is recorded.
 **Provisional default.** As it stands; a recorded loss that holds every position of the segment should let it go.
 **Settle by.** The next change to how a lookup keeps what it read.
+
+## Q-13255 — A segment recorded released that a reader cannot let go (lead)
+Lead, reads. A reader keeps a segment that is recorded released and gone while one beside it is gone with no record and
+had a fact taken from it, or while what stands beside them does not read. With a hole below that segment, every lookup
+of this reader is incomplete where a new reader's is whole and says the release.
+**Provisional default.** As it stands, until the reader is opened again: the reader still counts the segment as held, so
+a whole answer would leave the release unsaid.
+**Settle by.** The next change to how a reader forgets segments that are gone.
 
