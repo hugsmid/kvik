@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use common::at;
 use common::durable::{history, num};
-use common::strays::Rig;
+use common::strays::{HOLD, Rig};
 use kvik::env::{Fs, OpenMode};
 use kvik::{Fact, FactRow, Health, Live, OpenError, Reader, View};
+use kvik_log::fs::aside_name;
+use kvik_log::header::{FileHeader, HEADER_LEN};
 use kvik_log::name::SegmentName;
 
 fn facts(r: &Rig, reader: &Reader) -> Vec<Fact> {
@@ -414,6 +416,64 @@ fn a_changed_copy_under_a_released_segments_name_is_not_unlinked_and_holds_no_re
     r.seal();
     r.release(third);
     r.copies_unchanged();
+}
+
+/// Q-13690: `change` makes of a released segment's bytes what is put under its name. A release keeps it aside, health
+/// names it, no answer changes and the segments after it are released.
+fn kept_under_a_released_name(name: &str, change: fn(&mut Vec<u8>)) {
+    let mut r = Rig::with_sealed(name, 4);
+    r.settle();
+    r.release_all();
+    let kept = r.segments();
+    let under = *r.sealed.keys().rfind(|n| !kept.contains(n)).unwrap();
+    let mut bytes = r.sealed[&under].clone();
+    change(&mut bytes);
+    let before = answers_everywhere(&mut r);
+    r.close();
+    r.put(under, &bytes);
+    r.config.log.release_after = None;
+    r.reopen();
+    assert_eq!(
+        r.named_strays(),
+        [format!("log/{under}")],
+        "with no release"
+    );
+    r.close();
+    r.copies_unchanged();
+    r.config.log.release_after = Some(HOLD);
+    r.release_turn();
+    r.wait_named();
+    let aside = aside_name(&under.to_string(), 0);
+    assert_eq!(r.aside.keys().collect::<Vec<_>>(), [&aside]);
+    assert_eq!(answers_everywhere(&mut r), before);
+    r.seal();
+    r.seal();
+    r.release(kept[0]);
+    r.release_all();
+    r.wait_named();
+    answers_everywhere(&mut r);
+}
+
+#[test]
+fn a_changed_released_segment_under_its_own_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-changed", |b| {
+        let middle = b.len() / 2;
+        b[middle] ^= 1;
+    });
+}
+
+#[test]
+fn another_stores_segment_under_a_released_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-other-store", |b| {
+        let mut h = FileHeader::decode(b).unwrap();
+        h.store_id[0] ^= 1;
+        b[..HEADER_LEN].copy_from_slice(&h.encode());
+    });
+}
+
+#[test]
+fn a_file_with_no_valid_header_under_a_released_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-garbage", |b| *b = vec![0xEE; 900]);
 }
 
 /// Q-13690.
