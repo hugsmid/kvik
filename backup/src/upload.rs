@@ -107,9 +107,17 @@ pub enum UploadError {
     /// The manifest port failed.
     #[error(transparent)]
     Port(#[from] PortError),
-    /// Reading a local file failed.
+    /// Reading the store's descriptor, or encoding a record, failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// Reading the local file of an upload failed.
+    #[error("file {file:?} cannot be read: {source}")]
+    Unreadable {
+        /// The file.
+        file: FileRef,
+        /// Why.
+        source: io::Error,
+    },
     /// Sealing failed.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
