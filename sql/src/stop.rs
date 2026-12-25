@@ -42,7 +42,55 @@ impl Cancel {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stop {
     cancel: Option<Cancel>,
-    until: Option<Instant>,
+    until: Option<Until>,
+}
+
+/// What a deadline is read from.
+#[derive(Clone, Debug)]
+enum Until {
+    At(Instant),
+    #[cfg(test)]
+    Raised(Raised),
+}
+
+impl Until {
+    fn passed(&self) -> bool {
+        match self {
+            Until::At(t) => Instant::now() >= *t,
+            #[cfg(test)]
+            Until::Raised(r) => r.passed(),
+        }
+    }
+}
+
+/// A deadline that passes when a test raises it, not with time.
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Raised(Arc<(AtomicBool, std::sync::atomic::AtomicUsize)>);
+
+#[cfg(test)]
+impl Raised {
+    pub(crate) fn raise(&self) {
+        self.0.0.store(true, Ordering::SeqCst);
+    }
+
+    /// How often a statement has asked whether it passed.
+    pub(crate) fn asked(&self) -> usize {
+        self.0.1.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn stop(&self) -> Stop {
+        Stop {
+            cancel: None,
+            until: Some(Until::Raised(self.clone())),
+        }
+    }
+
+    fn passed(&self) -> bool {
+        let raised = self.0.0.load(Ordering::SeqCst);
+        self.0.1.fetch_add(1, Ordering::SeqCst);
+        raised
+    }
 }
 
 impl Stop {
@@ -50,7 +98,9 @@ impl Stop {
     pub(crate) fn new(cancel: Option<&Cancel>, deadline: Option<Duration>) -> Self {
         Stop {
             cancel: cancel.cloned(),
-            until: deadline.and_then(|d| Instant::now().checked_add(d)),
+            until: deadline
+                .and_then(|d| Instant::now().checked_add(d))
+                .map(Until::At),
         }
     }
 
@@ -62,7 +112,7 @@ impl Stop {
         {
             return Err(SqlError::Cancelled);
         }
-        if self.until.is_some_and(|t| Instant::now() >= t) {
+        if self.until.as_ref().is_some_and(Until::passed) {
             return Err(SqlError::DeadlinePassed);
         }
         Ok(())
@@ -185,3 +235,7 @@ impl RecordBatchStream for StopStream {
         self.input.schema()
     }
 }
+
+#[cfg(test)]
+#[path = "stop_tests.rs"]
+mod tests;

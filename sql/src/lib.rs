@@ -19,6 +19,10 @@ mod guard;
 mod stop;
 mod tables;
 
+/// The integration tests' helpers, which the unit tests share, name the crate as a user does.
+#[cfg(test)]
+extern crate self as kvik_sql;
+
 use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};

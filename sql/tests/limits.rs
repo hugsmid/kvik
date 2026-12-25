@@ -107,26 +107,6 @@ fn a_join_gathering_its_left_side_ends_at_its_deadline() {
     past_its_deadline("limits-left-loop", endless_left("a.n < b.value"));
 }
 
-#[test]
-fn a_native_scan_ends_at_its_deadline() {
-    let f = fixture_with(Backend::Durable, "limits-scan", 1);
-    let (r, other) = (reader_of(&f), reader_of(&f));
-    let q = format!("SELECT t FROM facts WHERE series_id = {}", f.power.0);
-    let sql = runner(|o| {
-        o.batch_rows = 1;
-        o.deadline = Some(Duration::from_millis(300));
-    });
-    let mut rows = 0;
-    let got = sql.run(&r, &q, |b| {
-        rows += b.num_rows();
-        std::thread::sleep(Duration::from_millis(100));
-        Ok(())
-    });
-    assert!(matches!(got, Err(SqlError::DeadlinePassed)), "{got:?}");
-    assert!((1..10).contains(&rows), "{rows} of 12 or more");
-    assert!(other.facts(f.power, at(0)..at(10), View::Current).is_ok());
-}
-
 /// `q` cancelled from another thread 200 ms after it took the store's one slot; the slot is free after it.
 fn cancelled_while_it_runs(name: &str, q: String) {
     let f = fixture_with(Backend::Durable, name, 1);
@@ -167,24 +147,6 @@ fn a_statement_is_cancelled_from_another_thread_and_gives_its_slot_up() {
 fn a_join_gathering_its_left_side_is_cancelled() {
     cancelled_while_it_runs("limits-cancel-hash", endless_left("a.n = b.value"));
     cancelled_while_it_runs("limits-cancel-loop", endless_left("a.n < b.value"));
-}
-
-#[test]
-fn a_deadline_that_passes_in_the_wait_for_a_slot_ends_the_statement_before_it_is_planned() {
-    let f = fixture_with(Backend::Durable, "limits-waited", 1);
-    let (r, other) = (waiting(&f, Duration::from_secs(30)), reader_of(&f));
-    let held = other.statement().unwrap();
-    let got = std::thread::scope(|s| {
-        let run = s.spawn(|| {
-            let sql = runner(|o| o.deadline = Some(Duration::from_millis(100)));
-            // Planning it would be an error of its own.
-            sql.query(&r, "SELECT * FROM absent").map(|a| a.stats.rows)
-        });
-        std::thread::sleep(Duration::from_millis(300));
-        drop(held);
-        run.join().unwrap()
-    });
-    assert!(matches!(got, Err(SqlError::DeadlinePassed)), "{got:?}");
 }
 
 #[test]
