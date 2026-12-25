@@ -156,8 +156,11 @@ fn a_writer_thread_that_ends_in_a_panic_ends_the_consumers_owed_a_trigger_too() 
     let (w, id) = r.open();
     two(&w, id);
     let woken = waiting(&w, "silence");
+    // The `kvik-maint` thread syncs there too.
     r.fs.set_sync_hook(Some(Arc::new(|p: &std::path::Path| {
-        assert!(!p.to_string_lossy().contains("log"), "as a defect would");
+        let writer = std::thread::current().name() == Some("kvik-writer");
+        let log = p.to_string_lossy().contains("log");
+        assert!(!(writer && log), "as a defect would");
     })));
     let reading = Reading::new(id, r.clock.wall(), Value::F64(1.0));
     let _ = w.emit(&[reading], Intent::Normal, true);
