@@ -27,6 +27,7 @@ use crate::{LiveSession, Reader};
 
 mod again;
 pub(in crate::durable) mod found;
+mod walks;
 
 const HOUR: Duration = Duration::from_secs(3_600);
 

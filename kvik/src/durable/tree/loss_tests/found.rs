@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use kvik_log::reader::{LogReader, ReadBatch, ReadEvent};
+use kvik_log::writer::Position as LogPos;
 
 use super::*;
 use crate::durable::loss::{Finder, Latch};
@@ -73,6 +74,14 @@ impl Region {
         let batches = fact_batches(fs, dir);
         let b = batches.iter().nth_back(after).expect("a batch of facts");
         Region::of(fs, dir, b)
+    }
+
+    /// The positions of its batch, which reads whole.
+    pub(super) fn positions(&self, fs: &MemFs, dir: &Path) -> (LogPos, LogPos) {
+        let batches = fact_batches(fs, dir);
+        let here = |b: &&ReadBatch| b.file_id == self.file_id && b.offset as usize + 40 == self.at;
+        let b = batches.iter().find(here).expect("its batch");
+        (b.first, b.last)
     }
 
     pub(in crate::durable) fn lost(&self, fs: &MemFs, dir: &Path) {

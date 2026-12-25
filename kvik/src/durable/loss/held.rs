@@ -2,6 +2,7 @@
 //! Q-13773): a recorded range whose batches read whole again is folded like any other, so it is not left out until it
 //! is found lost once more. A range the process has not read counts as lost: at worst one discard.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kvik_log::manifest::LostRange;
@@ -21,7 +22,11 @@ type List = Arc<[LostRange]>;
 pub(super) struct Held {
     /// Positions read whole inside a recorded range, ordered, no two spans overlapping.
     spans: Vec<(LogPos, LogPos)>,
-    /// Rises when a find takes a span away.
+    /// The positions of each batch a scan read whole inside a recorded range, by segment and offset; kept once lost.
+    batches: BTreeMap<(u64, u64), (LogPos, LogPos)>,
+    /// Segments in which a lookup passed over a region a recorded range holds: its reader keeps the region.
+    passed: BTreeSet<u64>,
+    /// Rises when a find, or a lookup that passes a batch over, takes a span away.
     cleared: u64,
     /// What [`Latch::left_out`] gave for each list since `spans` last changed.
     lists: Vec<(List, List)>,
@@ -86,6 +91,19 @@ fn log_range_reached(r: &LostRange, first: LogPos, last: LogPos) -> bool {
 }
 
 impl State {
+    /// A batch of a range of the log in `recorded` read whole: the lookups that passed one of these ranges over read
+    /// its segment again, or their facts and the nodes would differ for good.
+    fn scan_passed_again(&mut self, recorded: &[LostRange], first: LogPos, last: LogPos) {
+        for r in recorded
+            .iter()
+            .filter(|r| log_range_reached(r, first, last))
+        {
+            if self.held.passed.remove(&r.file_id) {
+                self.scan_again.push(r.file_id);
+            }
+        }
+    }
+
     pub(super) fn lose_held(&mut self, first: LogPos, last: LogPos) {
         if self.held.remove(first, last) {
             self.standing.changed();
@@ -100,6 +118,7 @@ impl Latch {
             return;
         }
         let mut s = self.lock();
+        s.scan_passed_again(recorded, first, last);
         if s.held.insert(first, last) {
             s.standing.changed();
         }
@@ -111,9 +130,30 @@ impl Latch {
             return;
         }
         for e in events {
-            if let ReadEvent::Batch(b) = e {
+            if let ReadEvent::Batch(b) = e
+                && recorded
+                    .iter()
+                    .any(|r| log_range_reached(r, b.first, b.last))
+            {
+                let place = ((b.file_id, b.offset), (b.first, b.last));
+                self.lock().held.batches.extend([place]);
                 self.read_whole(recorded, b.first, b.last);
             }
+        }
+    }
+
+    /// Notes that a lookup passed over `start..end` of segment `file_id`, which a recorded range holds: the batches
+    /// read whole that begin there are lost again. The others of that range are not, or a range of which one batch
+    /// stays lost would change at every lookup.
+    pub(super) fn passed_over(&self, file_id: u64, start: u64, end: u64) {
+        let mut s = self.lock();
+        s.held.passed.insert(file_id);
+        if s.held.spans.is_empty() {
+            return;
+        }
+        let begin = s.held.batches.range((file_id, start)..(file_id, end));
+        for (first, last) in begin.map(|(_, b)| *b).collect::<Vec<_>>() {
+            s.lose_held(first, last);
         }
     }
 
@@ -241,6 +281,62 @@ mod tests {
             assert_eq!(firsts(&latch.left_out(&recorded)), [30]);
             assert_eq!(latch.held_cleared(), 1);
         }
+    }
+
+    #[test]
+    fn a_batch_that_extends_a_held_row_is_held_whole() {
+        let latch = Latch::default();
+        let recorded: List = [range(10, 19, None)].into();
+        latch.read_whole(&recorded, p(10), p(10));
+        latch.read_whole(&recorded, p(10), p(14));
+        latch.read_lost([&a_find(0, 13, 13)]);
+        assert_eq!(firsts(&latch.left_out(&recorded)), [10]);
+    }
+
+    fn batch(offset: u64, first: u64, last: u64) -> ReadEvent {
+        ReadEvent::Batch(kvik_log::reader::ReadBatch {
+            file_id: 1,
+            offset,
+            first: p(first),
+            last: p(last),
+            commit_time: 0,
+            content: kvik_log::content::BatchContent {
+                first_sequence: first,
+                received_at: 0,
+                items: Vec::new(),
+            },
+        })
+    }
+
+    #[test]
+    fn a_lookup_that_passes_a_region_over_clears_the_batches_that_begin_in_it_and_is_a_change() {
+        let latch = Latch::default();
+        let recorded: List = [range(10, 19, None), range(30, 39, None)].into();
+        latch.read_events(
+            &recorded,
+            &[batch(100, 10, 19), batch(200, 20, 29), batch(300, 30, 39)],
+        );
+        let changes = latch.changes();
+        let pass = |a, z| assert!(latch.judge(|_, _, _| true, 1, a, z));
+        pass(200, 300);
+        pass(101, 200);
+        assert_eq!((latch.changes(), latch.held_cleared()), (changes, 0));
+        pass(300, 400);
+        assert_eq!(firsts(&latch.left_out(&recorded)), [30]);
+        assert_eq!(latch.held_cleared(), 1);
+        assert!(latch.changes() > changes, "a fold held over nodes goes");
+        let changes = latch.changes();
+        pass(300, 400);
+        assert_eq!(
+            (latch.changes(), latch.held_cleared()),
+            (changes, 1),
+            "once"
+        );
+        // A row looked up again does not say where its batch lies; the scan did.
+        latch.read_rows(&recorded, [p(35)].into_iter());
+        assert!(latch.left_out(&recorded).is_empty());
+        pass(300, 400);
+        assert_eq!(firsts(&latch.left_out(&recorded)), [30]);
     }
 
     #[test]

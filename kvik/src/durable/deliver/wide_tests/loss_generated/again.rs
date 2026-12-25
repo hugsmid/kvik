@@ -37,6 +37,8 @@ pub(super) struct Moved {
     whole: bool,
     /// The writer's process, and the reader's, has read it since its bytes last changed.
     pub(super) met: [bool; 2],
+    /// The writer's process knows that it reads whole from a withdrawal alone, which does not say where the batch lies.
+    unplaced: bool,
 }
 
 /// What the histories met: each with the batch read whole, then lost again.
@@ -104,6 +106,7 @@ impl Run {
         if self.moved.is_some() {
             self.writer().wait_scan();
             self.met(0);
+            self.moved.as_mut().expect("checked").unplaced = false;
         }
     }
 
@@ -114,6 +117,13 @@ impl Run {
             r.end(r.snapshot().unwrap()).unwrap();
             m.met[1] = !r.seeded();
         }
+    }
+
+    /// Whether every loss is recorded and the batch put back is lost again: a lookup of a reader of `process` that
+    /// passes it over then tells the process, if a scan of it ever told where the batch lies (Q-13775).
+    pub(super) fn meets_by_lookup(&self, process: usize, recorded: &[LostRange]) -> bool {
+        let lost = |m: &Moved| !m.whole && !(process == 0 && m.unplaced);
+        self.moved.as_ref().is_some_and(lost) && self.all_recorded(recorded)
     }
 
     fn lost_now(&self) -> usize {
@@ -141,10 +151,12 @@ impl Run {
         } else {
             region.lost(fs, dir);
         }
+        let unplaced = self.moved.as_ref().is_some_and(|m| m.unplaced);
         self.moved = Some(Moved {
             which,
             whole,
             met: [false; 2],
+            unplaced,
         });
     }
 
@@ -197,6 +209,7 @@ impl Run {
                 self.change(which, true);
                 self.damaged[which].region.withdrawn(&self.writer().latch);
                 self.met(0);
+                self.moved.as_mut().expect("changed").unplaced = true;
                 self.check(seen);
                 self.settle();
                 seen.again.back[1] += 1;

@@ -466,12 +466,13 @@ impl Run {
                 *nodes += u32::from(ev.nodes > 0);
             }
         }
-        if known {
+        if known || self.meets_by_lookup(0, &recorded) {
             self.check_reader(&w.reader().unwrap(), 0, seen);
         }
         if let Some(r) = &self.outside {
             let v = r.snapshot().unwrap();
-            let known = self.knows(1, r.latch(), v.lost_ranges());
+            let known = self.knows(1, r.latch(), v.lost_ranges())
+                || self.meets_by_lookup(1, v.lost_ranges());
             r.end(v).unwrap();
             if known {
                 self.check_reader(r, 1, seen);
@@ -492,12 +493,13 @@ impl Run {
                     format!("{:?}", buckets_of(r, &id, range, points)),
                 )
             };
-            let used = NODES_USED.get();
-            let got = read();
-            let used = NODES_USED.get() - used;
+            // The facts first: their lookups may be the first of the process to meet a batch lost again.
             r.no_tree.store(true, Relaxed);
             let want = read();
             r.no_tree.store(false, Relaxed);
+            let used = NODES_USED.get();
+            let got = read();
+            let used = NODES_USED.get() - used;
             assert_eq!(got, want, "reader {which}: {s:?}");
             if !self.damaged.is_empty() {
                 seen.reads[which] += 1;

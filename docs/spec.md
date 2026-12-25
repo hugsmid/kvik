@@ -684,9 +684,11 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
   records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
-  stale. A recorded loss that the process has read whole again counts as none, in that number and in the root's, until
-  it is found lost once more; a process that has not read the region cannot know, and counts it as lost (Q-13773). A
-  process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
+  stale. A recorded loss that a scan of the process, or its tree's own read of facts, has read whole again counts as
+  none, in that number and in the root's, until a scan finds it lost once more or a lookup passes it over as lost. A
+  process that has not read the region so cannot know, and counts it as lost; that a lookup for a query returned its
+  facts does not count as reading it (Q-13773, Q-13775).
+  A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
   that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
   reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
   (Q-13287). A loss that nodes were written without and that is then withdrawn, its segment read whole, stands as one

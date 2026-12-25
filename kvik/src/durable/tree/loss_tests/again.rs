@@ -10,7 +10,7 @@ use crate::durable::tree::job::INTERVAL;
 
 /// [`whole`], its last batch but one lost and recorded by a start `how`, which discards the tree and writes none.
 /// Gives the region, the boot and the day's reads before the loss.
-fn recorded_once(name: &str, how: Start) -> (Store, Region, u8, Vec<String>) {
+pub(super) fn recorded_once(name: &str, how: Start) -> (Store, Region, u8, Vec<String>) {
     let mut st = whole(name);
     let (before, want, used) = day(&st, &reader(&st));
     assert!(used > 0);
@@ -33,13 +33,13 @@ fn seeded(st: &Store) -> bool {
     crate::durable::lock(&st.w.counters).start_seeded
 }
 
-fn settle(st: &Store) {
+pub(super) fn settle(st: &Store) {
     st.w.reader().unwrap();
     st.w.settle_store().unwrap();
 }
 
 /// The day's reads equal the facts', from the store's own reader and a new reader process; `served`: from nodes.
-fn assert_day(st: &Store, served: bool, at: &str) -> Vec<String> {
+pub(super) fn assert_day(st: &Store, served: bool, at: &str) -> Vec<String> {
     let mut facts = Vec::new();
     for (who, r) in [
         ("its own", st.w.reader().unwrap()),
@@ -305,5 +305,82 @@ fn a_recorded_loss_withdrawn_in_the_run_that_found_it_is_in_the_facts_and_the_no
     settle(&st);
     assert_eq!(root(&st).lost, 0);
     assert_day(&st, true, "written again");
+    st.w.shutdown().unwrap();
+}
+
+/// A running store whose tree holds the region, which it recorded lost and its start then read whole.
+pub(super) fn held_running(name: &str) -> (Store, Region, u8) {
+    let (mut st, region, boot, _) = recorded_once(name, Start::SameBoot);
+    region.reads_whole(&st.fs, &st.dir);
+    st.w = open(&st, boot);
+    settle(&st);
+    assert_eq!(root(&st).lost, 0);
+    (st, region, boot)
+}
+
+#[test]
+fn a_held_region_lost_in_the_run_and_met_only_by_a_lookup_is_in_no_window_or_bucket() {
+    for own in [true, false] {
+        let (st, region, _) = held_running(&format!("again-lookup-{own}"));
+        let r = if own {
+            st.w.reader().unwrap()
+        } else {
+            reader(&st)
+        };
+        r.end(r.snapshot().unwrap()).unwrap();
+        region.lost(&st.fs, &st.dir);
+        // Nothing of the process has read the damage before the lookups of these.
+        let (_, facts, _) = day(&st, &r);
+        assert!(facts[0].contains("count: 101"), "{}", facts[0]);
+        let (got, want, used) = day(&st, &r);
+        assert_eq!((&got, &want, used), (&facts, &facts, 0), "own {own}");
+        st.w.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_quarter_hour_written_again_over_a_held_region_lost_in_the_run_leaves_no_root_that_counts_it_whole()
+ {
+    let (mut st, region, boot) = held_running("again-rewrite");
+    let whole = root(&st);
+    region.lost(&st.fs, &st.dir);
+    // The quarter-hour of the region's first fact.
+    st.emit(Intent::Normal, &[(4 * 3_600 - 60, Some(6.0))]);
+    settle(&st);
+    let after = root(&st);
+    assert!(after.floor > whole.floor && after.lost == 1, "{after:?}");
+    let lost = assert_day(&st, true, "written again");
+    assert!(lost[0].contains("count: 102"), "{}", lost[0]);
+    st.w.shutdown().unwrap();
+    region.reads_whole(&st.fs, &st.dir);
+    let back = assert_run(&mut st, boot, "whole again");
+    assert!(back[0].contains("count: 104"), "{}", back[0]);
+}
+
+/// The deliverer's lookups keep the region they passed over, which another read of the process finds whole.
+#[test]
+fn a_region_put_back_untold_after_the_deliverer_passed_it_over_costs_one_discard() {
+    let (mut st, region, boot, _) = recorded_once("again-untold", Start::SameBoot);
+    st.w = open(&st, boot);
+    settle(&st);
+    let wide = |st: &Store| {
+        let (day, now) = (26 * 3_600_000_000_000, st.clock.wall().0);
+        let hub = st.w.hub.as_ref().unwrap();
+        hub.run(|d, _| d.window_from_facts(st.id.0, day, now).unwrap())
+    };
+    let lost = wide(&st);
+    region.reads_whole(&st.fs, &st.dir);
+    *crate::durable::lock(&st.w.reader) = None;
+    let r = st.w.reader().unwrap();
+    r.end(r.snapshot().unwrap()).unwrap();
+    let mut floors = vec![root(&st).floor];
+    for run in 0..5 {
+        st.emit(Intent::Normal, &[(1_800 - run, Some(run as f64))]);
+        assert_ne!(wide(&st), lost, "{run}");
+        settle(&st);
+        floors.push(root(&st).floor);
+    }
+    floors.dedup();
+    assert!(floors.len() == 2, "{floors:?}");
     st.w.shutdown().unwrap();
 }

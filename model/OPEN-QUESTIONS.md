@@ -17318,8 +17318,12 @@ count never moved: the root was kept and a calendar day gave a count of 103 wher
 round failed too: a tree written while the region was lost gave 101 once the facts gave 103.
 **Provisional default (adopted).** `lost` counts the recorded losses the nodes leave out, and a range of the log counts
 as left out until the process has read whole a batch that reaches it; a find that takes that batch away makes it count
-again. The start's reads, the scan below a seed, each round of a reader and the tree job's own reads of facts all say
-what they read. The writer's start, its checkpoints, a reader's cut and the deliverer's folds compare by that one
+again, and so does a lookup that passes the batch over as a recorded loss, for no scan reads it a second time. Only the
+batches that begin in the region passed over are taken away: a range of which one batch stays lost would otherwise
+change at every lookup. A lookup keeps the regions it passed over, so once another read finds a batch of the range whole
+the lookups scan its segment again; without that they would take the batch away at every use, a discard each time. The
+start's reads, the scan below a seed, each round of a reader and the tree job's own reads of facts all say what they
+read. The writer's start, its checkpoints, a reader's cut and the deliverer's folds compare by that one
 rule, so each change of the region costs one discard, and a region that stays readable one in all. A task of the job
 whose own reads change the answer publishes nothing and begins again. A record of a compacted file always counts, and a
 row a compacted file serves says nothing of the log (Q-10445). The bytes of a root are unchanged. Roots an older build
@@ -17328,8 +17332,8 @@ region and that counts it lost is discarded once if the region reads whole at th
 lost again by then.
 The alternative, to discard whenever a scan takes a batch of a recorded range, discards at every start for as long as
 the region reads whole, and misses the facts a checkpoint or a backfill reads by itself.
-**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs`, `kvik/src/durable/loss/held.rs`, the generated histories of
-`wide_windows_over_losses_restored_and_lost_again_give_what_the_facts_give`,
+**Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs` and `walks.rs`, `kvik/src/durable/loss/held.rs`, the
+generated histories of `wide_windows_over_losses_restored_and_lost_again_give_what_the_facts_give`,
 `a_funnel_takes_no_node_over_a_region_lost_again_after_it_read_whole` and, in `sql/tests/statements.rs`,
 `sql_windows_and_buckets_over_a_region_lost_twice_give_what_the_facts_give`.
 **Settle by.** The next change to the tree root's format.
@@ -17359,9 +17363,24 @@ Lead, reads. Limits of Q-13773.
    met the region.
 5. Facts the tree job read whole, whose region is lost and met by another read of the process before the job has said
    what it read, are held as read whole although lost. The next start counts the region and discards the tree.
+6. What the process holds as read whole from a row of the tree job, or from a withdrawal, does not say where its batch
+   lies. If no scan of the process has read that batch, a lookup that passes it over does not take it away, and the
+   nodes keep its facts until a scan finds it lost or the next start.
+7. The deliverer and the decisions take a region as lost only if their start passed it over or the process found it. A
+   recorded region that this start read whole and that is lost since is unreadable to them, not lost, and their lookups
+   say nothing of it: a wide window may be answered from nodes that hold it until a reader's or the job's lookup or a
+   scan meets it.
+8. A query's lookup that returns the facts of a recorded region says nothing either. Measured: a start seeded above a
+   region that reads whole, its tree written while the region was lost, gave a count of 101 from nodes where the facts
+   gave 103. It lasts until the scan below the seed has come to the region. A seeded reader process has no such scan and
+   stays so until the writer has written the tree again. So does a process whose lookups scan the segment again of
+   themselves after the bytes have come back, until its next scan or start.
 **Provisional default (adopted).** Accepted: 1 and 2 need several changes of the disk below one K with no read between
-them, and 5 needs the loss to fall within one read of the job. A hash of the ranges left out, with the batches read whole in each, would tell them apart, in four bytes that
-then mean something else.
+them, 5 needs the loss to fall within one read of the job, and 6 and 7 need a region that has come back to be lost again
+within the run. For 1 and 2 a hash of the ranges left out, with the batches read whole in each, would tell them apart,
+in four bytes that then mean something else.
+**Recommended for 8.** Let the reader's lookups note the rows they return from the log inside a recorded range, as the
+tree job does for its own. It closes the case but lets any query cause a discard, so it is a change of its own.
 **Settle by.** The next change to the tree root's format, or a run that shows one of them.
 
 ## Q-13776 — A loss answered but never recorded, whose region the next start reads whole (lead)

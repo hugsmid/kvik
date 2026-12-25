@@ -114,3 +114,42 @@ impl Job {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::reader::facts::plan;
+    use crate::durable::tree::tests::{Store, a_find};
+    use crate::read::View as ReadView;
+    use crate::types::Intent;
+
+    /// Q-13777: the read took facts on both sides of the find.
+    #[test]
+    fn a_loss_found_during_a_read_for_the_nodes_and_withdrawn_after_it_stands_until_the_next_discard()
+     {
+        let mut st = Store::new_hand("found-during-a-read");
+        st.emit(Intent::Normal, &[(1_800, Some(1.0)), (900, Some(2.0))]);
+        let r = st.w.reader().unwrap();
+        let v = r.snapshot().unwrap();
+        let plan = plan(&r, &v, &[st.id], ReadView::Current).unwrap();
+        let k = v.cut().durable;
+        let latch = r.latch();
+        let stands_after = |found_during: bool| {
+            let mut rows = 0;
+            each_folded_row(&r, &v, &plan, i64::MIN, i64::MAX, |_| {
+                if rows == 0 && found_during {
+                    latch.note(&[a_find(0, 1, 1)]);
+                }
+                rows += 1;
+            })
+            .unwrap();
+            assert_eq!(rows, 2);
+            latch.withdraw(1);
+            latch.unanswered_below(&[], k, 0)
+        };
+        assert!(!stands_after(false));
+        assert!(stands_after(true));
+        r.end(v).unwrap();
+        st.w.shutdown().unwrap();
+    }
+}

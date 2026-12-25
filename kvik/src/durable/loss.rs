@@ -46,6 +46,9 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
+    /// read found whole (Q-13773).
+    scan_again: Vec<u64>,
     held: held::Held,
     standing: standing::Standing,
 }
@@ -161,7 +164,11 @@ impl Latch {
             // found loss; damage below a valid batch is never read again and stays NotAvailable (Q-1101).
             return self.lock().regions.holds_start(file_id, start);
         }
-        recorded(file_id, start, end) || self.covers(file_id, start, end)
+        if recorded(file_id, start, end) {
+            self.passed_over(file_id, start, end);
+            return true;
+        }
+        self.covers(file_id, start, end)
     }
 
     /// The segments a read found a region in.
@@ -185,6 +192,7 @@ impl Latch {
             kept
         });
         s.withdrawn.push(file_id);
+        s.scan_again.push(file_id);
         s.standing.changed();
     }
 
@@ -196,9 +204,9 @@ impl Latch {
         new
     }
 
-    /// Has the lookups of `reader` scan the segments withdrawn since they last did.
+    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did.
     pub(crate) fn followed_by(&self, reader: &mut LogReader) {
-        reader.scan_again(&self.lock().withdrawn);
+        reader.scan_again(&self.lock().scan_again);
     }
 
     /// Every loss found.
