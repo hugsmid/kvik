@@ -6,7 +6,7 @@ mod bucket_support;
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bucket_support::{KEY, bucket_of};
@@ -14,7 +14,8 @@ use common::{Fixture, block_on};
 use kvik::env::OpenMode;
 use kvik_files::restore::RestoreRecord;
 use kvik_log::batch::SegmentIdentity;
-use kvik_log::fs::{Fs, MemFs};
+use kvik_log::block::encode_block;
+use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, Space};
 use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record, read_manifest};
 use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, scan};
@@ -157,8 +158,12 @@ fn overwrite(fs: &MemFs, n: SegmentName, from: u64) {
 
 /// The rows (path, result, clause, detail) that are not ok or say something.
 fn verify(fs: &MemFs, flags: &str) -> Vec<(String, String, String, String)> {
+    verify_on(Arc::new(fs.clone()), flags)
+}
+
+fn verify_on(fs: Arc<dyn Fs>, flags: &str) -> Vec<(String, String, String, String)> {
     let mut env = restored().f.env.clone();
-    env.fs = std::sync::Arc::new(fs.clone());
+    env.fs = fs;
     let (out, _) = restored()
         .f
         .run_both(&format!("verify --store {DST} --format csv {flags}"), env);
@@ -462,6 +467,47 @@ fn verify_states_the_positions_of_a_missing_last_segment_of_an_older_generation_
     assert!(rows[0].3.ends_with(&both), "{rows:?}");
 }
 
+/// Rows that name positions as lost.
+fn stating(rows: Vec<(String, String, String, String)>) -> Vec<(String, String, String, String)> {
+    let mut rows = rows;
+    rows.retain(|r| r.3.contains("are lost"));
+    rows
+}
+
+/// Fails every open of one path, around a [`MemFs`].
+#[derive(Debug)]
+struct Unreadable {
+    inner: MemFs,
+    path: PathBuf,
+}
+
+impl Fs for Unreadable {
+    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn FsFile>> {
+        if path == self.path {
+            return Err(std::io::Error::other("injected device error"));
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> std::io::Result<Space> {
+        self.inner.space(path)
+    }
+}
+
 #[test]
 fn verify_states_no_position_of_a_last_segment_whose_header_does_not_read() {
     let r = restored();
@@ -471,7 +517,74 @@ fn verify_states_no_position_of_a_last_segment_whose_header_does_not_read() {
     fs.poke(&path(last.name), 0, &[0xff; 64]);
     let rows = new_rows(&fs, &clean);
     assert!(rows.iter().any(|r| r.0 == last.row()), "{rows:?}");
-    assert!(rows.iter().all(|r| !r.3.contains("are lost")), "{rows:?}");
+    assert_eq!(stating(rows), []);
+}
+
+#[test]
+fn verify_states_no_position_of_a_last_segment_the_device_does_not_read() {
+    let r = restored();
+    let [_, last] = &r.old;
+    let fs = Unreadable {
+        inner: r.fs.snapshot(),
+        path: path(last.name),
+    };
+    let rows = verify_on(Arc::new(fs), "");
+    let row = rows.iter().find(|r| r.0 == last.row()).unwrap();
+    assert!(row.3.contains("injected device error"), "{row:?}");
+    assert_eq!(stating(rows), []);
+}
+
+#[test]
+fn verify_states_no_position_of_a_last_segment_with_a_block_of_a_newer_version() {
+    let r = restored();
+    let [_, last] = &r.old;
+    let fs = r.fs.snapshot();
+    let mut block = Vec::new();
+    // A critical block of a type no version defines.
+    encode_block(0x6f, 0, &[0; 8], &mut block).unwrap();
+    fs.poke(&path(last.name), last.batches[0].0 as usize, &block);
+    let rows = verify(&fs, "");
+    let row = rows.iter().find(|r| r.0 == last.row()).unwrap();
+    assert_eq!(
+        (row.1.as_str(), row.2.as_str()),
+        ("error", "A.2"),
+        "{row:?}"
+    );
+    assert!(row.3.contains("newer"), "{row:?}");
+    assert_eq!(stating(rows), []);
+}
+
+/// Neither a segment of the next generation nor one before the last present may hold what is missing.
+#[test]
+fn verify_states_a_missing_last_segment_beside_an_unreadable_one_that_cannot_hold_it() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let mut later = segments(&r.fs).into_iter().filter(|n| n.generation > 0);
+    for unread in [later.next().unwrap(), r.before.name] {
+        let fs = r.fs.snapshot();
+        fs.remove_file(&path(last.name)).unwrap();
+        fs.poke(&path(unread), 0, &[0xff; 64]);
+        let rows = stating(verify(&fs, ""));
+        assert_eq!((rows.len(), &rows[0].0), (1, &inner.row()), "{unread}");
+        let (from, to) = (last.batches[0].1, last.last());
+        let want = format!("positions {from}-{to} of generation 0 are lost: no segment holds them");
+        assert!(rows[0].3.ends_with(&want), "{unread}: {rows:?}");
+    }
+}
+
+#[test]
+fn verify_states_no_position_of_a_generation_whose_only_segment_does_not_read() {
+    let r = restored();
+    let [_, last] = &r.old;
+    let fs = r.fs.snapshot();
+    let old = segments(&fs).into_iter().filter(|n| n.generation == 0);
+    for n in old.filter(|&n| n != last.name) {
+        fs.remove_file(&path(n)).unwrap();
+    }
+    fs.poke(&path(last.name), 0, &[0xff; 64]);
+    let rows = verify(&fs, "");
+    assert!(rows.iter().any(|r| r.0 == last.row()), "{rows:?}");
+    assert_eq!(stating(rows), []);
 }
 
 #[test]
@@ -543,7 +656,7 @@ fn verify_states_no_position_a_compacted_file_holds() {
     let r = restored();
     let fs = r.fs.snapshot();
     let mut env = r.f.env.clone();
-    env.fs = std::sync::Arc::new(fs.clone());
+    env.fs = Arc::new(fs.clone());
     let config = kvik::StoreConfig::new(DST, "Etc/UTC")
         .compaction(kvik::CompactionConfig::default().enabled(true))
         .env(env);
