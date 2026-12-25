@@ -18252,3 +18252,14 @@ generation, was never held by one. With no gap to say so, that reader still answ
 Nothing in the engine puts a segment back yet; what first does must have running readers build their summaries again, or name
 the segment to them.
 **Settle by.** The repair of a segment from its copy.
+
+## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` compares the provisional stream's events of
+two starts by their debug form, which for an accepted call goes down to the wakers of its completion. The log's writer
+thread stores the result first and empties that list after it; a caller whose first poll comes in between is given the
+result with its waker still listed. 1 of 300 seeds at 64 cases met it; with a delay before that poll and one before the
+wake, 10 of 10 runs fail.
+**Decision.** The comparison takes what the event gives: the call's number, the facts and those picked, whether it is
+durable, its floor and the result its writer was given. With the same delays 10 of 10 runs pass.
+**Settle by.** Settled.

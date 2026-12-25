@@ -59,6 +59,12 @@ impl Entry {
     fn before(&self) -> u64 {
         self.upto - self.facts.len() as u64
     }
+
+    /// The facts accepted through it, its floor and the result its writer was given.
+    #[cfg(test)]
+    pub(crate) fn given(&self) -> (u64, LogPos, Option<Result<LogAck, CommitError>>) {
+        (self.upto, self.floor, self.result())
+    }
 }
 
 /// A call's fate as a stream reads it.
