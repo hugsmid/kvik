@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Fixture, block_on};
+use common::{Fixture, Refusing, block_on, listed};
 use kvik::env::{Fs, OpenMode};
 use kvik::{BackupError, SinkError};
 use kvik_backup::LocalStore;
@@ -19,45 +19,33 @@ use kvik_files::appender::{Appender, Opened};
 const KEY: [u8; 32] = [7; 32];
 const DST: &str = "restored";
 
-/// A shut fixture store with its log sealed, and a bucket holding its sealed segments and records.
+/// A shut fixture store with a log of two sealed segments, and a bucket holding them and every record but the last.
 fn bucket() -> (Fixture, Arc<MemSink>) {
-    (0..50)
-        .find_map(|_| try_bucket())
-        .expect("every attempt compacted before the store shut")
-}
-
-/// `None` when the chunk job compacted a segment first.
-fn try_bucket() -> Option<(Fixture, Arc<MemSink>)> {
     let mut f = Fixture::new();
     f.shut();
-    let id = f.store_id();
-    // The chunk job's manifest writer lists sealed segments, which is what a backup uploads; it may compact a listed
-    // segment before the store shuts whatever `run_bytes` is, and a compacted file is not uploaded yet.
+    // With compaction on the store lists its sealed segments, which is what a backup uploads.
+    let mut env = f.env.clone();
+    env.fs = Refusing::compacted_files(env.fs);
     let mut config = kvik::StoreConfig::new(&f.dir, "Etc/UTC")
-        .compaction(
-            kvik::CompactionConfig::default()
-                .enabled(true)
-                .run_bytes(u64::MAX),
-        )
-        .env(f.env.clone());
+        .compaction(kvik::CompactionConfig::default().enabled(true))
+        .env(env);
     config.log.seal_interval = Duration::from_millis(20);
     f.store = Some(block_on(kvik::Store::open(config)).unwrap());
-    let listed = |f: &Fixture| {
-        let b = f.fs.read(&f.dir.join("MANIFEST")).unwrap();
-        let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
-        kvik_log::manifest::listed_segments(&b, &m).len()
+    let await_listed = |f: &Fixture, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while listed(&f.fs, &f.dir) < n {
+            assert!(Instant::now() < deadline, "segment {n} was not listed");
+            f.clock.advance(Duration::from_secs(1));
+            f.store.as_ref().unwrap().tick().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while listed(&f) == 0 {
-        assert!(Instant::now() < deadline, "no segment was listed");
-        f.clock.advance(Duration::from_secs(1));
-        let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
-        f.emit(&[r]);
-        let s = f.store.as_ref().unwrap();
-        s.tick().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    await_listed(&f, 1);
+    let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
+    f.emit(&[r]);
+    await_listed(&f, 2);
     f.shut();
+    let id = f.store_id();
     let sink = Arc::new(MemSink::new());
     let fs: Arc<dyn Fs> = Arc::new(f.fs.clone());
     let Opened::Ready(app) = Appender::open(&*fs, &f.dir, id, 0).unwrap() else {
@@ -91,12 +79,7 @@ fn try_bucket() -> Option<(Fixture, Arc<MemSink>)> {
             Step::Progress => {}
             Step::Idle => {
                 write(&f, "key", &KEY);
-                return Some((f, sink));
-            }
-            Step::Failed(kvik_backup::upload::UploadError::Io(e))
-                if e.kind() == std::io::ErrorKind::Unsupported =>
-            {
-                return None;
+                return (f, sink);
             }
             s => panic!("{s:?}"),
         }
@@ -517,40 +500,6 @@ fn a_full_restore_on_the_system_file_system_opens_and_serves_readers() {
     assert!(got.contains("site/meter/power"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A file system that refuses to create any file `refuse` matches, as a restore stopped at that write leaves it.
-#[derive(Debug)]
-struct Refusing {
-    inner: Arc<dyn Fs>,
-    refuse: fn(&Path) -> bool,
-}
-
-impl Fs for Refusing {
-    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn kvik::env::FsFile>> {
-        if mode != OpenMode::Read && (self.refuse)(path) {
-            return Err(std::io::Error::other("refused"));
-        }
-        self.inner.open(path, mode)
-    }
-    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.create_dir_all(path)
-    }
-    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<kvik::env::DirEntry>> {
-        self.inner.read_dir(path)
-    }
-    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        self.inner.rename(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.remove_file(path)
-    }
-    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.sync_dir(path)
-    }
-    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
-        self.inner.space(path)
-    }
 }
 
 /// Q-11532: a full restore stopped before its `STORE` opens as `RestoreUnfinished` with or without

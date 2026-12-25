@@ -471,3 +471,57 @@ impl FsFile for RecordingFile {
         self.inner.identity()
     }
 }
+
+/// A file system that refuses to create any file `refuse` matches, as one that failed at that write.
+#[derive(Debug)]
+pub struct Refusing {
+    pub inner: Arc<dyn Fs>,
+    pub refuse: fn(&Path) -> bool,
+}
+
+impl Fs for Refusing {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        if mode != OpenMode::Read && (self.refuse)(path) {
+            return Err(io::Error::other("refused"));
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
+    }
+}
+
+impl Refusing {
+    /// `inner` for a store that lists its sealed segments and compacts none: when a compacted file is written,
+    /// uploaded and named by an uploaded record depends on timing.
+    pub fn compacted_files(inner: Arc<dyn Fs>) -> Arc<dyn Fs> {
+        let refuse: fn(&Path) -> bool = |p| {
+            p.parent()
+                .is_some_and(|d| d.ends_with(kvik_files::name::DATA_DIR))
+        };
+        Arc::new(Refusing { inner, refuse })
+    }
+}
+
+/// The sealed log segments the manifest of the store in `dir` lists.
+pub fn listed(fs: &dyn Fs, dir: &Path) -> usize {
+    let id = kvik_log::store::read_descriptor(fs, dir).unwrap().store_id;
+    let b = kvik_log::manifest::read_path(fs, &dir.join(kvik_files::MANIFEST)).unwrap();
+    let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
+    kvik_log::manifest::listed_segments(&b, &m).len()
+}

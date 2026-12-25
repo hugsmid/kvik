@@ -409,10 +409,10 @@ impl SealHook for Hook {
         }
     }
 
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
         let (level, reasons) = p.health()?;
-        Some((level, ingest_pressure(&reasons)))
+        Some((level, ingest_pressure(&reasons), reasons))
     }
 
     fn status(&self) -> Option<StatusContent> {

@@ -315,6 +315,28 @@ fn the_status_file_carries_the_codes_of_the_reasons_health_lists() {
     w.shutdown().unwrap();
 }
 
+/// The clock moves by less than an interval in all, so no file here is an interval's.
+#[test]
+fn a_reason_that_joins_another_is_in_the_status_file_before_the_interval() {
+    let fs = MemFs::new();
+    fs.set_total_space(TOTAL);
+    fs.set_free_space(TOTAL / 2);
+    let r = open("joins", Arc::new(fs.clone()));
+    let w = &r.w;
+    let shows = |codes: &[u16]| {
+        r.clock.advance(Duration::from_secs(2));
+        until(&format!("the file never showed {codes:?}"), || {
+            status_file(&fs, w).is_some_and(|f| f.reasons == codes)
+        });
+    };
+    shows(&[]);
+    lock(&w.counters).start_unreadable.push(3);
+    shows(&[reason::SEGMENT_UNREADABLE]);
+    lock(&w.counters).unchecked_readings = 1;
+    shows(&[reason::SEGMENT_UNREADABLE, reason::LOCAL_DATA_UNREADABLE]);
+    w.shutdown().unwrap();
+}
+
 fn ops_here(ops: &Ops) -> BTreeMap<&'static str, u64> {
     let me = std::thread::current().name().unwrap().to_owned();
     ops.lock()

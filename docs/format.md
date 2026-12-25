@@ -1610,10 +1610,10 @@ or a fact ahead that the entry does not name may have fallen due): a reader find
 reader finds the next. Fields whose flag is clear are zero.
 
 **Status file body** (48 bytes, then the arrays): 0 the periodic interval in nanoseconds (0: written on a change of
-health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
-`u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
-roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the store's reasons, set
-by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+health or pressure, or a new reason, only); 8 the last synced mark (12), diagnostic: a reader reads the mark from
+`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8`
+(0 or 1; set by roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the
+store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
 and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
@@ -1654,8 +1654,8 @@ seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 M
 `DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173). The
 allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C and
 SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of health or
-pressure (looked at once a second); reasons that change while the level and the pressure stay reach it at
-the next 60 s.
+pressure, or when a reason holds that the last file does not name (looked at once a second); a reason that ended while
+the level and the pressure stay leaves it at the next 60 s.
 
 **Crash and rebuild.** The files are unsynced, so after a power cut the newest may be invalid or absent. The writer
 keeps the previous generation and rebuilds forward from it: a group's records are reused wherever they still match
