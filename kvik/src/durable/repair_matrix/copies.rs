@@ -1,11 +1,11 @@
 //! The rows in which a damaged compacted file has a copy in the bucket: swapped in at once, after a wait, or after
 //! the file was recorded lost; and one whose copy is lost too.
 
-use kvik_files::record::{OUTCOME_FROM_COPY, OUTCOME_RESEND_ENDED, OUTCOME_RESTORED};
+use kvik_files::record::{Body, OUTCOME_FROM_COPY, OUTCOME_RESEND_ENDED, OUTCOME_RESTORED};
 
 use super::base::{ONE, TWO};
 use super::restarts::{ROW_3, Step};
-use super::rows::power;
+use super::rows::{made_again, power, repaired_without_loss};
 use super::seen::Raised;
 use super::*;
 use crate::error::QueryError;
@@ -73,13 +73,18 @@ impl Pair {
 
     /// The outcome of each acknowledgement record that has one, in the manifest's order.
     fn outcomes(&self) -> Vec<u8> {
-        let bytes = self.fs.read(&Path::new(DIR).join(kvik_files::MANIFEST));
-        let image = kvik_files::image::read(&bytes.unwrap(), &self.w.store_id).unwrap();
-        let outcome = |r: &kvik_files::record::Record| match &r.body {
-            kvik_files::record::Body::Acknowledgement(a) => a.outcome,
+        let outcome = |b: &Body| match b {
+            Body::Acknowledgement(a) => a.outcome,
             _ => None,
         };
-        image.records().filter_map(outcome).collect()
+        self.records().iter().filter_map(outcome).collect()
+    }
+
+    /// The manifest's records in order.
+    fn records(&self) -> Vec<Body> {
+        let bytes = self.fs.read(&Path::new(DIR).join(kvik_files::MANIFEST));
+        let image = kvik_files::image::read(&bytes.unwrap(), &self.w.store_id).unwrap();
+        image.records().map(|r| r.body.clone()).collect()
     }
 
     /// The bucket's object of `role`'s damaged file is found absent three times over ten minutes.
@@ -252,6 +257,35 @@ fn row_19_a_damaged_file_whose_object_the_check_judges_lost_is_recorded_lost_and
     as_row_3_ends(&mut p);
 }
 
+/// On the store alone, as rows 1 and 2 (Q-13106).
+#[test]
+fn row_19_a_damaged_file_whose_copy_is_judged_lost_is_made_again_from_its_inputs() {
+    let mut p = Pair::with(Base::Kept, quiet(), Some(Bucket::default()));
+    let mut copies = p.copies.take().unwrap();
+    assert_eq!(copies.upload(&p.w), None);
+    let (old, file) = (p.file(ONE), p.file_ref(ONE));
+    copies.bucket.lose(&copies.key(file));
+    copies.refresh(&p.w);
+    p.damage(ONE);
+    let before = base::live_files(&p.fs, &p.w.store_id);
+    p.tasks.check(old.file_id);
+    for wait in [Duration::ZERO, MIN * 5] {
+        p.clock.advance(wait);
+        p.tasks.job_turn();
+        let step = p.copy_step_on_the_store();
+        assert!(matches!(step, CopyStep::Waiting { file: f, .. } if f == file));
+    }
+    p.clock.advance(MIN * 5);
+    p.tasks.job_turn();
+    let left = base::live_files(&p.fs, &p.w.store_id);
+    assert_eq!(left, before, "made again while its copy may come");
+    assert_eq!(p.copy_step_on_the_store(), CopyStep::NoCopy { file });
+    copies.refresh(&p.w);
+    p.tasks.job_turn();
+    made_again(&p, &before, old);
+    repaired_without_loss(&mut p, ONE);
+}
+
 #[test]
 fn row_21_a_file_recorded_lost_after_the_copy_wait_is_copying_once_the_bucket_answers_then_restored()
  {
@@ -292,6 +326,12 @@ fn row_21_a_file_recorded_lost_after_the_copy_wait_is_copying_once_the_bucket_an
     p.swap_held_open(ONE);
     assert_eq!(p.state(), LossState::Copying, "restored, and not closed");
     assert_eq!(p.outcomes(), [OUTCOME_FROM_COPY]);
+    // Listed first: a start between the two still finds the finding its kept file names.
+    let records = p.records();
+    let [.., Body::Publish(listed), Body::Acknowledgement(_)] = &records[..] else {
+        panic!("{records:?}");
+    };
+    assert_eq!(listed.published[0].file_ref(), p.file_ref(ONE));
     p.pass(DAY);
     p.repair_turn();
     assert_eq!(p.state(), p.restored(ONE));

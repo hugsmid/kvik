@@ -13,7 +13,7 @@ use kvik_backup::keys::Keys;
 use kvik_backup::port::ManifestPort;
 use kvik_backup::repair::SinkSource;
 use kvik_backup::upload::{BackupDriver, Step as Upload, UploadConfig, UploadError, Uploader};
-use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
+use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored, VerifyError};
 
 use super::seen::role;
 use super::*;
@@ -177,13 +177,24 @@ impl Copies {
         self.keys.file(&c.file(f).unwrap().description, 0)
     }
 
-    /// Uploads until nothing is queued, the bucket is away, or the file returned fails its hash.
+    /// Uploads until nothing is queued, the bucket is away, or the file returned stops the queue: it fails its hash,
+    /// or its object is gone before the record of its copy was uploaded (Q-10414).
     pub(super) fn upload(&mut self, w: &Writer) -> Option<FileRef> {
         for _ in 0..1_000 {
             match block_on(self.uploader.step(w.mono())) {
                 Upload::Progress => {}
                 Upload::Idle => return None,
                 Upload::Failed(UploadError::LocalHash { file }) => return Some(file),
+                Upload::Failed(UploadError::Verify(VerifyError::Reported {
+                    key,
+                    reported: None,
+                    ..
+                })) => {
+                    assert!(!self.bucket.holds(&key));
+                    let c = self.port.snapshot();
+                    let mut files = c.files().map(|e| e.description.file_ref());
+                    return Some(files.find(|f| self.key(*f) == key).unwrap());
+                }
                 Upload::Retry { .. } if self.bucket.is_away() => return None,
                 s => panic!("{s:?}"),
             }
@@ -277,8 +288,8 @@ impl Pair {
     /// Uploads what is queued; returns the roles whose copy was judged lost and is there again.
     pub(super) fn uploads(&mut self) -> Vec<usize> {
         let stopped = self.copies.as_mut().unwrap().upload(&self.w);
-        let damaged = stopped.map(|f| role(&self.twin, f.file_id));
-        assert!(damaged.is_none_or(|r| self.damaged.contains(&r)));
+        let by = stopped.map(|f| role(&self.twin, f.file_id));
+        assert!(by.is_none_or(|r| self.damaged.contains(&r) || !self.held(r)));
         self.twin.model.upload();
         let mut held: Vec<usize> = (0..self.twin.files.len())
             .filter(|r| self.live(*r) && self.held(*r))
@@ -330,22 +341,24 @@ impl Pair {
         let found: Vec<usize> = found.iter().map(role_of).collect();
         let bucket = self.copies().bucket.clone();
         let looked_up = bucket.looked_up();
-        let mut twins = Vec::new();
+        let (mut twins, mut again) = (Vec::new(), Vec::new());
         for r in (0..self.twin.files.len()).filter(|_| !bucket.is_away()) {
             let key = self.copies().key(self.file_ref(r));
             let twin = self.file(r).twin;
             for _ in looked_up.iter().filter(|k| **k == key) {
                 if bucket.holds(&key) {
+                    if self.twin.judged.contains(&twin) {
+                        again.push(r);
+                    }
                     self.twin.looked_up_present(twin);
                 } else if self.twin.looked_up_absent(twin) {
                     twins.push(r);
                 }
             }
         }
-        assert_eq!(
-            judged, twins,
-            "the store on the left, the model on the right"
-        );
+        let sides = "the store on the left, the model on the right";
+        assert_eq!(judged, twins, "judged lost: {sides}");
+        assert_eq!(found, again, "judged lost and there again: {sides}");
         for r in found {
             self.twin.answers_again(self.file(r).twin);
         }
@@ -363,9 +376,14 @@ impl Pair {
         step
     }
 
-    /// The one place that drives the copy; the twin follows, and nothing is compared.
+    /// The one place that drives the copy; the twin is not told.
+    pub(super) fn copy_step_on_the_store(&self) -> CopyStep {
+        block_on(self.w.repair_step())
+    }
+
+    /// The twin follows the step, and nothing is compared.
     fn copy_step_alone(&mut self) -> CopyStep {
-        let step = block_on(self.w.repair_step());
+        let step = self.copy_step_on_the_store();
         self.copies.as_mut().unwrap().fetched = None;
         let (file, answered) = match &step {
             CopyStep::Idle => return step,

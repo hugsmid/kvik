@@ -1,8 +1,6 @@
 //! Histories with a backup named for what they show: the counterexamples of [`copy_histories`](super::copy_histories),
 //! and the faults its histories keep clear of.
 
-use kvik_backup::fake::block_on;
-
 use super::base::{LOWER, ONE, TWO, UPPER};
 use super::copy_histories::{Op, restored, run};
 use super::histories::{Cover, Op as Fault, World};
@@ -96,6 +94,21 @@ fn a_copy_fetched_before_its_object_was_lost_is_swapped_in() {
 }
 
 #[test]
+fn an_object_lost_before_its_copy_was_swapped_in_is_the_checks_to_judge() {
+    let mut w = after(&[Op::Fault(Fault::Damage(THREE, false)), Op::CopyStep]);
+    let p = &mut w.p;
+    p.lose_object(THREE);
+    assert!(matches!(p.copy_step(), CopyStep::Swapped { .. }));
+    for wait in [Duration::ZERO, MIN * 5] {
+        p.advance(wait);
+        assert!(p.bucket_check().is_empty());
+    }
+    p.advance(MIN * 5);
+    assert_eq!(p.bucket_check(), [THREE]);
+    assert_eq!(p.uploads(), [THREE]);
+}
+
+#[test]
 fn a_copy_fetched_before_the_check_judged_it_lost_is_not_swapped_in() {
     let cover = agrees(&[
         Op::Fault(Fault::Damage(THREE, false)),
@@ -118,6 +131,27 @@ fn an_upload_that_sees_the_object_of_a_damaged_file_ends_its_judgement() {
         let cover = agrees(&[Op::JudgedLost(THREE, true), a, b, Op::Uploads]);
         assert_eq!((cover.judged_lost, cover.reuploaded), (1, 1));
     }
+}
+
+/// The record of a copy waits for its object (Q-10414), until the check has judged it.
+#[test]
+fn an_object_lost_again_before_its_copys_record_was_uploaded_is_uploaded_once_judged_again() {
+    let ops = [
+        Op::AnswersAgain(ONE),
+        Op::LoseObject(ONE),
+        Op::Uploads,
+        Op::Fault(Fault::Minutes(3)),
+        Op::BucketCheck,
+        Op::Fault(Fault::Minutes(3)),
+        Op::BucketCheck,
+        Op::Uploads,
+        Op::Fault(Fault::Minutes(720)),
+    ];
+    let cover = agrees(&ops);
+    let got = |c: &Cover| (c.judged_lost, c.answered_again, c.reuploaded);
+    assert_eq!(got(&cover), (1, 1, 0));
+    let cover = agrees(&[&ops[..], &[Op::BucketCheck, Op::Uploads]].concat());
+    assert_eq!(got(&cover), (2, 1, 1));
 }
 
 #[test]
@@ -193,6 +227,27 @@ fn a_damaged_file_whose_object_is_gone_holds_up_the_upload_behind_it() {
     }
 }
 
+/// Q-13131 (b): the check looks up no file recorded lost, so nothing ends the wait of its copy's record.
+#[test]
+fn the_record_of_a_copy_whose_file_was_lost_and_object_went_holds_up_every_upload() {
+    let mut w = after(&[Op::AnswersAgain(ONE), Op::Absent(ONE)]);
+    let p = &mut w.p;
+    let file = p.file_ref(ONE);
+    for restarted in [false, true] {
+        if restarted {
+            p.restart_after(RepairConfig::default(), |_| ());
+        }
+        while !matches!(p.copy_step(), CopyStep::NoCopy { .. }) {
+            p.advance(MIN * 5);
+        }
+        for _ in 0..3 {
+            p.advance(DAY);
+            assert!(p.bucket_check().is_empty());
+            assert_eq!(p.copies.as_mut().unwrap().upload(&p.w), Some(file));
+        }
+    }
+}
+
 /// Q-13133: the store asks after the copy of one file of a loss alone.
 #[test]
 fn a_loss_closes_while_the_copy_of_its_second_file_may_still_come() {
@@ -211,7 +266,7 @@ fn a_loss_closes_while_the_copy_of_its_second_file_may_still_come() {
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
     p.copies.as_ref().unwrap().bucket.set_away(false);
     assert!(p.held(UPPER));
-    assert_eq!(block_on(p.w.repair_step()), CopyStep::Idle);
+    assert_eq!(p.copy_step_on_the_store(), CopyStep::Idle);
 }
 
 /// Q-13134: a file lost, back while another of its loss is not, and lost again.
@@ -279,11 +334,11 @@ fn a_loss_whose_finding_was_seen_first_is_gone_once_the_copy_is_back() {
     assert!(matches!(p.state(), LossState::AwaitingResend { .. }));
     p.copies.as_ref().unwrap().bucket.set_away(false);
     assert!(matches!(
-        block_on(p.w.repair_step()),
+        p.copy_step_on_the_store(),
         CopyStep::Fetched { .. }
     ));
     assert!(matches!(
-        block_on(p.w.repair_step()),
+        p.copy_step_on_the_store(),
         CopyStep::Swapped { .. }
     ));
     p.tasks.repair_turn();

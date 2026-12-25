@@ -86,3 +86,54 @@ fn row_23_a_compacted_files_object_lost_with_a_clean_local_copy_is_uploaded_agai
     assert_eq!(repaired(&p), [true]);
     assert!(p.w.losses().is_empty() && matches!(p.w.health(), Health::Ok));
 }
+
+/// The objects of the file and of the released segment it was made from are both lost, so its clean local file alone
+/// holds its positions. On the store alone: the twin has no segment's object.
+#[test]
+fn row_23_a_file_lost_in_the_bucket_with_its_input_is_held_by_its_clean_local_copy() {
+    let mut p = Pair::new(Base::Copied, quiet());
+    let mut copies = p.copies.take().unwrap();
+    let file = p.file_ref(ONE);
+    let c = p.catalogue();
+    let [input] = c.file(file).unwrap().description.inputs[..] else {
+        panic!("a run of one segment");
+    };
+    for f in [input, file] {
+        copies.bucket.lose(&copies.key(f));
+    }
+    let at = p.epoch();
+    let mut judged = BTreeSet::new();
+    for _ in 0..4 {
+        p.clock.advance(MIN * 5);
+        judged.extend(copies.check(&p.w).0);
+    }
+    assert_eq!(judged, BTreeSet::from([input, file]));
+    assert_eq!(p.epoch(), at + 2, "their findings, and no lost range");
+    assert_eq!(copies.upload(&p.w), None);
+    assert!(copies.bucket.holds(&copies.key(file)));
+    assert!(!copies.bucket.holds(&copies.key(input)));
+    assert!(p.w.losses().is_empty());
+}
+
+#[test]
+fn row_23_an_object_judged_lost_that_answers_again_is_recorded_copied_with_no_upload() {
+    let mut p = Pair::new(Base::Copied, quiet());
+    p.lose_object(ONE);
+    for _ in 0..3 {
+        p.advance(MIN * 5);
+        p.bucket_check();
+    }
+    let twin = p.file(ONE).twin;
+    assert!(p.twin.judged.contains(&twin));
+    p.find_object(ONE);
+    p.advance(MIN);
+    assert!(p.bucket_check().is_empty());
+    assert!(!p.twin.judged.contains(&twin));
+    assert_eq!(p.copy_records(ONE), 2);
+    assert!(p.uploads().is_empty());
+    assert_eq!(p.copy_records(ONE), 2);
+    p.damage(ONE);
+    p.check(ONE);
+    let file = p.file_ref(ONE);
+    assert_eq!(p.copy_step(), CopyStep::Fetched { file });
+}

@@ -73,6 +73,8 @@ pub(super) struct Cover {
     /// Copies judged lost, by the check of the bucket or by the tries of the swap.
     pub(super) judged_lost: usize,
     pub(super) reuploaded: usize,
+    /// Objects judged lost that the check found in the bucket again.
+    pub(super) answered_again: usize,
     pub(super) swapped: usize,
     /// Calls of `record_file_lost` refused for a copy that may come.
     pub(super) refused: usize,

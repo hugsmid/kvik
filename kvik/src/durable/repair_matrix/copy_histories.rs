@@ -30,23 +30,31 @@ pub(super) enum Op {
     GiveUp(usize, bool),
     /// An object is lost and looked up three times over ten minutes, by the check of the bucket or by the swap.
     JudgedLost(usize, bool),
+    /// A file is recorded lost, the bucket answers again, and a try finds its object absent.
+    Absent(usize),
+    /// An object the check judged lost is in the bucket again, and the check looks it up.
+    AnswersAgain(usize),
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
     let file = || 0..FILES;
     prop_oneof![
-        22 => histories::arb_op_on_files().prop_map(Op::Fault),
+        // Without the damaged tail: no turn closes its loss before the bucket was asked for the segment it is in, and
+        // the harness asks for compacted files alone.
+        30 => histories::arb_op_on_files().prop_map(Op::Fault),
         4 => Just(Op::CopySteps),
         2 => Just(Op::CopyStep),
         4 => Just(Op::SwapHeldOpen),
-        3 => Just(Op::Uploads),
+        8 => Just(Op::Uploads),
         2 => Just(Op::BucketCheck),
         2 => file().prop_map(Op::LoseObject),
         3 => file().prop_map(Op::FindObject),
         1 => Just(Op::Away(true)),
         3 => Just(Op::Away(false)),
         6 => (file(), any::<bool>()).prop_map(|(f, b)| Op::GiveUp(f, b)),
-        4 => (file(), any::<bool>()).prop_map(|(f, c)| Op::JudgedLost(f, c)),
+        8 => (file(), any::<bool>()).prop_map(|(f, c)| Op::JudgedLost(f, c)),
+        2 => file().prop_map(Op::Absent),
+        4 => file().prop_map(Op::AnswersAgain),
     ]
 }
 
@@ -230,6 +238,13 @@ impl World {
         }
     }
 
+    fn bucket_check(&mut self, cover: &mut Cover) {
+        let before = self.p.twin.judged.len();
+        let judged = self.p.bucket_check().len();
+        cover.judged_lost += judged;
+        cover.answered_again += before + judged - self.p.twin.judged.len();
+    }
+
     fn judged_lost(&mut self, role: usize, by_check: bool, cover: &mut Cover) {
         if !self.lose_object(role) {
             return;
@@ -238,11 +253,32 @@ impl World {
         for _ in 0..3 {
             self.p.advance(MIN * 5);
             if by_check || self.intact(role) {
-                cover.judged_lost += self.p.bucket_check().len();
+                self.bucket_check(cover);
             } else {
                 self.copy_steps(cover);
             }
         }
+    }
+
+    fn find_object(&mut self, role: usize) {
+        if !self.p.held(role) {
+            self.p.find_object(role);
+        }
+    }
+
+    fn absent(&mut self, role: usize, cover: &mut Cover) {
+        self.give_up(role, true, cover);
+        if self.lose_object(role) {
+            self.p.advance(TICK);
+            self.copy_step(cover);
+        }
+    }
+
+    fn answers_again(&mut self, role: usize, cover: &mut Cover) {
+        self.judged_lost(role, true, cover);
+        self.find_object(role);
+        self.p.advance(MIN);
+        self.bucket_check(cover);
     }
 
     pub(super) fn step(&mut self, op: Op, cover: &mut Cover) {
@@ -253,13 +289,14 @@ impl World {
             Op::CopyStep => drop(self.copy_step(cover)),
             Op::SwapHeldOpen => self.swap_held_open(cover),
             Op::Uploads => cover.reuploaded += self.p.uploads().len(),
-            Op::BucketCheck => cover.judged_lost += self.p.bucket_check().len(),
+            Op::BucketCheck => self.bucket_check(cover),
             Op::LoseObject(role) => drop(self.lose_object(role)),
-            Op::FindObject(role) if !self.p.held(role) => self.p.find_object(role),
-            Op::FindObject(_) => {}
+            Op::FindObject(role) => self.find_object(role),
             Op::Away(on) => self.p.away(on),
             Op::GiveUp(role, back) => self.give_up(role, back, cover),
             Op::JudgedLost(role, by_check) => self.judged_lost(role, by_check, cover),
+            Op::Absent(role) => self.absent(role, cover),
+            Op::AnswersAgain(role) => self.answers_again(role, cover),
         }
         self.watch(cover);
     }
@@ -308,6 +345,7 @@ fn generated_faults_with_a_bucket_reach_copying_restored_and_an_object_judged_lo
         cover.judged_lost,
         cover.swapped,
         cover.reuploaded,
+        cover.answered_again,
         cover.refused,
         cover.awaiting_operator,
     ];

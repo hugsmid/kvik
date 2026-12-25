@@ -15413,12 +15413,15 @@ until a backup is attached and its copy wait has passed.
 **Settle by.** The step that lets an attached backup give the source.
 
 ## Q-13131 — One damaged file whose object is gone holds up every upload behind it (lead)
-Lead, durability. A file judged lost in the bucket is uploaded again from its local copy. When that copy is damaged its
-hash fails, and the upload queue stops at it: files queued behind it are not uploaded until it is recorded lost or
-repaired. The model uploads the others at the judgement.
+Lead, durability. (a) A file judged lost in the bucket is uploaded again from its local copy. When that copy is damaged
+its hash fails, and the upload queue stops at it: files queued behind it are not uploaded until it is recorded lost or
+repaired. The model uploads the others at the judgement. (b) The record of a copy waits for its object (Q-10414) until a
+later record judges that copy. The check looks up live files alone: when the check records that an object judged lost
+answers again, and the file is recorded lost and the object goes before that record is uploaded, nothing judges the copy
+and no later record or file is uploaded, also after a restart, until the object is back.
 **Provisional default (recommended).** The generated histories keep at most one live file whose object is missing or
 judged lost, and lose none beside such a file. The queue should pass over a file that fails its hash and try it again
-later.
+later, and the record of a copy of a file recorded lost should not wait.
 **Settle by.** The next change of the upload queue.
 
 ## Q-13132 — An open reader after a released file is recorded lost (lead)

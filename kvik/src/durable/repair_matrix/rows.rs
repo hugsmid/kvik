@@ -53,7 +53,7 @@ fn the_projection_refuses_a_reason_it_does_not_know() {
 }
 
 /// The file made again: compacted from the inputs of `old`, over its range.
-fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
+pub(super) fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
     let after = base::live_files(&p.fs, &p.w.store_id);
     let gone: Vec<_> = before.iter().filter(|d| !after.contains(d)).collect();
     let new: Vec<_> = after.iter().filter(|d| !before.contains(d)).collect();
@@ -69,7 +69,7 @@ fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
 
 /// No loss, and one corruption that alerts until it is seen. Its alert does not say repaired, and health names the
 /// retired file of `role` until the process restarts (Q-13113).
-fn repaired_without_loss(p: &mut Pair, role: usize) {
+pub(super) fn repaired_without_loss(p: &mut Pair, role: usize) {
     let alerts = |p: &Pair| -> Vec<(bool, Option<Position>)> {
         let of = |a: &Alert| match a {
             Alert::Corruption(c) => (c.repaired, c.loss),
