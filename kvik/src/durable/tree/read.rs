@@ -2,7 +2,8 @@
 //! stamp with K at or below P, the stretch (K, P] of the log, extended as P moves, and the parts a read's span needs,
 //! opened by block on first use and kept while a later root lists them; their nodes blocks are read when a key in
 //! them is asked for and kept in a [`BlockCache`] (design tree-memory section 7). Any doubt gives no tree, or facts
-//! for a part's period, and the read takes facts.
+//! for a part's period, and the read takes facts; so does a stretch of more than [`STRETCH_MAX`] positions or
+//! [`SEGMENTS_MAX`] sealed segments.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use kvik_log::fs::Fs;
 use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
+use kvik_log::reader::sealed_past;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
 use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
@@ -28,6 +30,9 @@ use crate::env::Env;
 /// The longest stretch (K, P] a reader folds into its reads, in log positions: past it the reader takes facts
 /// (section 6 `tree_stretch_max`, Q-2070: positions stand in for the 64 MiB of log).
 pub(crate) const STRETCH_MAX: u64 = 1 << 20;
+/// The most sealed segments a stretch may reach into (Q-13735): at a low rate far fewer positions than
+/// [`STRETCH_MAX`] fill thousands of small ones, and opening them costs more than the tree saves.
+pub(crate) const SEGMENTS_MAX: u64 = 64;
 
 /// How long a reader serves its held root, while it fits the cut, before listing the directory again for a newer one
 /// (Q-8790). Listing every part costs most of a window at ten years (`docs/measurements/tree-windows.md`); a held
@@ -349,6 +354,8 @@ pub(crate) struct Cache {
     parts: Arc<Mutex<Parts>>,
     /// The stretch `(k, upto]` last read.
     stretch: Option<(LogPos, LogPos, Arc<Stretch>)>,
+    /// The K passed over for the segments above it, which only grow in number while the stamp stands.
+    refused: Option<LogPos>,
     #[cfg_attr(not(test), allow(dead_code))]
     served: u64,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -369,6 +376,7 @@ impl Cache {
             root: None,
             parts: Arc::new(Mutex::new(Parts::new(blocks))),
             stretch: None,
+            refused: None,
             served: 0,
             decoded: 0,
             counted: RefCell::default(),
@@ -395,6 +403,7 @@ impl Cache {
         if self.root.as_ref().is_some_and(|r| r.reset != stamp) {
             self.root = None;
             self.stretch = None;
+            self.refused = None;
             let cap = lock(&self.parts).blocks.cap();
             self.parts = Arc::new(Mutex::new(Parts::new(cap)));
         }
@@ -520,6 +529,15 @@ pub(crate) fn at_cut(
         c.root = Some(root.clone());
     }
     let k = root.checkpoint;
+    if c.refused == Some(k) {
+        return None;
+    }
+    let held = matches!(&c.stretch, Some((ck, upto, _)) if *ck == k && *upto == p);
+    if !held && sealed_past(&*env.fs, dir, &store_id, k, SEGMENTS_MAX) {
+        c.refused = Some(k);
+        c.stretch = None;
+        return None;
+    }
     let stretch = match c.stretch.take() {
         Some((ck, upto, s)) if ck == k && upto == p => s,
         Some((ck, upto, s)) if ck == k && upto < p => {

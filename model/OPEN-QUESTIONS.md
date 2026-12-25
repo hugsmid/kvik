@@ -392,6 +392,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
 | Q-13733 | Q-2550, Q-2650 | What a unit of tree work that spans a jump of the clock counts as (lead's default, open) |
 | Q-13734 | Q-2550, Q-13733 | A jump of the clock inside a unit of the clean shutdown itself (lead's default, open) |
+| Q-13735 | Q-2070 | The stretch limit counted in sealed segments too (lead's default, open) |
+| Q-13736 | Q-2070, Q-13735 | A live reader whose held stretch comes to reach into too many segments (lead's default, open) |
+| Q-13737 | Q-2371, Q-2755, Q-13735 | A start whose tree is many segments behind (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -6009,7 +6012,8 @@ Decided with roadmap 7.1b step 5 (`kvik/src/durable/tree/read.rs` `STRETCH_MAX`)
 **Scenario.** Design section 6 stops a reader using the tree when its stretch (K, P] is longer than 64 MiB of log,
 but a reader cannot count log bytes between two positions without reading them.
 **Decision (provisional).** The limit is 2^20 positions (about 20 to 190 MiB at the measured 21 to 184 bytes a
-reading); past it the read takes facts. Settle with the lifetime bench's log bytes a reading.
+reading); past it the read takes facts. Settle with the lifetime bench's log bytes a reading. Q-13735 amends this:
+the limit is now 2^20 positions or 64 sealed segments, whichever is met first.
 
 ## Q-2071 — A fixed step off the quarter-hours
 Decided with roadmap 7.1b step 5 (`kvik/src/durable/windows/many.rs` `buckets_of`), provisional.
@@ -18371,3 +18375,31 @@ Lead, tree. The process can also be frozen in the stopping step.
 checkpoint is dropped, unless that unit was its last. Otherwise a failing disk would leave the close without an end. The
 next start's scan catches up. Pinned as `a_stop_still_abandons_a_checkpoint_whose_own_unit_passes_close_work`.
 **Settle by.** With Q-13733.
+
+## Q-13735 — The stretch limit counted in sealed segments too (lead)
+Lead, tree. Segments are sealed by time as well as by size. At a low rate 2^20 positions are weeks of log in thousands of
+small segments, and a new reader that opens each of them to learn which quarter-hours the tree may not serve takes
+several times as long as one with no tree.
+**Provisional default.** A reader also passes over a tree when more than 64 sealed segments lie above its checkpoint K,
+and the job makes a checkpoint due at 32, no sooner than a minute after the last and never sooner than the retry after a
+failure. The reader counts by file id, from the segment that holds the position after K up to but not including the
+mark's, with one read of the mark and one of a segment's header. An id never used, or a segment that is missing or whose
+header is damaged, counts as one, so the count only ever errs towards facts; what cannot be read at all leaves the limit
+in positions to decide. The job counts the seals of its own process: after a restart the start's scan makes a checkpoint
+due at once if it finds anything. Pinned in `kvik/src/durable/tree/segments_tests.rs`, `pace_tests.rs` beside it and
+`log/src/reader/ahead/tests.rs`.
+**Settle by.** The deciding run of compaction on by default.
+
+## Q-13736 — A live reader whose held stretch comes to reach into too many segments (lead)
+Lead, tree. A reader that already holds the stretch up to an earlier cut reads only what was added since, which is cheap
+however far behind the tree is.
+**Provisional default.** It passes over the tree by the same rule as a new reader, so that whether a tree serves depends
+on the store and not on how long the reader has been open. The K it refused is remembered until the next root, and what
+it held of the stretch is dropped.
+**Settle by.** With Q-13735.
+
+## Q-13737 — A start whose tree is many segments behind (lead)
+Lead, tree. A start discards a root too many positions behind the mark rather than scan the log above it.
+**Provisional default.** It does not look at the number of segments: the scan is paced work in the background, and a
+discarded tree would be built again from all the facts. Readers take facts until the first checkpoint after the scan.
+**Settle by.** With Q-13735.

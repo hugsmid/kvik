@@ -402,6 +402,12 @@ impl SealHook for Hook {
         tree.step(synced, now, stopping)
     }
 
+    fn sealed(&self, last: LogPos) {
+        if let Some(tree) = self.tree.get() {
+            tree.sealed(last);
+        }
+    }
+
     fn wake_with(&self, wake: kvik_log::writer::MaintWake) {
         let _ = self.wake.set(wake);
         if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {

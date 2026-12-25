@@ -36,6 +36,8 @@ mod reset_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
+mod segments_tests;
+#[cfg(test)]
 mod settle_tests;
 #[cfg(test)]
 mod shape_tests;

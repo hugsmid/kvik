@@ -736,6 +736,49 @@ fn a_clean_shutdown_steps_the_hook_while_the_starts_steps_are_unfinished() {
     assert_eq!(*hook.0.lock().unwrap(), vec![true]);
 }
 
+/// A hook that records what it is told of seals and steps, in order.
+#[derive(Debug, Default)]
+struct Heard(Mutex<Vec<Result<Position, &'static str>>>);
+
+impl SealHook for Heard {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+
+    fn sealed(&self, last: Position) {
+        self.0.lock().unwrap().push(Ok(last));
+    }
+
+    fn step(&self, _: Position, _: Duration, _: bool) -> Option<Duration> {
+        self.0.lock().unwrap().push(Err("step"));
+        None
+    }
+}
+
+#[test]
+fn the_hook_hears_the_end_of_each_seal_before_the_step_that_follows_it() {
+    let hook = Arc::new(Heard::default());
+    let mut d = hooked(hook.clone());
+    let at = |sequence| Position {
+        generation: 0,
+        sequence,
+    };
+    // Handed over while the start's steps are unfinished, and again once they are done.
+    assert!(!d.started());
+    d.sealed(seal(at(0), 100));
+    assert_eq!(*hook.0.lock().unwrap(), [Ok(at(10))]);
+    let mut now = Duration::from_secs(1);
+    while !d.started() {
+        d.run(at(10), now, T0);
+        now += Duration::from_secs(1);
+    }
+    hook.0.lock().unwrap().clear();
+    d.sealed(seal(at(10), 100));
+    d.run(at(20), now, T0);
+    let heard = hook.0.lock().unwrap();
+    assert_eq!(heard[..2], [Ok(at(20)), Err("step")]);
+}
+
 /// A hook whose series directories can no longer be vouched for.
 #[derive(Debug)]
 struct Void;

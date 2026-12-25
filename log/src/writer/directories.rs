@@ -115,6 +115,11 @@ pub trait SealHook: Send + Sync {
         None
     }
 
+    /// A segment ending at `last` was sealed; called at each seal, before the next [`SealHook::step`], so cheap.
+    fn sealed(&self, last: Position) {
+        let _ = last;
+    }
+
     /// Whether a sealed segment changed under its name or left since this was last asked; asking takes the request.
     /// The log directory is then read again as a start reads it (`format.md` A.18). To be answered only once the
     /// loss behind the change is in `MANIFEST` and in what [`SealHook::series`] gives.
@@ -392,6 +397,11 @@ impl Directories {
 
     /// A segment was sealed.
     pub fn sealed(&mut self, rec: SegmentRecord) {
+        let last = rec.last();
+        self.call(|h| {
+            h.sealed(last);
+            Some(())
+        });
         self.recent.push_back(rec.len);
         if self.recent.len() > RECENT_SEALS {
             self.recent.pop_front();

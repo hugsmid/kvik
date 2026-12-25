@@ -580,7 +580,7 @@ mod release_cost;
 #[cfg(test)]
 mod split;
 #[cfg(test)]
-mod tail;
+pub(crate) mod tail;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

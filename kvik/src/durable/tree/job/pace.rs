@@ -1,4 +1,4 @@
-//! When a checkpoint is due by positions, how far behind a start keeps its tree, and whether a checkpoint's writes
+//! When a checkpoint is due by the positions or the sealed segments above K, how far behind a start keeps its tree, and whether a checkpoint's writes
 //! fit on the disk (design 7.1b A2.3 (e), (f), A1.9).
 
 use std::time::Duration;
@@ -6,11 +6,14 @@ use std::time::Duration;
 use kvik_log::reader::ReaderError;
 use kvik_log::writer::Position as LogPos;
 
-use super::super::read::past_stretch;
+use super::super::read::{SEGMENTS_MAX, past_stretch};
 use super::{Job, RETRY, State};
+use crate::durable::lock;
 
 /// A start keeps a root at most this many times the stretch behind the mark (A1.3 change 3).
 pub(crate) const SCAN_STRETCHES: u64 = 64;
+/// The sealed segments above K that make a checkpoint due: half of what a reader's stretch may hold.
+pub(crate) const SEGMENTS_DUE: usize = (SEGMENTS_MAX / 2) as usize;
 /// The bytes a planned quarter-hour is estimated to write (A1.9, measured per entry); a part's fixed overhead is not
 /// counted (Q-12026, provisional).
 pub(crate) const ENTRY_BYTES: u64 = 88;
@@ -21,8 +24,27 @@ impl Job {
         self.stretch_max.saturating_mul(SCAN_STRETCHES)
     }
 
-    /// Brings the due time forward to the soonest allowed once the mark is more than half the stretch past K.
-    pub(super) fn due_by_positions(&self, st: &mut State, synced: LogPos, now: Duration) {
+    /// Takes in the end of a segment just sealed.
+    pub(crate) fn sealed(&self, last: LogPos) {
+        let mut seals = lock(&self.seals);
+        seals.insert(last);
+        if seals.len() > SEGMENTS_DUE {
+            seals.pop_first();
+        }
+    }
+
+    /// Whether [`SEGMENTS_DUE`] segments sealed by this process end above `k`.
+    fn sealed_far(&self, k: LogPos) -> bool {
+        let seals = lock(&self.seals);
+        seals.len() >= SEGMENTS_DUE
+            && seals
+                .first()
+                .is_some_and(|&s| s.generation == k.generation && s > k)
+    }
+
+    /// Brings the due time forward to the soonest allowed once more than half the stretch, in positions, or
+    /// [`SEGMENTS_DUE`] sealed segments lie above K.
+    pub(super) fn due_by_stretch(&self, st: &mut State, synced: LogPos, now: Duration) {
         // A failed checkpoint keeps its `RETRY` delay.
         if st.failed.is_some() {
             return;
@@ -30,7 +52,8 @@ impl Job {
         let Some(files) = st.files.as_ref() else {
             return;
         };
-        if !past_stretch(synced, files.root().checkpoint, self.stretch_max / 2) {
+        let k = files.root().checkpoint;
+        if !past_stretch(synced, k, self.stretch_max / 2) && !self.sealed_far(k) {
             return;
         }
         let soonest = st.last_ok.map_or(now, |t| t + RETRY).max(now);

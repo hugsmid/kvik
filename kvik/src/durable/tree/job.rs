@@ -98,6 +98,9 @@ pub(crate) struct Job {
     /// What `behind` reads, copied from `state` after each step and settle batch so that a health call never waits on
     /// the state lock a settle holds (Q-3550).
     health: Mutex<Health>,
+    /// The ends of the newest segments sealed by this process ([`pace`]); apart from `state`, which a settle holds
+    /// for long.
+    seals: Mutex<BTreeSet<LogPos>>,
     /// A `settle` in progress and its waiters (Q-3450).
     settle: settle::Settle,
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
@@ -217,6 +220,7 @@ impl Job {
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
             health: Mutex::new(Health::default()),
+            seals: Mutex::default(),
             settle: settle::Settle::default(),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
@@ -304,7 +308,7 @@ impl Job {
         if self.started_in(st, synced, now).is_err() {
             return Some(RETRY);
         }
-        self.due_by_positions(st, synced, now);
+        self.due_by_stretch(st, synced, now);
         if self.dirty.take_relist_due() {
             st.due = Some(now);
         }
