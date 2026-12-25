@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::fmt;
 
-use kvik_model::gate::Window;
+use kvik_model::gate::Window as Input;
 use kvik_model::summary::{AggValue, Params};
 use kvik_model::types::{Kind, Nanos, Position, SeriesId, Value};
 
@@ -52,37 +52,22 @@ impl SeriesParams {
     }
 }
 
+#[derive(Clone)]
 struct Held {
     fold: Fold,
     sp: SeriesParams,
 }
 
+/// A fold taken out of a core, for another at the same frontier.
+pub(super) struct Window((SeriesId, Nanos), Held);
+
 /// A core's window folds by (series, width).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Windows {
     folds: BTreeMap<(SeriesId, Nanos), Held>,
     /// Shed to stay within the window memory (live-54 §3.5): read from the source at each evaluation until the
     /// references of the pair change.
     shed: BTreeSet<(SeriesId, Nanos)>,
-}
-
-impl Clone for Windows {
-    fn clone(&self) -> Self {
-        Windows {
-            folds: self
-                .folds
-                .iter()
-                .map(|(k, h)| {
-                    let held = Held {
-                        fold: h.fold.clone(),
-                        sp: h.sp.clone(),
-                    };
-                    (*k, held)
-                })
-                .collect(),
-            shed: self.shed.clone(),
-        }
-    }
 }
 
 // Not state: two cores at one frontier are equal whatever folds they hold.
@@ -179,6 +164,24 @@ impl Windows {
         self.shed.insert(key);
     }
 
+    /// Whether `key` has no fold and may have one.
+    pub(super) fn lacks(&self, key: (SeriesId, Nanos)) -> bool {
+        !self.folds.contains_key(&key) && !self.shed.contains(&key)
+    }
+
+    /// The fold of `key`, where it folds by the parameters `sp`.
+    pub(super) fn take(&mut self, key: (SeriesId, Nanos), sp: &SeriesParams) -> Option<Window> {
+        let h = self.folds.remove(&key)?;
+        (h.sp == *sp).then_some(Window(key, h))
+    }
+
+    /// Goes on with a fold another core seeded and fed every fact up to this core's frontier.
+    pub(super) fn adopt(&mut self, w: Window) {
+        if self.lacks(w.0) {
+            self.folds.insert(w.0, w.1);
+        }
+    }
+
     /// The pairs held, in order.
     #[cfg(test)]
     pub fn keys(&self) -> Vec<(SeriesId, Nanos)> {
@@ -190,7 +193,7 @@ impl Windows {
     pub fn value(
         &mut self,
         series: SeriesId,
-        w: &Window,
+        w: &Input,
         now: Nanos,
         through: Position,
         history: &dyn History,

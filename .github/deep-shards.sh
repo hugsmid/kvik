@@ -170,6 +170,7 @@ kvik-gate-replay-lost kvik lib    durable::manifest::tests::released_start::gate
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
 kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
 kvik-gates-core kvik  lib         gates::differential::
+kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
 kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
 '

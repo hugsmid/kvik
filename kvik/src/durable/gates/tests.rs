@@ -11,6 +11,8 @@ use crate::env::{Env, ManualClock, MemFs};
 use crate::gate::{GateState, Input};
 use crate::series::{Kind, SeriesSpec, StateValues, ValueType};
 
+mod seed_cost;
+
 fn open(name: &str) -> (Arc<Writer>, StoreConfig) {
     let (w, c, _) = open_clocked(name);
     (w, c)
