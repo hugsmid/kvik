@@ -409,7 +409,7 @@ impl Slot {
         }
         self.repair_step()?;
         // The monotonic clock of the last session says nothing about this
-        // one: live staleness counts from `received_at` until the next commit.
+        // one: live staleness counts from the commit time until the next one.
         self.committed_mono.clear();
         self.open = true;
         self.epoch += 1;
@@ -1446,6 +1446,14 @@ impl Slot {
 
     // ----- reading -----
 
+    /// The commit time of the batch that holds `f`: no `received_at` up to it is later (spec §2.2).
+    fn commit_time(&self, f: &km::types::Fact) -> i64 {
+        let entries = self.model.entries().into_iter().flatten();
+        entries
+            .take_while(|e| e.position <= f.position)
+            .fold(f.received_at, |c, e| c.max(e.received_at))
+    }
+
     fn live_of(&self, id: SeriesId, fact: Option<&km::types::Fact>) -> Live {
         let Some(f) = fact else { return Live::None };
         let spec = self.specs.get(&id);
@@ -1468,7 +1476,7 @@ impl Slot {
                 // monotonic clock since its last commit (spec §5.4).
                 Some(limit) => match self.committed_mono.get(&id) {
                     Some(m) => self.model.mono - m > limit,
-                    None => self.model.now.saturating_sub(f.received_at) > limit,
+                    None => self.model.now.saturating_sub(self.commit_time(f)) > limit,
                 },
             },
         };

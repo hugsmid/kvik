@@ -421,16 +421,17 @@ refresh instant, since the writer's monotonic clock is not in the log.
 `windows.rs` and `clock.rs`): an observed series is stale when more than S has passed on the monotonic clock since its
 last commit, in the writer's process, of a fact that is recorded, not outranked, not bad quality and not `future`
 (the instant is taken when the log acknowledges the call, after the covering sync, whether or not the caller waits); with no such commit since the store was
-opened, `now` less the `received_at` of the live-state fact, not below zero; a scheduled series in event time, a
+opened, `now` less the commit time of the live-state fact's batch, not below zero; a scheduled series in event time, a
 forecast series never. So (a) and (b) still refresh it, as in the model. A reader process has no refresh instant at
 all (objection 5, Q-140) and measures as after a restart.
 **Ruled (lead, 11 December 2026, under the owner's delegation).** The proposal is rejected. The rule is the one built
 at roadmap 5.4 and in the model: an observed series is stale when more than S has passed on the monotonic clock since
 the last commit of a fact that is recorded, not outranked, not bad quality (the recorded quality) and not `future`, so
-(a) and (b) refresh it and (c) does not; (d) after a restart the time passed is the wall clock now less `received_at`,
-not below zero, as in the model. The live-state fact's `received_at` will do, as it is never fresher than the true
-age. Reason: staleness says whether the feed is alive, which any arrival shows, and the proposal needs a clock the log
-does not hold. In `spec.md` §5.4. Pinned in `kvik/tests/staleness.rs`
+(a) and (b) refresh it and (c) does not; (d) after a restart the time passed is `now` less the commit time of the
+batch that holds the live-state fact, not below zero, as in the model: never fresher than the true age, and never
+older for a step back of the wall clock before that commit, which a `received_at` below the commit time would add
+(Q-141). Reason: staleness says whether the feed is alive, which any arrival shows, and the proposal needs a clock
+the log does not hold. In `spec.md` §5.4. Pinned in `kvik/tests/staleness.rs`
 (`after_a_restart_a_late_stamped_feed_is_fresh_for_s_from_its_receipt`) and by the differential of the backends
 (`kvik/tests/windows.rs`). The (d) of a fact ahead of its time is Q-12980.
 **Settle by.** Settled.
@@ -874,7 +875,7 @@ whether the residual is accepted. To be settled at gate 5.6.
 cannot, since the commit instant on the writer's monotonic clock is in no file (Q-16 objection 5). The same holds for
 the writer's own process after a restart, before its next refreshing commit (Q-16 (d)).
 **Implemented.** A reader process, and a writer before its first refreshing commit since it was opened, measure live
-staleness as `now` less the `received_at` of the live-state fact against S: fresh at 2 s in the scenario, stale past
+staleness as `now` less the commit time of the live-state fact's batch against S: fresh at 2 s in the scenario, stale past
 3 s. This is the model backend's fallback after a restart. A reader process keeps its own window clock
 `now` from its open (max(wall clock, previous value), advanced by the monotonic clock), so it can also differ from
 the writer's after the wall clock stepped back before the reader opened. Every other result (windows, buckets,
@@ -882,7 +883,7 @@ calendar results) is a function of the facts and `now`, and agrees (`kvik/tests/
 **Ruled (lead, with Q-16).** The rule of Q-16 (d) holds in a reader process. It may differ from the writer's process in
 one way: a late fact or a revision committed after the live-state fact refreshes the writer's and not the reader's,
 which is then never fresher than the true age (`api.md` Reader processes). A live session wakes when that limit
-passes. Pinned in `kvik/tests/staleness.rs` (`a_reader_process_measures_staleness_from_received_at`) and
+passes. Pinned in `kvik/tests/staleness.rs` (`a_reader_process_measures_staleness_from_the_commit_time`) and
 `a_live_latest_in_a_reader_process_turns_stale_s_after_receipt_with_no_new_fact`.
 **Settle by.** Settled.
 
@@ -896,6 +897,7 @@ the durable backend shows 12:00:00. Flags are stamped from the wall clock when t
 `future` and `late` agree; only `received_at` differs, and with it anything a client derives from it.
 **Implemented.** As the log has it: `received_at` is the batch's commit time. The differential tests clear
 `received_at` when the wall clock stepped back (`kvik/tests/windows.rs`).
+Live staleness counts from the commit time (§5.4, Q-16), so it does not depend on the answer.
 **Needed.** Which of the two texts holds: a separate `received_at` in the batch (a `format.md` change), or §2.2
 reworded to the raised value.
 
@@ -8800,7 +8802,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-12977 | next manifest record change | Lead; which reserved bytes of A.14 are refused |
 | Q-12978 | next `format_major` | Lead; block and header flags stay unread |
 | Q-12979 | next value type, encoding or code | Lead; an undefined code is refused, a defined encoding out of place is damage |
-| Q-12980 | next change to live staleness | Lead; a matured future fact after a restart, aged from `received_at` |
+| Q-12980 | next change to live staleness | Lead; a matured future fact after a restart, aged from its commit time |
 | Q-12981 | next change to live staleness or to `now` | Lead; the system clock set back across a restart |
 | Q-254 | 5.5b | Faster-level batches evicted after a failed write-back; recorded at the review of 5.5a; owner decision pending |
 | Q-255 | 5.5b | Cutting calls of two levels into batches; recorded at the review of 5.5a; owner confirmation pending |
@@ -9401,8 +9403,8 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-253 | The commit-block flag in formerly reserved bytes | `format.md` A.7, A.3 (settled by the lead with Q-4140): this version refuses every commit flag, bit 0 included, so a build before roadmap 5.5b never reads a flagged batch as unflagged and no block type `0x0E` is needed (`log/tests/undefined_values.rs`) |
 | Q-4140 | An undefined commit flag bit | `format.md` A.7 (settled by the lead, to the provisional default): a commit block with a set flag is a version refusal in every scan, at a start and in a reader (`log/tests/undefined_values.rs`; golden `unknown-critical-commit-flag.open`, `unknown-critical-written-batch.open`) |
 | Q-7300 | The refusal class of a value a later version writes | `format.md` A.14 and Values this version does not define (settled by the lead): every one-byte code outside its range is a version refusal in both parsers, and no rebuild leaves such a record out (`files/tests/manifest_critical.rs`; golden `unknown-lost-scope.manifest`) |
-| Q-16 | Which commits refresh live staleness, when a fact falls due, and across a restart | §5.4 (ruled by the lead, 11 December 2026, under the owner's delegation): the last commit of a recorded, not outranked, not bad-quality fact that is not `future`, on the monotonic clock; after a restart, `now` less the live-state fact's `received_at`, not below zero (`kvik/tests/staleness.rs`) |
-| Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the live-state fact's `received_at` (`kvik/tests/staleness.rs`) |
+| Q-16 | Which commits refresh live staleness, when a fact falls due, and across a restart | §5.4 (ruled by the lead, 11 December 2026, under the owner's delegation): the last commit of a recorded, not outranked, not bad-quality fact that is not `future`, on the monotonic clock; after a restart, `now` less the commit time of the live-state fact's batch, not below zero (`kvik/tests/staleness.rs`) |
+| Q-140 | Live staleness of an observed series in a reader process | §5.4; `api.md` Reader processes (ruled by the lead with Q-16): as after a restart, from the commit time of the live-state fact's batch (`kvik/tests/staleness.rs`) |
 
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a

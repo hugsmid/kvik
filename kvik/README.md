@@ -157,7 +157,7 @@ Durable backend:
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller
   waits for it; a reader process, and a writer before its first such commit after opening, measure `now` less the
-  `received_at` of the live-state fact, as the model backend does after a restart (Q-16, Q-140). With the system clock
+  commit time of the live-state fact's batch, as the model backend does after a restart (Q-16, Q-140). With the system clock
   set back across the restart the backends differ: this one starts `now` again from the system clock, so the series
   reads fresh until that clock has passed the receipt by more than S; the model backend keeps its `now`, so its age
   goes on from there (Q-12981).
