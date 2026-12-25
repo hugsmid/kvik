@@ -17110,12 +17110,15 @@ Lead, limits. A reader looks by name for every file id a listing lacks below the
 it may have; a mark far past the listed segments made that walk as long as the mark says.
 **Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
 a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
-read goes on at the next segment. A search for one position goes to that listing, once a call, when it has met more
-absent names than the limit. No gap below a segment that is there makes a reader or an open refuse.
+read goes on at the next segment. A search for one segment, by a position or for the next one present, has a limit of its
+own, 1,024 names that do not open (absent or unreadable), and then goes to a listing taken twice, once a call: it needs
+one segment, not every name, and a listing is the cheaper by then. A search by position starts above the highest segment
+the manifest names released, if that one is absent by name, and lists where nothing above it holds the position, as a
+lower one may not be unlinked yet. No gap below a segment that is there makes a reader or an open refuse.
 A lookup's summary of the segments goes on over such a gap by a listing as well.
 Only a mark whose own segment is gone is an error, `SegmentMissing`, or
 `GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
-`log/src/reader/tests/far_gap.rs`.
+`log/src/reader/tests/far_gap.rs` and `far_gap/jump.rs`.
 **Settle by.** The API freeze.
 
 ## Q-13160 — The default deadline of a SQL statement (lead)
@@ -18285,3 +18288,17 @@ or, when it was sent nothing yet, begins again from its start. Alternatives: `Re
 the end told apart per session and a session that knows it was sent nothing above it; or an error that ends the session.
 Tests: `kvik/src/durable/reader/tests/restores.rs`.
 **Settle by.** The interface freeze before 1.0.
+
+## Q-13892 — A lost segment above one whose trailer ends past the positions the log went on from (lead)
+Durability. A reader sees that positions are missing by a segment's base above the last position of the segment before
+it. Were a sealed segment to keep batches a later start voided, and the next segment, listed and gone, to have held fewer
+positions than were voided, no position would look missing: the third segment begins at or below the first one's trailer,
+and a range read answers complete without the lost facts (probed on a store built by hand). No start leaves such a log:
+a start keeps every batch of a sealed segment, voids only batches of unsealed ones, which it zeroes before they can be
+sealed, and goes on above the last position of the newest sealed segment, whatever the mark says.
+**Provisional default (recommended).** Left as it is. Alternative: a segment the manifest lists as live between two that
+are present, and that is absent by name, makes the answer incomplete whatever the positions say, at a manifest read for
+each such pair of ids.
+Tests: `log/src/reader/tests/continuity/voided_tail.rs`, both halves.
+**Settle by.** Any change that lets a start void batches of a sealed segment, or that replaces a sealed segment by one
+with other positions.

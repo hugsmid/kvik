@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 
-use crate::reader::lookup_at::search_holding;
+use crate::reader::lookup_at::{search_holding, search_within};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum File {
@@ -66,6 +66,48 @@ proptest! {
         once.sort_unstable();
         once.dedup();
         prop_assert_eq!(once.len(), probed.len(), "{:?} probed {:?}", files, probed);
+    }
+
+    /// Q-13159: files below `low` are gone; a search given up is made again over the files a listing has.
+    #[test]
+    fn a_search_from_a_lower_bound_under_a_limit_answers_as_one_over_a_listing(
+        files in layout(),
+        gone in 0usize..6,
+        limit in 0u64..12,
+        sequence in 0u64..50,
+    ) {
+        let mut files = files;
+        let gone = gone.min(files.len());
+        for f in &mut files[..gone] {
+            f.0 = File::Absent;
+        }
+        let (low, last) = (gone as u64 + 1, files.len() as u64);
+        let base = |k: u64| match files[k as usize - 1] {
+            (File::Readable, b) => Ok(Some(b)),
+            (File::Absent, _) => Ok(None),
+            (File::Unreadable, _) => Err(k),
+        };
+        let mut failed = 0;
+        let got = search_within(sequence, (low, last), limit, |k| {
+            assert!(k >= low, "{k} is below {low}");
+            let b = base(k);
+            failed += u64::from(!matches!(b, Ok(Some(_))));
+            b
+        });
+        let listed: Vec<u64> = (1..=last)
+            .filter(|&k| files[k as usize - 1].0 != File::Absent)
+            .collect();
+        let id = |i: u64| listed[i as usize - 1];
+        let over_listing = search_holding(sequence, listed.len() as u64, |i| base(id(i)));
+        let over_listing = over_listing.map(|k| k.map(id)).map_err(|_| 0);
+        prop_assert_eq!(over_listing, oracle(sequence, &files), "{:?}", files);
+        if let Ok(None) = got {
+            prop_assert_eq!(failed, limit + 1, "{:?}", files);
+        } else {
+            prop_assert!(failed <= limit, "{:?}", files);
+            let got = got.map(Option::flatten).map_err(|_| 0);
+            prop_assert_eq!(got, over_listing, "{:?}", files);
+        }
     }
 }
 

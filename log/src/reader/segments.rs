@@ -13,6 +13,10 @@ use crate::name::SegmentName;
 /// Names one pass looks for of segments no listing has; above it the listing is taken again instead (Q-13159).
 pub(crate) const MAX_PROBES: u64 = 1 << 16;
 
+/// Names that do not open one search tries before it goes to a listing: a search needs one segment, not every name
+/// (Q-13159).
+pub(super) const MAX_SEARCH: u64 = 1 << 10;
+
 /// The first and last file id [`LogReader::fill`] would look for, up to the end of the gap at which it would have
 /// looked for more than `limit` names; `None` within the limit. Counted from the names alone, so the answer does not
 /// depend on what [`Gone`] holds.
@@ -172,20 +176,21 @@ impl LogReader {
         Ok(())
     }
 
-    /// The next segment of the mark's generation above `file_id`, up to the mark's: by name, and past the names a pass
-    /// looks for by a listing taken twice (Q-13159).
+    /// The next segment of the mark's generation above `file_id`, up to the mark's: by name, and past the names a
+    /// search tries by a listing taken twice (Q-13159).
     pub(super) fn next_present(
         &self,
         file_id: u64,
         mark: &MarkSlot,
     ) -> Result<Option<OpenSegment>, ReaderError> {
-        let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
-        for id in (file_id.saturating_add(1)..=mark.file_id).take(limit) {
+        let limit = self.search_limit();
+        let tried = mark.file_id.min(file_id.saturating_add(limit));
+        for id in file_id.saturating_add(1)..=tried {
             if let Some(s) = self.probe(id, mark.generation)? {
                 return Ok(Some(s));
             }
         }
-        if !self.far(file_id, mark)? {
+        if tried == mark.file_id {
             return Ok(None);
         }
         let listed = self.listed_ids(mark.generation, mark.file_id)?;
@@ -193,6 +198,11 @@ impl LogReader {
             Some(id) => self.probe(*id, mark.generation),
             None => Ok(None),
         }
+    }
+
+    /// [`MAX_SEARCH`], or the limit of a pass if a test has set that lower.
+    pub(super) fn search_limit(&self) -> u64 {
+        self.probe_limit.min(MAX_SEARCH)
     }
 
     /// The file ids of `generation` up to `last`, the mark's, by a listing taken twice ([`LogReader::list_again`]).
