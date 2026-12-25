@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use proptest::prelude::*;
 
-use super::super::property::{Harm, apply, harms};
+use super::super::property::{Harm, apply, harms, listing};
 use super::consumers::{FIRST_FACT, Run, routed};
 use super::*;
 use crate::backend::Error;
@@ -13,7 +13,7 @@ use crate::consume::{DeliveryKind, Select, Start};
 use crate::durable::seed::WHOLE;
 
 fn of(kept: Kept) -> Base {
-    static BASES: [OnceLock<Base>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static BASES: [OnceLock<Base>; 4] = [const { OnceLock::new() }; 4];
     BASES[kept as usize]
         .get_or_init(|| routed("consumer-property", kept))
         .fork()
@@ -56,7 +56,7 @@ fn step(b: &Base) {
 proptest! {
     #[test]
     fn a_consumer_passes_no_fact_in_silence_and_every_loss_shown_is_recorded(
-        kept in prop_oneof![Just(Kept::Unlisted), Just(Kept::Listed), Just(Kept::Compacted)],
+        kept in listing(),
         harms in harms(),
         seeded in any::<bool>(),
         scrub in any::<bool>(),
@@ -65,7 +65,7 @@ proptest! {
         let b = of(kept);
         // The routes went with the lowest segment: only a seed still has them.
         let seeded = seeded || harms.iter().any(|h| h.0 == 0);
-        apply(&b, &harms);
+        apply(&b, kept, &harms);
         let gone = harms.iter().any(|h| matches!(h.1, Harm::Remove));
         let mut kept_too = b.held();
         if kept == Kept::Compacted {

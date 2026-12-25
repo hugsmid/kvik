@@ -92,6 +92,16 @@ fn a_region_that_ends_a_part_of_a_read_is_ended_by_the_next_part() {
     assert!(f.take_ended().is_empty());
 }
 
+/// The hole below the region's own segment may begin the next part.
+#[test]
+fn a_hole_below_a_loss_of_an_earlier_part_does_not_end_it() {
+    let (mut f, latch) = (Finder::default(), Latch::default());
+    latch.note(&f.apply(&[region(6)], at(50)));
+    f.apply(&[hole(4, 5)], at(50));
+    assert_eq!(f.take_ended(), []);
+    assert_eq!(range(&f.found()[0]), (7, 50));
+}
+
 #[test]
 fn a_loss_that_grew_since_it_was_noted_is_not_narrowed() {
     let (mut f, mut other, latch) = (Finder::default(), Finder::default(), Latch::default());

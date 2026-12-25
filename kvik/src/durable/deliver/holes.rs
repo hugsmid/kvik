@@ -331,3 +331,25 @@ pub(super) fn hole_ends(
         Some(Err(Unread::Owed { last, found_at }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(sequence: u64) -> LogPos {
+        LogPos {
+            generation: 0,
+            sequence,
+        }
+    }
+
+    #[test]
+    fn a_hole_ends_a_read_only_from_where_it_starts_up_to_where_the_read_does() {
+        let ends = |first, last| hole_ends((p(first), p(last)), (p(5), p(9)), &Chunks::default());
+        assert!(ends(1, 4).is_none());
+        assert!(matches!(ends(5, 6), Some(Err(Unread::Owed { .. }))));
+        assert!(matches!(ends(6, 9), Some(Ok(Some(f))) if f == p(6)));
+        // Position 9 is not read: the hole does not cut the read short.
+        assert!(matches!(ends(9, 12), Some(Ok(None))));
+    }
+}

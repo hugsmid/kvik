@@ -30,14 +30,27 @@ pub(super) fn harms() -> impl Strategy<Value = Vec<(usize, Harm)>> {
     prop::collection::vec((at, harm()), 1..=2)
 }
 
+pub(super) fn listing() -> impl Strategy<Value = Kept> {
+    prop_oneof![
+        Just(Kept::Unlisted),
+        Just(Kept::Listed),
+        Just(Kept::Compacted),
+        Just(Kept::Part),
+    ]
+}
+
 fn of(kept: Kept) -> Base {
-    static BASES: [OnceLock<Base>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static BASES: [OnceLock<Base>; 4] = [const { OnceLock::new() }; 4];
     BASES[kept as usize]
         .get_or_init(|| base("property", kept))
         .fork()
 }
 
-pub(super) fn apply(b: &Base, harms: &[(usize, Harm)]) {
+/// Of [`Kept::Part`], the segments up to the lowest harmed one are listed first: what is above it is not.
+pub(super) fn apply(b: &Base, kept: Kept, harms: &[(usize, Harm)]) {
+    if kept == Kept::Part {
+        b.list(harms.iter().map(|h| h.0 + 1).min().unwrap_or(0));
+    }
     for &(i, h) in harms {
         let f = b.segments[i].0;
         let Some(bytes) = b.bytes(f) else { continue };
@@ -50,7 +63,7 @@ pub(super) fn apply(b: &Base, harms: &[(usize, Harm)]) {
 }
 
 /// Reads, examines and waits as long as a harmed neighbour may take after the other.
-fn settle(d: &mut Direct, seeded: bool) {
+pub(super) fn settle(d: &mut Direct, seeded: bool) {
     for _ in 0..3 {
         d.read(seeded);
         d.run();
@@ -63,13 +76,13 @@ fn settle(d: &mut Direct, seeded: bool) {
 proptest! {
     #[test]
     fn every_position_is_held_served_or_recorded_lost_and_no_loss_is_of_one_that_is_kept(
-        kept in prop_oneof![Just(Kept::Unlisted), Just(Kept::Listed), Just(Kept::Compacted)],
+        kept in listing(),
         harms in harms(),
         seeded in any::<bool>(),
         crash in prop::option::of(0..8usize),
     ) {
         let b = of(kept);
-        apply(&b, &harms);
+        apply(&b, kept, &harms);
         let mut kept_too = b.held();
         if kept == Kept::Compacted {
             kept_too.push((1, b.segments[2].1.1));

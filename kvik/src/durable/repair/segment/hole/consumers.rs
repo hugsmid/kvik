@@ -61,7 +61,8 @@ impl Run {
     ) -> Result<Run, crate::OpenError> {
         crate::durable::LOG_ON_ENV_CLOCK.set(true);
         let mut c = b.config.clone().env(b.env.clone());
-        (c.chunk_job, c.compaction.enabled) = (kept != Kept::Unlisted, false);
+        c.chunk_job = matches!(kept, Kept::Listed | Kept::Compacted);
+        c.compaction.enabled = false;
         if !scrub {
             c.scrub.period = None;
         }
@@ -388,7 +389,7 @@ fn two_gone_neighbours_are_passed_as_one() {
         let points = [one, two].map(|i| reset(b.segments[i].1.0 - 1));
         match kept {
             Kept::Compacted => assert_eq!(resyncs, [BEHIND_LOG]),
-            Kept::Unlisted => assert_eq!(resyncs, [points[0], RESUME], "{got:?}"),
+            Kept::Unlisted | Kept::Part => assert_eq!(resyncs, [points[0], RESUME], "{got:?}"),
             // Each is recorded by itself: the consumer may be told of the first before the second is.
             Kept::Listed => assert!(
                 resyncs == [points[0], RESUME] || resyncs == [points[0], points[1], RESUME],

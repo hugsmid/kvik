@@ -10,6 +10,15 @@ type Looked = (bool, Option<(u64, u64, u64)>, usize);
 /// What every way of looking up finds: through the summary, by the walk, and by a reader that looked up before the
 /// harm.
 fn looks(live: &mut LogReader, fs: &Arc<MemFs>) -> Vec<Looked> {
+    looks_with(live, fs, &|_, _, _| false)
+}
+
+/// As [`looks`], by a caller that holds the regions `lost` names lost.
+fn looks_with(
+    live: &mut LogReader,
+    fs: &Arc<MemFs>,
+    lost: &dyn Fn(u64, u64, u64) -> bool,
+) -> Vec<Looked> {
     let mut walks = reader(fs, 61);
     walks.caches.spans_off();
     let mut fresh = reader(fs, 62);
@@ -17,7 +26,7 @@ fn looks(live: &mut LogReader, fs: &Arc<MemFs>) -> Vec<Looked> {
     let mut out = Vec::new();
     for r in [live, &mut walks, &mut fresh] {
         for _ in 0..2 {
-            let got = r.lookup(&wanted(), &|_, _, _| false).unwrap();
+            let got = r.lookup(&wanted(), lost).unwrap();
             let whole = got.complete.iter().all(|&c| c);
             assert!(whole || got.complete.iter().all(|&c| !c));
             out.push((whole, got.hole.map(told), got.facts.len()));
@@ -65,6 +74,28 @@ fn a_truncated_segment_is_whole_but_for_its_recorded_tail() {
     assert_eq!(looks(&mut live, &fs), [(false, hole, kept)]);
     record_lost(&fs, all[2].file_id, first, last);
     assert_eq!(looks(&mut live, &fs), [(true, None, kept)]);
+}
+
+/// The caller's loss of the damaged end holds the positions of the segment gone above it too (Q-951, Q-12742).
+#[test]
+fn a_hole_after_a_region_held_lost_is_named_and_leaves_history_whole() {
+    let (fs, all, spans) = stopped();
+    let damaged = all[2].file_id;
+    let (at, first, _) = last_batch(&fs, damaged);
+    let mut live = live(&fs);
+    let path = segment_path(all[2]);
+    let len = fs.read(&path).unwrap().len();
+    fs.poke(&path, at as usize + 8, &[0xa5; 8]);
+    // The seal is not where the file ends, so that only a scan finds it.
+    cut(&fs, all[2], len as u64 + 4_096);
+    fs.remove_file(&segment_path(all[3])).unwrap();
+    let hole = Some((all[4].file_id, first, spans[&all[3].file_id].1));
+    for (whole, met, _) in looks(&mut live, &fs) {
+        assert_eq!((whole, met), (false, hole));
+    }
+    for (whole, met, _) in looks_with(&mut reader(&fs, 69), &fs, &|f, _, _| f == damaged) {
+        assert_eq!((whole, met), (true, hole));
+    }
 }
 
 #[test]

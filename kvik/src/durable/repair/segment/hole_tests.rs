@@ -32,6 +32,8 @@ use crate::env::{Env, ManualClock, MemFs};
 mod consumer_property;
 #[path = "hole/consumers.rs"]
 mod consumers;
+#[path = "hole/looks.rs"]
+mod looks;
 #[path = "hole/scan.rs"]
 mod scan_below_seed;
 #[path = "hole/store.rs"]
@@ -45,6 +47,8 @@ pub(super) enum Kept {
     Listed,
     /// The first three are compacted; the later ones listed.
     Compacted,
+    /// The lowest are listed, as many as [`Base::list`] is then told: those above wait for the chunk job.
+    Part,
 }
 
 /// A closed store of seven sealed segments, one batch of two readings each but the first.
@@ -95,8 +99,8 @@ fn base_with(name: &str, kept: Kept, set_up: impl FnOnce(&ChunkRig)) -> Base {
     b.segments = b.sealed();
     b.mark = b.segments.pop().unwrap().0;
     assert!(b.segments.len() >= 5, "{:?}", b.segments);
-    if kept != Kept::Unlisted {
-        b.list();
+    if matches!(kept, Kept::Listed | Kept::Compacted) {
+        b.list(b.segments.len());
     }
     b
 }
@@ -139,11 +143,11 @@ impl Base {
             .collect()
     }
 
-    /// Lists every sealed segment but the mark's that no record lists.
-    fn list(&self) {
+    /// Lists the lowest `n` sealed segments that no record lists, never the mark's.
+    pub(super) fn list(&self, n: usize) {
         let slot = self.slot();
         let mut d = slot.wait().unwrap();
-        for &(f, (first, last)) in &self.segments {
+        for &(f, (first, last)) in self.segments.iter().take(n) {
             let file =
                 kvik_log::writer::describe_sealed(&self.fs, &self.dir.join(LOG_DIR), &self.id(f));
             let desc = FileDescription {
