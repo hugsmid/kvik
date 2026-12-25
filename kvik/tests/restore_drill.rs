@@ -7,6 +7,7 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::durable::{gauge, num};
@@ -616,6 +617,56 @@ fn a_read_as_of_a_time_finds_the_fact_in_a_restored_store_before_its_first_commi
     for s in [a, b, c] {
         let _ = block_on(s.shutdown());
     }
+}
+
+/// The drill's store holds what the source had acknowledged through the restored end, and nothing after it.
+#[test]
+fn a_drill_beside_a_source_that_goes_on_writing_reads_as_the_source_did_at_the_restored_end() {
+    let r = Rig::new("drill-beside-writes");
+    let sink = Arc::new(FakeBucket::new().sink());
+    let a = r.open("a");
+    attach(&a, &sink).unwrap();
+    let id = block_on(a.define_series(gauge("site/a/power"))).unwrap();
+    let emit = |i: i64| {
+        let ack = block_on(a.emit(&[num(id, i, i as f64)])).unwrap();
+        ack.last().unwrap()
+    };
+    let first = emit(0);
+    at_rest(&a, first);
+    let done = AtomicBool::new(false);
+    let (ends, last) = std::thread::scope(|s| {
+        let writes = s.spawn(|| {
+            let mut i = 0;
+            let mut last = first;
+            while !done.load(Ordering::Relaxed) || i < 20 {
+                i += 1;
+                last = emit(i);
+            }
+            last
+        });
+        let ends = ["b", "c", "d"].map(|name| {
+            let began = a.stats().backup.backed_up_through.unwrap();
+            let (end, _) = r.restored(name, &sink, RestoreMode::Drill);
+            assert!(end >= began, "{end} {began}");
+            wait(
+                "more backed up",
+                || state(&a),
+                || (a.stats().backup.backed_up_through > Some(end)).then_some(()),
+            );
+            end
+        });
+        done.store(true, Ordering::Relaxed);
+        (ends, writes.join().unwrap())
+    });
+    assert!(ends.is_sorted() && ends[2] < last, "{ends:?} {last}");
+    for (name, end) in ["b", "c", "d"].into_iter().zip(ends) {
+        let b = r.open(name);
+        assert_drill(&b, id, end);
+        let theirs = read(&a.reader(), id, View::AsOf(end)).unwrap();
+        assert_eq!(read(&b.reader(), id, View::History).unwrap(), theirs);
+        block_on(b.shutdown()).unwrap();
+    }
+    block_on(a.shutdown()).unwrap();
 }
 
 /// Q-12789.

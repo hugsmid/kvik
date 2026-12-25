@@ -67,7 +67,7 @@ the application, and compare figures it knows, such as the last value of a few s
 |---|---|
 | Date, engine version, size and count of the bucket's objects | the operator |
 | `backed_up_through`, `queued_files`, `queued_records`, health, before the drill | the running application |
-| Restored end | the drill's output, equal to `stats().restore.restored_end` |
+| Restored end | the drill's output, equal to `stats().restore.report.restored_end` |
 | Restore time and whole drill time | the output |
 | Objects and bytes read, stats and listings, and what they cost | the output; the bucket's bill |
 | Losses and health of the drill's store, and the source's losses | the output |

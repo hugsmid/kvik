@@ -62,9 +62,16 @@ fn compare(drill: &Reader, source: &Reader, end: Position) -> Result<u64, Failur
     let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
     let mut compared = 0;
     for id in (1..).map(SeriesId) {
-        let info = match drill.series(id) {
-            Err(QueryError::UnknownSeries) => break,
-            info => info?,
+        let info = match (drill.series(id), source.series(id)) {
+            (Err(QueryError::UnknownSeries), Err(QueryError::UnknownSeries)) => break,
+            // Defined after the restored end, if it holds no fact up to it.
+            (Err(QueryError::UnknownSeries), Ok(theirs)) => {
+                if source.facts(id, all, View::AsOf(end))?.next().is_some() {
+                    return Err(format!("{id}: the drill lacks {:?}", theirs.names).into());
+                }
+                continue;
+            }
+            (info, _) => info?,
         };
         // Not `latest_t`: the source goes on taking facts.
         let theirs = source.series(id)?;

@@ -339,7 +339,8 @@ impl BackupSink for NoPuts {
     }
 }
 
-/// Whether the bucket still holds every object of `before` as it was.
+/// Whether the bucket still holds every object of `before` as it was. New ones may be the running source's own; one
+/// from a drill panics ([`NoPuts`]).
 pub fn unchanged(b: &FakeBucket, before: &[(String, Option<Vec<u8>>)]) -> bool {
     before.iter().all(|(k, bytes)| b.object(k) == *bytes)
 }
