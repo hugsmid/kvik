@@ -137,7 +137,10 @@ fn a_mark_sync_the_log_refuses_is_the_logs_fault_and_leaves_delivery_running() {
     let at = ready(&w).0.unwrap();
     r.fs.fail_nth(FaultOp::Sync, "/MARK", 0, ErrorKind::Other);
     let got = w.confirm("c", at);
-    assert!(matches!(got, Err(Error::ReadOnly(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(Error::Fault(Fault::SyncFailed { .. }))),
+        "{got:?}"
+    );
     let hub = w.hub().unwrap();
     assert!(hub.fault.lock().unwrap().is_none());
     assert!(w.fault().is_some());

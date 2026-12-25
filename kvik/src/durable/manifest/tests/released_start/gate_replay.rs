@@ -123,6 +123,8 @@ impl Bench {
             let before = sealed(&self.w);
             self.note_after(0);
             let last = self.w.stats().log.durable;
+            // The directory covers what was read back, here also while the delivery thread is held.
+            self.w.run_timers();
             self.note_after(SEAL.as_secs() + 1);
             until("a segment sealed", || {
                 self.r.clock.advance(Duration::from_millis(100));
