@@ -400,8 +400,10 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     *lock(&p.w.own_fault) = Some(disk_gone());
     let files = |p: &Pair| -> Vec<(PathBuf, Vec<u8>)> {
         let dir = Path::new(DIR);
-        // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18).
-        let kept = |f: &PathBuf| f.starts_with(dir) && !f.starts_with(dir.join("derived"));
+        // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18), and a reader dropped by a
+        // compare removes its lease on a thread of its own.
+        let others = ["derived", "leases"].map(|d| dir.join(d));
+        let kept = |f: &PathBuf| f.starts_with(dir) && !others.iter().any(|d| f.starts_with(d));
         let paths = p.fs.paths().into_iter().filter(kept);
         paths.map(|f| (f.clone(), p.fs.read(&f).unwrap())).collect()
     };
