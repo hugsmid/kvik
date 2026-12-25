@@ -10,7 +10,8 @@ use crate::durable::read::view::View;
 impl DurableReader {
     /// Notes the lost ranges that `facts`, a whole answer of the log at `v`'s cut, show to read whole: the segment of
     /// each not noted yet is scanned once more, for all its batches (Q-13856). `cleared`: the latch's `held_cleared`
-    /// before the lookup. The answer stands whatever that scan meets.
+    /// before the lookup. The answer stands whatever that scan meets, but a fact it does not show to read whole is
+    /// doubted, so that no root of the tree job holds it.
     pub(super) fn note_read(&self, v: &View, facts: &[FoundFact], cleared: u64) {
         let recorded = v.lost_ranges();
         let served = |p| v.chunks().compacted(p);
@@ -22,11 +23,19 @@ impl DurableReader {
                     lost(f, a, z);
                 })
             });
-            // A row no batch covers beside a region met there may have been lost since the lookup.
+            let Ok(batches) = batches else {
+                self.latch.doubt();
+                continue;
+            };
+            // A fact no batch covers beside a region met there may have been lost since the lookup.
             let row = (!met.get()).then_some(row);
-            if let Ok(batches) = batches {
-                self.latch
-                    .read_range(recorded, &range, &batches, row, cleared);
+            self.latch
+                .read_range(recorded, &range, &batches, row, cleared);
+            let inside = |p| range.first <= p && p <= range.last && !served(p);
+            let covered = |p| batches.iter().any(|b| b.first <= p && p <= b.last);
+            let mut facts = facts.iter().map(|f| f.position);
+            if met.get() && facts.any(|p| inside(p) && !covered(p)) {
+                self.latch.doubt();
             }
         }
     }

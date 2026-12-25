@@ -38,6 +38,8 @@ pub(super) struct Held {
     passed: BTreeSet<u64>,
     /// Rises when a find, or a lookup that passes a batch over, takes a span away.
     cleared: u64,
+    /// Rises when a lookup returned a fact that may be of a region lost since.
+    doubted: u64,
     answers: Answers,
 }
 
@@ -291,6 +293,11 @@ impl Latch {
         }
     }
 
+    /// A lookup returned a fact of a range lost that nothing read since says is whole.
+    pub(crate) fn doubt(&self) {
+        self.lock().held.doubted += 1;
+    }
+
     /// Notes that a lookup passed over `start..end` of segment `file_id`, which a range recorded or found lost holds: the
     /// batches read whole that begin there are lost again. The others of that range are not, or a range of which one
     /// batch stays lost would change at every lookup. Nothing if the segment was to be scanned again after the lookup
@@ -384,6 +391,12 @@ impl Latch {
     /// How often a find took away what had been read whole: rows read before one may be of the region it lost.
     pub(crate) fn held_cleared(&self) -> u64 {
         self.lock().held.cleared
+    }
+
+    /// Rises with [`Latch::held_cleared`] and [`Latch::doubt`]: facts read before it did may enter no root.
+    pub(crate) fn reads_doubted(&self) -> u64 {
+        let s = self.lock();
+        s.held.cleared + s.held.doubted
     }
 }
 

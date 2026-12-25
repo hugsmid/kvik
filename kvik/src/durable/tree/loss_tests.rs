@@ -26,6 +26,7 @@ use crate::types::Intent;
 use crate::{LiveSession, Reader};
 
 mod again;
+mod doubted;
 pub(in crate::durable) mod found;
 mod older;
 mod queries;

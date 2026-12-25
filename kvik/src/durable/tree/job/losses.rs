@@ -14,11 +14,11 @@ use crate::durable::read::source::{Plan, each_row};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 
-/// What the next nodes leave out ([`crate::durable::loss::Latch::met`]), and the latch's `held_cleared` before the cut
+/// What the next nodes leave out ([`crate::durable::loss::Latch::met`]), and the latch's `reads_doubted` before the cut
 /// their facts are read at.
 pub(super) struct Met {
     left_out: LeftOut,
-    cleared: u64,
+    doubted: u64,
 }
 
 /// [`each_row`] for the nodes, which then leave out the facts of every loss that stands during the read (Q-13777).
@@ -45,13 +45,13 @@ impl Job {
     }
 
     /// Discards the tree if its nodes may hold facts of a loss at or below its K, as recorded at the cut of `v` or as
-    /// found; `found` and `cleared` are the latch's from before that cut was taken. True when nothing read before this
+    /// found; `found` and `doubted` are the latch's from before that cut was taken. True when nothing read before this
     /// call may enter the next root.
     pub(super) fn meet_losses(
         &self,
         st: &mut State,
         v: &View,
-        (found, cleared): (Vec<(LogPos, LogPos)>, u64),
+        (found, doubted): (Vec<(LogPos, LogPos)>, u64),
         now: Duration,
     ) -> Result<bool, String> {
         let left_out = self.latch.met(v.lost_ranges(), v.chunks(), &found);
@@ -72,10 +72,10 @@ impl Job {
             self.latch.answer_above(found, k);
         }
         // Facts a walk in hand read before then may be of a region lost or read whole since.
-        if self.moved(st.met.as_ref(), v) || st.met.as_ref().is_some_and(|m| m.cleared != cleared) {
+        if self.moved(st.met.as_ref(), v) || st.met.as_ref().is_some_and(|m| m.doubted != doubted) {
             st.fill = None;
         }
-        st.met = Some(Met { left_out, cleared });
+        st.met = Some(Met { left_out, doubted });
         Ok(anew)
     }
 
@@ -84,7 +84,7 @@ impl Job {
     pub(super) fn moved(&self, met: Option<&Met>, v: &View) -> bool {
         met.is_some_and(|m| {
             let now = self.latch.left_out(v.lost_ranges(), Served::By(v.chunks()));
-            m.cleared != self.latch.held_cleared() || *now != m.left_out
+            m.doubted != self.latch.reads_doubted() || *now != m.left_out
         })
     }
 

@@ -280,7 +280,7 @@ impl Job {
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
-        let found = (self.latch.found_ranges(), self.latch.held_cleared());
+        let found = (self.latch.found_ranges(), self.latch.reads_doubted());
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         #[cfg(test)]
