@@ -93,8 +93,6 @@ pub(crate) type Newest = std::collections::BTreeMap<u32, i64>;
 #[derive(Debug)]
 struct Claim {
     newest: Arc<Newest>,
-    /// The writer's decisions have taken it in.
-    taken: bool,
     /// Its record is written or has failed.
     settled: bool,
 }
@@ -171,7 +169,6 @@ impl Latch {
     pub(crate) fn claim(&self, newest: Arc<Newest>) {
         self.lock().claims.push(Claim {
             newest,
-            taken: false,
             settled: false,
         });
     }
@@ -183,16 +180,12 @@ impl Latch {
         }
     }
 
-    /// The claims a decision takes in: each at the first decision after it is made, and once more after its record,
-    /// since a decision between the two may have looked a key up without the file.
+    /// The claims a decision takes in: each at every decision until its record is settled and once after, since a
+    /// decision before the record may have looked a key up without the file.
     pub(crate) fn take_claims(&self) -> Vec<Arc<Newest>> {
         let mut s = self.lock();
-        let due = s.claims.iter().filter(|c| !c.taken || c.settled);
-        let out = due.map(|c| c.newest.clone()).collect();
+        let out = s.claims.iter().map(|c| c.newest.clone()).collect();
         s.claims.retain(|c| !c.settled);
-        for c in &mut s.claims {
-            c.taken = true;
-        }
         out
     }
 

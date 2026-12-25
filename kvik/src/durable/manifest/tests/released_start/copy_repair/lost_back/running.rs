@@ -236,6 +236,49 @@ fn a_resend_right_after_the_record_that_lists_the_file_is_a_duplicate() {
     l.w.shutdown().unwrap();
 }
 
+/// The first decision caches the key without the file, after the claim was made (Q-13257).
+#[test]
+fn a_resend_after_a_slow_decision_is_a_duplicate_from_the_record_on() {
+    let l = opened_while_lost("back-running-window", None);
+    assert_eq!(put(&l.w, l.quiet, 5, "OTHER"), 1);
+    let (quiet, w) = (l.quiet, Arc::downgrade(&l.w));
+    let decided = Hooked::new(&l.r.dir, Point::Relisting, move || {
+        assert_eq!(put(&w.upgrade().unwrap(), quiet, 5, "ANOTHER"), 1);
+    });
+    swap_with(&l, Point::Relisted, move |w| {
+        assert_eq!(put(w, quiet, 5, "QUIET"), 0);
+    });
+    drop(decided);
+    let history = ["QUIET", "OTHER", "ANOTHER"].map(|x| row(5, x));
+    assert_eq!(texts(&l.r, l.quiet, View::History), history);
+    l.w.shutdown().unwrap();
+}
+
+/// A read of the copy in place fails once while the start lists the file: it is listed with its series or not at all.
+#[test]
+fn a_start_that_cannot_read_the_copys_index_leaves_the_file_lost() {
+    let mut clean_but_lost = 0;
+    for skip in 0..12 {
+        let l = opened_while_lost(&format!("back-running-index-{skip}"), None);
+        let epoch = quarantine_epoch(&l.w, &l.f).unwrap();
+        l.w.shutdown().unwrap();
+        link_and_replace(&l.r, &l.f, epoch, Some(&l.plain));
+        let name = n_path(&l.r, &l.f);
+        let name = name.file_name().unwrap().to_str().unwrap();
+        l.r.fs
+            .fail_nth(FaultOp::Read, name, skip, std::io::ErrorKind::Other);
+        let w = unseeded(&l.r, &l.source);
+        if records(&l.r).is_lost_file(l.f.file_ref()) {
+            clean_but_lost += 1;
+            l.source.set(Answer::Copy);
+            assert!(matches!(swap(&w), CopyStep::Swapped { .. }), "skip {skip}");
+        }
+        assert_eq!(put(&w, l.quiet, 5, "QUIET"), 0, "skip {skip}");
+        w.shutdown().unwrap();
+    }
+    assert!(clean_but_lost > 1, "the hash and the index are both read");
+}
+
 /// Stopped before its record, the listing leaves the decisions to memory; a record that fails ends them, as any write
 /// failure does.
 #[test]
