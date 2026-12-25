@@ -405,12 +405,9 @@ impl ChunkSource<'_> {
     ) -> Result<BTreeMap<u32, i64>, QueryError> {
         self.with_file(f, |_, cf| {
             let mut out = BTreeMap::new();
-            for e in cf.index()? {
-                if !e.set_aside() && meets(lp(e.first), lp(e.last)) {
-                    let t = out.entry(e.series_id).or_insert(e.max_t);
-                    *t = (*t).max(e.max_t);
-                }
-            }
+            let mut index = cf.index()?;
+            index.retain(|e| !e.set_aside() && meets(lp(e.first), lp(e.last)));
+            raise(&mut out, index);
             Ok(out)
         })
     }

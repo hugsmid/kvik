@@ -21,6 +21,7 @@ mod merged;
 mod model_twin;
 mod pair;
 mod running;
+mod unindexed;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 

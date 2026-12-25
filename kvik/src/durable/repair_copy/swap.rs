@@ -339,7 +339,7 @@ impl Repairer {
         if let Err(e) = fs.sync_dir(&data) {
             return restart("the copy's name could not be synced", e.to_string());
         }
-        let recorded = match voided.zip(p.newest.clone()) {
+        let recorded = match voided.filter(|_| lost.is_some()).zip(p.newest.clone()) {
             Some((v, n)) => lost::list_again(&mut d, &self.latch, v, (&desc, n), p.epoch, wall),
             None => d.append(clearing(f, p.epoch, OUTCOME_FROM_COPY), wall),
         };

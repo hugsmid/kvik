@@ -21,13 +21,13 @@ fn quarantined(r: &Rig, plain: &[u8], f: &FileDescription) -> u64 {
     e
 }
 
-fn write(r: &Rig, p: &Path, bytes: &[u8]) {
+pub(super) fn write(r: &Rig, p: &Path, bytes: &[u8]) {
     let f = r.fs.open(p, OpenMode::CreateNew).unwrap();
     f.write_at(bytes, 0).unwrap();
     f.sync_all().unwrap();
 }
 
-fn sync_data(r: &Rig) {
+pub(super) fn sync_data(r: &Rig) {
     r.fs.sync_dir(&r.dir.join(DATA_DIR)).unwrap();
 }
 
