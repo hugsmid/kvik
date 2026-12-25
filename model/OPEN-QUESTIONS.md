@@ -15387,3 +15387,17 @@ twice (Q-13316). Beside four such threads it is 2 to 16 and 2 to 19. An `emit` w
 at a first start only, when many series are defined one call at a time. A turn by arrival would bound it, at the price of
 a sleeping thread to wake between any two entries while calls wait.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13325 — Which facts the live state of the `resync` that ends a resume counts (lead)
+Lead, semantics. The `resync` that ends a resume carries the live state "evaluated now" (§4 Resync). In the history
+below the engine hands the `resync` at position 9 out with the value of a series' fact at position 10, committed after
+the restart and delivered next; the model's says that series has none. The queue of six is full of replayed facts
+then, so the `resync` is inferred to be made up only once a poll frees room.
+Found by `deliveries_follow_the_model_over_restarts` once in 1,024 cases; the history fails every time, and did before
+delivery's disk work left its lock: queue 6, no small windows, `overflowing(6, 2)`, then `Emit(3, 0), Advance(0),
+Emit(0, 61), Advance(0), Advance(0), Advance(0), Emit(3, 0), Emit(0, 150), Alias, Route(0, Ids(0)), Advance(0), Define,
+Route(0, Pattern), Route(0, Threshold(0)), Emit(0, 0), Restart, Retake(0), Emit(0, 0), Restart, Emit(0, 0), Emit(0, 0),
+Emit(0, 0), Emit(0, 0), Emit(1, 0), Emit(0, 0), Emit(0, 0)`.
+**Provisional default (recommended).** The engine's answer stands: a consumer acts on state, and the later one is
+nearer to now; the fact that follows changes nothing. The model is to follow, with the history as a named test.
+**Settle by.** The next consumer fix round.
