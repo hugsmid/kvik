@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_files::catalogue::{Catalogue, FileEntry, Loss, Tier};
+use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{AckedLoss, Body, OUTCOME_RESTORED, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
@@ -212,6 +213,11 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .map(|f| (f.record.identity, f.record.file_id))
         .collect();
     file_loss_acks.sort();
+    let log_loss_acks = src
+        .losses()
+        .filter(|l| l.log.is_some() && src.seen().contains(&Corruption::Loss(l.identity())))
+        .map(Loss::identity)
+        .collect();
     let record = RestoreRecord {
         generation: input.generation,
         stamp: ResetStamp {
@@ -227,6 +233,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         files,
         file_losses,
         file_loss_acks,
+        log_loss_acks,
         drill: input.mode == PlanMode::Drill,
     };
     record.check().map_err(PlanError::Invalid)?;

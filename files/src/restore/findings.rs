@@ -43,6 +43,7 @@ impl RestoreFindings {
             v.extend_from_slice(&m.passed_over.to_le_bytes());
             fields.push((MARKER, v));
         }
+        fields.sort_by_key(|(id, _)| *id);
     }
 
     /// The findings of `body`; a field that is absent, repeated or malformed says nothing.
@@ -107,6 +108,7 @@ mod tests {
             files: Vec::new(),
             file_losses: Vec::new(),
             file_loss_acks: Vec::new(),
+            log_loss_acks: Vec::new(),
             drill: true,
         }
     }
@@ -161,6 +163,52 @@ mod tests {
         let ids: Vec<u16> = fields.iter().map(|(id, _)| *id).collect();
         assert!(ids.is_sorted(), "{ids:?}");
         assert_eq!(ids[ids.len() - 2..], [0x8001, 0x8002]);
+    }
+
+    /// Q-13863.
+    #[test]
+    fn a_seen_loss_is_named_beside_the_findings_and_one_that_names_no_carried_loss_is_passed_over()
+    {
+        let loss = |s: u64| kvik_log::manifest::LostRange {
+            identity: (0, s),
+            first: (0, s),
+            last: (0, s),
+            file_id: s,
+            offset: 0,
+            length: 1,
+            cause: kvik_log::manifest::LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: None,
+        };
+        let r = RestoreRecord {
+            losses: vec![loss(3), loss(9)],
+            log_loss_acks: vec![(0, 3), (0, 9)],
+            ..record()
+        };
+        let mut b = r.to_body();
+        both().push(&mut b);
+        assert_eq!(RestoreFindings::of(&b), both());
+        assert_eq!(RestoreRecord::from_body(&b), Some(Ok(r.clone())));
+        let fields = fields_of(&mut b).unwrap();
+        assert!(fields.is_sorted_by_key(|(id, _)| *id));
+        fields.retain(|(id, v)| *id != 0x8003 || v[4] == 9);
+        fields.push((0x8003, vec![1; 12]));
+        fields.push((0x8003, vec![1]));
+        let want = RestoreRecord {
+            log_loss_acks: vec![(0, 9)],
+            ..r
+        };
+        assert_eq!(RestoreRecord::from_body(&b), Some(Ok(want.clone())));
+        let wrong = RestoreRecord {
+            log_loss_acks: vec![(0, 4)],
+            ..want
+        };
+        assert!(wrong.check().is_err());
     }
 
     #[test]

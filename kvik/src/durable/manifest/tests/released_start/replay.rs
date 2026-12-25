@@ -6,7 +6,7 @@ use super::*;
 
 /// Opens, replays the fact `text` at `t`, shuts down; returns whether the start was seeded and how many facts the
 /// replay recorded.
-fn replay(r: &Rig, t: i64, text: &str) -> (bool, usize) {
+pub(super) fn replay(r: &Rig, t: i64, text: &str) -> (bool, usize) {
     let (seeded, ack) = replay_ack(r, t, text);
     (seeded, ack.recorded())
 }
@@ -126,7 +126,11 @@ fn durable(w: &Writer) -> kvik_log::writer::Position {
 
 /// Q-11941: seals the open segment and waits until the newest series directory reaches `durable`, so a seeded start
 /// holds no key written below it in memory and must look each one up.
-fn await_series_directory(r: &Rig, w: &Arc<Writer>, durable: kvik_log::writer::Position) {
+pub(super) fn await_series_directory(
+    r: &Rig,
+    w: &Arc<Writer>,
+    durable: kvik_log::writer::Position,
+) {
     let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
     r.clock.advance(SEAL + Duration::from_secs(1));
     emit(w, define(w), 5_000, "SEAL");

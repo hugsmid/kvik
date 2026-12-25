@@ -3,8 +3,8 @@
 
 use super::{
     RECORD_ACKNOWLEDGEMENT, RECORD_LOST_RANGE, RECORD_PUBLISH, RECORD_QUARANTINE, RECORD_RESIDENCE,
-    RECORD_RESTORE, RECORD_SEALED, RECORD_TIER_GONE, RECORD_TIER_MOVE, RESTORED_FILE_FIXED, fields,
-    fields_fit,
+    RECORD_RESTORE, RECORD_SEALED, RECORD_SEGMENT_WITHDRAWN, RECORD_TIER_GONE, RECORD_TIER_MOVE,
+    RESTORED_FILE_FIXED, fields, fields_fit,
 };
 use crate::error::Element;
 
@@ -70,11 +70,12 @@ fn undefined_in(t: u8, field: u16, v: &[u8]) -> Option<u8> {
         (RECORD_PUBLISH, 1 | 2)
         | (RECORD_SEALED, 1)
         | (RECORD_QUARANTINE | RECORD_TIER_MOVE, 1)
-        | (RECORD_RESIDENCE, 1 | 3 | 4) => description(v),
+        | (RECORD_RESIDENCE, 1 | 3 | 4)
+        | (RECORD_SEGMENT_WITHDRAWN, 1) => description(v),
         (RECORD_PUBLISH, 3) => layout(v),
         (RECORD_PUBLISH, FIELD_LEFT_OUT) if v.len() == 24 => set(&v[4..8]),
         (RECORD_LOST_RANGE, _) => lost(field, v),
-        (RECORD_ACKNOWLEDGEMENT, 5) => corruption_seen(v),
+        (RECORD_ACKNOWLEDGEMENT, 5) | (RECORD_SEGMENT_WITHDRAWN, 2) => corruption_seen(v),
         (RECORD_ACKNOWLEDGEMENT, 6) => description(v.get(8..)?),
         (RECORD_RESTORE, 6 | 8 | 14) if fields_fit(v) => fields(v).find_map(|(id, n)| lost(id, n)),
         (RECORD_RESTORE, 9) => {

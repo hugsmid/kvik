@@ -150,6 +150,24 @@ fn a_corruption_older_than_the_window_does_not_count() {
 }
 
 #[test]
+fn a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window() {
+    let (r, clock) = on_clock("ahead", RepairConfig::default().suspect_within(DAY));
+    let w = Writer::open(&r.config).unwrap();
+    for file_id in [900, 901] {
+        let body = quarantined(&file(file_id));
+        let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+        let ahead = w.env.clock.wall().0 + 10 * within(DAY).0;
+        slot.wait().unwrap().append(body, ahead).unwrap();
+    }
+    assert_eq!(suspect_alert(&w.attention()), None);
+    clock.advance(9 * DAY);
+    assert_eq!(suspect_alert(&w.attention()), Some((2, within(DAY))));
+    clock.advance(2 * DAY + Duration::from_nanos(1));
+    assert_eq!(suspect_alert(&w.attention()), None);
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn storage_suspect_degrades_health_and_a_corruption_alert_alone_does_not() {
     let (r, _) = on_clock("health", RepairConfig::default());
     let w = Writer::open(&r.config).unwrap();
@@ -285,7 +303,8 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
         ..report(lost)
     };
     let (losses, seen) = acks.acknowledging(&l);
-    assert_eq!(seen, [finding]);
+    let own = Corruption::Loss((0, 3));
+    assert_eq!(seen, [own, finding], "the loss is seen with its finding");
     for (first, last) in [(3, 7), (10, 11)] {
         bodies.push(grown(3, first, last));
         assert_eq!(ids(&acks_of(&bodies)), [(id, Some(lost))]);
@@ -306,6 +325,36 @@ fn a_quarantined_segment_and_its_lost_range_are_one_corruption() {
         [(id, Some(lost)), (CorruptionId::Range(other), Some(other))],
         "another segment's loss is its own"
     );
+}
+
+/// Q-12744, Q-12749.
+#[test]
+fn a_loss_recorded_after_its_finding_was_seen_alerts_by_its_range_and_counts_once() {
+    let seg = listed(4, 1, 9);
+    let lost = Position::new(0, 3);
+    let see = |seen| {
+        Body::Acknowledgement(Acknowledgement {
+            seen,
+            ..Default::default()
+        })
+    };
+    let mut bodies = vec![Body::Sealed(vec![seg.clone()]), quarantined(&seg)];
+    let finding = ids(&acks_of(&bodies))[0].0;
+    bodies.push(see(acks_of(&bodies).resolve(&[finding])));
+    assert!(acks_of(&bodies).alerts().is_empty());
+    bodies.push(log_lost(3, 3, 5));
+    let acks = acks_of(&bodies);
+    let range = CorruptionId::Range(lost);
+    let alerts = acks.alerts();
+    assert!(
+        matches!(&alerts[..], [Alert::Corruption(c)] if c.id == range && c.loss == Some(lost)),
+        "{alerts:?}"
+    );
+    assert_eq!(count(&acks), Some(1));
+    bodies.push(see(acks.resolve(&[range])));
+    let acks = acks_of(&bodies);
+    assert!(acks.alerts().is_empty(), "{:?}", acks.alerts());
+    assert_eq!(count(&acks), Some(1));
 }
 
 #[test]

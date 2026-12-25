@@ -8,6 +8,7 @@ use std::time::Duration;
 use common::{at, block_on, start};
 use kvik::env::{Env, ManualClock};
 use kvik::{Backend, Kind, LogConfig, Reading, SeriesSpec, Store, StoreConfig, Value, ValueType};
+use kvik_log::writer::SYNC_BURST;
 
 /// A floor far above eight in-memory syncs (each copies a 16 MiB segment, tens of milliseconds), so that it is
 /// what sets the interval.
@@ -85,7 +86,7 @@ fn readings_past_the_burst_are_held_for_the_refill_and_the_holds_reported() {
         "W",
     );
     let id = block_on(s.define_series(spec)).unwrap();
-    for k in 0..6 {
+    for k in 0..SYNC_BURST as i64 + 2 {
         block_on(s.emit(&[Reading::new(id, at(10 + k), Value::F64(1.0))])).unwrap();
     }
     let ingest = s.stats().ingest;

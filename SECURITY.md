@@ -24,10 +24,14 @@ name for a limited number of segments no listing has (Q-13042, Q-13159). Write a
 destroy or alter data.
 
 ## The store directory
-The files of a store are not encrypted, and they are created with the permissions the process gives new files. Give
-the directory permissions that let in only the accounts meant to read or write the store.
+The files of a store are not encrypted. On Unix a new store's files are created 0600 and its directories 0700, so only
+its own account reads them, unless the application sets `Env::shared_files`, which leaves the modes to the umask. In a
+store that exists new files follow the mode of its `STORE` file, so a store whose `STORE` others can read stays readable
+to them (`docs/api.md` Environment seams says how to make it private). On Windows new files take the access rules of
+their directory.
 
-SQL (`kvik-sql`) is for callers you trust: a statement cannot write, but nothing limits how long it runs.
+SQL (`kvik-sql`) is for callers you trust: a statement cannot write, but it runs as long as it needs unless the
+application sets `SqlOptions::deadline` or stops it through a `Cancel`.
 
 ## The backup bucket
 The bucket is not trusted with the data, and is trusted to keep it.

@@ -1,13 +1,15 @@
 //! Windows from the summary tree over compacted files recorded lost, or serving a recorded loss (`spec.md` §5.6,
 //! Q-13286).
 
-use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
+use super::super::copy_repair::{n_path, step, swap};
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
 use crate::SeriesKey;
+use crate::durable::read::chunks::{Chunks, LiveFile};
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
+use crate::durable::repair_copy::fake::{Answer, Fake};
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::tree::job::latest_t;
@@ -98,6 +100,16 @@ fn width(f: &FileDescription) -> u64 {
 
 fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
+}
+
+/// Waits until this run's series directory is on disk, so that a reader opened next continues it.
+fn directory_written(r: &Rig) {
+    until("a series directory", || {
+        r.clock.advance(Duration::from_millis(100));
+        let next = reader(r);
+        next.with_latest(|_| Ok(())).unwrap();
+        next.seeded()
+    });
 }
 
 /// The counts of each week from `r` as it stands, then with the tree out of its way; and the nodes the first used.
@@ -319,6 +331,8 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert_eq!(settled(&r, &w, id), whole);
     let again = root(&r);
     assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
+    // A shutdown before the derived files' start work is done writes none.
+    directory_written(&r);
     w.shutdown().unwrap();
     // Q-13299: a reader that continues the directory this start wrote has the same latest state.
     let after = reader(&r);
@@ -338,7 +352,17 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
 /// released ones; the tree it rebuilds covers those weeks only with their rows.
 #[test]
 fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
-    let (r, w, id, _) = two_files("lost-window-newer", true);
+    rebuilt_after_a_loss("lost-window-newer", false);
+}
+
+/// Q-13299: the job's reader continues the series directory that start wrote, which holds the kept log's times only.
+#[test]
+fn a_tree_rebuilt_from_the_directory_of_a_start_after_a_loss_holds_the_released_rows() {
+    rebuilt_after_a_loss("lost-window-directory", true);
+}
+
+fn rebuilt_after_a_loss(name: &str, from_directory: bool) {
+    let (r, w, id, _) = two_files(name, true);
     let whole = settled(&r, &w, id);
     let f = live_compacted(&w)
         .into_iter()
@@ -347,9 +371,27 @@ fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
         .unwrap();
     damage(&r, &f);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
+    if from_directory {
+        // The next start writes a directory only over a sealed segment of the kept log.
+        let sealed = || w.log().as_ref().unwrap().stats().sealed_segments;
+        let before = sealed();
+        put(&w, id, WEEK);
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        put(&w, id, WEEK + 1);
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            sealed() > before
+        });
+    }
     w.shutdown().unwrap();
     drop(w);
     let w = open(&r);
+    if from_directory {
+        directory_written(&r);
+        let own = w.reader().unwrap();
+        own.with_latest(|_| Ok(())).unwrap();
+        assert!(own.seeded());
+    }
     let rebuilt = settled(&r, &w, id);
     assert!(rebuilt[0] < whole[0], "the file's facts are gone");
     assert_eq!(rebuilt[2], whole[2], "the others are not");
@@ -480,4 +522,85 @@ fn live_compacted_files(r: &DurableReader) -> Vec<(u32, u64)> {
     let out = files.map(|f| (f.generation, f.file_id)).collect();
     r.end(v).unwrap();
     out
+}
+
+/// The live file whose period holds `t`.
+fn holding(r: &Rig, w: &Writer, t: i64) -> FileDescription {
+    let all = Chunks::try_read(&r.fs, &r.dir, &w.store_id, u64::MAX).unwrap();
+    let held = |f: &&LiveFile| {
+        let l = &f.layout;
+        f.class == FileClass::Current
+            && (l.period_start..l.period_start + l.period_len).contains(&t)
+    };
+    let f = all.files().iter().find(held).unwrap();
+    let mut live = live_compacted(w).into_iter();
+    live.find(|d| d.file_id == f.file_id).unwrap()
+}
+
+fn index_offset(r: &Rig, w: &Writer, f: &FileDescription) -> usize {
+    use kvik_chunk::file::{CompactedFile, Identity};
+    let id = Identity {
+        store_id: w.store_id,
+        generation: f.generation,
+        file_id: f.file_id,
+    };
+    let file = CompactedFile::open(r.fs.read(&n_path(r, f)).unwrap(), &id, None);
+    usize::try_from(file.unwrap().trailer().index_offset).unwrap()
+}
+
+/// Q-12881: what a tree rebuilt without a file's rows would cover as empty is refused, and right again once the file
+/// is whole; the periods above the file are covered meanwhile.
+#[test]
+fn a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it() {
+    for (name, damaged, newer) in [
+        ("unread-damaged", true, false),
+        ("unread-damaged-newer", true, true),
+        ("unread-missing", false, false),
+        ("unread-missing-newer", false, true),
+    ] {
+        let (r, w, id, _) = two_files(name, true);
+        let whole = settled(&r, &w, id);
+        let (a, b) = (holding(&r, &w, 1), holding(&r, &w, 2 * WEEK));
+        assert_ne!(a.file_id, b.file_id);
+        damage(&r, &a);
+        assert!(w.record_file_lost(call(&a)).unwrap().report.recorded);
+        w.shutdown().unwrap();
+        drop(w);
+        let w = open(&r);
+        if newer {
+            put(&w, id, r.config.env.clock.wall().0 - 1);
+        }
+        let path = n_path(&r, &b);
+        let good = r.fs.read(&path).unwrap();
+        // The state is built before the damage, which a build of it would refuse.
+        let own = w.reader().unwrap();
+        own.with_latest(|_| Ok(())).unwrap();
+        if damaged {
+            r.fs.poke(&path, index_offset(&r, &w, &b) + 20, b"XXXXXXXX");
+        } else {
+            r.fs.remove_file(&path).unwrap();
+        }
+        let tried = w.settle_store().map(|_| ()).map_err(|e| format!("{e:?}"));
+        assert!(tried.is_err(), "{name}");
+        let covered = root(&r).covered;
+        assert!(!covered.is_empty(), "{name}: {tried:?}");
+        assert!(
+            covered.iter().all(|c| c.from >= 3 * WEEK),
+            "{name}: {covered:?}"
+        );
+        let (got, want, _) = counts(&own, id);
+        drop(own);
+        assert!(want.is_err(), "{name}: {want:?}");
+        assert_eq!(got, want, "{name}");
+        if !damaged {
+            r.fs.open(&path, kvik_log::fs::OpenMode::CreateNew).unwrap();
+        }
+        r.fs.poke(&path, 0, &good);
+        let _ = w.shutdown();
+        drop(w);
+        let w = open(&r);
+        let healed = settled(&r, &w, id);
+        assert_eq!(healed[2], whole[2], "{name}");
+        w.shutdown().unwrap();
+    }
 }

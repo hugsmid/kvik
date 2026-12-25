@@ -239,6 +239,8 @@ impl Fill {
                         series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t))
                     }
                 };
+                // A fact below the first whole day is in no part (Q-4163): walking to it would never end.
+                let last = last.filter(|&t| t >= kvik_tree::FIRST_DAY);
                 let found = found.max(last);
                 self.probing = Some((window, found));
                 self.at += 1;
@@ -376,8 +378,8 @@ impl Fill {
 pub(crate) fn latest_t(r: &DurableReader, v: &View, id: u64) -> Result<Option<i64>, String> {
     let id = u32::try_from(id).map_err(|e| e.to_string())?;
     let info = latest::series(v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
-    let compacted = r.compacted_latest(v)?;
-    Ok(info.latest_t.map(|t| t.0).max(compacted.get(&id).copied()))
+    let compacted = r.compacted_latest(v, id)?;
+    Ok(info.latest_t.map(|t| t.0).max(compacted))
 }
 
 /// Series `id`'s facts with `t` in `[a, b)` at `v`'s cut; `None` for a series no longer in the registry.

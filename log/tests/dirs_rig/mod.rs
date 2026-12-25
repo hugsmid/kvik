@@ -170,6 +170,8 @@ pub struct Hook {
     pub health: Mutex<u8>,
     /// Ingest back-pressure as the hook reports it.
     pub pressure: Mutex<bool>,
+    /// The reason codes as the hook reports them.
+    pub reasons: Mutex<Vec<u16>>,
     /// Added to the position the entries are as of: a hook that oversteps the limit it is given.
     pub overshoot: Mutex<u64>,
     /// A sealed segment changed or left: taken when asked.
@@ -191,7 +193,7 @@ impl SealHook for Hook {
             health: *self.health.lock().unwrap(),
             partial: false,
             pressure: *self.pressure.lock().unwrap(),
-            reasons: Vec::new(),
+            reasons: self.reasons.lock().unwrap().clone(),
             counters: vec![(counter::BATCHES, 1)],
             slot_count: 0,
         })
@@ -239,6 +241,7 @@ impl Rig {
                 fs: fs.clone(),
                 health: Mutex::new(health::OK),
                 pressure: Mutex::new(false),
+                reasons: Mutex::new(Vec::new()),
                 overshoot: Mutex::new(0),
                 reread: AtomicBool::new(false),
             }),

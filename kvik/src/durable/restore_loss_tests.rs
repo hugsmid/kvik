@@ -196,6 +196,56 @@ fn the_rig_records_the_gone_segment_lost_in_the_restore() {
     assert!(has_torn_tail(&s));
 }
 
+/// Q-13549: what `MID` recorded later has no part in what its restore lost, nor in what `Stats` says of it.
+#[test]
+fn a_stores_own_later_losses_are_not_in_the_report_of_its_restore() {
+    let l = lossy();
+    let s = l.r.open(MID).unwrap();
+    assert!(has_torn_tail(&s) && recorded(&s).len() > 1);
+    let lost = s.stats().restore.report.unwrap().lost;
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].first <= l.gone[0] && lost[0].last >= *l.gone.last().unwrap());
+    shut(s);
+    // As the check of the bucket records a restored file lost: the restore's cause, no stamp.
+    let fs: Arc<dyn Fs> = Arc::new(l.r.fs.clone());
+    let local = LocalStore {
+        fs: fs.clone(),
+        dir: MID.into(),
+    };
+    let found = local_restore(&local).unwrap().unwrap();
+    let mut kept = found.record.files.iter().map(|f| &f.description);
+    let kept = kept.rfind(|d| d.file_id != lost[0].file_id);
+    let (first, last) = kept.unwrap().range.unwrap();
+    let later = kvik_log::manifest::LostRange {
+        identity: first,
+        first,
+        last,
+        file_id: kept.unwrap().file_id,
+        stamp: None,
+        ..found.lost[0].clone()
+    };
+    let id = store_id(&l.r, MID);
+    let Opened::Ready(mut app) = Appender::open(&*fs, Path::new(MID), id, 0).unwrap() else {
+        panic!("the manifest does not open");
+    };
+    app.append(kvik_files::record::Body::LostRange(later), 0)
+        .unwrap();
+    drop(app);
+    let (_, report) = opening(&fs, Path::new(MID)).unwrap().unwrap();
+    assert_eq!(report.lost, lost);
+}
+
+/// Q-13549: they say nothing against the backup.
+#[test]
+fn a_loss_the_source_recorded_is_not_reported_as_the_restores() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    shut(mid);
+    assert!(!recorded(&dst).is_empty());
+    assert_eq!(dst.stats().restore.report.unwrap().lost, []);
+    shut(dst);
+}
+
 fn has_torn_tail(s: &Store) -> bool {
     s.losses().iter().any(|l| {
         l.recorded
@@ -281,4 +331,45 @@ fn a_segment_under_a_carried_loss_is_fetched_when_its_object_answers_again() {
         "{served:?} {:?}",
         l.gone
     );
+}
+
+/// The losses the unseen alerts of `s` name.
+fn alerting(s: &Store) -> Vec<Position> {
+    let mut v: Vec<_> = s
+        .attention()
+        .into_iter()
+        .filter_map(|a| match a {
+            crate::Alert::Corruption(c) => c.loss,
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Q-13863: an alert seen stays seen in the store restored from it, and one not seen alerts there.
+#[test]
+fn a_restore_of_a_restored_store_alerts_of_the_losses_not_seen_in_its_source_alone() {
+    for seen in [true, false] {
+        let l = lossy();
+        let s = l.r.open(MID).unwrap();
+        let named = alerting(&s);
+        assert!(!named.is_empty());
+        if seen {
+            block_on(s.acknowledge_losses(&named)).unwrap();
+            assert_eq!(alerting(&s), []);
+        }
+        shut(s);
+        let (s, d) = restored_again(&l);
+        let want = if seen { Vec::new() } else { named };
+        assert_eq!(alerting(&s), want, "{seen}: the source");
+        assert_eq!(alerting(&d), want, "{seen}: the restored store");
+        shut(s);
+        shut(d);
+        l.r.upload(DST, &l.sink);
+        restore_paused(&l.r, "third", l.sink.clone());
+        let t = l.r.open("third").unwrap();
+        assert_eq!(alerting(&t), want, "{seen}: restored from that one");
+        shut(t);
+    }
 }

@@ -99,6 +99,10 @@ pub mod reason {
     pub const LISTING_BLOCKED: u16 = 19;
     /// The manifest is held.
     pub const MANIFEST_HELD: u16 = 20;
+    /// The disk refuses new files though it has free bytes.
+    pub const FILES_REFUSED: u16 = 21;
+    /// The manifest nears the length a reader refuses.
+    pub const MANIFEST_LONG: u16 = 22;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }

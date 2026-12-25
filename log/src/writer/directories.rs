@@ -38,8 +38,8 @@ use crate::directory::logdir::{
 use crate::directory::series::{SeriesDirectory, SeriesEntry};
 use crate::directory::status::{StatusFile, counter, flag};
 use crate::directory::{self, Family, Frame};
-use crate::fs::{Fs, read_file};
-use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
+use crate::fs::Fs;
+use crate::manifest::read_manifest;
 use crate::mark::ResetStamp;
 use crate::setaside::RestoredEnd;
 use crate::store::MANIFEST;
@@ -98,9 +98,9 @@ pub trait SealHook: Send + Sync {
         false
     }
 
-    /// The health level and pressure flag now, looked at once a second; cheap.
-    fn health(&self) -> Option<(u8, bool)> {
-        self.status().map(|s| (s.health, s.pressure))
+    /// The health level, pressure flag and reason codes now, looked at once a second; cheap.
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
+        self.status().map(|s| (s.health, s.pressure, s.reasons))
     }
 
     /// The status file's content now; `None`: no status file.
@@ -284,7 +284,8 @@ pub struct Directories {
     // The status file.
     status_at: Option<Duration>,
     status_polled: Option<Duration>,
-    status_last: Option<(u8, bool)>,
+    /// The level, pressure flag and reason codes of the status file last written.
+    status_last: Option<(u8, bool, Vec<u16>)>,
     pressure: PressureHold,
     stats: DirectoryStats,
 }
@@ -797,12 +798,15 @@ impl Directories {
             return Some(t + STATUS_POLL - now);
         }
         self.status_polled = Some(now);
-        let Some(health) = self.call(|h| h.health()) else {
+        let Some((level, waits, reasons)) = self.call(|h| h.health()) else {
             return Some(STATUS_POLL);
         };
         let hold = self.opts.status_interval.unwrap_or(STATUS_INTERVAL);
-        let health = (health.0, self.pressure.observe(health.1, now, wall, hold));
-        let changed = self.status_last != Some(health);
+        let pressure = self.pressure.observe(waits, now, wall, hold);
+        // A reason that ended waits for the interval, so one that comes and goes writes no file each time (A.18).
+        let changed = self.status_last.as_ref().is_none_or(|(l, p, named)| {
+            (*l, *p) != (level, pressure) || reasons.iter().any(|r| !named.contains(r))
+        });
         let due = self
             .opts
             .status_interval
@@ -824,7 +828,7 @@ impl Directories {
                 mark_synced: synced,
                 health: content.health,
                 flags: if content.partial { flag::PARTIAL } else { 0 },
-                pressure: health.1,
+                pressure,
                 pressure_since: self.pressure.since,
                 slot_count: content.slot_count,
                 reasons: content.reasons,
@@ -838,7 +842,7 @@ impl Directories {
                 wall,
             ) {
                 self.status_at = Some(now);
-                self.status_last = Some((content.health, health.1));
+                self.status_last = Some((s.health, s.pressure, s.reasons));
             }
         }
         Some(STATUS_POLL)
@@ -853,7 +857,7 @@ pub fn writer_catalogue(
     store_id: &[u8; 16],
     generation: u32,
 ) -> std::io::Result<Catalogue> {
-    let bytes = read_file(fs, &dir.join(MANIFEST), MAX_MANIFEST_FILE).ok();
+    let bytes = crate::manifest::read_path(fs, &dir.join(MANIFEST)).ok();
     let manifest = bytes.as_ref().and_then(|b| read_manifest(b, store_id).ok());
     logdir::catalogue_from_disk(fs, dir, generation, manifest.as_ref().zip(bytes.as_deref()))
 }

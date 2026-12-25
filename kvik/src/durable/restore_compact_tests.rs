@@ -39,7 +39,7 @@ fn restored(r: &Rig) -> (SeriesId, u32, Arc<MemSink>) {
     r.upload(SRC, &sink);
     r.restore(DST, sink.clone()).unwrap();
     let dst = r.open(DST).unwrap();
-    let g = dst.stats().restore.generation;
+    let g = dst.stats().restore.report.unwrap().generation;
     shut(dst);
     (a, g, sink)
 }
@@ -172,6 +172,30 @@ fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation
     let r = Rig::new();
     let (a, _, sink) = restored(&r);
     assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
+}
+
+/// Only segments of the running generation are released, so the source's are still there to be found installed.
+#[test]
+fn a_second_restore_after_a_release_is_refused_and_the_store_reopens() {
+    let r = Rig::new();
+    let (a, g, sink) = restored(&r);
+    let source = ids_in(&r.fs, DST, "log", 0);
+    assert!(!source.is_empty());
+    let facts = released(&r, DST, a, Some(sink.clone()));
+    let before = (r.fs.paths(), sink.objects(), sink.ops());
+    let again = r.restore(DST, sink.clone());
+    assert!(
+        matches!(again, Err(BackupError::InService { generation }) if generation == g),
+        "{again:?}"
+    );
+    assert_eq!((r.fs.paths(), sink.objects(), sink.ops()), before);
+    assert_eq!(ids_in(&r.fs, DST, "log", 0), source);
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let s = block_on(Store::open(config)).unwrap();
+    assert_eq!(history(&s, a), facts);
+    shut(s);
 }
 
 #[test]
@@ -313,7 +337,7 @@ fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_k
     r.restore(DST, sink.clone()).unwrap();
     assert_eq!(data_files(&r.fs, DST), 0);
     let dst = block_on(Store::open(on(DST))).unwrap();
-    let g = dst.stats().restore.generation;
+    let g = dst.stats().restore.report.unwrap().generation;
     assert_eq!(history(&dst, a), want);
     for i in 0..4 {
         emit(&dst, a, 100 + i, i as f64);
@@ -475,4 +499,26 @@ fn a_store_leaves_label_parts_untouched_through_its_whole_life() {
             assert!(!objects.keys().any(|k| k.contains("/labels/")));
         }
     }
+}
+
+/// Spec §8 Restore step 1: what a restore set aside stays unserved once it is compacted.
+#[test]
+fn a_restored_store_serves_no_set_aside_fact_after_compaction() {
+    let (r, a, end, past) = restored_with_set_aside();
+    let want = {
+        let s = r.open(DST).unwrap();
+        let h = history(&s, a);
+        shut(s);
+        h
+    };
+    assert!(!past.is_empty() && want.iter().all(|f| f.position <= end));
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let dst = block_on(Store::open(config)).unwrap();
+    until("the facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= (want.len() + past.len()) as u64
+    });
+    assert_eq!(history(&dst, a), want);
+    shut(dst);
 }

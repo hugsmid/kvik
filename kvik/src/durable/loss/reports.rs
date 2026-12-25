@@ -15,6 +15,13 @@ use crate::env::Env;
 use crate::health::{LossKind, LossReport};
 use kvik_log::writer::Fault as LogFault;
 
+#[cfg(test)]
+thread_local! {
+    /// Set by tests: run once by this thread's next repair step, between its read of the losses and its append.
+    pub(crate) static LOSSES_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// See the module documentation. The writer owns every part too; the hub is only watched, so no thread of the log
 /// can be its last owner.
 #[derive(Debug)]
@@ -124,15 +131,16 @@ impl Reports {
         mut w: MutexGuard<'_, Watch>,
         reader: impl FnOnce() -> Option<Arc<reader::DurableReader>>,
     ) -> Held {
-        let (read, records, chunks) = {
+        let (read, records, latched, chunks) = {
             let read = match self.catch_up(&mut w) {
                 Ok(()) => Ok(w.reports()),
                 Err(e) => Err(reader::query_error(&self.dir, e)),
             };
             let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
+            let latched = self.latch.found_unrecorded(w.recorded());
             let records = identities(w.recorded());
             drop(w);
-            (read, records, chunks)
+            (read, records, latched, chunks)
         };
         let (read, error) = match read {
             Ok(v) => (v, None),
@@ -147,7 +155,7 @@ impl Reports {
         let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
         merge(&mut out, self.start_losses.iter().cloned(), &records);
         merge(&mut out, found, &records);
-        merge(&mut out, self.latch.found(), &records);
+        merge(&mut out, latched, &records);
         lock(&self.acks).mark_with(
             &mut out,
             &self.repair,
@@ -201,13 +209,18 @@ impl Reports {
         if due.is_empty() {
             return Ok(back);
         }
+        #[cfg(test)]
+        if let Some(f) = LOSSES_READ.take() {
+            f();
+        }
         // S4: a closing another writer added after `before` was read decides; the step writes only what is left.
         let mut d = hold().map_err(StepError::Busy)?;
         let now = repair::driver::closed(d.appender().catalogue());
         let mut n = back;
         for l in &due {
+            let left = repair::driver::standing(d.appender().catalogue(), l);
             n += repair::driver::close(&mut d, l, repair::driver::RESEND_ENDED, wall, |id| {
-                now.get(&id) > before.get(&id)
+                now.get(&id) > before.get(&id) || left.contains(&id)
             })
             .map_err(StepError::Refused)?;
             self.driver.forget(l);

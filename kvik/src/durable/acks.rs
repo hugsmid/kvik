@@ -24,6 +24,8 @@ pub(crate) struct Acks {
     closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
+    /// The corruptions a restore carried from its source.
+    carried: BTreeSet<Corruption>,
 }
 
 /// The latest field-1 entry of an identity: its extent when last acknowledged or closed. The catalogue takes the union
@@ -43,6 +45,8 @@ struct Recorded {
     acknowledged: bool,
     /// The corruptions it came from.
     causes: Vec<Corruption>,
+    /// Whether it has a log-scoped part that is a corruption, by itself or through the findings of its segments.
+    ranged: bool,
     /// What stage 2's wait runs from (Q-10377).
     recorded_at: i64,
     /// The files still lost under it.
@@ -91,7 +95,8 @@ impl Acks {
             .map(|l| {
                 let r = Recorded {
                     acknowledged: l.acknowledged,
-                    causes: causes(l, &segments),
+                    causes: causes(l, &segments, c.seen()),
+                    ranged: ranged(l),
                     recorded_at: c
                         .copy_judged_at(l)
                         .map_or(l.written_at, |t| t.max(l.written_at)),
@@ -161,6 +166,7 @@ impl Acks {
             closings,
             losses,
             corruptions,
+            carried: c.carried_losses().map(Corruption::Loss).collect(),
         }
     }
 
@@ -280,8 +286,12 @@ impl Acks {
             .collect();
         let seen = ids
             .iter()
-            .filter_map(|i| self.losses.get(i))
-            .flat_map(|r| r.causes.iter().copied())
+            .filter_map(|i| self.losses.get(i).map(|r| (i, r)))
+            .flat_map(|(i, r)| {
+                let own = Corruption::Loss(record_position(*i));
+                let own = (r.ranged && !r.causes.contains(&own)).then_some(own);
+                own.into_iter().chain(r.causes.iter().copied())
+            })
             .collect();
         (losses, seen)
     }
@@ -295,18 +305,39 @@ impl Acks {
             .collect()
     }
 
+    /// Every corruption and whether a record names it as seen.
+    #[cfg(test)]
+    pub(crate) fn every_corruption(&self) -> Vec<(CorruptionReport, bool)> {
+        self.corruptions
+            .iter()
+            .map(|(_, seen, r)| (r.clone(), *seen))
+            .collect()
+    }
+
     /// The number of corruptions found within `repair.suspect_within` of `now`, seen or not, once it reaches
-    /// `repair.suspect_after` (Q-247); counted from the records at each call (repair-85c I-13).
+    /// `repair.suspect_after` (Q-247), those a restore carried from its source left out: its record gives no date of
+    /// theirs, and the source's storage is not this one. Counted from the records at each call (repair-85c I-13).
     pub(crate) fn suspect(&self, repair: &RepairConfig, now: i64) -> Option<(u32, Span)> {
         let within = Span::try_from(repair.suspect_within).unwrap_or(Span(i64::MAX));
-        let since = now.saturating_sub(within.0);
         let n = self
             .corruptions
             .iter()
-            .filter(|(_, _, r)| r.found_at.0 >= since)
+            .filter(|(k, _, _)| !self.carried.contains(k) && !self.stood_for(k))
+            // A clock set back later leaves a finding dated ahead of it, for no longer than one dated behind.
+            .filter(|(_, _, r)| now.abs_diff(r.found_at.0) <= within.0.unsigned_abs())
             .count();
         let n = u32::try_from(n).unwrap_or(u32::MAX);
         (n >= repair.suspect_after.max(1)).then_some((n, within))
+    }
+
+    /// Whether `k` is a loss that alerts by its range only because its segment's finding was seen first (Q-12744): the
+    /// finding counts for both (Q-12749).
+    fn stood_for(&self, k: &Corruption) -> bool {
+        let Corruption::Loss(id) = k else {
+            return false;
+        };
+        let causes = self.losses.get(&position(*id)).map(|r| &r.causes);
+        causes.and_then(|c| c.first()).is_some_and(|f| f != k)
     }
 
     /// [`Self::suspect`] as a health reason.
@@ -329,13 +360,29 @@ impl Acks {
         self.alerts().into_iter().chain(suspect).collect()
     }
 
-    /// The corruptions `ids` name that the records show; others are left out.
+    /// The corruptions `ids` name that the records show; others are left out. A segment's finding stands for the losses
+    /// recorded from it that do not alert by themselves (Q-12744), so it names them seen too.
     pub(crate) fn resolve(&self, ids: &[CorruptionId]) -> Vec<Corruption> {
-        self.corruptions
+        let mut out: Vec<_> = self
+            .corruptions
             .iter()
             .filter(|(_, _, r)| ids.contains(&r.id))
             .map(|(k, _, _)| *k)
-            .collect()
+            .collect();
+        let listed = |k| self.corruptions.iter().any(|(c, _, _)| *c == k);
+        let from = |f: &Corruption| {
+            matches!(f, Corruption::File { file, .. } if file.kind == kind::LOG_SEGMENT)
+                && out.contains(f)
+        };
+        let stood_for: Vec<_> = self
+            .losses
+            .iter()
+            .filter(|(_, r)| r.ranged && r.causes.iter().any(from))
+            .map(|(id, _)| Corruption::Loss(record_position(*id)))
+            .filter(|k| !listed(*k))
+            .collect();
+        out.extend(stood_for);
+        out
     }
 }
 
@@ -356,14 +403,15 @@ fn segment_findings(c: &Catalogue) -> Vec<(RecordPosition, RecordPosition, u64, 
 
 /// The corruptions `l` came from (`spec.md` §8 Attention): its lost files' findings, and for its log-scoped part the
 /// latest finding, before each record, of the segment holding that record's first position; its own range where its
-/// first record has none, whatever later records name (Q-12749). A truncated tail is none.
+/// first record has none, whatever later records name (Q-12749), and while such a finding was seen without the loss
+/// (Q-12744). A truncated tail is none.
 fn causes(
     l: &kvik_files::catalogue::Loss,
     segments: &[(RecordPosition, RecordPosition, u64, Corruption)],
+    seen: &BTreeSet<Corruption>,
 ) -> Vec<Corruption> {
     let mut out: Vec<Corruption> = Vec::new();
-    let first = l.log_named.first();
-    if first.is_some_and(|r| r.cause != LossCause::TruncatedTail) {
+    if ranged(l) {
         for (i, r) in l.log_named.iter().enumerate() {
             let found = segments
                 .iter()
@@ -373,9 +421,19 @@ fn causes(
             let own = (i == 0).then(|| Corruption::Loss(l.identity()));
             out.extend(found.or(own).filter(|k| !out.contains(k)));
         }
+        let own = Corruption::Loss(l.identity());
+        if !seen.contains(&own) && !out.contains(&own) && out.iter().any(|f| seen.contains(f)) {
+            out.push(own);
+        }
     }
     out.extend(l.files.iter().map(|f| f.finding));
     out
+}
+
+/// Whether `l` has a log-scoped part that is a corruption; a truncated tail is none.
+fn ranged(l: &kvik_files::catalogue::Loss) -> bool {
+    let first = l.log_named.first();
+    first.is_some_and(|r| r.cause != LossCause::TruncatedTail)
 }
 
 /// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
@@ -407,7 +465,7 @@ pub(crate) fn catalogue(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<
             kvik_log::fs::OpenMode::Read,
         )
         .ok()?;
-    let bytes = super::compact::read_whole(&*f, kvik_log::manifest::MAX_MANIFEST_FILE).ok()?;
+    let bytes = kvik_log::manifest::read_open(&*f).ok()?;
     let image = kvik_files::image::read(&bytes, store_id).ok()?;
     Catalogue::replay(image.records()).ok()
 }

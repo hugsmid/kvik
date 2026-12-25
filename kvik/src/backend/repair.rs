@@ -19,9 +19,9 @@ use crate::types::Position;
 pub(super) fn model_repair(c: &RepairConfig) -> Result<km::engine::RepairConfig> {
     Ok(km::engine::RepairConfig {
         manual: c.acknowledge == RepairAcknowledge::Manual,
-        resend_wait: dur_nanos(c.resend_wait)?,
+        resend_wait: dur_nanos(c.resend_wait, "repair.resend_wait")?,
         suspect_after: c.suspect_after,
-        suspect_within: dur_nanos(c.suspect_within)?,
+        suspect_within: dur_nanos(c.suspect_within, "repair.suspect_within")?,
         ..km::engine::RepairConfig::default()
     })
 }

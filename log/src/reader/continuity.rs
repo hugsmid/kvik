@@ -9,10 +9,10 @@ use super::files::read_at_full;
 use super::lookup::trailer_of;
 use super::named::Refused;
 use super::{Fingerprint, LogReader, ReaderError, View, io_err};
-use crate::fs::{FsFile, read_file};
+use crate::fs::FsFile;
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::manifest::{
-    LostRange, MAX_MANIFEST_FILE, ManifestRead, listed_segments, read_manifest, released_segments,
+    LostRange, ManifestRead, listed_segments, read_manifest, released_segments, withdrawn_ranges,
 };
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -37,7 +37,14 @@ pub(super) struct Verified {
 }
 
 impl Verified {
-    fn base(&self, key: (u32, u64)) -> Option<u64> {
+    /// Forgets a segment's base and last sequence.
+    pub(super) fn forget(&self, key: (u32, u64)) {
+        for of in [&self.bases, &self.lasts] {
+            of.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        }
+    }
+
+    pub(super) fn base(&self, key: (u32, u64)) -> Option<u64> {
         self.bases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -98,6 +105,17 @@ impl Verified {
             .insert((n.generation, n.file_id), original);
     }
 
+    /// The copies met, each with its original.
+    pub(super) fn copies_met(&self) -> Vec<(SegmentName, SegmentName)> {
+        let copies = self.copies.lock().unwrap_or_else(|p| p.into_inner());
+        let name = |&(generation, file_id)| SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        copies.iter().map(|(k, of)| (name(k), *of)).collect()
+    }
+
     pub(super) fn forget_copy(&self, n: SegmentName) {
         self.copies
             .lock()
@@ -131,8 +149,11 @@ pub(super) enum Judged {
     /// Lost ranges the manifest records cover it.
     Covered,
     /// It lies below the lowest segment present where the manifest names segments now absent: a released prefix, with
-    /// or without its residence record (Q-7092).
-    Released,
+    /// or without its residence record (Q-7092). Withdrawn segments may stand among them (Q-13088).
+    Released {
+        /// The highest segment released.
+        file_id: u64,
+    },
     /// Nothing explains it: the positions `first..=last` may have been in a segment the reader missed.
     Hole {
         /// The first position missed.
@@ -292,12 +313,10 @@ impl LogReader {
     ) -> Result<Option<(u64, u64)>, ReaderError> {
         let prev = prev.filter(|p| p.0 == n.generation).map(|p| p.1);
         Ok(match self.judge(prev, n, first, last)? {
-            Judged::Released if placed => {
-                return Err(ReaderError::SegmentMissing {
-                    file_id: n.file_id - 1,
-                });
+            Judged::Released { file_id } if placed => {
+                return Err(ReaderError::SegmentMissing { file_id });
             }
-            Judged::Covered | Judged::Released => None,
+            Judged::Covered | Judged::Released { .. } => None,
             Judged::Hole { first, last } => Some((first, last)),
         })
     }
@@ -320,9 +339,9 @@ impl LogReader {
     }
 
     /// The manifest read once, its bytes with it; empty where there is none.
-    fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
+    pub(super) fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
-        let bytes = match read_file(&*self.cfg.fs, &path, MAX_MANIFEST_FILE) {
+        let bytes = match crate::manifest::read_path(&*self.cfg.fs, &path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io_err(&path)(e)),
@@ -370,16 +389,7 @@ impl LogReader {
                 None => before.sequence,
             }
             .saturating_add(1);
-            // Q-13159: past the names a pass looks for, the segment is missing.
-            let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
-            let mut after = None;
-            for file_id in (fp.file_id.saturating_add(1)..=mark.file_id).take(limit) {
-                after = self.probe(file_id, g)?;
-                if after.is_some() {
-                    break;
-                }
-            }
-            let Some((n, f)) = after else {
+            let Some((n, f)) = self.next_present(fp.file_id, mark)? else {
                 return Ok(false);
             };
             let held = self
@@ -402,7 +412,8 @@ impl LogReader {
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
     /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
-    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
+    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092). One the
+    /// manifest withdrew is neither: its positions are lost.
     pub(super) fn judge(
         &self,
         prev: Option<u64>,
@@ -417,6 +428,8 @@ impl LogReader {
         }
         let mut named = listed_segments(&bytes, &m);
         named.extend(released_segments(&bytes, &m));
+        let withdrawn = withdrawn_ranges(&bytes, &m);
+        named.extend(withdrawn.keys());
         let low = prev.map_or(1, |p| p + 1);
         let ids: std::collections::BTreeSet<u64> = named
             .into_iter()
@@ -428,21 +441,26 @@ impl LogReader {
         let mut present_below = prev.is_some();
         let mut run_to = None;
         let mut broken = false;
+        let mut released = None;
         for &id in &ids {
-            if self.probe(id, n.generation)?.is_some() {
+            if let Some(&(a, z)) = withdrawn.get(&(n.generation, id)) {
+                // Q-13088: with its loss lost to a rebuild, its positions are a hole, never released.
+                broken |= !covered(&lost, n.generation, a, z);
+            } else if self.probe(id, n.generation)?.is_some() {
                 present_below = true;
+                continue;
             } else if present_below {
                 return Err(ReaderError::SegmentMissing { file_id: id });
             } else {
-                broken |= run_to.is_some_and(|r| r + 1 != id);
-                run_to = Some(id);
+                released = Some(id);
             }
+            broken |= run_to.is_some_and(|r| r + 1 != id);
+            run_to = Some(id);
         }
         let unbroken = !present_below && !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
-        Ok(if unbroken {
-            Judged::Released
-        } else {
-            Judged::Hole { first, last }
+        Ok(match released {
+            Some(file_id) if unbroken => Judged::Released { file_id },
+            _ => Judged::Hole { first, last },
         })
     }
 
@@ -471,25 +489,37 @@ impl LogReader {
             let (Some(base), Some(last)) = (base, self.sealed_last(p)?) else {
                 continue;
             };
-            // A region at the next segment's head that the caller takes as lost starts at the missing positions
-            // (Q-951): the caller already holds them lost.
-            let head = HEADER_LEN as u64;
-            // Q-11662: the caller serves every missing position. `base > last + 1` first: `base` is read from a file.
-            let served = || {
-                self.served
-                    .get(&n.generation)
-                    .is_some_and(|&s| base - 1 <= s)
-            };
-            if base > last + 1 && !served() && !lost(n.file_id, head, head + 1) {
-                let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
-                match j {
-                    Judged::Covered => self.verified.set_covered(key),
-                    Judged::Released => {}
-                    Judged::Hole { .. } => return Ok(Some(j)),
+            // First: `base` is read from a file.
+            if base > last + 1 {
+                match self.judge_between(p.file_id, n, (last + 1, base - 1), lost)? {
+                    Some(Judged::Covered) => self.verified.set_covered(key),
+                    None | Some(Judged::Released { .. }) => {}
+                    j => return Ok(j),
                 }
             }
         }
         Ok(None)
+    }
+
+    /// Judges `first..=last`, missing between segment `prev` and segment `n`; `None` if the caller answers for them.
+    pub(super) fn judge_between(
+        &self,
+        prev: u64,
+        n: SegmentName,
+        (first, last): (u64, u64),
+        lost: &dyn Fn(u64, u64, u64) -> bool,
+    ) -> Result<Option<Judged>, ReaderError> {
+        // Q-11662: the caller serves every missing position.
+        if self.served.get(&n.generation).is_some_and(|&s| last <= s) {
+            return Ok(None);
+        }
+        // A region at the next segment's head that the caller takes as lost starts at the missing positions (Q-951):
+        // the caller already holds them lost.
+        let head = HEADER_LEN as u64;
+        if lost(n.file_id, head, head + 1) {
+            return Ok(None);
+        }
+        self.judge(Some(prev), n, first, last).map(Some)
     }
 }
 

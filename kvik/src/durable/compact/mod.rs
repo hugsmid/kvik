@@ -9,6 +9,7 @@ pub(crate) mod merge;
 pub(crate) mod merge_plan;
 mod plan;
 pub(crate) mod publish;
+#[cfg(test)]
 mod reference;
 pub(crate) mod run;
 mod segment;
@@ -27,6 +28,8 @@ use kvik_log::facts::{FactRow, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) use kvik_log::fs::read_whole;
+#[cfg(test)]
+pub(crate) use plan::{Plan, next_run};
 #[cfg(test)]
 pub(crate) use publish::record;
 pub(crate) use publish::{

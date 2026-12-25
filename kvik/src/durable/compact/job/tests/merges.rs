@@ -15,6 +15,7 @@ mod release;
 mod repair;
 mod repair_stats;
 mod served;
+mod stepped;
 use repair::{merged_holder, quarantines};
 mod unsupported;
 mod upper;
@@ -153,6 +154,7 @@ fn a_kill_at_any_file_operation_of_a_merge_or_a_removal_leaves_a_store_that_merg
             completed = !r.fs.crashed();
             drop(w);
         }
+        let step = next_crash(&r.fs, 1);
         r.fs.restart();
         let w = open_on_clock(&r).unwrap();
         let id = w.store_id;
@@ -173,7 +175,7 @@ fn a_kill_at_any_file_operation_of_a_merge_or_a_removal_leaves_a_store_that_merg
         for (name, bytes) in &before {
             assert_eq!(after.get(name), Some(bytes), "R-2 at {n}: {name}");
         }
-        n += 1;
+        n += step;
     }
     assert!(n > 30, "the loop reached past the open: {n}");
 }
@@ -371,6 +373,7 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
         boot_id: [0; 16],
         latch: Default::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -390,9 +393,15 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
 
 /// Steps `job` for `minutes` of the rig's clock, a minute a tick, as the job's waits allow.
 pub(super) fn drive(r: &Rig, job: &mut Compactor, minutes: u32) {
+    // The store's own threads take the slot too, and every retry of this clock can pass while one of them holds it.
+    let until = Instant::now() + Duration::from_secs(5);
     for _ in 0..minutes {
+        let slot = job.ctx.get().map(|c| c.slot.clone());
+        while slot.as_ref().is_some_and(|s| s.drive().is_err()) && Instant::now() < until {
+            std::thread::yield_now();
+        }
         r.clock.advance(Duration::from_secs(60));
-        for _ in 0..20 {
+        for _ in 0..500 {
             if job.next() == Next::Idle {
                 break;
             }

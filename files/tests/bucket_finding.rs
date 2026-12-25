@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -12,6 +13,8 @@ use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::image::read;
+use kvik_files::layout::CompactedLayout;
+use kvik_files::lost::{Refused, lost_range_check_with};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::rebuild::{Place, plan};
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESTORED, Publish, Record};
@@ -308,6 +311,99 @@ fn positions_restored_in_full_and_lost_again_are_lost() {
     assert_eq!(lost_at(2), vec![((0, 1), (0, 2)), ((0, 6), (0, 10))]);
     assert_eq!(lost_at(3), vec![WHOLE]);
     assert_eq!(lost_at(4), vec![]);
+}
+
+/// A log-scoped range over the lost file's positions would name those the other file of its run holds.
+#[test]
+fn a_file_of_the_same_run_still_holds_the_positions_of_a_lost_file() {
+    let run = [100, 101].map(|id| compacted(id, FileClass::Current, (1, 10), &[seg_ref(1)]));
+    let layouts = run.iter().map(|d| CompactedLayout {
+        run_id: 7,
+        run_count: 2,
+        ..layout_of(d)
+    });
+    let publish = Body::Publish(Publish {
+        left_out: Vec::new(),
+        layouts: layouts.collect(),
+        published: run.to_vec(),
+        retired: vec![],
+    });
+    let mut b = vec![Body::Sealed(vec![seg()]), publish];
+    b.push(finding(&run[0], Reason::LostInBucket));
+    let sibling = |f: FileRef| f == comp_ref(101);
+    assert_eq!(lost_with(&fold(b.clone()), comp_ref(100), sibling), vec![]);
+    b.push(Body::LostRange(LostRange {
+        positions: Some(5),
+        file_id: 101,
+        ..lost(1, 1, 10, LossCause::Corruption, false)
+    }));
+    assert_eq!(
+        lost_with(&fold(b), comp_ref(100), sibling),
+        vec![WHOLE],
+        "until it is recorded lost"
+    );
+}
+
+#[test]
+fn a_file_with_only_a_bucket_finding_is_not_damaged_locally_and_one_with_both_is() {
+    let bucket = [Reason::DamagedInDeep, Reason::LostInBucket];
+    let f = seg_ref(1);
+    let sets = |b: Vec<Body>| {
+        let c = fold([vec![Body::Sealed(vec![seg()]), copy(&seg())], b].concat());
+        let held = Damaged::of([], &c).contains(&f);
+        (
+            c.local_finding(f),
+            held,
+            Damaged::local([], &c).contains(&f),
+        )
+    };
+    for local in [Reason::DamagedOnHot, Reason::DamagedOnCold] {
+        let one = vec![finding(&seg(), local)];
+        assert_eq!(sets(one.clone()), (Some((3, local)), true, true));
+        for b in bucket {
+            for (first, second) in [(local, b), (b, local)] {
+                let mut both = vec![finding(&seg(), first), finding(&seg(), second)];
+                let at = if first == local { 3 } else { 4 };
+                let want = (Some((at, local)), true, true);
+                assert_eq!(sets(both.clone()), want, "{first:?} {second:?}");
+                both.push(copy(&seg()));
+                assert_eq!(sets(both), want, "a copy settles no local finding");
+            }
+        }
+    }
+    for b in bucket {
+        let mut one = vec![finding(&seg(), b)];
+        assert_eq!(sets(one.clone()), (None, true, false), "{b:?}");
+        one.push(copy(&seg()));
+        assert_eq!(sets(one), (None, false, false), "{b:?} settled");
+    }
+    let c = fold(vec![Body::Sealed(vec![seg()])]);
+    assert!(Damaged::local([f], &c).contains(&f), "marked in this run");
+}
+
+#[test]
+fn a_loss_is_refused_over_positions_a_file_with_only_a_bucket_finding_holds() {
+    let damaged = compacted(100, FileClass::Current, (1, 10), &[seg_ref(1)]);
+    let other = compacted(101, FileClass::Revision, (5, 12), &[seg_ref(1), seg_ref(2)]);
+    for (reason, holds) in [
+        (Reason::DamagedOnHot, false),
+        (Reason::DamagedOnCold, false),
+        (Reason::DamagedInDeep, true),
+        (Reason::LostInBucket, true),
+    ] {
+        let c = fold(vec![
+            Body::Sealed(vec![seg(), segment(2, 11, 20)]),
+            compact(&damaged),
+            compact(&other),
+            finding(&other, reason),
+        ]);
+        let none = BTreeSet::new();
+        let marked = Damaged::local([comp_ref(100)], &c);
+        let got = lost_range_check_with(&c, (0, 1), (0, 10), &none, &marked, &none, false);
+        let refused = Err(Refused::FileHolds(comp_ref(101)));
+        assert_eq!(got == refused, holds, "{reason:?}: {got:?}");
+        assert!(holds || got.is_ok(), "{reason:?}: {got:?}");
+    }
 }
 
 fn golden_records() -> Vec<Record> {

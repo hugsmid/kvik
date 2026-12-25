@@ -140,6 +140,7 @@ fn the_kept_bytes_are_those_of_the_followed_segment_and_a_whole_file_read_is_fre
 }
 
 mod continuity;
+mod far_gap;
 mod listed_reads;
 mod listing_errors;
 mod lookup_properties;
@@ -149,4 +150,5 @@ mod parts_and_lookup;
 mod position_at;
 mod search_holding;
 mod segments_fill;
+mod spans_lookup;
 mod within_and_estimate;

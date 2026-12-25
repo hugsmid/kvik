@@ -124,6 +124,20 @@ impl LogReader {
         }
     }
 
+    /// Forgets the copies met below segment `upto`, but for one under the mark's name, whose header no longer names
+    /// their original, as [`LogReader::without_copies`] does; whether there were any (Q-12820).
+    pub(super) fn copies_put_right(&mut self, upto: u64, mark_file: u64) -> bool {
+        let mut any = false;
+        for (n, original) in self.verified.copies_met() {
+            if n.file_id <= upto && n.file_id != mark_file && !self.still_names(n, original) {
+                self.verified.forget_copy(n);
+                self.caches.drop_segment(n.file_id);
+                any = true;
+            }
+        }
+        any
+    }
+
     /// Whether the header under the name `n` names `original`.
     fn still_names(&self, n: SegmentName, original: SegmentName) -> bool {
         let mut head = [0u8; HEADER_LEN];

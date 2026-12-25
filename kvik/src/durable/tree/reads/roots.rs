@@ -1,6 +1,8 @@
 //! Which roots a tree read holds and when it takes a newer one.
 
+use super::super::tests::open_hand_marked;
 use super::*;
+use crate::config::MarkSync;
 
 #[test]
 fn repeated_reads_with_no_new_root_decode_the_root_once() {
@@ -136,19 +138,25 @@ fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty
     let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
     rig.emit(Intent::Normal, &first);
     rig.checkpoint();
+    rig.w.shutdown().unwrap();
+    // The mark timer runs on real time: a mark synced before the crash leaves nothing to reset.
+    let never = MarkSync::Interval(Duration::from_secs(3_600));
+    rig.w = open_hand_marked(&rig.fs, &rig.clock, &rig.dir, never);
     let voided: Vec<(i64, u8)> = (0..5).map(|k| (HOUR + k * 16 * MIN + S, 7)).collect();
     rig.emit(Intent::Normal, &voided);
     let r = reader_of(&rig);
     assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
     let before = rig.newest_root();
     let seen = r.with_latest(|v| Ok(v.state().durable)).unwrap();
+    let synced = rig.w.log().as_ref().unwrap().stats().mark_synced;
+    assert!(synced < seen, "the crash takes the voided readings back");
 
     rig.fs.crash_after(0);
     let _ = rig.w.shutdown();
     rig.fs.power_loss();
     rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
     let after = rig.newest_root();
-    assert_ne!(after.reset, before.reset);
+    assert_ne!(after.reset, before.reset, "the log was reset");
     assert_eq!(after.checkpoint, before.checkpoint);
     // In quarter-hours the voided readings were not in, from below the position the reader had read to.
     let new: Vec<(i64, u8)> = (0..20).map(|k| (3 * HOUR + k * 16 * MIN + S, 90)).collect();

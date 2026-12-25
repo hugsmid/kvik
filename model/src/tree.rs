@@ -5,7 +5,8 @@
 //! level is never stored. A 1-minute node is the fold over its readings; a
 //! 15-minute node is the merge of its minutes. The tree keeps the series'
 //! summarised current readings, which stand in for the raw facts a window edge
-//! is computed from.
+//! is computed from. A span that does not lie whole in [`Nanos`], at either
+//! end of time, has no node: its readings are always folded raw (Q-13442).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +15,9 @@ use jiff::tz::TimeZone;
 
 use crate::registry::Timing;
 use crate::summary::{Node, Params, credit_intervals, direct, merge, merge_all, with_stretches};
-use crate::types::{DAY, Fact, HOUR, MINUTE, Nanos, Position, QUARTER, Value, floor_to};
+use crate::types::{
+    DAY, Fact, HOUR, MINUTE, Nanos, Position, QUARTER, Value, ceil_to, floor_to, last_in, span_of,
+};
 
 /// Node widths of the stored levels: index 0 is 1 minute, 1 is 15 minutes.
 pub const LEVELS: [Nanos; 2] = [MINUTE, QUARTER];
@@ -111,7 +114,7 @@ impl SeriesTree {
         assert_eq!(minute, floor_to(minute, MINUTE));
         let old: Vec<Nanos> = self
             .readings
-            .range(minute..minute + MINUTE)
+            .range(minute..=last_in(minute, MINUTE))
             .map(|(t, _)| *t)
             .collect();
         for t in old {
@@ -136,12 +139,17 @@ impl SeriesTree {
     }
 
     fn recompute_minute(&mut self, m: Nanos) {
-        let rs = self.raw(m, m + MINUTE);
-        let n = direct(&self.params, m, m + MINUTE, &rs);
+        let Some((m, end)) = span_of(m, MINUTE) else {
+            return;
+        };
+        let n = direct(&self.params, m, end, &self.raw(m, end));
         self.set(0, m, n);
     }
 
     fn recompute_quarter(&mut self, q: Nanos) {
+        let Some((q, _)) = span_of(q, QUARTER) else {
+            return;
+        };
         let children: Vec<Node> = (0..QUARTER / MINUTE)
             .map(|i| self.node(0, q + i * MINUTE))
             .collect();
@@ -169,28 +177,24 @@ impl SeriesTree {
     /// stored node, or for a level the series does not store (§5.1 density
     /// rule), the node computed from its readings (a 15-minute node as the
     /// merge of its minutes).
+    ///
+    /// # Panics
+    /// Panics unless `start` begins a span of the level that lies whole in
+    /// [`Nanos`].
     pub fn node(&self, level: usize, start: Nanos) -> Node {
-        assert_eq!(
-            start,
-            floor_to(start, LEVELS[level]),
-            "unaligned node start"
-        );
         let width = LEVELS[level];
+        let span = span_of(start, width).filter(|(s, _)| *s == start);
+        let (_, end) = span.expect("the start of a whole aligned span");
         if !self.params.stores(level) {
             return match level {
-                0 => direct(
-                    &self.params,
-                    start,
-                    start + width,
-                    &self.raw(start, start + width),
-                ),
+                0 => direct(&self.params, start, end, &self.raw(start, end)),
                 _ => {
                     let minutes: Vec<Node> = (0..width / MINUTE)
                         .map(|i| self.node(0, start + i * MINUTE))
                         .collect();
                     let mut n = merge_all(&self.params, start, minutes.iter());
                     n.start = start;
-                    n.end = start + width;
+                    n.end = end;
                     n
                 }
             };
@@ -198,17 +202,19 @@ impl SeriesTree {
         self.levels[level]
             .get(&start)
             .cloned()
-            .unwrap_or_else(|| Node::empty(self.params.kind, start, start + width))
+            .unwrap_or_else(|| Node::empty(self.params.kind, start, end))
     }
 
     /// The roll-up of [`ROLLUPS`] width `width` at `start` (design 7.1b section 2, T2): the merge of its 15-minute
-    /// nodes, present only when the series stores that level and one of them is non-empty.
+    /// nodes, present only when the series stores that level, one of them is non-empty and the span lies whole in
+    /// [`Nanos`].
     pub fn rollup(&self, width: Nanos, start: Nanos) -> Option<Node> {
         assert!(ROLLUPS.contains(&width), "not a roll-up width");
         assert_eq!(start, floor_to(start, width), "unaligned roll-up start");
         if !self.params.stores(1) {
             return None;
         }
+        let (start, end) = span_of(start, width)?;
         let quarters: Vec<Node> = (0..width / QUARTER)
             .map(|i| self.node(1, start + i * QUARTER))
             .collect();
@@ -217,7 +223,7 @@ impl SeriesTree {
         }
         let mut n = merge_all(&self.params, start, quarters.iter());
         n.start = start;
-        n.end = start + width;
+        n.end = end;
         Some(n)
     }
 
@@ -274,7 +280,7 @@ impl SeriesTree {
     /// Whether any minute under the node is flagged `summary_stale`.
     pub fn is_stale(&self, level: usize, start: Nanos) -> bool {
         self.stale_minutes
-            .range(start..start + LEVELS[level])
+            .range(start..=last_in(start, LEVELS[level]))
             .next()
             .is_some()
     }
@@ -330,6 +336,13 @@ impl SeriesTree {
             .is_some()
     }
 
+    /// The start of the first reading or stored node at or after `t`.
+    fn next_data(&self, t: Nanos) -> Option<Nanos> {
+        let reading = self.readings.range(t..).next().map(|(t, _)| *t);
+        let nodes = self.levels.iter().filter_map(|l| l.range(t..).next());
+        nodes.map(|(t, _)| *t).chain(reading).min()
+    }
+
     /// The merge over `[start, end)` from whole stored nodes in the middle and
     /// raw readings for partial minutes at both edges, without edge stretches.
     pub fn core(&self, start: Nanos, end: Nanos) -> Node {
@@ -365,17 +378,26 @@ impl SeriesTree {
                 _ => stop = start,
             }
         }
+        let whole = |t: Nanos, w: Nanos| span_of(t, w).filter(|s| s.0 == t && s.1 <= stop);
         while t < stop {
-            if t % MINUTE != 0 || t + MINUTE > stop {
-                let to = (floor_to(t, MINUTE) + MINUTE).min(stop);
-                parts.push(direct(&self.params, t, to, &self.raw(t, to)));
-                t = to;
-            } else if t % QUARTER == 0 && t + QUARTER <= stop {
-                parts.push(self.node(1, t));
-                t += QUARTER;
+            let (part, to) = if let Some((_, to)) = whole(t, QUARTER) {
+                (self.node(1, t), to)
+            } else if let Some((_, to)) = whole(t, MINUTE) {
+                (self.node(0, t), to)
             } else {
-                parts.push(self.node(0, t));
-                t += MINUTE;
+                let to = last_in(t, MINUTE).saturating_add(1).min(stop);
+                (direct(&self.params, t, to, &self.raw(t, to)), to)
+            };
+            let gap = part.is_empty();
+            parts.push(part);
+            t = to;
+            // Two readings centuries apart are not walked quarter by quarter.
+            if gap && t < stop {
+                let next = floor_to(self.next_data(t).unwrap_or(stop), QUARTER).min(stop);
+                if next > t {
+                    parts.push(direct(&self.params, t, next, &[]));
+                    t = next;
+                }
             }
         }
         if stop < end {
@@ -448,26 +470,34 @@ impl SeriesTree {
         };
         let middle = (0..LEVELS.len()).find(|l| p.stores(*l)).and_then(|l| {
             let w = LEVELS[l];
-            let a = floor_to(start + w - 1, w);
+            let a = ceil_to(start, w)?;
             // For an observed series only nodes ending by `now`, whose
             // readings are all ready.
             let b = floor_to(if observed { end.min(now) } else { end }, w);
             (a < b).then(|| {
                 let mut nodes: Vec<Node> = Vec::new();
+                // The stored nodes of `[from, to)` and the empty spans between them.
+                let stored = |nodes: &mut Vec<Node>, from: Nanos, to: Nanos| {
+                    let mut t = from;
+                    for (start, n) in self.levels[l].range(from..to) {
+                        nodes.push(Node::empty(p.kind, t, *start));
+                        nodes.push(n.clone());
+                        t = n.end;
+                    }
+                    nodes.push(Node::empty(p.kind, t, to));
+                };
                 let mut t = a;
                 for inp in inputs.iter().filter(|i| a <= i.start && i.end <= b) {
-                    while t < inp.start {
-                        nodes.push(self.node(l, t));
-                        t += w;
-                    }
-                    assert_eq!(t, inp.start, "input off the stored level's edges");
+                    assert_eq!(
+                        inp.start,
+                        floor_to(inp.start, w),
+                        "input off the stored level's edges"
+                    );
+                    stored(&mut nodes, t, inp.start);
                     nodes.push(inp.clone());
                     t = inp.end;
                 }
-                while t < b {
-                    nodes.push(self.node(l, t));
-                    t += w;
-                }
+                stored(&mut nodes, t, b);
                 let mut n = merge_all(p, a, nodes.iter());
                 n.start = a;
                 n.end = b;
@@ -566,15 +596,14 @@ impl SlidingWindow {
 
     /// Evaluates the window `[now − len, now)`.
     pub fn evaluate(&mut self, tree: &SeriesTree, now: Nanos) -> Node {
-        let (start, end) = (now - self.len, now);
+        let (start, end) = (now.saturating_sub(self.len), now);
         if tree.params.interval.is_some() {
             return tree.window(start, end, now);
         }
-        let q_lo = floor_to(start + QUARTER - 1, QUARTER);
         let q_hi = floor_to(end, QUARTER);
-        if q_lo >= q_hi {
+        let Some(q_lo) = ceil_to(start, QUARTER).filter(|q| *q < q_hi) else {
             return tree.window(start, end, now);
-        }
+        };
         let versions: Vec<u64> = (0..(q_hi - q_lo) / QUARTER)
             .map(|i| tree.version(q_lo + i * QUARTER))
             .collect();
@@ -599,6 +628,9 @@ impl SlidingWindow {
         with_stretches(p, merged, tree.last_before(start).as_ref(), end)
     }
 }
+
+#[cfg(test)]
+mod ends;
 
 #[cfg(test)]
 mod tests {

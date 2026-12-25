@@ -444,7 +444,7 @@ fn next_sleeps_out_the_batch_interval_after_a_due_time_inside_it_passes() {
     block_on(s.shutdown()).unwrap();
 }
 
-/// Q-140: with no commit instant, an observed series turns stale S after its live fact's receipt and a scheduled one S
+/// Q-140: with no commit instant, an observed series turns stale S after its live fact's commit and a scheduled one S
 /// after the fact's `t`, and the session wakes then, not at an instant of its own that has passed or is far off.
 #[test]
 fn a_live_latest_in_a_reader_process_turns_stale_s_after_receipt_with_no_new_fact() {

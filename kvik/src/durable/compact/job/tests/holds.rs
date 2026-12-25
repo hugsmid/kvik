@@ -16,8 +16,7 @@ fn the_inputs_of_a_held_publish_are_held_until_it_publishes() {
     let input = super::super::super::publish::description(&outputs[0]).inputs[0];
     let c = r.catalogue(&w.store_id);
     assert!(job.holds(&c, input));
-    job.step();
-    assert!(!matches!(job.state, State::Publish(..)));
+    publish(&r, &mut job);
     assert!(!job.holds(&r.catalogue(&w.store_id), input));
     w.shutdown().unwrap();
 }
@@ -27,8 +26,7 @@ fn a_file_the_job_would_still_repair_is_held_until_its_repair_is_tried() {
     let r = listed_store("holds-repair");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let c = r.catalogue(&w.store_id);
     let f = c
         .live()
@@ -79,8 +77,7 @@ fn a_job_with_compaction_off_or_stopped_holds_no_damaged_file() {
     let r = listed_store("holds-off");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = quarantined_compacted(&r, &w, &slot);
     let c = r.catalogue(&w.store_id);
     assert!(job.holds(&c, f.file_ref()));
@@ -97,8 +94,7 @@ fn a_compacted_file_a_held_publish_retires_is_held() {
     let r = listed_store("holds-retired");
     let w = r.open(Job::ListOnly);
     let (mut job, _slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let c = r.catalogue(&w.store_id);
     let f = c
         .live()
@@ -118,8 +114,7 @@ fn a_file_the_job_would_still_repair_is_refused_job_holds() {
     let r = listed_store("holds-call");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = quarantined_compacted(&r, &w, &slot);
     w.job_task
         .as_ref()

@@ -12,6 +12,7 @@ MaintenanceStats {
     chunk_bytes: 0,
     lag: 0ns,
     longest_step: 0ns,
+    longest_merge: 0ns,
     creation_waits: Waits {
         count: 0,
         total: 0ns,

@@ -114,6 +114,93 @@ fn a_read_back_mismatch_marks_the_holder_and_the_next_plan_quarantines_it() {
     w.shutdown().unwrap();
 }
 
+/// The good bytes of `d` in place of the damaged ones, as the swap of its copy tells the job under its lock.
+fn swap_in(r: &Rig, job: &mut Compactor, d: &kvik_files::desc::FileDescription, good: &[u8]) {
+    let path = crate::durable::compact::final_path(&r.dir, d.generation, d.file_id);
+    let tmp = path.with_extension("good");
+    let f = r.fs.open(&tmp, kvik_log::fs::OpenMode::CreateNew).unwrap();
+    f.write_at(good, 0).unwrap();
+    r.fs.rename(&tmp, &path).unwrap();
+    job.latch.unmark_damaged((d.generation, d.file_id));
+    job.swapped(d.file_ref());
+}
+
+/// Every holder damaged, with its good bytes.
+fn corrupted(r: &Rig, id: &[u8; 16]) -> Vec<(kvik_files::desc::FileDescription, Vec<u8>)> {
+    let damaged = |e: kvik_files::catalogue::FileEntry| {
+        let d = e.description;
+        let path = crate::durable::compact::final_path(&r.dir, d.generation, d.file_id);
+        let good = r.fs.read(&path).unwrap();
+        corrupt(r, &d);
+        (d, good)
+    };
+    live_compacted(r, id).into_iter().map(damaged).collect()
+}
+
+/// Q-11994: the read-back holds the old file across the job's steps.
+#[test]
+fn a_release_read_back_of_the_old_file_does_not_mark_the_repaired_one() {
+    let (r, w, mut job) = releasing("release-second-mark");
+    let holders = corrupted(&r, &w.store_id);
+    let reading = |job: &Compactor| job.releaser.as_ref().unwrap().reading_for_test();
+    assert!(release_steps(&r, &mut job, 10_000, |j| reading(j).is_some()));
+    for (d, good) in &holders {
+        swap_in(&r, &mut job, d, good);
+    }
+    let before = r.segments().len();
+    assert!(release_steps(&r, &mut job, 10_000, |_| r.segments().len() < before));
+    assert!(job.latch.damaged().is_empty());
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_repaired_file_licenses_a_release_after_an_earlier_mismatch() {
+    let (r, w, mut job) = releasing("release-after-mismatch");
+    let holders = corrupted(&r, &w.store_id);
+    let before = r.segments().len();
+    let none = |_: &Compactor| r.segments().len() < before;
+    for _ in &holders {
+        // One holder at a time meets its mismatch, which holds the release until it is repaired.
+        let done = |job: &Compactor| !job.latch.damaged().is_empty() || none(job);
+        assert!(release_steps(&r, &mut job, 10_000, done));
+        let marked = job.latch.damaged();
+        for (d, good) in &holders {
+            if marked.iter().any(|(k, _)| *k == (d.generation, d.file_id)) {
+                release_steps(&r, &mut job, 50, none);
+                assert_eq!(r.segments().len(), before, "held");
+                swap_in(&r, &mut job, d, good);
+            }
+        }
+    }
+    assert!(release_steps(&r, &mut job, 10_000, none), "released");
+    w.shutdown().unwrap();
+}
+
+/// The retirement's read-back and its evidence, as the release's.
+#[test]
+fn a_swap_drops_what_the_retirement_read_of_the_old_file() {
+    let (r, w, mut job) = releasing("retire-second-mark");
+    let d = live_compacted(&r, &w.store_id).remove(0).description;
+    let path = crate::durable::compact::final_path(&r.dir, d.generation, d.file_id);
+    let good = r.fs.read(&path).unwrap();
+    corrupt(&r, &d);
+    let start = || crate::durable::release::DeviceReadBack::start(&r.fs, &path, d.hash, 1).unwrap();
+    let mut old = start();
+    let old = loop {
+        if let Some(x) = old.step(1 << 20).unwrap() {
+            break x;
+        }
+    };
+    assert!(!old.matched);
+    job.evidence.device.insert((d.file_ref(), d.hash), old);
+    job.tries.insert(d.file_ref(), Default::default());
+    job.state = State::ReadBack(Box::new(start()), (d.file_ref(), d.hash));
+    swap_in(&r, &mut job, &d, &good);
+    assert!(matches!(job.state, State::Plan));
+    assert!(job.evidence.device.is_empty() && job.tries.is_empty());
+    w.shutdown().unwrap();
+}
+
 #[test]
 fn a_mismatch_of_a_file_since_replaced_marks_nothing() {
     let (r, w, job) = releasing("release-replaced");

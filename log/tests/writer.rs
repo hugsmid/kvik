@@ -934,6 +934,26 @@ fn segments_roll_and_seal_into_files_the_scanner_reads_back_completely() {
 }
 
 #[test]
+fn a_seal_interval_and_a_mark_interval_past_every_clock_are_never_due() {
+    let mut h = H::new(WriterConfig {
+        seal_interval: Duration::MAX,
+        mark_sync: MarkSync::Interval(Duration::MAX),
+        ..cfg()
+    });
+    // A sum with an instant after the first.
+    h.advance(Duration::from_secs(1));
+    for i in 1..4 {
+        h.submit(vec![fact(1, T0 + i, 0)]);
+        h.step();
+        h.advance(Duration::from_secs(400 * 86_400));
+        h.step();
+    }
+    assert!(segments(&h.fs, false).values().all(|(n, _)| !n.sealed));
+    assert_eq!(h.acked().len(), 3);
+    check(&h);
+}
+
+#[test]
 fn a_timed_seal_takes_the_next_segment_into_use_without_moving_the_mark() {
     let mut h = H::new(WriterConfig {
         seal_interval: Duration::from_secs(1),
@@ -1160,6 +1180,65 @@ fn a_creation_without_space_deletes_the_partial_file_waits_and_retries() {
     check(&h);
 }
 
+/// The disk has bytes and refuses every new file, as without a free inode or over a quota (Q-13159).
+#[test]
+fn refused_creations_wait_a_second_each_spend_no_id_and_are_reported() {
+    const REFUSALS: usize = 12;
+    let fs = MemFs::new();
+    let mut h = H::with(cfg(), Some(BOOT), fs.clone());
+    let refusals = |fs: &MemFs| {
+        let ops = fs.ops();
+        ops.iter()
+            .filter(|o| o.op == MemOp::Create && !o.ok)
+            .count()
+    };
+    let reported = |h: &H| {
+        let r = h.w.reasons();
+        assert!(!r.iter().any(|r| matches!(r, Reason::DiskCritical { .. })));
+        r.iter()
+            .any(|r| matches!(r, Reason::FilesRefused { free } if *free > 0))
+    };
+    h.step();
+    assert!(!reported(&h));
+    let last = *segments(&fs, false).keys().max().unwrap();
+    for _ in 0..REFUSALS {
+        fs.fail_nth(MemOp::Create, ".open", 0, io::ErrorKind::StorageFull);
+    }
+    let held: Vec<_> = (0..600)
+        .map(|k| {
+            let a = h.submit(vec![fact(1, T0 + k, 250)]);
+            h.step();
+            a
+        })
+        .collect();
+    assert_eq!(refusals(&fs), 1);
+    let mut seen = 1;
+    let mut waited = Duration::ZERO;
+    while seen < REFUSALS {
+        assert!(reported(&h));
+        h.advance(Duration::from_millis(250));
+        waited += Duration::from_millis(250);
+        h.step();
+        let now = refusals(&fs);
+        if now > seen {
+            assert_eq!(now, seen + 1);
+            assert!(waited >= Duration::from_secs(1), "{waited:?}");
+            (seen, waited) = (now, Duration::ZERO);
+        }
+        assert!(waited <= Duration::from_secs(3), "tried again");
+    }
+    for _ in 0..4 {
+        h.advance(Duration::from_secs(1));
+        h.step();
+    }
+    assert!(held.iter().all(|a| h.done[a].is_ok()));
+    assert!(!reported(&h));
+    let ids: Vec<u64> = segments(&fs, false).keys().copied().collect();
+    assert!(*ids.last().unwrap() > last);
+    assert_eq!(ids, (1..=ids.len() as u64).collect::<Vec<_>>());
+    check(&h);
+}
+
 #[test]
 fn with_free_space_unknown_a_failed_creation_is_retried_after_30_seconds() {
     let fs = MemFs::new();
@@ -1198,6 +1277,26 @@ fn with_free_space_unknown_a_failed_creation_is_retried_after_30_seconds() {
     h.step();
     assert!(h.done[&a].is_ok());
     check(&h);
+}
+
+/// The mark and a segment together pass `u64`: a wrapped sum would let the creation be tried again at every check.
+#[test]
+fn a_critical_mark_of_every_byte_never_lets_a_failed_creation_be_tried_again() {
+    let fs = MemFs::new();
+    fs.set_free_space(40 << 10);
+    let config = WriterConfig {
+        disk_critical: u64::MAX,
+        ..cfg()
+    };
+    let mut h = H::with(config, Some(BOOT), fs.clone());
+    fs.set_free_space(1 << 30);
+    for _ in 0..3 {
+        h.advance(Duration::from_secs(1));
+        h.step();
+    }
+    let created =
+        |o: &OpRecord| o.op == MemOp::Create && o.path.to_string_lossy().ends_with(".open");
+    assert_eq!(fs.ops().iter().filter(|o| created(o)).count(), 1);
 }
 
 #[test]

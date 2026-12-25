@@ -24,11 +24,31 @@ pub(crate) fn ts(n: i64) -> Timestamp {
     Timestamp(n)
 }
 
-/// Nanoseconds of a duration.
-pub(crate) fn dur_nanos(d: Duration) -> Result<i64, Error> {
+/// Nanoseconds of a duration, refused by the name of its field.
+pub(crate) fn dur_nanos(d: Duration, field: &'static str) -> Result<i64, Error> {
     i64::try_from(d.as_nanos()).map_err(|_| Error::Invalid {
-        field: "duration",
-        reason: "too long".into(),
+        field,
+        reason: "a time of at most 292 years".into(),
+    })
+}
+
+/// [`dur_nanos`] of a duration that may not be zero.
+pub(crate) fn positive(d: Duration, field: &'static str) -> Result<i64, Error> {
+    match dur_nanos(d, field) {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(Error::Invalid {
+            field,
+            reason: "a positive time of at most 292 years".into(),
+        }),
+    }
+}
+
+/// The staleness limit an expected interval gives, 3 times it (spec §2.1), refused by the name of the field it
+/// comes from.
+pub(crate) fn staleness_of(expected: i64, field: &'static str) -> Result<i64, Error> {
+    expected.checked_mul(3).ok_or_else(|| Error::Invalid {
+        field,
+        reason: "the staleness limit, 3 times it, is over 292 years".into(),
     })
 }
 
@@ -260,10 +280,15 @@ pub(crate) fn definition(spec: &SeriesSpec) -> Result<ModelDefinition, Error> {
             let vt = number_type(*value)?;
             match length {
                 IntervalLength::Fixed { d, phase } => {
-                    interval = Some(km::types::IntervalSpec {
-                        length: dur_nanos(*d)?,
-                        phase: dur_nanos(*phase)?,
-                    });
+                    let length = positive(*d, "kind")?;
+                    let phase = dur_nanos(*phase, "kind")?;
+                    if phase >= length {
+                        return Err(Error::Invalid {
+                            field: "kind",
+                            reason: "an interval's phase is shorter than its length".into(),
+                        });
+                    }
+                    interval = Some(km::types::IntervalSpec { length, phase });
                 }
                 IntervalLength::Calendar { .. } => {
                     return Err(Error::NotSupportedYet(
@@ -274,19 +299,37 @@ pub(crate) fn definition(spec: &SeriesSpec) -> Result<ModelDefinition, Error> {
             (K::Interval, vt)
         }
     };
-    let opt = |d: Option<Duration>| d.map(dur_nanos).transpose();
-    // The log keeps a reset ceiling in whole parts per million (`format.md` A.6 field 11): one that does not
-    // survive that is refused on both backends, so both apply the same rule (Q-142). One outside 0 to 1 is left to
-    // the definition rules.
-    if let Some(c) = spec.counter
-        && (0.0..=1.0).contains(&c.reset_ceiling)
-        && f64::from((c.reset_ceiling * 1_000_000.0).round() as u32) / 1_000_000.0
+    if let Some(c) = spec.counter {
+        let invalid = |reason: &str| {
+            Err(Error::Invalid {
+                field: "counter",
+                reason: reason.into(),
+            })
+        };
+        if c.wrap_at.is_some_and(|w| !(w > 0.0 && w.is_finite())) {
+            return invalid("wrap_at must be positive and finite");
+        }
+        if !(0.0..=1.0).contains(&c.reset_ceiling) {
+            return invalid("reset_ceiling must be from 0 to 1");
+        }
+        // The log keeps a reset ceiling in whole parts per million (`format.md` A.6 field 11): one that does not
+        // survive that is refused on both backends, so both apply the same rule (Q-142).
+        if f64::from((c.reset_ceiling * 1_000_000.0).round() as u32) / 1_000_000.0
             != c.reset_ceiling
-    {
-        return Err(Error::Invalid {
-            field: "counter",
-            reason: "reset_ceiling must be a whole number of parts per million".into(),
-        });
+        {
+            return invalid("reset_ceiling must be a whole number of parts per million");
+        }
+    }
+    let opt = |d: Option<Duration>, field: &'static str| d.map(|d| positive(d, field)).transpose();
+    let expected_interval = opt(spec.expected_interval, "expected_interval")?;
+    let staleness = opt(spec.staleness, "staleness")?;
+    // Q-13443.
+    if staleness.is_none() {
+        if let Some(e) = expected_interval {
+            staleness_of(e, "expected_interval")?;
+        } else if let Some(iv) = interval {
+            staleness_of(iv.length, "kind")?;
+        }
     }
     let counter = spec
         .counter
@@ -306,17 +349,17 @@ pub(crate) fn definition(spec: &SeriesSpec) -> Result<ModelDefinition, Error> {
             Timing::Scheduled => km::registry::Timing::Scheduled,
             Timing::Forecast => km::registry::Timing::Forecast,
         },
-        expected_interval: opt(spec.expected_interval)?,
+        expected_interval,
         record_on_change: spec.record_on_change,
         counter,
-        lateness_bound: opt(spec.lateness_bound)?,
+        lateness_bound: opt(spec.lateness_bound, "lateness_bound")?,
         interval,
         durability: km::registry::Durability::Synced,
     };
     Ok(ModelDefinition {
         kind,
         value_type,
-        staleness: opt(spec.staleness)?,
+        staleness,
         options,
         retention: retention(spec.retention)?,
     })
@@ -325,14 +368,8 @@ pub(crate) fn definition(spec: &SeriesSpec) -> Result<ModelDefinition, Error> {
 pub(crate) fn retention(r: RetentionClass) -> Result<km::registry::RetentionClass, Error> {
     Ok(match r {
         RetentionClass::LongTerm => km::registry::RetentionClass::LongTerm,
-        RetentionClass::Diagnostic { period } if period.is_zero() => {
-            return Err(Error::Invalid {
-                field: "retention",
-                reason: "a retention period must be positive".into(),
-            });
-        }
         RetentionClass::Diagnostic { period } => km::registry::RetentionClass::Diagnostic {
-            period: dur_nanos(period)?,
+            period: positive(period, "retention")?,
         },
     })
 }

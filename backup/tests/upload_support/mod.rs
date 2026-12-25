@@ -32,7 +32,7 @@ use kvik_files::rebuild::{
 use kvik_files::record::{Body, Record};
 use kvik_files::tier::CopyVerified;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
-use kvik_log::manifest::encode_initial;
+use kvik_log::manifest::{RecordPosition, encode_initial};
 use kvik_log::name::SegmentName;
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use sha2::{Digest, Sha256};
@@ -419,59 +419,67 @@ impl Harness {
     /// Writes and syncs a compacted file of `len` bytes over segment `input` under `data/`, then appends its
     /// publish record.
     pub fn publish(&mut self, len: usize, input: &FileDescription) -> FileDescription {
-        let range = input.range.unwrap();
-        let file_id = self.segments.len() as u64 + 1;
-        let content: Vec<u8> = (0..len)
-            .map(|i| (i as u64 ^ file_id.wrapping_mul(257)) as u8)
-            .collect();
-        let d = FileDescription {
-            kind: kind::COMPACTED,
-            class: FileClass::Current,
-            generation: 0,
-            file_id,
-            range: Some(range),
-            hash: sha256(&content),
-            inputs: vec![input.file_ref()],
-        };
-        let data = self.dir.join(kvik_files::name::DATA_DIR);
-        self.fs.create_dir_all(&data).unwrap();
-        write_synced(
-            &self.fs,
-            &data.join(kvik_files::name::compacted(0, file_id)),
-            &content,
-        );
-        self.segments.push((d.clone(), content));
-        let ((g, first), (_, last)) = range;
-        let layout = kvik_files::layout::CompactedLayout {
-            file_id,
-            level: 0,
-            period_start: 0,
-            period_len: 86_400_000_000_000,
-            run_id: file_id,
-            run_count: 1,
-            min_t: 0,
-            max_reach: 0,
-            first_commit_time: 1,
-            last_commit_time: 2,
-            fact_count: last - first + 1,
-            positions: vec![(g, last - first + 1)],
-            has_entries: false,
-            has_set_aside: false,
-            complete: true,
-            name_range: None,
-        };
-        lock(&self.app())
-            .append(
-                Body::Publish(kvik_files::record::Publish {
-                    left_out: Vec::new(),
-                    layouts: vec![layout],
-                    published: vec![d.clone()],
-                    retired: Vec::new(),
-                }),
-                T0,
-            )
-            .unwrap();
-        d
+        let mut run = self.publish_run(len, input, &[input.range.unwrap()]);
+        run.remove(0)
+    }
+
+    /// As [`Self::publish`], for one run of a file over each of `ranges`.
+    pub fn publish_run(
+        &mut self,
+        len: usize,
+        input: &FileDescription,
+        ranges: &[(RecordPosition, RecordPosition)],
+    ) -> Vec<FileDescription> {
+        let run_id = self.segments.len() as u64 + 1;
+        let (mut layouts, mut published) = (Vec::new(), Vec::new());
+        for range in ranges {
+            let file_id = self.segments.len() as u64 + 1;
+            let content: Vec<u8> = (0..len)
+                .map(|i| (i as u64 ^ file_id.wrapping_mul(257)) as u8)
+                .collect();
+            let d = FileDescription {
+                kind: kind::COMPACTED,
+                class: FileClass::Current,
+                generation: 0,
+                file_id,
+                range: Some(*range),
+                hash: sha256(&content),
+                inputs: vec![input.file_ref()],
+            };
+            let data = self.dir.join(kvik_files::name::DATA_DIR);
+            self.fs.create_dir_all(&data).unwrap();
+            let path = data.join(kvik_files::name::compacted(0, file_id));
+            write_synced(&self.fs, &path, &content);
+            self.segments.push((d.clone(), content));
+            published.push(d);
+            let ((g, first), (_, last)) = *range;
+            layouts.push(kvik_files::layout::CompactedLayout {
+                file_id,
+                level: 0,
+                period_start: 0,
+                period_len: 86_400_000_000_000,
+                run_id,
+                run_count: ranges.len() as u32,
+                min_t: 0,
+                max_reach: 0,
+                first_commit_time: 1,
+                last_commit_time: 2,
+                fact_count: last - first + 1,
+                positions: vec![(g, last - first + 1)],
+                has_entries: false,
+                has_set_aside: false,
+                complete: true,
+                name_range: None,
+            });
+        }
+        let body = Body::Publish(kvik_files::record::Publish {
+            left_out: Vec::new(),
+            layouts,
+            published: published.clone(),
+            retired: Vec::new(),
+        });
+        lock(&self.app()).append(body, T0).unwrap();
+        published
     }
 
     /// Writes and syncs a sealed segment, with no record.

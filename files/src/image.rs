@@ -201,6 +201,24 @@ pub fn read_with_stats(bytes: &[u8], store_id: &[u8; 16]) -> (Result<Image, Read
     (r, search.stats())
 }
 
+/// The records of `bytes`, taken from inside a manifest where a record starts: `None` unless valid records of rising
+/// epochs above `min_epoch` fill them end to end, the padding of the last aside (Q-4475). Refuses what [`read`] refuses
+/// as unsupported.
+pub fn read_tail(bytes: &[u8], min_epoch: u64) -> Result<Option<Vec<Record>>, ReadError> {
+    let mut search = Search::new(bytes);
+    let mut records: Vec<Record> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() as u64 {
+        let min = records.last().map_or(min_epoch, |r| r.epoch);
+        let Some(p) = search.record_at(at, min).map_err(ReadError::Unsupported)? else {
+            return Ok(None);
+        };
+        at = p.end;
+        records.push(p.record);
+    }
+    Ok(Some(records))
+}
+
 fn read_all(
     bytes: &[u8],
     store_id: &[u8; 16],

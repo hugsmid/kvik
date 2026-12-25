@@ -12,7 +12,7 @@ use kvik_log::writer::Position as LogPos;
 use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
-use super::super::dirty::{Day, Key, WORK_MAX, quarter_of};
+use super::super::dirty::{Day, Key, Relisted, WORK_MAX, quarter_of};
 use super::super::stretch::Scanning;
 use super::day_pass::{self, DayPass};
 use super::maintain::Phase;
@@ -110,6 +110,8 @@ pub(crate) struct Ckpt {
     keys: Vec<Key>,
     days: Vec<Day>,
     rebuild: BTreeSet<u32>,
+    /// The files listed again whose spans are among the pairs.
+    relisted: Vec<Relisted>,
     series: Vec<Writes>,
     next: usize,
     /// Where the series in hand stands (Q-2652).
@@ -294,6 +296,14 @@ impl Job {
         if cut.v().cut().stamp != self.id.reset {
             return Err("the mark was reset since the start".into());
         }
+        let relisted = {
+            let v = cut.v();
+            self.dirty
+                .mark_relisted(v.latest().registry(), k, v.cut().epoch)
+        };
+        if !relisted.is_empty() {
+            self.dirty.bound_work(WORK_MAX);
+        }
         // K is taken before the set: every fact at or below it was marked before it was offered.
         let (keys, days, rebuild) = self.dirty.take();
         let quarters = day_plan(&keys, &days);
@@ -320,6 +330,7 @@ impl Job {
             keys,
             days,
             rebuild,
+            relisted,
             series: Vec::new(),
             next: 0,
             at: SeriesAt::default(),
@@ -365,6 +376,7 @@ impl Job {
         let Some(c) = ck.c.as_mut() else {
             // Q-2183: nothing to write and K unchanged publishes no root.
             files.remove_retired(now);
+            self.dirty.relist_done(&ck.relisted);
             return Ok(Unit::Done);
         };
         if let Some(pass) = ck.pass.as_mut().filter(|p| !p.done()) {
@@ -418,6 +430,7 @@ impl Job {
         }
         self.dirty
             .checkpointed((&ck.keys, &ck.days, &ck.rebuild), k, files.root());
+        self.dirty.relist_done(&ck.relisted);
         Ok(Unit::Done)
     }
 

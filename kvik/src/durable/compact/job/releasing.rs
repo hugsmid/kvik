@@ -22,6 +22,20 @@ pub(crate) fn release_holds(
 }
 
 impl Compactor {
+    /// The copy of `f` replaced it under the lock the caller holds: what was read of the old file licenses, holds and
+    /// marks nothing (Q-11994).
+    pub(crate) fn swapped(&mut self, f: FileRef) {
+        if let Some(r) = &mut self.releaser {
+            r.forget(f);
+        }
+        if matches!(&self.state, super::State::ReadBack(_, (g, _)) if *g == f) {
+            self.state = super::State::Plan;
+        }
+        self.evidence.device.retain(|(g, _), _| *g != f);
+        self.tries.remove(&f);
+        self.replan();
+    }
+
     /// Q-9562: a store with a backup, attached in this run or recorded, is held by the backup rows (3.3). Read under the
     /// slot in the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
     pub(super) fn backup(&self, c: &Catalogue) -> Option<Backup> {

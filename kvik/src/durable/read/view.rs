@@ -54,6 +54,8 @@ pub(crate) struct View {
     lost_seen: u64,
     /// The process's closed lost ranges its round had taken.
     pub(crate) closed_taken: usize,
+    /// The log may have released a segment, ever, by the manifest at the refresh.
+    pub(crate) log_released: bool,
     cuts: Arc<Cuts>,
 }
 
@@ -89,6 +91,7 @@ impl View {
             current_at,
             lost_seen,
             closed_taken: 0,
+            log_released: true,
             cuts,
         }
     }

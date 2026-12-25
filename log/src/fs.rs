@@ -100,6 +100,12 @@ pub trait Fs: Send + Sync + fmt::Debug {
         let _ = path;
         Ok(None)
     }
+    /// The file system to write the store in `store_dir` with, where its new files are to follow those it has
+    /// (`format.md` A.13); `None`, the default, for this one.
+    fn of_store(&self, store_dir: &Path) -> Option<std::sync::Arc<dyn Fs>> {
+        let _ = store_dir;
+        None
+    }
     /// Gives the file at `from` a second name `to` (restore-83 2.4 S4). A `to` already present succeeds only when
     /// both report the same [`FileIdentity`]; otherwise [`io::ErrorKind::AlreadyExists`]. Unsupported by default.
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {

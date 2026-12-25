@@ -56,6 +56,8 @@ enum Op {
     AckThenFileLost(usize),
     /// A segment recorded lost and acknowledged, then a second one (Q-7030).
     SecondFileLost(usize, usize),
+    /// A segment withdrawn, or damaged first with `true`; refused unless every position is recorded lost.
+    Withdraw(usize, bool),
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
@@ -81,6 +83,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
         1 => (0usize..6).prop_map(Op::FileLost),
         1 => (0usize..6).prop_map(Op::AckThenFileLost),
         1 => (0usize..6, 0usize..6).prop_map(|(a, b)| Op::SecondFileLost(a, b)),
+        1 => (0usize..6, any::<bool>()).prop_map(|(k, d)| Op::Withdraw(k, d)),
     ]
 }
 
@@ -96,6 +99,7 @@ struct Cover {
     suspect: usize,
     files_lost: usize,
     files_restored: usize,
+    withdrawn: usize,
 }
 
 struct World {
@@ -318,6 +322,29 @@ impl World {
                 let g = self.seg(*b);
                 self.file_lost(g, cover)?;
             }
+            Op::Withdraw(k, damage) => {
+                self.up();
+                let f = self.seg(*k);
+                if *damage && self.intact_hot(f) {
+                    self.m.corrupt_hot(f);
+                    self.m.scrub();
+                }
+                let before = (self.m.losses(), self.m.corruptions());
+                let records = self.m.disk.manifest.len();
+                let listed = self.m.disk.listed_at(self.m.disk.latest_epoch());
+                let done = self.m.withdraw(f).is_ok();
+                prop_assert_eq!(self.m.disk.manifest.len(), records + usize::from(done));
+                prop_assert_eq!(before, (self.m.losses(), self.m.corruptions()));
+                if done {
+                    let lost = self.m.disk.lost_ranges();
+                    for e in self.m.disk.files[&f].entries() {
+                        let p = e.position;
+                        prop_assert!(lost.iter().any(|(a, b)| *a <= p && p <= *b));
+                    }
+                    prop_assert!(listed.contains(&f));
+                    cover.withdrawn += 1;
+                }
+            }
             Op::Segment => {}
         }
         self.check(cover)
@@ -376,6 +403,12 @@ impl World {
     fn check(&mut self, cover: &mut Cover) -> Result<(), TestCaseError> {
         if !self.m.is_up() {
             return Ok(());
+        }
+        let withdrawn = self.m.disk.withdrawn();
+        let listed = self.m.disk.listed_at(self.m.disk.latest_epoch());
+        for f in &withdrawn {
+            prop_assert!(!listed.contains(f), "listed again");
+            prop_assert!(!self.m.disk.quarantined.contains(f) && !self.m.disk.hot.contains(f));
         }
         let all = self.m.disk.all_entries();
         let sealed: BTreeSet<Position> = self
@@ -571,7 +604,7 @@ proptest! {
 /// Guards the history property: the generator reaches losses restored in
 /// full, re-lost after that, objects judged lost, second findings of a file,
 /// late copies of closed losses, acknowledgements during stage 1, losses of
-/// files restored in full and a suspect store.
+/// files restored in full, withdrawn segments and a suspect store.
 #[test]
 fn s8_self_repair_history_coverage() {
     use proptest::strategy::ValueTree;
@@ -588,6 +621,7 @@ fn s8_self_repair_history_coverage() {
     assert!(cover.second_findings > 30 && cover.late_copies > 20);
     assert!(cover.copying_acknowledged > 10 && cover.suspect > 500);
     assert!(cover.files_lost > 200 && cover.files_restored > 20);
+    assert!(cover.withdrawn > 20);
 }
 
 #[test]

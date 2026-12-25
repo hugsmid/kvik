@@ -17,6 +17,8 @@ use proptest::prelude::*;
 
 #[path = "restore_plan/files_back.rs"]
 mod files_back;
+#[path = "restore_plan/withdrawn.rs"]
+mod withdrawn;
 
 fn seg(generation: u32, file_id: u64, first: u64, last: u64) -> FileDescription {
     FileDescription {
@@ -281,6 +283,7 @@ fn read_record(end: RecordPosition, files: &[(FileDescription, u64)]) -> Restore
     RestoreRecord {
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,

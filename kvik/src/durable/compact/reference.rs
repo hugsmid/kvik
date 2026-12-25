@@ -1,6 +1,8 @@
 //! The whole-in-memory run of roadmap 6.2a2, kept as the oracle the stepped run is compared with and as the writer
 //! the verification tests tamper with.
 
+pub(super) mod merge;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -15,6 +17,7 @@ use kvik_log::entries::{Definition, Entry};
 use kvik_log::fs::OpenMode;
 use kvik_log::scan::{HeaderState, ScanLimit, SealState, scan};
 
+use super::merge::cut;
 use super::plan::Candidate;
 use super::run::{DATA_DIR, RunInput, info, rank, tmp_path};
 use super::verify::{Anchors, Check, Expect, Written};
@@ -54,6 +57,8 @@ pub(super) struct Inputs {
     pub(super) fixed: Option<(i64, i64)>,
     /// A merge output above this many bytes is split on series-name ranges (§3.3 Size cap).
     pub(super) cap: Option<u64>,
+    /// Each series' chunk bytes in a merge's inputs, which the cap cuts by (Q-12867).
+    pub(super) chunk_bytes: BTreeMap<u32, u64>,
 }
 
 impl Inputs {
@@ -80,7 +85,7 @@ pub(super) fn verified_or_removed(
 ) -> Result<Vec<Output>, RunError> {
     let mut expect = expect(taken)?;
     let ranges: Vec<(Position, Position)> = taken.ranges.iter().map(|r| (r.0, r.1)).collect();
-    let mut check = Check::new(written.to_vec(), &ranges);
+    let mut check = Check::new(written.to_vec(), &ranges, super::run::MINIMAL_MEMORY);
     let infos = |s: u32, g: Position| {
         let (name, reach) = info(input, &taken.definitions, s, g);
         kvik_chunk::file::SeriesInfo { name, reach }
@@ -302,6 +307,7 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
         level: Level::L0,
         fixed: None,
         cap: None,
+        chunk_bytes: BTreeMap::new(),
     };
     match decreasing {
         Some(p) => Err(inputs.stall_at(p, Cause::CommitTimeDecreases)),
@@ -421,7 +427,7 @@ fn write_files(
         }
     }
     let files = match taken.cap {
-        Some(cap) => split(input, taken, files, cap)?,
+        Some(cap) => split(input, taken, files, cap),
         None => files.into_iter().map(|f| (f, 0, false)).collect(),
     };
     let run_count = u32::try_from(files.len()).map_err(|_| io::Error::other("too many outputs"))?;
@@ -469,21 +475,14 @@ fn write_files(
 /// One output before it is written: period start and length, class, series and entries.
 type Planned = (i64, i64, Class, Vec<SeriesRows>, Entries);
 
-/// Splits each period whose outputs pass `cap` bytes, by halves of its series in name order, until each part's
-/// outputs are within it or the part holds one series; current and revision split on the same series, so each
-/// revision part has its current part, and a split period's parts record their name ranges (§3.3 Size cap). Sizes
-/// are measured on a trial encoding.
+/// Cuts each period on the series of its outputs in name order (Q-12867); current and revision are cut at the same
+/// series, so each revision part has its current part, and the entries go to the first.
 fn split(
     input: &RunInput<'_>,
     taken: &Inputs,
     files: Vec<Planned>,
     cap: u64,
-) -> Result<Vec<(Planned, usize, bool)>, RunError> {
-    let trial = Identity {
-        store_id: input.store_id,
-        generation: input.generation,
-        file_id: input.first_file_id,
-    };
+) -> Vec<(Planned, usize, bool)> {
     let mut periods: Vec<Vec<Planned>> = Vec::new();
     for f in files {
         match periods.last_mut() {
@@ -508,53 +507,28 @@ fn split(
             let name = info(input, &taken.definitions, *s, greatest).0;
             (name.is_none(), name, *s)
         });
-        let take = |part: &[u32], first: bool| -> Vec<Planned> {
-            let wanted: BTreeSet<u32> = part.iter().copied().collect();
-            group
-                .iter()
-                .map(|(start, len, class, series, entries)| {
-                    let series: Vec<SeriesRows> = series
-                        .iter()
-                        .filter(|s| wanted.contains(&s.0))
-                        .cloned()
-                        .collect();
-                    let entries = if first { entries.clone() } else { Vec::new() };
-                    (*start, *len, *class, series, entries)
-                })
-                .filter(|f| !f.3.is_empty() || !f.4.is_empty())
-                .collect()
-        };
-        let mut pending = vec![(ids.as_slice(), true)];
-        let mut parts: Vec<Vec<Planned>> = Vec::new();
-        while let Some((part, first)) = pending.pop() {
-            let planned = take(part, first);
-            let mut big = false;
-            if part.len() > 1 {
-                for f in &planned {
-                    if encode(input, taken, trial, 1, f.clone(), part.len() < ids.len())?
-                        .1
-                        .len
-                        > cap
-                    {
-                        big = true;
-                        break;
-                    }
+        let sizes: Vec<u64> = ids
+            .iter()
+            .map(|s| taken.chunk_bytes.get(s).copied().unwrap_or(0))
+            .collect();
+        let parts = cut(&sizes, Some(cap));
+        let ranged = parts.len() > 1;
+        for (k, part) in parts.into_iter().enumerate() {
+            let wanted: BTreeSet<u32> = ids[part].iter().copied().collect();
+            for (start, len, class, series, entries) in &group {
+                let series: Vec<SeriesRows> = series
+                    .iter()
+                    .filter(|s| wanted.contains(&s.0))
+                    .cloned()
+                    .collect();
+                let entries = if k == 0 { entries.clone() } else { Vec::new() };
+                if !series.is_empty() || !entries.is_empty() {
+                    out.push(((*start, *len, *class, series, entries), k, ranged));
                 }
             }
-            if big {
-                let (lower, upper) = part.split_at(part.len() / 2);
-                pending.push((upper, false));
-                pending.push((lower, first));
-            } else {
-                parts.push(planned);
-            }
-        }
-        let ranged = parts.len() > 1;
-        for (k, planned) in parts.into_iter().enumerate() {
-            out.extend(planned.into_iter().map(|f| (f, k, ranged)));
         }
     }
-    Ok(out)
+    out
 }
 
 fn greatest_of(series: &[SeriesRows], entries: &Entries) -> Position {

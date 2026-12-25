@@ -1,4 +1,5 @@
 use super::*;
+use crate::durable::repair_copy::CopyStep;
 
 pub(super) fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
     use kvik_log::fs::OpenMode;
@@ -424,7 +425,7 @@ fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_ho
     let n = crate::durable::compact::publish::final_path(&r.dir, holder.0, holder.1);
     let finding = {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         let desc = d
             .appender()
             .catalogue()
@@ -460,7 +461,7 @@ fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_ho
     assert!(r.fs.read(&kept).is_some(), "not seen");
     {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         assert!(d.acknowledge(Vec::new(), vec![finding], 1).unwrap());
     }
     drive(&r, &mut job, 90);
@@ -480,7 +481,7 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
     };
     {
         let ctx = job.ctx.get().unwrap();
-        let mut d = ctx.slot.drive().unwrap();
+        let mut d = drive_slot(&ctx.slot);
         let desc = d
             .appender()
             .catalogue()
@@ -500,8 +501,11 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
         d.append(cv.to_body(), 1).unwrap();
     }
     w.set_copy_source(Arc::new(Never), crate::durable::repair_copy::COPY_WAIT);
-    job.copy = w.job_task.as_ref().and_then(|j| lock(j).copy.clone());
-    assert!(job.copy.is_some());
+    job.copy = w.copy_shared().clone();
+    assert!(Arc::ptr_eq(
+        &job.copy,
+        &lock(w.job_task.as_ref().unwrap()).copy
+    ));
     job.latch
         .mark_damaged(holder, "a block failed its checksum".into());
     drive(&r, &mut job, 90);
@@ -511,7 +515,7 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
         "not replaced while a candidate"
     );
     assert_eq!(lock(&job.report()).repaired, 0);
-    job.copy.as_ref().unwrap().hand_back_for_test(f);
+    job.copy.hand_back_for_test(f);
     drive(&r, &mut job, 90);
     assert_eq!(lock(&job.report()).repaired, 1, "handed back");
     w.shutdown().unwrap();
@@ -521,6 +525,19 @@ fn recompact_waits_while_a_copy_can_still_be_fetched() {
 struct Never;
 
 impl kvik_backup::repair::DeepSource for Never {
+    fn look_up<'a>(
+        &'a self,
+        _: &'a kvik_files::restore::RestoredFile,
+        _: &'a mut kvik_backup::fetch::FetchState,
+        _: std::time::Duration,
+    ) -> kvik_backup::DriverFuture<'a, kvik_backup::repair::Looked> {
+        Box::pin(async {
+            kvik_backup::repair::Looked::Unreachable {
+                reason: "no answer".into(),
+            }
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         _: &'a kvik_files::restore::RestoredFile,
@@ -542,4 +559,82 @@ impl kvik_backup::repair::DeepSource for Never {
     ) -> kvik_backup::repair::Fetched {
         kvik_backup::repair::Fetched::Unreachable { reason }
     }
+}
+
+/// Q-13025: the job waits for the copy only while the bucket answers.
+#[test]
+fn an_unanswered_try_lets_the_job_compact_the_file_again() {
+    let (r, w, mut job) = side_job("side-copy-unanswered");
+    let holder = merged_holder(&r, &w.store_id);
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: holder.1,
+    };
+    let append = |body: kvik_files::record::Body| {
+        let ctx = job.ctx.get().unwrap();
+        ctx.slot.drive().unwrap().append(body, 1).unwrap();
+    };
+    let entry = r.catalogue(&w.store_id).file(f).unwrap().clone();
+    let copy = kvik_files::tier::CopyVerified {
+        file: entry.description,
+        tier: kvik_files::catalogue::Tier::Deep,
+        copy: kvik_files::tier::DeepCopy {
+            restatement: 0,
+            size: 1,
+            sha256: [3; 32],
+        },
+    };
+    append(copy.to_body());
+    w.set_copy_source(Arc::new(Never), crate::durable::repair_copy::COPY_WAIT);
+    job.copy = w.copy_shared().clone();
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    assert!(r.catalogue(&w.store_id).file(f).unwrap().is_live());
+    let tried = kvik_backup::fake::block_on(w.repair_step());
+    assert!(matches!(tried, CopyStep::Waiting { file, .. } if file == f));
+    drive(&r, &mut job, 90);
+    assert_eq!(lock(&job.report()).repaired, 1);
+    assert!(!r.catalogue(&w.store_id).file(f).unwrap().is_live());
+    w.shutdown().unwrap();
+}
+
+/// Three runs whose merge is due, one file with a finding of `reason` that no repair is offered for: the merges done.
+fn merges_with(name: &str, reason: kvik_files::quarantine::Reason) -> u64 {
+    let r = three_runs(name);
+    let w = r.open(Job::ListOnly);
+    let id = w.store_id;
+    let (r, w, mut job) = job_on(r, w);
+    let c = r.catalogue(&id);
+    let e = c.live().find(|e| e.description.kind == kind::COMPACTED);
+    let d = e.unwrap().description.clone();
+    let q = kvik_files::quarantine::Quarantine {
+        file: d.clone(),
+        reason,
+        copy_tried: kvik_files::quarantine::CopyTried::None,
+    };
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    drive_slot(&slot).append(q.to_body(), 1).unwrap();
+    no_repair(&mut job, (d.generation, d.file_id));
+    r.clock.advance(Duration::from_secs(36_000));
+    drive(&r, &mut job, 120);
+    let done = lock(&job.report()).merges;
+    let live = r.catalogue(&id).file(d.file_ref()).unwrap().is_live();
+    assert_eq!(live, done == 0, "{reason:?}");
+    w.shutdown().unwrap();
+    done
+}
+
+#[test]
+fn a_file_whose_bucket_copy_is_judged_lost_still_merges() {
+    use kvik_files::quarantine::Reason;
+    assert_eq!(merges_with("merge-lost", Reason::LostInBucket), 1);
+    assert_eq!(merges_with("merge-other", Reason::DamagedInDeep), 1);
+}
+
+#[test]
+fn a_file_with_a_finding_about_its_local_copy_is_no_merge_input() {
+    use kvik_files::quarantine::Reason;
+    assert_eq!(merges_with("merge-hot", Reason::DamagedOnHot), 0);
+    assert_eq!(merges_with("merge-cold", Reason::DamagedOnCold), 0);
 }

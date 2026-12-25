@@ -304,11 +304,13 @@ impl Source for ChunkSource<'_> {
             if self.latch.damage(key).is_some() {
                 return Err(QueryError::Corrupt { file: self.path(f) });
             }
+            // Before the open: a repair after it must not be marked by what the old file held (Q-11994).
+            let repairs = self.latch.repairs(key);
             match self.read_file(f, pass, budget, &mut rows, &mut held) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Read::TooMany),
                 Err(Fail::Damaged(why)) => {
-                    self.latch.mark_damaged(key, why);
+                    self.latch.mark_damaged_at(key, repairs, why);
                     return Err(QueryError::Corrupt { file: self.path(f) });
                 }
                 Err(Fail::Unsupported(e)) => {
@@ -503,20 +505,21 @@ pub(crate) fn entry_rows(
     Ok((out, skipped))
 }
 
-/// The greatest `t` of each series over the readable live files of `chunks`, from their indexes; a damaged file is
-/// passed over.
+/// The greatest `t` of each series over the live files of `chunks`, from their indexes; `unread` decides over each file
+/// that cannot be read.
 pub(crate) fn latest_by_series(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
+    mut unread: impl FnMut(&LiveFile, &FileError) -> bool,
 ) -> Result<std::collections::BTreeMap<u32, i64>, (PathBuf, FileError)> {
     let mut out = std::collections::BTreeMap::new();
     for f in chunks.files() {
-        let (path, cf) = open_live(fs, dir, store_id, f)?;
+        let (path, cf) = open_live(fs, dir, store_id, f).unwrap_or_else(|(path, e)| (path, Err(e)));
         let index = match cf.and_then(|cf| cf.index()) {
             Ok(i) => i,
-            Err(e) if damaged(&e) => continue,
+            Err(e) if unread(f, &e) => continue,
             Err(e) => return Err((path, e)),
         };
         for e in index {
@@ -560,7 +563,7 @@ pub(crate) fn undefined_series(
 }
 
 /// Damage, not an io error or a version refusal: a start skips such a file and its health names it (Q-7750).
-fn damaged(e: &FileError) -> bool {
+pub(crate) fn damaged(e: &FileError) -> bool {
     match e {
         FileError::Invalid { .. } | FileError::Layout(_) => true,
         FileError::Io(e) => e.kind() == io::ErrorKind::UnexpectedEof,

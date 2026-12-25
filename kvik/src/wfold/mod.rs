@@ -23,12 +23,16 @@ use units::{Coalesce, Unit, edit, minute_floor, minutes, node_bytes, reading_byt
 /// Widest narrow fold: the recent window's span.
 pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
 
-/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240).
+/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240);
+/// an interval series is asked for an interval length where that is longer.
 pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
 
 /// Most window time a bounded fold reads as readings in one evaluation, over the units its source answers no node for;
 /// the minutes and part quarters at the window's edges are not counted (Q-12926).
 pub(crate) const SEED_READ_MAX: Nanos = 24 * HOUR;
+
+/// Clean minutes a seed gathers before it merges them, so that a window of years never holds a node a minute.
+const SEED_UNITS: usize = 8 * 60;
 
 /// Where a fold gets readings it does not hold: current, not bad quality, strictly increasing `t`.
 pub(crate) trait Source {
@@ -225,8 +229,10 @@ impl Fold {
             let hi = minute_floor(now).saturating_add(MINUTE).max(reach);
             let mut held = Vec::new();
             let mut at = reach;
+            // A range of one interval length holds one reading at most.
+            let length = self.params.interval.map_or(0, |iv| iv.length);
             while at < hi {
-                let to = at.saturating_add(SEED_SPAN).min(hi);
+                let to = at.saturating_add(SEED_SPAN.max(length)).min(hi);
                 held.extend(rd.read(at, to).within);
                 at = to;
             }
@@ -263,6 +269,8 @@ impl Fold {
             let wide = !self.narrow();
             let mut units: Vec<Unit> = Vec::new();
             let mut before = None;
+            // `units[merged..]` may still hold minutes; `merged` lies on an hour's edge, so no hour is left split.
+            let mut merged = 1;
             let mut at = lo;
             #[cfg(test)]
             let mut raw_held = 0;
@@ -312,6 +320,13 @@ impl Fold {
                 if let Some(n) = found {
                     at = n.end;
                     units.push(Unit::of_node(n));
+                }
+                if wide && at < hi && units.len() >= merged + SEED_UNITS {
+                    let mut tail = units.split_off(merged);
+                    units::coalesce(&self.np, self.coalesce, &mut tail);
+                    units.append(&mut tail);
+                    let hour = units.iter().rposition(|u| u.end - u.start == HOUR);
+                    merged = hour.map_or(merged, |i| i + 1);
                 }
             }
             self.units = units;

@@ -14,6 +14,7 @@ use kvik_files::rebuild::{
 use kvik_files::record::{Body, Record};
 use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kvik_log::fs::{Fs, MemFs, OpenMode};
@@ -32,8 +33,10 @@ proptest! {
         prop_assert_eq!(img.corrupt.len(), 1);
         let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
         let want = Catalogue::replay(&h.records).unwrap();
-        prop_assert_eq!(live(&p.catalogue), live(&want));
-        prop_assert_eq!(retired(&p.catalogue), retired(&want));
+        // Q-13009: a segment whose withdrawal is the corrupt record is listed again.
+        let relisted = withdrawn_by(&h.records[i].body);
+        prop_assert_eq!(live(&p.catalogue), live(&want).into_iter().chain(relisted).collect());
+        prop_assert_eq!(retired(&p.catalogue), &retired(&want) - &relisted.into_iter().collect());
         // Each live file resides where the uncorrupted fold puts it, unless the corrupt record was its own move.
         let own_move: Vec<_> = Residence::from_body(&h.records[i].body)
             .and_then(Result::ok)
@@ -43,7 +46,7 @@ proptest! {
             prop_assert_eq!(p.catalogue.file(f).unwrap().tier, want.file(f).unwrap().tier, "{:?}", f);
         }
         prop_assert!(p.discard.is_empty());
-        prop_assert_eq!(p.unlocated().count(), 0);
+        prop_assert_eq!(p.unlocated().collect::<Vec<_>>(), relisted.into_iter().collect::<Vec<_>>());
         let rb = p.rebuild_record().unwrap();
         // Counted only where the span's epochs leave room for more than one record (Q-174).
         let s = img.corrupt[0];
@@ -124,9 +127,15 @@ proptest! {
         let want = Catalogue::replay(&h.records).unwrap();
         // Unless an intermediate output is described nowhere (Q-175), files are as before the damage.
         // A retired file that both records describing it lost, and that is gone from disk, is simply not known.
+        // Q-13009: a segment whose withdrawal is corrupt is listed again, unless its listing is corrupt too.
+        let relisted: BTreeSet<_> = [i, j]
+            .into_iter()
+            .filter_map(|k| withdrawn_by(&h.records[k].body))
+            .filter(|f| p.catalogue.file(*f).is_some())
+            .collect();
         if p.undescribed.is_empty() {
-            prop_assert_eq!(live(&p.catalogue), live(&want));
-            let was = retired(&want);
+            prop_assert_eq!(live(&p.catalogue), &live(&want) | &relisted);
+            let was = &retired(&want) - &relisted;
             prop_assert!(retired(&p.catalogue).is_subset(&was));
             for f in &was {
                 prop_assert!(p.catalogue.file(*f).is_none_or(|e| !e.is_live()));
@@ -135,7 +144,11 @@ proptest! {
         }
         prop_assert!(p.discard.is_empty());
         let mut lost_identity = 0u32;
-        for l in want.losses() {
+        // A listed segment on no local path holds its range: its positions are unlocated, not lost.
+        let in_relisted = |l: &kvik_files::catalogue::Loss| {
+            relisted.iter().any(|f| want.file(*f).unwrap().description.holds(l.log.as_ref().unwrap().first))
+        };
+        for l in want.losses().filter(|l| !in_relisted(l)) {
             for s in [l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last] {
                 prop_assert!(p.catalogue.loss_holding(s).is_some(), "position {:?} of a loss is not listed", s);
             }

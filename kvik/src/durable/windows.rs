@@ -108,7 +108,7 @@ pub(crate) fn may_be_live(series: &Series, p: &Params, s: &Stored, now: i64) -> 
 
 /// Live state from its fact, with its staleness (spec §5.4): for a scheduled series when `now` is later than its
 /// `t` by more than S; for an observed series when more than S has passed since its last refreshing commit in this
-/// process, or else since the fact's `received_at` ([`super::clock`]).
+/// process, or else since the commit time of the fact's batch, its `received_at` here ([`super::clock`]).
 pub(crate) fn live_with(
     p: &Params,
     clocks: &super::clock::Clocks,

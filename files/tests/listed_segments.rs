@@ -10,7 +10,8 @@ use kvik_files::desc::{FileClass, FileDescription};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
-use kvik_log::manifest::{listed_segments, read_manifest};
+use kvik_files::withdrawn::SegmentWithdrawn;
+use kvik_log::manifest::{listed_segments, read_manifest, withdrawn_segments};
 use kvik_log::mark::ResetStamp;
 use support::*;
 
@@ -76,6 +77,7 @@ fn listed_segments_counts_the_segments_a_restore_record_lists_set_aside_ones_inc
     let restore = RestoreRecord {
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         generation: 2,
         stamp: ResetStamp {
             sequence: 1,
@@ -106,4 +108,30 @@ fn listed_segments_counts_the_segments_a_restore_record_lists_set_aside_ones_inc
     let read = read_manifest(&bytes, &STORE_ID).unwrap();
     let want: BTreeSet<(u32, u64)> = [(0, 1), (1, 4), (1, 6), (2, 7)].into();
     assert_eq!(listed_segments(&bytes, &read), want);
+}
+
+#[test]
+fn listed_segments_leaves_out_a_withdrawn_segment_whatever_the_record_order() {
+    let sealed = Body::Sealed(vec![segment(1, 1, 9), segment(2, 10, 19)]);
+    let withdrawn = SegmentWithdrawn {
+        file: segment(2, 10, 19),
+        finding: None,
+    }
+    .to_body();
+    // The same file id in another generation is another segment.
+    let later = Body::Sealed(vec![in_generation(segment(2, 1, 5), 1)]);
+    for order in [
+        [sealed.clone(), withdrawn.clone(), later.clone()],
+        [withdrawn, later, sealed],
+    ] {
+        let records: Vec<Record> = order
+            .into_iter()
+            .zip(1u64..)
+            .map(|(b, e)| Record::new(e, 0, T0, b))
+            .collect();
+        let bytes = manifest_bytes(&records);
+        let read = read_manifest(&bytes, &STORE_ID).unwrap();
+        assert_eq!(listed_segments(&bytes, &read), [(0, 1), (1, 2)].into());
+        assert_eq!(withdrawn_segments(&bytes, &read), [(0, 2)].into());
+    }
 }

@@ -104,14 +104,35 @@ struct State {
     pauses: Vec<Duration>,
 }
 
+/// The requests a hold applies to.
+enum Hold {
+    All,
+    /// Uploads whose URL contains the text.
+    Puts(String),
+}
+
+impl Hold {
+    fn applies(&self, method: Method, target: &str) -> bool {
+        match self {
+            Hold::All => true,
+            Hold::Puts(part) => method == Method::Put && target.contains(part),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Held {
+    hold: Option<Hold>,
+    waiting: usize,
+}
+
 /// An in-memory bucket (see the module documentation). Clones share one
 /// bucket, so a test keeps a handle to inject faults and inspect objects
 /// while a sink uses another as its transport.
 #[derive(Clone, Default)]
 pub struct FakeBucket {
     state: Arc<Mutex<State>>,
-    /// Whether requests are held, and how many wait.
-    held: Arc<(Mutex<(bool, usize)>, Condvar)>,
+    held: Arc<(Mutex<Held>, Condvar)>,
 }
 
 impl std::fmt::Debug for FakeBucket {
@@ -185,18 +206,32 @@ impl FakeBucket {
     /// that does not answer, until [`release`](Self::release). A sink's
     /// exchange timeout does not apply to the fake.
     pub fn hold(&self) {
-        self.held.0.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+        self.set_hold(Some(Hold::All));
+    }
+
+    /// As [`hold`](Self::hold), for the uploads whose key contains `part`
+    /// alone; it replaces a hold in force.
+    pub fn hold_puts(&self, part: &str) {
+        self.set_hold(Some(Hold::Puts(part.to_owned())));
+    }
+
+    fn set_hold(&self, hold: Option<Hold>) {
+        self.held.0.lock().unwrap_or_else(|e| e.into_inner()).hold = hold;
+        self.held.1.notify_all();
     }
 
     /// Lets held requests, and later ones, through.
     pub fn release(&self) {
-        self.held.0.lock().unwrap_or_else(|e| e.into_inner()).0 = false;
-        self.held.1.notify_all();
+        self.set_hold(None);
     }
 
     /// Requests waiting because of [`hold`](Self::hold).
     pub fn waiting(&self) -> usize {
-        self.held.0.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.held
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
     }
 
     /// Drops the faults still queued.
@@ -374,16 +409,20 @@ fn signature_ok(req: &Request, body_sha: &str) -> Result<(), Response> {
 
 impl Transport for FakeBucket {
     fn send(&self, req: &Request) -> Result<Response, TransportError> {
+        let target = req.url();
         {
             let (lock, cvar) = &*self.held;
             let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            held.1 += 1;
-            while held.0 {
+            held.waiting += 1;
+            while held
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.applies(req.method, &target))
+            {
                 held = cvar.wait(held).unwrap_or_else(|e| e.into_inner());
             }
-            held.1 -= 1;
+            held.waiting -= 1;
         }
-        let target = req.url();
         let fault = {
             let mut s = self.lock();
             s.log.push((req.method, target.clone()));

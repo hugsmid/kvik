@@ -459,6 +459,14 @@ impl Env {
         self
     }
 
+    /// This environment for the store in `dir`, whose new files follow those it has (`format.md` A.13).
+    pub(crate) fn of_store(mut self, dir: &std::path::Path) -> Self {
+        if let Some(fs) = self.fs.of_store(dir) {
+            self.fs = fs;
+        }
+        self
+    }
+
     /// A test environment: the given manual clock, an in-memory file system,
     /// a fixed boot identity, a fixed tzdata release and deterministic
     /// entropy.

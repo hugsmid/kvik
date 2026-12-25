@@ -21,7 +21,7 @@ impl RunTask<'_> {
             self.census.ranges.iter().map(|r| (r.0, r.1)).collect();
         self.census.expect.names = plan.names;
         self.census.batches = std::collections::BTreeMap::new();
-        self.stage = Stage::Verify(Box::new(Check::new(written, &ranges)));
+        self.stage = Stage::Verify(Box::new(Check::new(written, &ranges, self.cap)));
         Ok(())
     }
 

@@ -107,6 +107,8 @@ struct Entry {
     len: u64,
     /// Bytes of the pass before it.
     before: u64,
+    /// The compacted file's repairs before its read (Q-11994).
+    repairs: u64,
 }
 
 #[derive(Debug)]
@@ -383,7 +385,12 @@ impl Scrub {
             .into_iter()
             .map(|item| {
                 let len = self.len_of(item.key);
-                let e = Entry { item, len, before };
+                let e = Entry {
+                    item,
+                    len,
+                    before,
+                    repairs: 0,
+                };
                 before = before.saturating_add(len);
                 e
             })
@@ -505,7 +512,9 @@ impl Scrub {
         }
     }
 
-    fn begin(&mut self, entry: Entry, why: Why, second: bool) {
+    fn begin(&mut self, mut entry: Entry, why: Why, second: bool) {
+        // Before the open: a repair after it must not be marked by what the old file held.
+        entry.repairs = self.repairs(entry.item.key);
         let path = self.path(entry.item.key);
         self.work = match DeviceReadBack::start(&*self.fs, &path, entry.item.hash, self.now()) {
             Ok(rb) => Work::Read(Box::new(Reading {
@@ -528,6 +537,7 @@ impl Scrub {
             item,
             len: self.len_of(item.key),
             before,
+            repairs: 0,
         };
         match self.source.look(item.key) {
             None => {

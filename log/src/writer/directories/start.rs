@@ -16,7 +16,7 @@ use crate::directory::catalogue::{Catalogue, DESCRIBE_STEP, Describe, read_trail
 use crate::directory::logdir::{Group, Root, SegmentRecord};
 use crate::directory::{self, DerivedError, Family};
 use crate::fs::read_file;
-use crate::manifest::{MAX_MANIFEST_FILE, read_manifest};
+use crate::manifest::read_manifest;
 use crate::name::SegmentName;
 use crate::store::{LOG_DIR, MANIFEST};
 
@@ -166,7 +166,7 @@ impl Directories {
         let fs = self.fs.clone();
         let fs = &*fs;
         directory::remove_temporaries(fs, &self.dir)?;
-        let manifest = read_file(fs, &self.dir.join(MANIFEST), MAX_MANIFEST_FILE).and_then(|b| {
+        let manifest = crate::manifest::read_path(fs, &self.dir.join(MANIFEST)).and_then(|b| {
             let m = read_manifest(&b, &self.store_id).map_err(std::io::Error::other)?;
             Ok((m, b))
         });

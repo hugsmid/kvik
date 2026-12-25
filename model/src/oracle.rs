@@ -46,7 +46,7 @@ pub fn window(p: &Params, all: &[(Nanos, Value)], start: Nanos, end: Nanos, now:
         let observed = p.timing == crate::registry::Timing::Observed;
         let ready: Vec<(Nanos, Value)> = all
             .iter()
-            .filter(|(t, _)| !observed || t + iv.length <= now)
+            .filter(|(t, _)| !observed || t.saturating_add(iv.length) <= now)
             .cloned()
             .collect();
         let mut n = Node::empty(p.kind, start, end);
@@ -140,15 +140,17 @@ pub fn rate(
     if bounds.len() < 2 {
         return None;
     }
-    let elapsed = bounds[bounds.len() - 1] - bounds[0];
-    let long = bounds
-        .windows(2)
-        .any(|w| p.staleness.is_some_and(|s| w[1] - w[0] > s));
+    let apart = |a: Nanos, b: Nanos| i128::from(b) - i128::from(a);
+    let elapsed = apart(bounds[0], bounds[bounds.len() - 1]);
+    let long = bounds.windows(2).any(|w| {
+        p.staleness
+            .is_some_and(|s| apart(w[0], w[1]) > i128::from(s))
+    });
     let Body::Counter { increase, .. } = window(p, all, start, end, now).body else {
         return None;
     };
     Some((
-        increase * exact_ns(i128::from(SECOND)) / exact_ns(i128::from(elapsed)),
+        increase * exact_ns(i128::from(SECOND)) / exact_ns(elapsed),
         long,
     ))
 }

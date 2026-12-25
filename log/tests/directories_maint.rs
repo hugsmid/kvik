@@ -243,10 +243,10 @@ impl kvik_log::writer::SealHook for Dropper {
     ) -> Option<kvik_log::writer::SeriesEntries> {
         None
     }
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         drop(self.0.lock().unwrap().take());
         self.1.store(true, Ordering::SeqCst);
-        Some((0, false))
+        Some((0, false, Vec::new()))
     }
 }
 
@@ -296,7 +296,7 @@ impl kvik_log::writer::SealHook for Panics {
     ) -> Option<kvik_log::writer::SeriesEntries> {
         panic!("a hook that fails")
     }
-    fn health(&self) -> Option<(u8, bool)> {
+    fn health(&self) -> Option<(u8, bool, Vec<u16>)> {
         panic!("a hook that fails")
     }
 }

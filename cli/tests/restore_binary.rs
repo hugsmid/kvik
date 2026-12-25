@@ -11,9 +11,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::block_on;
+use common::{Refusing, block_on, listed};
+use kvik::env::Env;
 use kvik::{
-    BackupError, BackupSink, Encryption, Kind, Outcome, Reading, SeriesSpec, Store, StoreConfig,
+    BackupSink, Encryption, Kind, OpenError, Outcome, Reading, SeriesSpec, Store, StoreConfig,
     Timestamp, Value, ValueType,
 };
 use kvik_sink::S3Sink;
@@ -75,7 +76,13 @@ struct Ran {
 
 /// Runs the tool with `vars` alone of the variables it reads; its output must hold no secret, whole or cut off.
 fn kvik(args: &[&str], vars: &[(&str, &str)]) -> Ran {
+    kvik_in(Path::new("."), args, vars)
+}
+
+/// [`kvik`] with `cwd` as its working directory.
+fn kvik_in(cwd: &Path, args: &[&str], vars: &[(&str, &str)]) -> Ran {
     let mut c = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    c.current_dir(cwd);
     for name in VARS {
         c.env_remove(name);
     }
@@ -97,6 +104,7 @@ fn kvik(args: &[&str], vars: &[(&str, &str)]) -> Ran {
 /// A restore into `store` of `dir`, from the server on `port`.
 struct Restore<'a> {
     dir: &'a Dir,
+    store: PathBuf,
     port: u16,
     bucket: &'a str,
     key: &'a str,
@@ -109,6 +117,7 @@ impl<'a> Restore<'a> {
         let c = fake_credentials();
         Restore {
             dir,
+            store: dir.join("restored"),
             port,
             bucket: FAKE_BUCKET,
             key: "key",
@@ -127,17 +136,20 @@ impl<'a> Restore<'a> {
     }
 
     fn run(&self) -> Ran {
-        let store = self.dir.join("restored");
+        self.run_in(Path::new("."))
+    }
+
+    fn run_in(&self, cwd: &Path) -> Ran {
         let key = self.dir.join(self.key);
         let endpoint = format!("http://127.0.0.1:{}", self.port);
-        let mut args = vec!["restore", "--store", store.to_str().unwrap()];
+        let mut args = vec!["restore", "--store", self.store.to_str().unwrap()];
         args.extend(["--bucket", self.bucket, "--region", FAKE_REGION]);
         args.extend(["--endpoint", &endpoint, "--key-file", key.to_str().unwrap()]);
         if self.drill {
             args.push("--drill");
         }
         let vars: Vec<_> = self.vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        kvik(&args, &vars)
+        kvik_in(cwd, &args, &vars)
     }
 }
 
@@ -154,22 +166,38 @@ fn rows(store: &Path) -> String {
     rows.join("\n")
 }
 
-/// Writes 200 readings to a store in `dir` that backs up to `bucket` over HTTP, and deletes it once they are
-/// uploaded; returns the server's port and the store's rows.
+/// Writes 200 readings to a store in `dir`, backs it up to `bucket` over HTTP and deletes it; returns the server's
+/// port and the store's rows. Two segments hold 100 readings each, the first with the definitions too, and a third a
+/// reading of another series. The bucket's records name all three, and it holds no compacted file.
 fn backed_up(dir: &Dir, bucket: &FakeBucket) -> (u16, String) {
     let port = serve(bucket.clone(), Mode::Serve);
     let source = dir.join("source");
-    let mut config = StoreConfig::new(&source, "Etc/UTC")
-        .create_if_missing(true)
-        .compaction(kvik::CompactionConfig::default().enabled(true));
-    config.log.segment_size = 16 << 20;
-    config.log.seal_interval = Duration::from_millis(100);
-    let store = block_on(Store::open(config)).unwrap();
-    let kind = Kind::Gauge {
-        value: ValueType::F64,
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let wait = |what: &str| {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
     };
-    let id = block_on(store.define_series(SeriesSpec::new(SERIES, kind, "W"))).unwrap();
-    let emit = |range: std::ops::Range<i64>| {
+    let open = |seal: Option<Duration>| {
+        let mut env = Env::system();
+        env.fs = Refusing::compacted_files(env.fs);
+        let mut config = StoreConfig::new(&source, "Etc/UTC")
+            .create_if_missing(true)
+            .compaction(kvik::CompactionConfig::default().enabled(true))
+            .env(env);
+        config.log.segment_size = 16 << 20;
+        if let Some(d) = seal {
+            config.log.seal_interval = d;
+        }
+        loop {
+            match block_on(Store::open(config.clone())) {
+                Ok(store) => return store,
+                // A process another test starts holds a copy of the lock file's descriptor from its fork to its exec.
+                Err(OpenError::Locked) => wait("the store stayed locked"),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    };
+    let emit = |store: &Store, id, range: std::ops::Range<i64>| {
         let batch: Vec<Reading> = range
             .map(|i| {
                 let t = Timestamp(common::T0 + i * common::S);
@@ -182,24 +210,37 @@ fn backed_up(dir: &Dir, bucket: &FakeBucket) -> (u16, String) {
             other => panic!("{other:?}"),
         }
     };
-    emit(0..100);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let wait = |what: &str| {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(20));
+    // The default seal interval is minutes: the definitions and the first readings stay in one segment.
+    let store = open(None);
+    let define = |name: &str| {
+        let kind = Kind::Gauge {
+            value: ValueType::F64,
+        };
+        block_on(store.define_series(SeriesSpec::new(name, kind, "W"))).unwrap()
     };
-    loop {
-        let mut config = bucket.config().with_plain_http(false);
-        config.endpoint = format!("http://127.0.0.1:{port}");
-        let sink = S3Sink::new(config).unwrap();
-        match block_on(store.attach_backup(sink, Encryption::Key(KEY))) {
-            Ok(()) => break,
-            // Until the manifest lists a sealed segment (Q-10520).
-            Err(BackupError::NotSupportedYet { .. }) => wait("no segment was listed"),
-            Err(e) => panic!("{e}"),
+    let (id, after) = (define(SERIES), define("site/meter/after"));
+    emit(&store, id, 0..100);
+    block_on(store.shutdown()).unwrap();
+    drop(store);
+    let store = open(Some(Duration::from_millis(100)));
+    let fs = Env::system().fs;
+    let await_listed = |n: usize| {
+        while listed(&*fs, &source) < n {
+            wait("a segment was not listed");
         }
-    }
-    let last = emit(100..200);
+    };
+    await_listed(1);
+    let last = emit(&store, id, 100..200);
+    await_listed(2);
+    // The last record goes up only once a later one is written (Q-10521), and a segment is restored only with its
+    // copy record: this segment's records follow those of the readings.
+    emit(&store, after, 0..1);
+    // Before the attach, so that every listing goes up before the first copy record.
+    await_listed(3);
+    let mut config = bucket.config().with_plain_http(false);
+    config.endpoint = format!("http://127.0.0.1:{port}");
+    let sink = S3Sink::new(config).unwrap();
+    block_on(store.attach_backup(sink, Encryption::Key(KEY))).unwrap();
     while store.stats().backup.backed_up_through < Some(last) {
         wait("the readings were not uploaded");
     }
@@ -243,7 +284,7 @@ fn a_full_restore_by_the_binary_brings_back_a_deleted_store_and_verifies() {
         "Etc/UTC",
     )))
     .unwrap();
-    let r = store.stats().restore;
+    let r = store.stats().restore.report.unwrap();
     assert!(!r.drill && r.generation >= 1, "{r:?}");
     block_on(store.shutdown()).unwrap();
 }
@@ -335,8 +376,12 @@ fn a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when
             let head = format!("{what} of {} done with 1 range lost: ", store.display());
             assert!(lines[0].starts_with(&head), "{}", ran.out);
             assert!(lines[1].starts_with("read generation 0, "), "{}", ran.out);
-            assert!(lines[2].starts_with("last fact committed at "));
-            assert!(lines[3].starts_with("lost 0:1..0:"), "{}", ran.out);
+            assert!(
+                lines[2].starts_with("last fact committed at 2"),
+                "{}",
+                ran.out
+            );
+            assert_eq!(lines[3], "lost 0:1..0:102", "{}", ran.out);
             assert!(lines[4].starts_with("next: kvik verify"), "{}", ran.out);
             assert_eq!(lines.len(), 5, "{}", ran.out);
             assert!(ran.err.contains("not a whole restore"), "{}", ran.err);
@@ -425,6 +470,133 @@ fn missing_credentials_exit_2_name_the_variable_and_contact_nothing() {
     assert_eq!(bucket.count(FakeOp::Any), 0);
 }
 
+/// Every path under `dir`, relative to it.
+fn listing(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(d) = left.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            found.push(p.strip_prefix(dir).unwrap().to_path_buf());
+            if p.is_dir() {
+                left.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_full_restore_over_a_store_in_service_exits_1_says_so_and_sends_no_request() {
+    let (dir, bucket) = (Dir::new("in-service"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let restore = Restore {
+        drill: false,
+        ..Restore::drill(&dir, port)
+    };
+    assert_eq!(restore.run().code, 0);
+    let store = dir.join("restored");
+    let s = block_on(Store::open(StoreConfig::new(&store, "Etc/UTC"))).unwrap();
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let before = (listing(&store), bucket.keys(), bucket.count(FakeOp::Any));
+    let ran = restore.run();
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("in service since"), "{}", ran.err);
+    assert!(ran.err.contains("new or empty directory"), "{}", ran.err);
+    assert_eq!(ran.out, "");
+    let after = (listing(&store), bucket.keys(), bucket.count(FakeOp::Any));
+    assert_eq!(after, before);
+    let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);
+    assert_eq!(v.code, 0, "{}{}", v.out, v.err);
+}
+
+#[test]
+fn a_restore_into_a_directory_of_a_live_store_exits_1_and_creates_nothing() {
+    let (dir, bucket) = (Dir::new("inside"), FakeBucket::new());
+    let port = serve(bucket.clone(), Mode::Serve);
+    let live = dir.join("live");
+    let config = StoreConfig::new(&live, "Etc/UTC").create_if_missing(true);
+    let s = block_on(Store::open(config)).unwrap();
+    for (inside, drill) in [("restored", true), ("data/restored", false)] {
+        let ran = Restore {
+            drill,
+            store: live.join(inside),
+            ..Restore::drill(&dir, port)
+        }
+        .run();
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert!(ran.err.contains("inside the store in"), "{}", ran.err);
+        assert!(ran.err.contains("a directory outside it"), "{}", ran.err);
+        assert!(!live.join(inside).exists());
+    }
+    assert_eq!(bucket.count(FakeOp::Any), 0);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it() {
+    let (dir, bucket) = (Dir::new("beside"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let live = dir.join("live");
+    let config = StoreConfig::new(&live, "Etc/UTC").create_if_missing(true);
+    let s = block_on(Store::open(config)).unwrap();
+    block_on(s.shutdown()).unwrap();
+    let before = listing(&live);
+    let restore = |store: &str, drill| {
+        Restore {
+            drill,
+            store: store.into(),
+            ..Restore::drill(&dir, port)
+        }
+        .run_in(&live)
+    };
+    for (name, drill) in [("today", true), ("full", false)] {
+        let ran = restore(&format!("../restores/{name}"), drill);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let restored = dir.join("restores").join(name);
+        assert!(restored.join("STORE").is_file());
+        assert_eq!(listing(&live), before);
+        let v = kvik(&["verify", "--store", restored.to_str().unwrap()], &[]);
+        assert_eq!(v.code, 0, "{}{}", v.out, v.err);
+    }
+    let asked = bucket.count(FakeOp::Any);
+    for inside in [
+        "restored",
+        "a/../restored",
+        "../live/restored",
+        "new/../../live/restored",
+    ] {
+        for drill in [true, false] {
+            let ran = restore(inside, drill);
+            assert_eq!(ran.code, 1, "{inside}: {}", ran.err);
+            assert!(ran.err.contains("inside the store in"), "{}", ran.err);
+            assert_eq!(listing(&live), before, "{inside}");
+        }
+    }
+    assert_eq!(bucket.count(FakeOp::Any), asked);
+}
+
+#[test]
+fn a_restore_into_the_working_directory_can_be_run_again() {
+    for drill in [true, false] {
+        let (dir, bucket) = (Dir::new(&format!("dot-{drill}")), FakeBucket::new());
+        let (port, _) = backed_up(&dir, &bucket);
+        let cwd = dir.join("restored");
+        std::fs::create_dir(&cwd).unwrap();
+        let restore = Restore {
+            drill,
+            store: ".".into(),
+            ..Restore::drill(&dir, port)
+        };
+        let first = restore.run_in(&cwd);
+        assert_eq!(first.code, 0, "{}", first.err);
+        let again = restore.run_in(&cwd);
+        assert_eq!((again.code, &again.out), (0, &first.out), "{}", again.err);
+    }
+}
+
 #[test]
 fn a_non_empty_target_exits_1_and_changes_nothing() {
     let (dir, bucket) = (Dir::new("not-empty"), FakeBucket::new());
@@ -441,6 +613,7 @@ fn a_non_empty_target_exits_1_and_changes_nothing() {
         assert_eq!(ran.code, 1, "{}", ran.err);
         assert!(ran.err.contains("empty directory"), "{}", ran.err);
         assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        assert_eq!(listing(&dir.join("restored")), [PathBuf::from("notes")]);
     }
     assert_eq!(bucket.count(FakeOp::Any), 0);
 }

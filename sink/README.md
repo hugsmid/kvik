@@ -20,7 +20,7 @@ for tests.
   `allow_plain_http` is set.
 - **`fake::FakeBucket`**: the same protocol subset in memory, at the transport seam. It checks signatures, payload
   hashes and checksums, honours conditional writes, serves ranges and pages listings, and injects faults: server errors
-  (also with a given error code), timeouts before and after a request is applied, requests held unanswered, cut uploads,
+  (also with a given error code), timeouts before and after a request is applied, requests held unanswered (all, or some uploads), cut uploads,
   truncated downloads, a bucket that stores other bytes, one that trusts the sent hash, one that reports none, damage in
   the bucket and lagging listings.
 - **`verify`**: `upload` and `check` give a `Verified` only after the bucket reports the expected hash;

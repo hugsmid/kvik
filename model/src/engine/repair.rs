@@ -274,9 +274,17 @@ impl Model {
                 seen: Vec::new(),
             },
         });
-        // Q-12005: `repair_done`'s note ends with the loss it ended.
+        self.forget_done(l);
+    }
+
+    /// Drops `repair_done`'s note for every identity the closed loss `l`
+    /// stands for (Q-12005, Q-12171).
+    pub(super) fn forget_done(&mut self, l: &Loss) {
         if let Some(v) = self.vol.as_mut() {
             v.resend_done.remove(&l.identity);
+            for id in &l.absorbed {
+                v.resend_done.remove(id);
+            }
         }
     }
 
@@ -614,12 +622,14 @@ impl Model {
         // An object judged lost that answers again restores its open loss in
         // full (stage 1) and is looked up again from then on; one whose loss
         // is closed stays closed and judged (Q-246, Q-600).
+        let withdrawn = self.disk.withdrawn();
         let back: Vec<FileId> = self
             .disk
             .judged_lost
             .iter()
             .copied()
-            .filter(|f| self.disk.in_bucket(*f))
+            // An object of a withdrawn segment restores nothing.
+            .filter(|f| self.disk.in_bucket(*f) && !withdrawn.contains(f))
             .collect();
         for f in back {
             if self.close_restored(f) > 0 {

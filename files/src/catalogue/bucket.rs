@@ -41,6 +41,9 @@ impl Catalogue {
     }
 
     fn latest_finding(&self, f: FileRef, of: impl Fn(Reason) -> bool) -> Option<(u64, Reason)> {
+        if self.is_withdrawn(f) {
+            return None;
+        }
         self.findings.get(&f)?.iter().rev().find_map(|e| {
             let r = *self.finding_reasons.get(e)?;
             let open = of(r)
@@ -55,6 +58,12 @@ impl Catalogue {
     /// The latest finding about `f`'s copy in the bucket that no later copy settled, with its identity epoch.
     pub fn bucket_finding(&self, f: FileRef) -> Option<(u64, Reason)> {
         self.latest_finding(f, in_bucket)
+    }
+
+    /// The latest uncleared finding about a copy of `f` that is not in the bucket (reasons 1 and 2), with its identity
+    /// epoch.
+    pub fn local_finding(&self, f: FileRef) -> Option<(u64, Reason)> {
+        self.latest_finding(f, |r| !in_bucket(r))
     }
 
     /// The latest uncleared finding that says `f`'s hot file is damaged (reason 1), by identity epoch.

@@ -9,7 +9,7 @@ pub(super) fn verify_manifest(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file(fs, &store.join(rel), MAX_MANIFEST_FILE) {
+    let bytes = match kvik_log::manifest::read_path(fs, &store.join(rel)) {
         Ok(b) => b,
         Err(e) => {
             row.fail(

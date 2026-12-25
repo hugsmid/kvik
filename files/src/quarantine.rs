@@ -72,6 +72,26 @@ impl Quarantine {
     }
 }
 
+/// The first critical field of a quarantine record that A.14 does not define: a version refusal, as the log's parser
+/// makes it. Its other checks stay the view's (Q-13090).
+pub(crate) fn undefined_field(b: &Body) -> Option<Element> {
+    match b {
+        Body::Other {
+            record_type: t @ record_type::QUARANTINE,
+            fields,
+            ..
+        } => fields
+            .iter()
+            .map(|(id, _)| *id)
+            .find(|id| !matches!(id, 1..=3 | 0x8000..))
+            .map(|field| Element::Field {
+                entry_type: *t,
+                field,
+            }),
+        _ => None,
+    }
+}
+
 fn decode(fields: &[(u16, Vec<u8>)]) -> Result<Quarantine, RecordError> {
     let mut v: [Option<&[u8]>; 3] = [None; 3];
     for (id, value) in fields {

@@ -12,7 +12,8 @@ cargo test --locked
 bash scripts/comment-check.sh
 ```
 CI checks formatting, lints and documentation on Linux, runs the tests on Linux, macOS and Windows, split by package
-into the shards listed in `.github/test-shards.sh`, and runs the property tests in release mode with many more cases
+into the shards listed in `.github/test-shards.sh`, repeats kvik's tests with the `jiff` feature on Linux and Windows,
+and runs the property tests in release mode with many more cases
 on Linux: 10,000 on every change and 40,000 nightly, split into the shards listed in `.github/deep-shards.sh`. Each
 deep job checks that every test is in exactly one shard; tests of a new invariant go to the last invariants shard
 unless the table names them, so give a slow group a place there.

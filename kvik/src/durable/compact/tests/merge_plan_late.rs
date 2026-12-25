@@ -187,3 +187,22 @@ fn the_weeks_merged_are_those_with_a_live_week_file() {
         Some((D, WEEK))
     );
 }
+
+#[test]
+fn the_parts_of_a_split_period_count_once_in_the_late_overlap() {
+    let now = D + 2 * DAY;
+    let split = |late: u64| {
+        let mut files = day_with_late(late, HOUR, D + DAY);
+        for id in 2..=6 {
+            let mut part = files[0].clone();
+            part.description.file_id = id;
+            files.push(part);
+        }
+        files
+    };
+    for late in [1, 3] {
+        assert_eq!(next_merge(&split(late), now, ON), None, "{late} late files");
+    }
+    let p = next_merge(&split(4), now, ON).unwrap();
+    assert_eq!((p.level, p.files.len()), (Level::Day, 10));
+}
