@@ -15642,6 +15642,7 @@ What a living reader makes of the lowest segment it holds of a generation, again
 | left, and one of its generation is there above it | judges by that one | the same |
 | left with none of its generation there, recorded released | whole, and says the release | `Released` once (Q-12937), then the same |
 | the same, but it cannot be let go (Q-13255) | whole, and says the release | the hole, incomplete |
+| was let go in the same lookup, with a released one, while an earlier generation's stays | judges by the lowest that is there | the same, by the lowest it still holds |
 | left with none there and no record, no fact taken from it | whole, no hole | the same |
 | the same, a fact taken from it | whole, no hole | the hole, incomplete: it knows that facts stood there (Q-1066) |
 
@@ -15650,7 +15651,8 @@ So a segment that left tells a living reader no more than a new one is told, unl
 `a_hole_below_a_released_generation_stands_until_its_segments_leave`,
 `segments_gone_with_no_record_above_a_released_one_leave_no_hole`,
 `a_released_segment_that_cannot_be_let_go_is_not_said_at_every_lookup`,
-`a_released_segment_let_go_beside_one_that_stays_is_said_once` and
+`a_released_segment_let_go_beside_one_that_stays_is_said_once`,
+`a_segment_let_go_while_one_that_stays_is_judged_leaves_its_generation_to_the_next` and
 `the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it`.
 **Settle by.** Review.
 

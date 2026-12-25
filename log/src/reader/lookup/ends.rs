@@ -125,17 +125,26 @@ impl LogReader {
         lows.retain(|n| !past_mark(n, &p.mark));
         for mut n in lows {
             loop {
+                let slot = self.caches.spans().and_then(|s| s.slot_of(n.file_id));
+                // Let go since `lows` was taken, by a release that another slot outlived.
+                if slot.is_none() && !tail.contains(&n) {
+                    if let e @ ReaderError::Released { .. } =
+                        self.missing_or_released(n.file_id, n.generation)
+                    {
+                        return Err(e);
+                    }
+                    let Some(next) = self.lowest_now(n.generation, tail) else {
+                        break;
+                    };
+                    n = next;
+                    continue;
+                }
                 let stands = self.range_hole(&[n], true, p.lost)?;
                 if stands.is_none() && self.verified.base((n.generation, n.file_id)).is_some() {
                     break;
                 }
                 // Of one that left since, the next one tells.
-                let slot = self.caches.spans().and_then(|s| s.slot_of(n.file_id));
-                let left = match slot {
-                    Some(k) => !self.slot_there(k, &Seen::none()),
-                    // Let go since `lows` was taken, by a release that another slot outlived.
-                    None => !tail.contains(&n),
-                };
+                let left = slot.is_some_and(|k| !self.slot_there(k, &Seen::none()));
                 match self.next_there(n.file_id, tail).filter(|_| left) {
                     Some(next) if next.generation == n.generation => n = next,
                     _ => {
@@ -168,6 +177,15 @@ impl LogReader {
             }
         }
         Ok(())
+    }
+
+    /// The lowest segment of `generation` that the summary, else `tail`, holds; `None` once the summary was given up.
+    fn lowest_now(&self, generation: u32, tail: &[SegmentName]) -> Option<SegmentName> {
+        let spans = self.caches.spans()?;
+        let slots = spans.lowest_of_each().into_iter();
+        let mut held = slots.filter_map(|k| spans.name(k));
+        let of = |n: &SegmentName| n.generation == generation;
+        held.find(of).or_else(|| tail.iter().copied().find(of))
     }
 
     /// The first segment above slot `file_id` that is there: a slot's, else the first of `tail`.
