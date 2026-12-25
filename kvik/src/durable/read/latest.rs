@@ -510,7 +510,7 @@ fn search(
 }
 
 /// A live fact searched for, kept while it is the answer: while its series folds no further fact, under the same reset
-/// stamp and bounds, for a `now` from the one it was found at up to the first time a fact the search saw ahead of it
+/// stamp, losses and bounds, for a `now` from the one it was found at up to the first time a fact the search saw ahead of it
 /// may become live (the query design's section 4: the reader finds the next value once).
 #[derive(Clone, Debug)]
 pub(crate) struct Searched {
@@ -518,9 +518,17 @@ pub(crate) struct Searched {
     stamp: LogStamp,
     /// [`Below::version`]: a file listed again changes neither of the two above.
     bounds: u64,
+    losses: Losses,
     from: i64,
     until: i64,
     found: Option<Stored>,
+}
+
+/// How many ranges a view knows closed and recorded lost: a loss after a state broke changes nothing else of it.
+type Losses = (usize, usize);
+
+fn losses_known(v: &View) -> Losses {
+    (v.closed_taken, v.lost_ranges().len())
 }
 
 /// [`search`], or the fact a search found before while it still holds.
@@ -535,9 +543,12 @@ fn searched(
     let facts = v.latest().fact_count(id);
     let stamp = v.state().stamp;
     let bounds = v.latest().below.version();
+    let losses = losses_known(v);
     let kept = || {
         r.searched(id).filter(|s| {
-            (s.facts, s.stamp, s.bounds) == (facts, stamp, bounds) && s.from <= now && now < s.until
+            (s.facts, s.stamp, s.bounds, s.losses) == (facts, stamp, bounds, losses)
+                && s.from <= now
+                && now < s.until
         })
     };
     if let Some(s) = kept() {
@@ -572,6 +583,7 @@ fn searched(
             facts,
             stamp,
             bounds,
+            losses,
             from: now,
             until,
             found: found.clone(),
@@ -625,9 +637,11 @@ pub(crate) fn live(
     let latest = v.latest();
     if latest.broken() {
         let facts = v.index().ok_or(QueryError::CutExpired)?;
-        let found = windows::live_fact(facts, id, now).map_err(crate::backend::Error::query)?;
-        let bound = latest.below.bound(id.0);
-        if bound.is_none_or(|b| found.is_some_and(|s| s.row.t > b)) {
+        let above = |b| -> Result<bool, QueryError> {
+            let found = windows::live_fact(facts, id, now).map_err(crate::backend::Error::query)?;
+            Ok(found.is_some_and(|s| s.row.t > b))
+        };
+        if latest.below.bound(id.0).map_or(Ok(true), above)? {
             return windows::live_in(facts, r.clocks(), id, now)
                 .map_err(crate::backend::Error::query);
         }
@@ -639,7 +653,7 @@ pub(crate) fn live(
         if p.timing == KmTiming::Forecast {
             return Ok(Live::None);
         }
-        let fact = search(r, v, series, &p, (now, None))?;
+        let fact = searched(r, v, series, &p, now)?;
         return Ok(fact.map_or(Live::None, |s| {
             windows::live_with(&p, r.clocks(), id, &s, now)
         }));

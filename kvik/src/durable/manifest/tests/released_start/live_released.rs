@@ -9,7 +9,7 @@ use kvik_log::entries::Entry;
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 
 use super::executor::DAY;
-use super::live_reseed::{Gone, opened, pass_over};
+use super::live_reseed::{Called, Gone, TEN_HOURS, pass_over};
 use super::lost_file::{damage, live_compacted};
 use super::tail_from::history;
 use super::*;
@@ -25,6 +25,7 @@ use crate::series::{ChangedAtKind, IntervalLength};
 use crate::store::Reader;
 use crate::types::Quality;
 
+mod broken;
 mod directory;
 mod histories;
 
@@ -122,14 +123,8 @@ fn restart(r: &Rig, w: Arc<Writer>, seeded: bool) -> Arc<Writer> {
     w
 }
 
-/// `n` series whose only facts lie in the first of three sealed segments; the newest fact of [`kept`] lies in the last.
-fn quiet_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId, Vec<SeriesId>) {
-    let (r, w, main) = sealed_store(name, 0);
-    let specs: Vec<SeriesSpec> = (0..=n)
-        .map(|k| SeriesSpec::new(format!("q/s/{k}"), Kind::Text, ""))
-        .collect();
-    let (w, mut ids) = define_many(&r, w, &specs);
-    let kept = ids.pop().unwrap();
+/// One fact of each of `ids`, the k-th at `k`.
+fn emit_quiet(r: &Rig, w: &Arc<Writer>, ids: &[SeriesId]) {
     for (k, part) in ids.chunks(1_000).enumerate() {
         let rs: Vec<Reading> = part
             .iter()
@@ -139,8 +134,19 @@ fn quiet_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId, Vec<SeriesI
                 Reading::new(*id, Timestamp(t), Value::Text(format!("QUIET-{t}")))
             })
             .collect();
-        ticking(&r, || wait(w.emit(&rs, Intent::Normal, true).unwrap()));
+        ticking(r, || wait(w.emit(&rs, Intent::Normal, true).unwrap()));
     }
+}
+
+/// `n` series whose only facts lie in the first of three sealed segments; the newest fact of [`kept`] lies in the last.
+fn quiet_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId, Vec<SeriesId>) {
+    let (r, w, main) = sealed_store(name, 0);
+    let specs: Vec<SeriesSpec> = (0..=n)
+        .map(|k| SeriesSpec::new(format!("q/s/{k}"), Kind::Text, ""))
+        .collect();
+    let (w, mut ids) = define_many(&r, w, &specs);
+    let kept = ids.pop().unwrap();
+    emit_quiet(&r, &w, &ids);
     seal_one(&r, &w, main, 0);
     seal_one(&r, &w, main, 1);
     ticking(&r, || emit(&w, kept, 500, "KEPT"));
@@ -248,41 +254,53 @@ fn the_latest_t_of_a_series_counts_its_released_facts() {
     w.shutdown().unwrap();
 }
 
+fn session_over_a_reseed(n: usize, how: Gone, seeded: bool) {
+    let what = format!("n {n}, {how:?}, seeded {seeded}");
+    let name = format!("live-released-session-{n}-{how:?}-{seeded}");
+    let (r, w, id) = sealed_store(&name, 0);
+    let names = std::iter::once("a/c/other".into()).chain((0..n).map(|k| format!("q/s/{k}")));
+    let specs: Vec<_> = names.map(|x| SeriesSpec::new(x, Kind::Text, "")).collect();
+    let (w, mut quiet) = define_many(&r, w, &specs);
+    let other = quiet.remove(0);
+    seal_one(&r, &w, id, 0);
+    let mut c = Called::open(&r, TEN_HOURS, &[Query::Latest(Selection::all())]);
+    emit_quiet(&r, &w, &quiet);
+    pass_over(&r, &w, [id, other], &mut c, how);
+    if !seeded {
+        void(&r);
+    }
+    for t in [1_001, 1_002] {
+        let mut batches = 0;
+        for _ in 0..60 {
+            r.clock.advance(Duration::from_secs(1_200));
+            batches += u32::from(c.call());
+            assert!(c.errors.is_empty(), "{what}: {:?}", c.errors);
+        }
+        assert!(batches > 0, "{what}");
+        let reader = open_reader(&r);
+        let snap = reader.snapshot().unwrap();
+        let ids = [id, other].into_iter().chain(quiet.iter().copied());
+        let want: Vec<_> = ids.map(|x| (x, snap.live(x).unwrap())).collect();
+        assert!(
+            c.held[&c.ids[0]].latest.as_ref() == Some(&want),
+            "{what}: the session holds what a snapshot gives"
+        );
+        for (k, (_, l)) in want[2..].iter().enumerate() {
+            let k = k as i64;
+            assert_eq!(value(&Ok(l.clone())), note(k, &format!("QUIET-{k}")));
+        }
+        emit(&w, id, DAY * 2 + t, "LATER");
+    }
+    w.shutdown().unwrap();
+}
+
 #[test]
-fn a_session_holding_latest_on_a_quiet_series_keeps_answering_after_a_reseed() {
-    for how in [Gone::Released, Gone::Removed] {
-        for seeded in [true, false] {
-            let what = format!("{how:?}, seeded {seeded}");
-            let name = format!("live-released-session-{how:?}-{seeded}");
-            let (r, w, [id, other], mut c) =
-                opened(&name, |_, _| vec![Query::Latest(Selection::all())]);
-            let quiet = ticking(&r, || {
-                let q = w.define(&SeriesSpec::new("q/s/0", Kind::Text, "")).unwrap();
-                emit(&w, q, 12, "QUIET");
-                q
-            });
-            pass_over(&r, &w, [id, other], &mut c, how);
-            if !seeded {
-                void(&r);
+fn a_session_holding_latest_on_n_quiet_series_keeps_answering_after_a_reseed() {
+    for n in [1, 100, 10_000] {
+        for how in [Gone::Released, Gone::Removed] {
+            for seeded in [true, false] {
+                session_over_a_reseed(n, how, seeded);
             }
-            for t in [1_001, 1_002] {
-                let mut batches = 0;
-                for _ in 0..60 {
-                    r.clock.advance(Duration::from_secs(1_200));
-                    batches += u32::from(c.call());
-                    assert!(c.errors.is_empty(), "{what}: {:?}", c.errors);
-                }
-                assert!(batches > 0, "{what}");
-                let reader = open_reader(&r);
-                let snap = reader.snapshot().unwrap();
-                let want: Vec<_> = [id, other, quiet]
-                    .map(|x| (x, snap.live(x).unwrap()))
-                    .to_vec();
-                assert_eq!(c.held[&c.ids[0]].latest.as_ref(), Some(&want), "{what}");
-                assert_eq!(value(&Ok(want[2].1.clone())), note(12, "QUIET"), "{what}");
-                emit(&w, id, DAY * 2 + t, "LATER");
-            }
-            w.shutdown().unwrap();
         }
     }
 }
@@ -310,6 +328,19 @@ fn one_released_series_does_not_fail_the_latest_of_the_others() {
             }
         }
         w.shutdown().unwrap();
+    }
+}
+
+/// Damages the batch of the log that holds `text`.
+fn damage_log(r: &Rig, text: &str) {
+    for p in r.fs.paths() {
+        if p.starts_with(r.dir.join(LOG_DIR))
+            && let Some(at) =
+                r.fs.read(&p)
+                    .and_then(|b| b.windows(text.len()).position(|w| w == text.as_bytes()))
+        {
+            r.fs.poke(&p, at, b"X");
+        }
     }
 }
 
@@ -482,15 +513,7 @@ fn a_broken_state_over_a_released_prefix_still_finds_the_released_fact() {
         let new = open_reader(&r);
         new.refresh().unwrap();
         held.refresh().unwrap();
-        for p in r.fs.paths() {
-            if p.starts_with(r.dir.join(LOG_DIR))
-                && let Some(at) =
-                    r.fs.read(&p)
-                        .and_then(|b| b.windows(5).position(|w| w == b"SEG-2"))
-            {
-                r.fs.poke(&p, at, b"X");
-            }
-        }
+        damage_log(&r, "SEG-2");
         for (of, reader) in [("held", &held), ("new", &new)] {
             durable(reader).find_losses().unwrap();
             reader.refresh().unwrap();

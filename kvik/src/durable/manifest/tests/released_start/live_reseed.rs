@@ -22,7 +22,7 @@ use crate::types::Position;
 
 /// The clock's step between two calls: inside the default `cut_max_age`, so the session never closes `Idle`.
 const STEP: Duration = Duration::from_secs(20 * 60);
-const TEN_HOURS: Duration = Duration::from_secs(10 * 3_600);
+pub(super) const TEN_HOURS: Duration = Duration::from_secs(10 * 3_600);
 
 /// A session called at every [`STEP`], whose long batch interval keeps its reader from any round: the reader falls
 /// behind and does not renew its lease.

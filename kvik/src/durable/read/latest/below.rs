@@ -201,7 +201,7 @@ pub(super) fn seek(r: &DurableReader, v: &View, now: i64) -> Result<(), QueryErr
         by.entry(f.row.series_id).or_default().push(f);
     }
     for (id, facts) in by {
-        let Some(series) = latest.registry.get(id) else {
+        let Some(series) = registry(v).get(id) else {
             continue;
         };
         let p = windows::params(&series.def);
@@ -217,6 +217,7 @@ pub(super) fn seek(r: &DurableReader, v: &View, now: i64) -> Result<(), QueryErr
                     facts: latest.fact_count(id),
                     stamp: v.state().stamp,
                     bounds: version,
+                    losses: losses_known(v),
                     from: now,
                     until: i64::MAX,
                     found,
