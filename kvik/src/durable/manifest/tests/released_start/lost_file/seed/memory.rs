@@ -74,13 +74,12 @@ fn the_heap_of_a_search() {
         .collect();
     all.push(at(ids[0], WEEKS));
     put_all(&r, &w, &all);
-    r.clock.advance(SEAL + Duration::from_secs(1));
     let end = || {
         let last = sealed_names(&r).pop()?;
         describe(&r, w.store_id, &last).range.map(|(_, z)| z)
     };
     until("the facts sealed", || {
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(60));
         end().is_some_and(|z| z.1 as usize > all.len())
     });
     // The mark names no segment released.
