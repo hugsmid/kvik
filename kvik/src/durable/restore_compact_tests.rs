@@ -476,3 +476,25 @@ fn a_store_leaves_label_parts_untouched_through_its_whole_life() {
         }
     }
 }
+
+/// Spec §8 Restore step 1: what a restore set aside stays unserved once it is compacted.
+#[test]
+fn a_restored_store_serves_no_set_aside_fact_after_compaction() {
+    let (r, a, end, past) = restored_with_set_aside();
+    let want = {
+        let s = r.open(DST).unwrap();
+        let h = history(&s, a);
+        shut(s);
+        h
+    };
+    assert!(!past.is_empty() && want.iter().all(|f| f.position <= end));
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let dst = block_on(Store::open(config)).unwrap();
+    until("the facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= (want.len() + past.len()) as u64
+    });
+    assert_eq!(history(&dst, a), want);
+    shut(dst);
+}

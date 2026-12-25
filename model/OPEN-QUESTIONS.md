@@ -17080,3 +17080,13 @@ set back does not keep the storage suspect until then
 (`losses_a_restore_carried_do_not_make_its_storage_suspect_and_new_ones_do`,
 `a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window`).
 **Settle by.** Settled.
+
+## Q-13517 — The restored ends the chunk job takes
+Lead, durability. Open.
+A restore leaves the segments past the restored end in the log, set aside. The chunk job was given an empty list of
+restored ends, so it wrote their facts as served ones, and once such a segment was compacted reads gave the facts back.
+**Provisional default (recommended).** The job takes the ends the start took, as readers do. Two things follow. A
+set-aside segment that holds an entry other than a fact now stalls compaction (Q-1413) where it was compacted wrongly
+before. A file written before this holds its set-aside facts as served ones until its period is merged. Pinned by
+`a_restored_store_serves_no_set_aside_fact_after_compaction`.
+**Settle by.** The mark or rule for set-aside entries of Q-1413.
