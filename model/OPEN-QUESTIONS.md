@@ -337,6 +337,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13798 | Q-13449; live-54 §3.5 | How many of a window's units have a merge of their own for the head, and their bytes (provisional, lead) |
 | Q-13799 | §6 Gates, Transitions (Seed); Q-8217 | The parameters a look-back is judged under when they changed inside it (open, lead) |
 | Q-13800 | §6 Gates, Transitions (Seed); Q-13449 | A withdrawal of the live fact inside a look-back reads the log (provisional, lead) |
+| Q-13801 | §6 Gates, Transitions (Seed); Q-13410 | What a start judged off the writer's lock reads (provisional, lead) |
+| Q-13802 | §4 Order; §6 Gates; Q-2003 | What a consumer gets while a gate of its own starts (provisional, lead) |
+| Q-13803 | §6 Gates; Q-13449 | A start that cannot be judged off the writer's lock (provisional, lead) |
+| Q-13804 | §6 Gates, Transitions; Q-13449 | The starts still judged under the writer's lock (provisional, lead) |
+| Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -8949,10 +8954,15 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1882 | cond2 step 4 | Decided by the lead, provisional: either; the real read takes the cheaper |
 | Q-2000 | cond2 step 5 | Superseded by Q-2080 |
 | Q-2001 | cond2 step 5 | Decided at review, provisional: one indexed read per series per core call; the bounded read with replay, before step 5 merges |
-| Q-13449 | 1.0 | Ruled by the lead: nothing is refused, the cost goes; the reads and the ticks done, judging off the writer's lock left |
+| Q-13449 | settled | Ruled by the lead: nothing is refused, the cost goes; built, and a start is judged off the writer's lock |
 | Q-13798 | 1.0 | Provisional: 96 units with a merge of their own, about 33 KB a wide fold |
 | Q-13799 | 1.0 | Open, for the lead: the model's parameters at the start, or the durable backend's at the look-back's first evaluation |
-| Q-13800 | with what is left of Q-13449 | Provisional: left as it is |
+| Q-13800 | 1.0 | Provisional: left as it is |
+| Q-13801 | 7.3 | Provisional: from the log, never the tree |
+| Q-13802 | 1.0 | Provisional: they wait, and `watch` returns once the gate is judged |
+| Q-13803 | 1.0 | Provisional: judged again under the writer's lock |
+| Q-13804 | 1.0 | Provisional: left under the lock |
+| Q-13805 | 1.0 | Provisional: one for each call that has a start to judge |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -15699,10 +15709,11 @@ again as of the last fact applied (from the code and the rows, not counted).
 **So far.** The history is read once, a tick merges none of the window's middle, and the window is seeded once: 4 to
 20 ms over windows to 30 days and holds to 12 hours, but for a cadence of a second with a long hold (to 185 ms) and the
 corners listed in `docs/measurements/gate-seed-cost.md`, which has every figure. Every decision, hold and level is as
-before: `kvik/src/gates/seed_tests.rs` `a_gate_starts_and_goes_on_as_with_the_present_fold`. The generated gates of
-`kvik/tests/edge_values.rs` keep a cadence of an hour at least for a window of more than a day.
-**Left.** Judging a look-back off the writer's lock, for the corners still above 20 ms.
-**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+before: `kvik/src/gates/seed_tests.rs` `a_gate_starts_and_goes_on_as_with_the_present_fold`.
+**Settled.** A `watch` with a window input, and a consumer's take after time away, are judged off the writer's lock: an
+emit waits for the watch entry's commit and for the result to be put in place, whatever the window, hold and cadence.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs` `an_emit_is_acknowledged_while_a_gate_is_being_judged` and
+`a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does`. What is left under the lock: Q-13803, Q-13804.
 
 ## Q-13798 — How many of a window's units have a merge of their own (lead)
 **Scenario.** A window's fold keeps the merge of the units between its edges. For the units its start enters next it
@@ -15733,5 +15744,52 @@ redefinition with the durable backend's rule before Q-13449 alone.
 **Scenario.** Facts inside a look-back each replace the series' live fact, at its own `t`, by one of bad quality. The
 seed holds no older fact to fall back to and asks the history for the series' state, once for each such fact.
 **Provisional default (recommended).** Left as it is: a correction to bad of the very latest reading is rare, and the
-read is the one a live gate makes. The number of reads of a window's readings does not depend on the facts.
-**Settle by.** With what is left of Q-13449.
+read is the one a live gate makes. The number of reads of a window's readings does not depend on the facts. Since
+Q-13449 a `watch` makes them off the writer's lock, so they lengthen the `watch` alone.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13801 — What a start judged off the writer's lock reads (lead)
+**Scenario.** A window of ten years is judged at a watch. The summary tree holds most of it in a few nodes, and the log
+or the chunks hold every fact.
+**Provisional default (recommended).** The facts, through a log reader of its own, as a judgement under the lock reads
+them. A gate reads the kept log alone (Q-13410): a middle from the tree would count facts of released segments, so the
+state would depend on what had been folded and a replay could give another one. A long window then costs its `watch`
+the read of its facts, not the writer.
+**Settle by.** Roadmap 7.3, with windows over the tree.
+
+## Q-13802 — What a consumer gets while a gate of its own starts (lead)
+**Scenario.** While a gate's start is judged, facts after the watch are committed and routed to the same consumer. The
+start transition goes before them (spec §4 Order), and a resync carries every gate's state.
+**Provisional default (recommended).** Deliveries above the watch, and every resync, wait until the gate is judged; the
+ones below it come. `watch` returns only then, so a consumer that awaits it sees no difference. During a take nothing is
+delivered before it returns. Other consumers and every emit go on.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs`
+`nothing_above_the_watch_is_handed_out_until_its_gate_is_judged` and `a_resync_waits_for_a_starting_gate`.
+**Settle by.** The 1.0 release; a change of what a consumer sees.
+
+## Q-13803 — A start that cannot be judged off the writer's lock (lead)
+**Scenario.** A segment is released while a start reads it, a read fails, or the call that judges the start is gone.
+**Provisional default (recommended).** The start is judged again under the writer's lock, as every start was before, so
+its result and its counters are the same; when its caller is gone, by the next call that takes batches. The same when
+more than 65,536 entries follow a start before it is judged, and for what still follows it after 16 rounds, so the
+memory and the wait are bounded.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs`
+`a_segment_released_during_a_start_falls_back_to_judging_under_the_lock` and
+`a_start_whose_caller_is_gone_is_judged_by_the_next_pump`.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13804 — The starts still judged under the writer's lock (lead)
+**Scenario.** A series is defined and joins an `Each` gate with a window and a hold; or a gate on a value with a hold is
+watched. The first is judged by the call that defines the series, the second by its `watch`, both under the lock.
+**Provisional default (recommended).** Left there: they cost less than a window's start did, and the calls that make
+them return as before. Measured with a hold of 12 hours: the definition holds an emit back for 44 ms with a cadence of a
+second; the gate on a value for 4 ms over a reading a minute and 56 ms over one a second. Both can go the same way as a
+window's start if that is too long.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13805 — The log reader of a gate's start (lead)
+**Scenario.** A start off the lock needs a log reader with a lease of its own. Opening one reads the log's directory
+and writes a lease file.
+**Provisional default (recommended).** One for each `watch` or take that has a start to judge, closed with it. One kept
+for the run would hold segments back from release while idle, unless something renewed its lease.
+**Settle by.** The 1.0 release; internal, so it can change after it.

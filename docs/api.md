@@ -530,7 +530,10 @@ another, is a reset point too, though the consumer's cursor is past it: nothing 
 the facts that are left, counted `gates_reseeded`, and a resync of cause `ResetPoint` (or the `Resume` that ends the
 resume, when nothing follows the cursor) comes before the facts after the cursor, with `forget_above` below the loss.
 Its position is the cursor, or the last batch left when the tail of the log is lost and that is lower. It comes again
-until it is confirmed, then not again (Q-13653 to Q-13658). The model backend replays without bound (Q-2085) and judges
+until it is confirmed, then not again (Q-13653 to Q-13658). On the durable backend a `watch` returns once its gate is
+judged, so its start transition is ready then, and a consumer's take once its gates are rebuilt. A window's look-back,
+and a take's replay or reseed, are judged beside the writer: emits and other consumers go on meanwhile, while this
+consumer's deliveries above the watch, and any resync, wait for it (Q-13449, Q-13802). The model backend replays without bound (Q-2085) and judges
 a reset point the same way.
 ```rust
 let id = consumer.watch("bathroom-humidity", Gate::levels(Input::value(humidity), [
