@@ -333,8 +333,15 @@ fn a_copy_with_any_byte_changed_is_refused() {
     let bytes = r.sealed[&original].clone();
     let check = |r: &mut Rig| {
         r.close();
+        // Just above the highest sealed segment: a reader's open ends its look a few absent ids above the mark
+        // (Q-12819), and unsealed files that starts left may lie higher.
+        let names = r.names();
+        let sealed = names.iter().rfind(|n| n.sealed).unwrap().file_id;
+        let file_id = (sealed + 1..)
+            .find(|id| names.iter().all(|n| n.file_id != *id))
+            .unwrap();
         let name = SegmentName {
-            file_id: r.top() + 1,
+            file_id,
             ..original
         };
         let held = std::cell::RefCell::new(&mut *r);
