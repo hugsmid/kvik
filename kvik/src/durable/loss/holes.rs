@@ -49,26 +49,17 @@ impl Latch {
         }
     }
 
-    /// Notes the holes in `events`, what a refresh returned, but for one that ends a region before it: the two are one
-    /// loss, which [`super::Finder`] has (Q-12742). One below the segment of the region is noted.
+    /// Notes the holes in `events`, what a refresh returned; one that ends a region before it too, as the examination
+    /// of a listed segment records nothing past its description. What another record holds by then is not owed.
     pub(crate) fn note_holes(&self, events: &[ReadEvent]) {
-        let mut open = None;
         for e in events {
-            match e {
-                ReadEvent::Corruption { file_id, region } => {
-                    let at_end = region.first_sequence_after.is_none();
-                    open = open.or(at_end.then_some(*file_id));
-                }
-                ReadEvent::Batch(_) => open = None,
-                ReadEvent::Hole {
-                    file_id,
-                    first,
-                    last,
-                } if open.is_none_or(|f| f == *file_id) => {
-                    self.note_hole(Hole::of(*file_id, *first, *last));
-                }
-                ReadEvent::Hole { .. } => open = None,
-                ReadEvent::Void { .. } => {}
+            if let ReadEvent::Hole {
+                file_id,
+                first,
+                last,
+            } = e
+            {
+                self.note_hole(Hole::of(*file_id, *first, *last));
             }
         }
     }

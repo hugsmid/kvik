@@ -41,12 +41,16 @@ fn hole(first: u64, last: u64) -> ReadEvent {
     }
 }
 
+fn noted(latch: &Latch) -> Vec<(u64, u64)> {
+    latch.holes().iter().map(|h| (h.first, h.last)).collect()
+}
+
 fn range(l: &LossReport) -> (u64, u64) {
     (l.first.unwrap().sequence, l.last.unwrap().sequence)
 }
 
 #[test]
-fn a_hole_after_an_open_ended_region_ends_it_and_is_the_same_loss() {
+fn a_hole_after_an_open_ended_region_ends_it_and_is_noted() {
     let (mut f, latch) = (Finder::default(), Latch::default());
     let events = [region(3), hole(4, 6)];
     latch.note_holes(&events);
@@ -55,7 +59,7 @@ fn a_hole_after_an_open_ended_region_ends_it_and_is_the_same_loss() {
     assert_eq!(found[0].closed, (at(4), at(6)));
     assert_eq!(range(&found[0].report), (4, 6));
     assert_eq!(range(&f.found()[0]), (4, 6));
-    assert!(latch.holes().is_empty());
+    assert_eq!(noted(&latch), [(4, 6)]);
 }
 
 /// A read tells the hole below a segment after the regions at the segment's head.
@@ -71,8 +75,7 @@ fn a_hole_below_the_segment_of_a_region_does_not_end_it_and_is_noted() {
     latch.note_holes(&events);
     let found = f.apply(&events, at(50));
     assert_eq!(range(&found[0].report), (4, 9));
-    let noted: Vec<_> = latch.holes().iter().map(|h| (h.first, h.last)).collect();
-    assert_eq!(noted, [(4, 6)]);
+    assert_eq!(noted(&latch), [(4, 6), (9, 9)]);
 }
 
 /// A long log is read in parts, and one may end at the region.

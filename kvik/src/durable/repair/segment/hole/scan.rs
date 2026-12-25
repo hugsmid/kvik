@@ -41,6 +41,11 @@ fn the_scan_below_the_seed_goes_on_past_a_gone_segment() {
         assert_eq!(found, want, "{kept:?} {at}");
         let holes = d.latch.holes();
         let holes: Vec<_> = holes.iter().map(|h| (h.first, h.last)).collect();
-        assert_eq!(holes, [(first, gone.1)], "{kept:?}");
+        // Each stretch with no batch is noted, the damage's own too: what a record names by then is not owed.
+        let mut each = vec![(first, gone.1), (from, above.1)];
+        if at != 2 {
+            each.insert(0, below);
+        }
+        assert_eq!(holes, each, "{kept:?} {at}");
     }
 }
