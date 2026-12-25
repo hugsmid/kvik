@@ -15251,7 +15251,8 @@ report is made of them all: in `Found`, not recorded, under the recorded loss's 
 asked for, the recorded loss does not close, and `record_file_lost` of a file under it records the loss and answers
 `OutcomeUnknown`. For a segment with the only copy it ends with the segment's record; under a compacted run, or while
 the store is read-only, it lasts for the run (Q-13120).
-**Provisional default (recommended).** The matrix leaves such a report out, and the model's losses that it holds. The
+**Provisional default (recommended).** The matrix leaves such a report out, and the model's losses that it holds. Under
+one it makes no start with manual acknowledgement, which would leave to the operator a loss the model has closed. The
 find should end at its segment's described end, as Q-13120 says. Pinned by
 `a_find_that_runs_on_over_a_recorded_loss_hides_it_and_keeps_it_open`.
 **Settle by.** With Q-13120.

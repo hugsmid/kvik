@@ -133,6 +133,12 @@ impl World {
         role == LOWER && self.p.w.driver.noted(self.p.range(UPPER).0)
     }
 
+    /// Whether a find hides losses: the model may have closed one the store has not (Q-13122), which a start under
+    /// manual acknowledgement leaves to the operator, so none is made.
+    fn hides_a_close(&self) -> bool {
+        !self.p.hidden(&self.p.w.losses()).is_empty()
+    }
+
     fn file_lost(&mut self, role: usize, cover: &mut Cover) {
         if self.lost.contains(&role) || self.out_of_order(role) || self.undoes_repair_done(role) {
             return;
@@ -232,7 +238,7 @@ impl World {
             cover.restarted_between += usize::from(!self.waiting().is_empty());
             self.p.restart_after(self.p.config.repair, |_| ());
         }
-        let over = self.passed_over();
+        let (over, hides) = (self.passed_over(), self.hides_a_close());
         let p = &mut self.p;
         match op {
             Op::Damage(role, stopped) => {
@@ -261,7 +267,7 @@ impl World {
             Op::Days(n) => p.advance(DAY * n),
             Op::Restart => p.restart_after(p.config.repair, |_| ()),
             Op::Acknowledge(manual) => {
-                let by = if manual {
+                let by = if manual && !hides {
                     RepairAcknowledge::Manual
                 } else {
                     RepairAcknowledge::Automatic
@@ -353,7 +359,7 @@ fn generated_file_faults_reach_every_loss_state_of_a_store_with_no_backup() {
     let mut runner = TestRunner::deterministic();
     let strat = proptest::collection::vec(arb_step(), 16..24);
     let mut cover = Cover::default();
-    for _ in 0..56 {
+    for _ in 0..84 {
         let steps = strat.new_tree(&mut runner).unwrap().current();
         run(&steps, &mut cover);
     }
@@ -527,5 +533,16 @@ fn a_file_lost_under_a_find_joined_to_a_second_damaged_batch_of_the_tail() {
         Op::Segment(COVERED, Met::Running(By::Check)),
         Op::Tail(true),
         Op::FileLost(ONE),
+    ]);
+}
+
+#[test]
+fn a_loss_due_under_a_find_that_a_read_joined_to_a_damaged_tail() {
+    agrees(&[
+        Op::Segment(BARE, Met::Running(By::Check)),
+        Op::Tail(true),
+        Op::Days(1),
+        Op::Tick,
+        Op::Acknowledge(true),
     ]);
 }
