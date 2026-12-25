@@ -8,8 +8,9 @@ the `watch` itself is 0.1 to 0.4 ms more. The gate is an average over its window
 
 Method: `kvik/tests/gate_seed_measure.rs` (`--release`, `--ignored --nocapture --test-threads=1`), the least of three
 runs, one run where it is long. A shared 4-core virtual machine, 16 GB; so read a difference of a millisecond or two as
-none. The least is given because the machine's noise only adds; the largest is under the next heading. About 3 ms of every figure is the commit of the watch entry itself, which a gate over an empty series pays too.
-"-" was not run; the runs before the change were cut short where one row took minutes.
+none. The least is given because the machine's noise only adds; the largest is under the next heading. About 3 ms of
+every figure is the commit of the watch entry itself, which a gate over an empty series pays too. "-" was not run; the
+runs before the change were cut short where one row took minutes.
 
 What that change did: a window's history is read in blocks, each fact once; a seed reads the look-back's facts once
 and lays them over the history as of the look-back's start; the merge of a window's middle is kept from one evaluation
@@ -94,8 +95,8 @@ A year and ten years, over 25 hours of readings, then over 365 days of them:
 | 3,650 days | 1 min | 5.2 | 175 | 180 | 186 |
 
 Thirty gates, a window of an hour, a hold of an hour, a cadence of a minute, over 25 hours of readings, one run each,
-the consumer an hour away. "Start" is from the consumer's take to its first delivery. On the disk the first watches read a cold page cache, and the
-emits held back longest were not looked into.
+the consumer an hour away. "Start" is from the consumer's take to its first delivery. On the disk the first watches read
+a cold page cache, and the emits held back longest were not looked into.
 
 | Store | Series | Path | Thirty watches | Emit held back by them | Start | Emit held back by it |
 |---|---|---|---|---|---|---|
