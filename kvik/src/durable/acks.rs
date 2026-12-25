@@ -270,7 +270,8 @@ impl Acks {
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
-    /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601).
+    /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601) with the finding of each file lost
+    /// under it, without which it stays open (Q-7030).
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
@@ -286,11 +287,12 @@ impl Acks {
                 last: record_position(last),
             })
             .collect();
+        let of_file = |k: &Corruption| matches!(k, Corruption::File { file, .. } if file.kind == kind::COMPACTED);
         let seen = ids
             .iter()
             .filter_map(|i| self.losses.get(i))
             .flat_map(|r| r.causes.iter().copied())
-            .filter(|k| self.caused.get(k).is_some_and(|named| ids.contains(named)))
+            .filter(|k| of_file(k) || self.caused.get(k).is_some_and(|l| ids.contains(l)))
             .collect();
         (losses, seen)
     }

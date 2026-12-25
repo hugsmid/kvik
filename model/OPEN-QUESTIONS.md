@@ -17099,8 +17099,12 @@ history one alerted after the first acknowledgement and the other did not.
 **Provisional default (recommended).** The model's rule in both: the finding names the last of its losses by identity,
 and its alert stays until that loss is acknowledged, or the finding by `acknowledge_corruptions`. Acknowledging the
 lower loss alone leaves the alert. Acknowledging the last one alone ends it while the lower loss is open; health still
-shows that loss. The alternative, seen once every loss of it is acknowledged, needs a list in the report. Pinned by
-`a_finding_two_losses_share_is_named_and_seen_as_in_the_model` (`kvik/src/durable/acks/tests/model_states.rs`).
+shows that loss. The alternative, seen once every loss of it is acknowledged, needs a list in the report. One exception
+in the store: a compacted file recorded lost under two losses is seen with either, as a loss with files stays open
+until their findings are seen (Q-7030), and an acknowledgement that left it open would do nothing. The model records a
+lost file under one loss only. Pinned by
+`a_finding_two_losses_share_is_named_and_seen_as_in_the_model` (`kvik/src/durable/acks/tests/model_states.rs`),
+`a_file_lost_under_two_losses_is_seen_with_either` and `a_restored_store_keeps_each_carried_file_scoped_loss`.
 **Settle by.** The next public API review.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
