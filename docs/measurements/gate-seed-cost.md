@@ -8,7 +8,7 @@ the `watch` itself is 0.1 to 0.4 ms more. The gate is an average over its window
 
 Method: `kvik/tests/gate_seed_measure.rs` (`--release`, `--ignored --nocapture --test-threads=1`), the least of three
 runs, one run where it is long. A shared 4-core virtual machine, 16 GB; so read a difference of a millisecond or two as
-none. About 3 ms of every figure is the commit of the watch entry itself, which a gate over an empty series pays too.
+none. The least is given because the machine's noise only adds; the largest is under the next heading. About 3 ms of every figure is the commit of the watch entry itself, which a gate over an empty series pays too.
 "-" was not run; the runs before the change were cut short where one row took minutes.
 
 What that change did: a window's history is read in blocks, each fact once; a seed reads the look-back's facts once
@@ -22,7 +22,10 @@ The `watch` commits its entry under the writer's lock and judges the gate beside
 `emit` of the second thread over the whole row, whatever the hold; the other columns are the time of the `watch` itself,
 all in milliseconds. An `emit` waits for the commit of the watch entry (about 3 ms) and for the result to be put in
 place. The aim was 20 ms at most for windows to 30 days, holds to 12 hours and cadences from a second to an hour: the
-most is 6.5 ms, and 5.2 ms for a year and ten years.
+most is 6.5 ms, and 5.2 ms for a year and ten years. Those are the least of three runs. The grids were run again for the
+largest of the three over every row: 9.0 ms over 25 hours of readings or none, 8.0 ms over 30 days of them, 3.3 ms on
+the disk (cadence of a minute, and holds of none, 1 h and 12 h, there and for what follows), and 8.1 ms for a year and
+ten years.
 
 Over 25 hours of readings, one a minute:
 
@@ -90,8 +93,8 @@ A year and ten years, over 25 hours of readings, then over 365 days of them:
 | 365 days | 1 min | 3.0 | 130 | 130 | 136 |
 | 3,650 days | 1 min | 5.2 | 175 | 180 | 186 |
 
-Thirty gates, a window of an hour, a hold of an hour, a cadence of a minute, over 25 hours of readings, one run each.
-"Start" is from the consumer's take to its first delivery. On the disk the first watches read a cold page cache, and the
+Thirty gates, a window of an hour, a hold of an hour, a cadence of a minute, over 25 hours of readings, one run each,
+the consumer an hour away. "Start" is from the consumer's take to its first delivery. On the disk the first watches read a cold page cache, and the
 emits held back longest were not looked into.
 
 | Store | Series | Path | Thirty watches | Emit held back by them | Start | Emit held back by it |
@@ -104,6 +107,37 @@ emits held back longest were not looked into.
 | on a disk, cold | 30 | reseed | 185 | 8.4 | 95 | 3.7 |
 | on a disk, cold | 1 | replay | 112 | 16.2 | 13 | 1.0 |
 | on a disk, cold | 1 | reseed | 123 | 12.7 | 23 | 0.8 |
+
+After a longer time away, in memory, a reading a minute in each series: the range of three runs. An hour and 6 hours keep
+the aims of 20 ms and a second; 23 hours with thirty series keep neither by replay, and not the 20 ms by reseed.
+
+| Series | Path | Away | Facts since | Start | Emit held back by it |
+|---|---|---|---|---|---|
+| 30 | replay | 1 h | 1,800 | 206 to 224 | 3.6 to 4.5 |
+| 30 | replay | 6 h | 10,800 | 926 to 937 | 8.1 |
+| 30 | replay | 23 h | 41,400 | 3,490 to 3,593 | 25.1 to 30.6 |
+| 30 | reseed | 1 h | 1,800 | 94 to 95 | 3.9 to 4.1 |
+| 30 | reseed | 6 h | 10,800 | 107 to 112 | 8.2 to 8.5 |
+| 30 | reseed | 23 h | 41,400 | 156 to 172 | 23.3 to 24.8 |
+| 1 | replay | 1 h | 60 | 13 to 18 | 0.9 to 1.4 |
+| 1 | replay | 6 h | 360 | 56 | 1.0 to 1.2 |
+| 1 | replay | 23 h | 1,380 | 210 to 218 | 2.1 to 2.4 |
+| 1 | reseed | 1 h | 60 | 23 | 0.9 |
+| 1 | reseed | 6 h | 360 | 23 to 25 | 1.1 to 1.3 |
+| 1 | reseed | 23 h | 1,380 | 26 to 27 | 2.0 to 2.7 |
+
+What is left grows with the facts since the checkpoint (Q-13806):
+
+- **The emit held back.** By replay the take reads those facts back and collects them under the deliverer's lock before
+  its job begins: 28 ms of one call at 41,400 facts, and the first `next` then held it for 15 ms to catch the consumer
+  up. By reseed the take collects nothing, and that catch-up is the whole of it: 26 ms (one run, each call that held the
+  lock timed). The catch-up is every consumer's, with gates or without.
+- **The start.** Off the lock, a tick replayed reads the last hour of its window again, because a block of readings is
+  kept for one position: about one read and 60 facts for each fact replayed (counted, 42,180 reads for 41,400 facts),
+  85 µs each.
+
+`conditions.replay_max` bounds the replay: 24 hours and 1,000,000 facts by default. At that many facts the figures above
+give over a minute to the first delivery and an `emit` held back for more than half a second (extrapolated, not run).
 
 Two starts are still judged under the lock (Q-13804), measured apart, the least of three runs: a gate on a value with a
 hold of 12 hours held an `emit` back for 3.6 ms over a reading a minute and 56 ms over one a second; the definition of a

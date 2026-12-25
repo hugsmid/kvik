@@ -342,6 +342,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13803 | §6 Gates; Q-13449 | A start that cannot be judged off the writer's lock (provisional, lead) |
 | Q-13804 | §6 Gates, Transitions; Q-13449 | The starts still judged under the writer's lock (provisional, lead) |
 | Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
+| Q-13806 | §6 Gates, Resume; Q-8153; Q-13449 | What a take after a long time away still costs (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -8963,6 +8964,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13803 | 1.0 | Provisional: judged again under the writer's lock |
 | Q-13804 | 1.0 | Provisional: left under the lock |
 | Q-13805 | 1.0 | Provisional: one for each call that has a start to judge |
+| Q-13806 | 1.0 | Provisional: left as it is, bounded by `conditions.replay_max` |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -15713,7 +15715,11 @@ before: `kvik/src/gates/seed_tests.rs` `a_gate_starts_and_goes_on_as_with_the_pr
 **Settled.** A `watch` with a window input, and a consumer's take after time away, are judged off the writer's lock: an
 emit waits for the watch entry's commit and for the result to be put in place, whatever the window, hold and cadence.
 **Pinned by.** `kvik/src/durable/gates/start_tests.rs` `an_emit_is_acknowledged_while_a_gate_is_being_judged` and
-`a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does`. What is left under the lock: Q-13803, Q-13804.
+`a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does`. What is left: Q-13803, Q-13804
+and, for a take after a long time away, Q-13806.
+**The old fold.** `kvik/src/wfold/present.rs`, built for tests alone, is the oracle of the property over the
+present fold. It goes, with its hooks, once Q-13799 is ruled: until then nothing else pins what a start gives when a
+series is redefined in its look-back.
 
 ## Q-13798 — How many of a window's units have a merge of their own (lead)
 **Scenario.** A window's fold keeps the merge of the units between its edges. For the units its start enters next it
@@ -15775,7 +15781,10 @@ more than 65,536 entries follow a start before it is judged, and for what still 
 memory and the wait are bounded.
 **Pinned by.** `kvik/src/durable/gates/start_tests.rs`
 `a_segment_released_during_a_start_falls_back_to_judging_under_the_lock` and
-`a_start_whose_caller_is_gone_is_judged_by_the_next_pump`.
+`a_start_whose_caller_is_gone_is_judged_by_the_next_pump`; the two bounds, lowered under test, by
+`kvik/src/durable/gates/start_tests/kept.rs`
+`a_start_overtaken_by_more_items_than_are_kept_is_judged_under_the_lock` and
+`a_start_still_overtaken_after_its_rounds_is_ended_under_the_lock`.
 **Settle by.** The 1.0 release; internal, so it can change after it.
 
 ## Q-13804 — The starts still judged under the writer's lock (lead)
@@ -15792,4 +15801,18 @@ window's start if that is too long.
 and writes a lease file.
 **Provisional default (recommended).** One for each `watch` or take that has a start to judge, closed with it. One kept
 for the run would hold segments back from release while idle, unless something renewed its lease.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13806 — What a take after a long time away still costs (lead)
+**Scenario.** Thirty gates, each with a window and a hold of an hour on a series of its own with a reading a minute, and
+their consumer 23 hours away: 41,400 facts since its checkpoint. The take replays them off the writer's lock, in 3.5 s to
+the first delivery, and holds an emit back for 25 to 31 ms. An hour away costs 0.2 s and 4 ms, 6 hours 0.9 s and 8 ms
+(measured). Two causes. The take reads the facts after the checkpoint back and collects them under the deliverer's lock
+before its job begins. And each tick replayed reads the last hour of its window from the log again, because a block of
+readings is kept for one position.
+**Provisional default (recommended).** Left as it is for now. Both costs grow with the facts since the checkpoint, which
+`conditions.replay_max` bounds at 24 hours and 1,000,000 facts, so a store with many facts a day can lower it. To go
+further, the job's own reader would collect the facts, and a replay would keep its blocks across positions as a
+look-back does. A reseed has neither cost; the first catch-up after it, which every consumer makes, holds an emit back
+for about as long.
 **Settle by.** The 1.0 release; internal, so it can change after it.

@@ -2,7 +2,7 @@
 //! longest `emit` of a second thread emitting throughout it, or a start of thirty gates. Run in release with
 //! `--ignored --nocapture --test-threads=1`; the environment narrows the grid:
 //! `GATE_SEED_DAYS` days of history, a reading a minute (0 is 25 hours); `GATE_SEED_WIDTHS`, `GATE_SEED_CADENCES` and
-//! `GATE_SEED_HOLDS` comma lists of seconds; `GATE_SEED_DIR` a scratch directory for a store on a disk, sealed and
+//! `GATE_SEED_HOLDS` comma lists of seconds, and `GATE_SEED_AWAY` of the time away before a start; `GATE_SEED_DIR` a scratch directory for a store on a disk, sealed and
 //! compacted, with the page cache dropped before its cold row where the platform lets it.
 
 mod common;
@@ -150,15 +150,16 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-/// The least of three runs, or the first when it is long.
-fn best(mut run: impl FnMut() -> (f64, f64)) -> (f64, f64) {
-    let mut b = run();
+/// The least time and the least and largest longest `emit` of three runs, or of the first when it is long.
+fn best(mut run: impl FnMut() -> (f64, f64)) -> (f64, f64, f64) {
+    let (took, emit) = run();
+    let mut b = (took, emit, emit);
     for _ in 0..2 {
         if b.0 > 500.0 {
             break;
         }
         let r = run();
-        b = (b.0.min(r.0), b.1.min(r.1));
+        b = (b.0.min(r.0), b.1.min(r.1), b.2.max(r.1));
     }
     b
 }
@@ -186,8 +187,8 @@ fn the_emit_held_back_by_a_watch_over_its_grid() {
     );
     settle(&s, other, &clock);
     let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
-    let (_, alone) = best(|| beside(&s, other, &clock, || std::thread::sleep(secs(1) / 50)));
-    println!("history {d} d; an emit alone, longest in 20 ms: {alone:.1} ms");
+    let (_, alone, most) = best(|| beside(&s, other, &clock, || std::thread::sleep(secs(1) / 50)));
+    println!("history {d} d; an emit alone, longest in 20 ms: {alone:.1} to {most:.1} ms");
     let hour = 3_600;
     let widths = list("GATE_SEED_WIDTHS", &[900, hour, DAY, 7 * DAY, 30 * DAY]);
     let cadences = list("GATE_SEED_CADENCES", &[1, 60, hour]);
@@ -206,7 +207,7 @@ fn the_emit_held_back_by_a_watch_over_its_grid() {
         let (w, e) = watched(&gate(full, hour, 60, hour));
         println!("cold: window 1 h, cadence 60 s, hold 1 h: watch {w:.1} ms, emit {e:.1} ms");
     }
-    println!("| series | window s | cadence s | hold s | watch ms | emit ms |");
+    println!("| series | window s | cadence s | hold s | watch ms | emit ms | largest |");
     let series: &[_] = if var("GATE_SEED_FULL_ONLY").is_some() {
         &[(full, "readings")]
     } else {
@@ -216,8 +217,10 @@ fn the_emit_held_back_by_a_watch_over_its_grid() {
         for &w in &widths {
             for &cadence in &cadences {
                 for &h in &holds {
-                    let (watch, emit) = best(|| watched(&gate(*id, w, cadence, h)));
-                    println!("| {what} | {w} | {cadence} | {h} | {watch:.1} | {emit:.1} |");
+                    let (watch, emit, most) = best(|| watched(&gate(*id, w, cadence, h)));
+                    println!(
+                        "| {what} | {w} | {cadence} | {h} | {watch:.1} | {emit:.1} | {most:.1} |"
+                    );
                     if watch > 8_000.0 {
                         break;
                     }
@@ -235,15 +238,18 @@ fn drain(c: &mut Consumer) {
 }
 
 /// Thirty gates (a window of an hour, a hold of an hour, a cadence of a minute), each on a series of its own or all on
-/// one: watched one after another, then started again after an hour away by replay and by reseed.
+/// one: watched one after another, then started again after each time away by replay and by reseed.
 #[test]
 #[ignore = "a measurement"]
 fn thirty_gates_watched_and_started_again() {
     let width = list("GATE_SEED_WIDTHS", &[3_600])[0];
     let hold = list("GATE_SEED_HOLDS", &[3_600])[0];
     let cadence = list("GATE_SEED_CADENCES", &[60])[0];
-    for (n, reseed) in [(30, false), (30, true), (1, false), (1, true)] {
-        let name = format!("gate-seed-thirty-{n}-{reseed}");
+    let aways = list("GATE_SEED_AWAY", &[3_600, 21_600, 82_800]);
+    let shapes = [(30, false), (30, true), (1, false), (1, true)];
+    let runs = aways.iter().flat_map(|a| shapes.map(|(n, r)| (*a, n, r)));
+    for (away, n, reseed) in runs {
+        let name = format!("gate-seed-thirty-{n}-{reseed}-{away}");
         let clock = ManualClock::new(start());
         let open = || {
             let mut c = config(&name, &clock);
@@ -278,7 +284,7 @@ fn thirty_gates_watched_and_started_again() {
         drop(c);
         block_on(s.shutdown()).unwrap();
         let s = open();
-        load(&s, &clock, ids, 60);
+        load(&s, &clock, ids, away / 60);
         block_on(s.shutdown()).unwrap();
         let was_cold = cold();
         let t = Instant::now();
@@ -294,7 +300,7 @@ fn thirty_gates_watched_and_started_again() {
         });
         let st = s.stats().delivery;
         println!(
-            "{n} series, reseed {reseed}, cold {was_cold}: 30 watches {watches:.0} ms (emit {emit:.1} ms); open {:.0} ms, \
+            "{away} s away, {n} series, reseed {reseed}, cold {was_cold}: 30 watches {watches:.0} ms (emit {emit:.1} ms); open {:.0} ms, \
              take to first delivery {attach:.0} ms (emit {held:.1} ms), first {first}, not replayed {}, reseeded {}",
             ms(opened),
             st.transitions_not_replayed,
