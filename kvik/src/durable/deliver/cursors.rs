@@ -409,7 +409,7 @@ impl Hub {
         }
     }
 
-    /// The first write due of a consumer after `after`, by name.
+    /// The first timed write due of a consumer after `after`, by name, but of one the log refused a mark sync.
     pub(super) fn next_due(
         &self,
         d: &mut Deliverer,
@@ -418,9 +418,9 @@ impl Hub {
     ) -> Option<Held<'_>> {
         let names: Vec<String> = d
             .consumers
-            .keys()
-            .filter(|n| after.is_none_or(|a| n.as_str() > a))
-            .cloned()
+            .iter()
+            .filter(|(n, rt)| !rt.refused && after.is_none_or(|a| n.as_str() > a))
+            .map(|(n, _)| n.clone())
             .collect();
         names.iter().find_map(|n| {
             // A failure is the store's fault already.
@@ -437,9 +437,8 @@ impl Hub {
         let mut next = first;
         while let Some(held) = next {
             let name = held.1.name.clone();
-            next = self.write(held, |d, c, r| {
-                r.ok().and_then(|_| self.next_due(d, Some(&name), c))
-            });
+            // One the log refused concerns that consumer alone; a failed file ends all writes ([`Deliverer::failed`]).
+            next = self.write(held, |d, c, _| self.next_due(d, Some(&name), c));
         }
     }
 
