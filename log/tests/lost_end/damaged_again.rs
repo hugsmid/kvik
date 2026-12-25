@@ -137,6 +137,38 @@ fn a_lookup_judges_a_kept_end_again_after_a_judgement_of_it_failed() {
     assert_eq!(look_up(&mut reader, &[]), (kept, false));
 }
 
+/// The reader names positions 6 to 9 while segment 1 is the mark's, up to the mark's offset; what follows it in the file
+/// held none.
+#[test]
+fn a_lookup_asks_for_nothing_more_at_an_end_lost_up_to_the_mark_when_its_file_is_longer_than_the_mark()
+ {
+    for fill in FILLS {
+        let mut r = Rig::new();
+        r.open();
+        for n in [3, 2, 4] {
+            r.write_facts(n);
+        }
+        let last = layout(&r, 1).pop().unwrap();
+        assert_eq!(r.mark().offset, last.end);
+        damage(&r, 1, (last.offset, last.end), fill);
+        let mut live = r.reader();
+        let mut seen = Seen::default();
+        seen.refresh(&mut live, 9);
+        assert_eq!((&seen.lost, seen.spans.len()), (&vec![GONE], 1));
+        assert!(look_up(&mut live, &seen.spans).1);
+        r.cut(&r.segment(1).1, last.end + 64);
+        r.pass_seal_interval();
+        r.write_facts(2);
+        let len = r.fs.read(&r.segment(1).1).unwrap().len() as u64;
+        assert!(r.mark().file_id == 2 && len > last.end);
+        let named = seen.clone();
+        seen.refresh(&mut live, 11);
+        assert_eq!((&seen.lost, &seen.spans), (&named.lost, &named.spans));
+        let left = without(&r.acked, GONE);
+        assert_eq!(look_up(&mut live, &seen.spans), (left, true), "{fill:?}");
+    }
+}
+
 /// Damages `places`, checks that a new reader reads or names each acknowledged position but `dead`, and gives what it
 /// said. `live` looked up before the damage if it did at all; `known`: the spans it holds as lost.
 fn damage_and_read(

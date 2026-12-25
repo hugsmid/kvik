@@ -16285,3 +16285,16 @@ restore record was lost. The next generation starts at its own first position, w
 **Provisional default (recommended).** Nothing is reported, and `spec.md` §3 Recovery rule 2 says so: the segments present
 are whole, and any end would be a guess. Pinned as `a_missing_last_segment_with_no_known_end_is_not_reported`.
 **Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13643 — A segment missing after one that keeps only its seal, before a restore (lead)
+Lead, durability. Open, given a default.
+**Scenario.** In a generation before a restore, segment 1 is damaged to its end, segment 2 keeps its seal and no batch,
+segment 3 is gone and named by no record, segment 4 is whole. A pass reports every position from the damage to the first
+of segment 4, or to the restored end, as lost at the end of segment 1, and so no hole. A lookup judges the gap between the seal of
+segment 2 and the start of segment 4 by itself: it is incomplete, and stays so when every region the pass reported is
+taken as lost. The same where the whole generation is set aside and segment 2 is its first: the pass reports no position.
+**Provisional default (recommended).** It stays: no fact is missing from the answer, and three damaged or absent segments
+in a row are needed, or a generation with nothing in force. The property over damaged older segments
+(`log/tests/generation/older_damage.rs`) draws no segment missing after such a one. The other choice is a lookup that
+passes over a gap which the regions taken as lost, or the restored end, already explain.
+**Settle by.** The gate of restore (roadmap 8.4).

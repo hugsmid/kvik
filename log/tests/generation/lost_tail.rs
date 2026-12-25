@@ -49,7 +49,8 @@ pub(super) fn seen(events: &[ReadEvent]) -> (Vec<Seen>, Vec<Span>) {
                     region
                         .last_sequence_before
                         .unwrap_or(if known.0 == *g { known.1 } else { 0 });
-                let last = region.first_sequence_after.map(|s| s - 1).or(*through);
+                let next = region.first_sequence_after.map(|s| s - 1);
+                let last = next.into_iter().chain(*through).min();
                 out.push(Lost(*g, before + 1, last));
                 spans.push((*file_id, region.start, region.end));
                 known = known.max((*g, last.unwrap_or(before)));

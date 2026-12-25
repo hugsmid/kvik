@@ -17,8 +17,8 @@ enum Damage {
     /// From this share, in 1/65,536, of the segment to its end.
     End(u16, Fill),
     Header,
-    /// The header and what follows it, up to this share of the batches: the seal still reads. In fixed cases only, as
-    /// a reader that kept the segment's index does not miss a batch it needs no fact of.
+    /// The header and what follows it, up to this share of the batches: the seal still reads. A reader that
+    /// kept the segment's index does not miss a batch it needs no fact of.
     Head(u16),
     /// The whole file.
     Missing,
@@ -28,12 +28,32 @@ fn damages() -> impl Strategy<Value = Vec<(usize, Damage)>> {
     let fill = prop::sample::select(FILLS.to_vec());
     // Offsets in the header and just past it are drawn often: those of a segment damaged whole.
     let from = prop_oneof![3 => any::<u16>(), 1 => 0u16..1_024];
-    let damage = prop_oneof![
+    // A segment that keeps its trailer alone is drawn often.
+    let to = prop_oneof![1 => any::<u16>(), 1 => Just(u16::MAX)];
+    let any = prop_oneof![
         4 => (from, fill).prop_map(|(at, f)| Damage::End(at, f)),
         1 => Just(Damage::Header),
         3 => Just(Damage::Missing),
     ];
-    prop::collection::vec((0usize..10, damage), 1..4)
+    // In the mark's generation a pass may name one position by such a region and by a hole.
+    let damage = prop_oneof![
+        4 => (0usize..10, any),
+        1 => (0usize..8, to.prop_map(Damage::Head)),
+    ];
+    prop::collection::vec(damage, 1..4).prop_map(|mut damages| {
+        // No segment is missing after one whose seal reads past a damaged head (Q-13643). Index 5 begins generation 1.
+        let missing: Vec<usize> = damages
+            .iter()
+            .filter(|d| matches!(d.1, Damage::Missing) && d.0 != 5)
+            .map(|d| d.0)
+            .collect();
+        for (s, d) in &mut damages {
+            if matches!(d, Damage::Head(_)) && missing.contains(&(*s + 1)) {
+                *d = Damage::Header;
+            }
+        }
+        damages
+    })
 }
 
 /// Every position a pass by `r`, in parts of `part`, reads or names, each once, and the spans of the losses. A hole may lie
@@ -115,6 +135,11 @@ impl std::fmt::Debug for Named {
 /// Checks that every position in force, generations 0 and 1 restored up to `ends`, is read or named, never both, and
 /// that a pass, a reader that read what lies below the damage before it, a lookup and the next start name the same.
 fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
+    check_by(damages, ends, part, true);
+}
+
+/// [`check`], with a lookup by the reader from before the damage only if `live_looks_up`.
+fn check_by(damages: &[(usize, Damage)], ends: [u64; 2], part: usize, live_looks_up: bool) {
     let mut log = twice_restored();
     let restored = |(generation, end): (usize, &u64)| RestoredEnd {
         generation: generation as u32 + 1,
@@ -149,7 +174,7 @@ fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
         match d {
             Damage::End(at, fill) => log.damage(n, len * u64::from(at) / 65_536, fill),
             Damage::Header if len >= 64 && shows => log.spoil_header(n),
-            Damage::Head(at) if len >= 64 && shows => {
+            Damage::Head(at) if len > 64 && shows => {
                 let id = SegmentIdentity {
                     store_id: STORE_ID,
                     file_id: n.file_id,
@@ -176,17 +201,19 @@ fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
     );
     assert_eq!(live.refresh().unwrap().events, []);
     let gone = damages.iter().any(|d| matches!(d.1, Damage::Missing));
+    let live_looks_up = live_looks_up && !gone;
     let mut new = log.reader();
     // A reader that took a fact from a segment now gone answers nothing as whole (Q-1066), and a lookup judges the
     // holes between segments present alone.
-    let readers = std::iter::once(&mut new).chain((!gone).then_some(&mut live));
+    let readers = std::iter::once(&mut new).chain(live_looks_up.then_some(&mut live));
     for r in readers.filter(|_| !got.headless) {
         // No caller can take a hole as lost, but with a region at the head of the segment after it (Q-951).
         let whole = log.looks_whole(r, &got.spans);
         let at_head = got.spans.iter().any(|s| s.1 == 64);
         assert!(whole != got.holes || (whole && at_head), "{got:?}");
-        // One past the restored end counts too.
-        let whole = got.lost.is_empty() && !got.holes;
+        // One past the restored end counts too, and so does a region before a seal that reads.
+        let past = has_head(damages) && !got.spans.is_empty();
+        let whole = got.lost.is_empty() && !got.holes && !past;
         assert_eq!(log.looks_whole(r, &[]), whole, "{got:?}");
         for k in 0..got.spans.len() {
             let mut less = got.spans.clone();
@@ -208,6 +235,10 @@ fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
     );
     then.lost.retain(|p| !got.read.contains(p));
     assert_eq!(then.lost, got.lost, "{losses:?}");
+}
+
+fn has_head(damages: &[(usize, Damage)]) -> bool {
+    damages.iter().any(|d| matches!(d.1, Damage::Head(_)))
 }
 
 /// The last positions of generations 0 and 1.
@@ -239,7 +270,7 @@ fn a_loss_at_the_head_of_an_older_segment_is_one_loss_to_a_lookup_that_kept_the_
     }
 }
 
-/// The first damaged one keeps its trailer, and the restored end lies in it: at its first position, inside it, at its last.
+/// The first damaged one keeps its trailer, and the restored end is its first position, inside it, or its last.
 #[test]
 fn a_segment_that_reads_nothing_after_one_that_keeps_its_trailer_past_the_restored_end_is_no_loss_to_a_lookup()
  {
@@ -259,6 +290,6 @@ proptest! {
         // A share of 12 to 16 is the whole generation.
         let lasts = lasts();
         let ends = [0, 1].map(|g| lasts[g] * shares[g].min(12) / 12);
-        check(&damages, ends, part);
+        check_by(&damages, ends, part, !has_head(&damages));
     }
 }
