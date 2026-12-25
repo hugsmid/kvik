@@ -461,7 +461,7 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
         };
         // A reader that holds the trailer of one zeroed since goes by it.
-        let ends = |id: &u64| (0..h.generation).any(|g| h.untold(*id, g));
+        let ends = |id: &u64| (0..=h.generation).any(|g| h.untold(*id, g));
         let told_apart = !h.damaged.iter().any(ends);
         if got.complete && want.complete && told_apart {
             prop_assert_eq!(got.position, want.position, "at {}", at);
@@ -639,6 +639,35 @@ fn a_lowest_segment_gone_below_a_released_generation_leaves_no_hole() {
         (Op::Restore, Some(of(None))),
         (Op::Release(2), Some(of(Some((14420, 11536))))),
     ]);
+}
+
+/// Q-7517: a gap is not judged below a segment whose header does not read, so only a reader that holds the zeroed one's
+/// trailer knows of its positions.
+#[test]
+fn a_zeroed_segment_below_one_with_a_damaged_header_is_told_by_its_trailer_alone() {
+    let mut h = History::new();
+    for _ in 0..3 {
+        h.seal();
+    }
+    h = h
+        .apply(Op::Release(2))
+        .apply(Op::Damage(3, Part::Header, 51));
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    let ask = Ask { series: 1, ..ALL };
+    check(&mut h, &mut lives, ask).unwrap();
+    let zeroed = h.w.sealed()[2].file_id;
+    h = h.apply(Op::Damage(2, Part::Body, 0));
+    let last = h
+        .facts
+        .iter()
+        .rfind(|f| f.file_id == zeroed)
+        .copied()
+        .unwrap();
+    let held = find(&mut lives[0], last.committed).unwrap();
+    let fresh = h.w.reader().position_at(last.committed, &NONE).unwrap();
+    assert_eq!((held.position, held.complete), (Some(last.at), true));
+    assert!(fresh.position < held.position && fresh.complete);
+    check_as_of(&mut h, &mut lives, last.committed).unwrap();
 }
 
 proptest! {
