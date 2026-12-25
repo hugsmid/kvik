@@ -95,6 +95,27 @@ fn a_mark_made_before_a_publish_is_recorded_and_the_publish_that_retires_its_fil
 }
 
 #[test]
+fn a_reader_on_an_older_cut_makes_no_mark_on_a_file_a_publish_retired() {
+    let (r, w, mut job, retired) = merge_at_publish("marks-older-cut");
+    let reader = w.reader().unwrap();
+    let old = reader.snapshot().unwrap();
+    assert!(rows(&reader, &old).unwrap() > 0);
+    job.step();
+    assert_eq!(lock(&job.report()).merges, 1);
+    for d in &retired {
+        assert!(job.latch.serves(key(d)));
+        overwrite(&r, key(d));
+    }
+    assert!(matches!(
+        rows(&reader, &old),
+        Err(QueryError::Corrupt { .. })
+    ));
+    assert!(job.latch.damaged().is_empty() && !job.marked());
+    drop((old, reader));
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn a_publish_that_fails_keeps_the_mark_and_its_record() {
     let (r, w, mut job, retired) = merge_at_publish("marks-refused");
     let id = w.store_id;

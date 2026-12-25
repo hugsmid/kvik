@@ -360,7 +360,7 @@ fn naming(c: &Catalogue, f: FileRef) -> BTreeSet<Position> {
 /// The identity a lost range of `f` over `first..=last` takes, and whether a loss has it already (`docs/spec.md` §3
 /// Order of a start, step 4; Q-13109). A file lost again keeps its own: a copy is swapped in only while every loss
 /// naming it holds it lost.
-fn identity_of(
+pub(super) fn identity_of(
     c: &Catalogue,
     f: FileRef,
     (first, last): (RecordPosition, RecordPosition),

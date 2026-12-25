@@ -274,6 +274,127 @@ fn a_file_lost_inside_a_closed_range_opens_the_loss_until_its_finding_is_seen() 
     assert!(!acks.any_open() && acks.due(&hour(), i64::MAX, |_| true).is_empty());
 }
 
+fn due(bodies: &[Body], repair: &RepairConfig, now: i64) -> Vec<Position> {
+    let due = acks_of(bodies).due(repair, now, |_| false);
+    due.into_iter().collect()
+}
+
+#[test]
+fn losses_that_share_one_position_are_due_as_one() {
+    let records = [log_lost(4, 4, 6), log_lost(6, 6, 8)];
+    assert_eq!(due(&records, &hour(), i64::MAX), [Position::new(0, 4)]);
+    let apart = [log_lost(4, 4, 6), log_lost(7, 7, 8)];
+    assert_eq!(due(&apart, &hour(), i64::MAX).len(), 2);
+}
+
+#[test]
+fn a_loss_is_due_under_its_lowest_identity_wherever_its_first_position_is() {
+    let records = [log_lost(5, 1, 6), log_lost(2, 2, 3)];
+    assert_eq!(due(&records, &hour(), i64::MAX), [Position::new(0, 2)]);
+}
+
+#[test]
+fn a_loss_of_two_records_is_due_a_wait_after_the_later() {
+    let records = [log_lost(4, 4, 6), log_lost(6, 6, 8)];
+    assert!(due(&records, &hour(), 1_001 + HOUR - 1).is_empty());
+    assert_eq!(due(&records, &hour(), 1_001 + HOUR).len(), 1);
+}
+
+/// Two identities that an older store gave ranges that meet: the operator closed the first while it stood alone, which
+/// is then never restored (Q-246), and the second is back from its copy (Q-249).
+#[test]
+fn a_loss_is_due_under_manual_when_only_the_part_left_open_is_restored() {
+    let manual = hour().acknowledge(RepairAcknowledge::Manual);
+    let lost = |d: &FileDescription, first, last| {
+        let Body::LostRange(l) = file_lost(d) else {
+            unreachable!()
+        };
+        Body::LostRange(LostRange {
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            ..l
+        })
+    };
+    let over = |id, first, last| FileDescription {
+        range: Some(((0, first), (0, last))),
+        ..file(id)
+    };
+    let publish = |published: &[&FileDescription], retired: &[&FileDescription]| {
+        Body::Publish(Publish {
+            published: published.iter().copied().cloned().collect(),
+            retired: retired.iter().copied().cloned().collect(),
+            ..Publish::default()
+        })
+    };
+    let from_copy = |d: &FileDescription, epoch| {
+        Body::Acknowledgement(Acknowledgement {
+            outcome: Some(kvik_files::record::OUTCOME_FROM_COPY),
+            seen: vec![Corruption::File {
+                file: d.file_ref(),
+                epoch,
+            }],
+            ..Default::default()
+        })
+    };
+    let (a, b) = (over(100, 1, 5), over(101, 5, 10));
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        lost(&a, 1, 5),
+        publish(&[], &[&a]),
+        publish(&[&a], &[]),
+        from_copy(&a, 2),
+        closing(1, 1, 5, OUTCOME_OPERATOR, None),
+        quarantined(&b),
+        lost(&b, 5, 10),
+        publish(&[], &[&b]),
+    ];
+    assert!(due(&records, &manual, i64::MAX).is_empty());
+    records.extend([publish(&[&b], &[]), from_copy(&b, 8)]);
+    assert_eq!(due(&records, &manual, 0), [Position::new(0, 1)]);
+}
+
+/// A start records no corruption for a truncated tail (Q-13108).
+#[test]
+fn closing_a_found_loss_names_its_range_seen_except_for_a_truncated_tail() {
+    let seen = |cause| {
+        let found = LossReport {
+            recorded: false,
+            cause,
+            ..ranged(4, 4, 6)
+        };
+        let (losses, seen) = Acks::default().acknowledging(&found);
+        assert_eq!(losses.len(), 1);
+        seen
+    };
+    assert_eq!(
+        seen(crate::LossCause::Corruption),
+        [Corruption::Loss((0, 4))]
+    );
+    assert!(seen(crate::LossCause::TruncatedTail).is_empty());
+}
+
+#[test]
+fn a_file_lost_over_two_losses_is_recorded_under_the_lower_identity() {
+    use crate::durable::lost_file::identity_of;
+    let a = file(100);
+    let records: Vec<_> = [
+        published(std::slice::from_ref(&a)),
+        log_lost(2, 2, 3),
+        log_lost(8, 8, 12),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(b, epoch)| Record::new(epoch, 0, 1_000, b))
+    .collect();
+    let c = Catalogue::replay(&records).unwrap();
+    let of = |range| identity_of(&c, a.file_ref(), range);
+    assert_eq!(of(((0, 1), (0, 10))), ((0, 2), true));
+    assert_eq!(of(((0, 4), (0, 10))), ((0, 8), true));
+    assert_eq!(of(((0, 4), (0, 7))), ((0, 4), false));
+}
+
 /// A-8: a record under an absorbed identity is never later than the record that absorbed it, since a new record
 /// takes the lowest identity it meets; `until` counts from the latest of either.
 #[test]
