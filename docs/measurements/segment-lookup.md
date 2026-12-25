@@ -57,10 +57,14 @@ Medians, the worst run in brackets, in milliseconds.
   segments are within it, the slowest at 2.1 ms.
 - The tables are of `f19d45a9`. The warm runs were made again after later fixes to the reader, on a store built anew:
   1.31, 2.04 and 2.71 ms for an hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
+- The whole program again at `c04810cf`, on a store built anew of 105,120 segments, medians for recent, middle and old: an
+  hour 1.14, 1.46 and 1.44 ms warm and 13.0, 11.1 and 11.3 ms cold, `at` 0.21, 0.50 and 0.52 ms warm and 4.6, 4.1 and
+  4.3 ms cold. The first read took 1.7 s warm and 13.9 s cold and added 9.1 to 10.9 MB, most often 9.3 MB; the first after
+  a seal took 2.5 ms warm and 14.0 ms cold.
 - Something still grows with the store. A trace of the system calls shows that each `facts` looks at every file of
   `derived/`, about 630 here, most of them one per 256 segments. Its share of the time was not measured.
-- The first read of a reader is not within the budgets (Q-12697): it reads every index once, 2 s warm and 18 s cold for a
-  year, as before. A reader that stays open pays it once.
+- The first read of a reader is not within the budgets (Q-12697): it reads every index once, about 2 s warm and 14 to 18 s cold for
+  a year, as before. A reader that stays open pays it once.
 - The summary took 3.5 MB for a year of 400 series and 73 kB for 1,000 segments. It counts towards the lookups' share of
   the reader's memory, beside 3.9 MB of segment indexes and position maps kept there. The first read added at
   most 11 MB of resident memory to the process, and 1.04 GB before.
