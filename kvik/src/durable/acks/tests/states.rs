@@ -513,3 +513,26 @@ fn an_open_finding_of_a_retired_file_reads_as_repaired_only_for_a_compacted_file
         assert_eq!(repaired(&released), [false]);
     }
 }
+
+/// The lost range takes one finding of the file; its rows are gone whichever one is asked about (Q-7341, Q-13113).
+#[test]
+fn every_finding_of_a_lost_file_reads_as_not_repaired() {
+    let old = file(10);
+    let retired = Body::Publish(Publish {
+        retired: vec![old.clone()],
+        ..Publish::default()
+    });
+    let repaired = |bodies: &[Body]| -> Vec<bool> {
+        let every = acks_of(bodies).every_corruption();
+        every.into_iter().map(|(c, _)| c.repaired).collect()
+    };
+    for (a, b) in [
+        (quarantined(&old), lost_in_bucket(&old)),
+        (lost_in_bucket(&old), quarantined(&old)),
+    ] {
+        let mut bodies = vec![published(std::slice::from_ref(&old)), a, b, file_lost(&old)];
+        assert_eq!(repaired(&bodies), [false, false]);
+        bodies.push(retired.clone());
+        assert_eq!(repaired(&bodies), [false, false]);
+    }
+}
