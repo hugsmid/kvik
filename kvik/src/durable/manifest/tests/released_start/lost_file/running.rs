@@ -5,7 +5,7 @@ use super::windows::{open, reader, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;
-use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+use crate::durable::tree::loss_tests::found::{damage_at, damage_batch, fact_batches, read_all};
 use crate::durable::windows as live_windows;
 use crate::read::{Live, View};
 use crate::series::{SeriesKey, ValueType};
@@ -272,5 +272,51 @@ fn an_index_takes_no_definition_above_the_durable_position_and_is_dropped_if_the
     assert_eq!(series(|_| {}), Some(3));
     assert_eq!(series(|st| st.durable.sequence = 2), Some(2));
     assert_eq!(series(|st| st.generation += 1), None);
+    w.shutdown().unwrap();
+}
+
+/// Q-13290, Q-200: a batch in both files is found damaged in the log before its segment goes, so the file's recorded
+/// loss grows by a position no record names.
+#[test]
+fn a_file_lost_beside_an_unrecorded_loss_returns_the_loss_that_holds_both() {
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("lost-beside-found", true);
+    let w = open(&r);
+    let id = define(&w);
+    let reading = |t| Reading::new(id, Timestamp(t), Value::F64(1.0));
+    emit(&w, id, 1, "FIRST");
+    wait(
+        w.emit(&[reading(2), reading(2 * WEEK)], Intent::Normal, true)
+            .unwrap(),
+    );
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(&w, id, 2 * WEEK + 1, "NEXT");
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > 0
+    });
+    let gone = compact_and_release(&r, &w, 1, true);
+    let both = fact_batches(&r.fs, &r.dir).remove(1);
+    damage_at(&r.fs, &r.dir, &both);
+    assert_eq!(read_all(&r.fs, &r.dir, &w.latch), 1);
+    unlink(&r, &gone);
+    let found = w.latch.found().remove(0);
+    let f = live_compacted(&w)
+        .into_iter()
+        .find(|f| {
+            let last = f.range.unwrap().1;
+            Some(crate::types::Position::new(last.0, last.1)) == found.first
+        })
+        .expect("a file that ends inside the batch");
+    damage(&r, &f);
+    let report = w.record_file_lost(call(&f)).unwrap().report;
+    let first = f.range.unwrap().0;
+    assert_eq!(
+        report.identity,
+        crate::types::Position::new(first.0, first.1)
+    );
+    assert_eq!((report.last, report.recorded), (found.last, false));
+    assert_eq!(w.record_file_lost(call(&f)).unwrap().report, report);
     w.shutdown().unwrap();
 }
