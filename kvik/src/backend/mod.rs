@@ -142,6 +142,16 @@ pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
     })
 }
 
+/// Has the running in-memory store of `dir` find the facts at `first..=last` gone and record them lost. False if no
+/// such store runs or another kind of entry lies there.
+#[doc(hidden)]
+pub fn model_loses(dir: &Path, first: Position, last: Position) -> bool {
+    let Some(shared) = lock(&STORES).get(dir).cloned() else {
+        return false;
+    };
+    shared.with(|s| s.model.lose_facts(mpos(first), mpos(last)).is_ok())
+}
+
 /// Finds the in-memory store of a directory, for a reader.
 pub(crate) fn find(dir: &Path) -> Result<Arc<Shared>> {
     lock(&STORES).get(dir).cloned().ok_or(Error::NotAStore)

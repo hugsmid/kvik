@@ -20,7 +20,7 @@ use proptest::test_runner::TestRunner;
 
 const NAMES: [&str; 3] = ["site/a/power", "site/b/power", "site/a/energy"];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Step {
     Emit(usize, u8),
     Advance(u64),
@@ -37,6 +37,10 @@ enum Step {
         lose: u8,
     },
     Restart,
+    /// The durable log has sealed all it holds; a history with one seals as soon as it can.
+    Seal,
+    /// The newest sealed segment but one is zeroed; the running store finds it and records the loss.
+    Lose,
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -379,7 +383,11 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
     let n = N.fetch_add(1, Ordering::SeqCst);
     // Every other history with a delivery bound of a few records, so catch-ups cross it (Q-12516).
     let records = n.is_multiple_of(2).then_some(8);
-    let mut p = Pair::with_records(&format!("crash-differential-{n}"), records);
+    let seal = match history.contains(&Step::Seal) {
+        true => Duration::from_millis(5),
+        false => kvik::LogConfig::default().seal_interval,
+    };
+    let mut p = Pair::with_records(&format!("crash-differential-{n}"), records, seal);
     let ids: Vec<SeriesId> = NAMES
         .iter()
         .map(|n| {
@@ -424,6 +432,8 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
                 d.resume(p.d(), &ids, &t.resets, true);
                 m.resume(p.m(), &ids, &t.resets, true);
             }
+            Step::Seal => p.sealed(),
+            Step::Lose => p.lose(&ids),
             Step::Restart => {
                 d.cs.clear();
                 m.cs.clear();
@@ -747,4 +757,33 @@ fn a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_c
     ];
     let (m, d) = history_on_both(&history, &Tally::default(), false);
     assert_eq!(m, d);
+}
+
+/// A segment zeroed while the store runs: a consumer that has its facts gets a plain resync, one that resumes below it
+/// afterwards a reset point (`docs/spec.md` §4 Resync).
+#[test]
+fn a_loss_recorded_while_the_store_runs_is_delivered_as_the_model_delivers_it() {
+    for restart in [false, true] {
+        let mut history = vec![Step::Route(0, 3), Step::Route(1, 3), Step::Emit(0, 1)];
+        history.extend([Step::Drain(0, 9), Step::Drain(1, 9), Step::Seal]);
+        history.extend([Step::Emit(0, 2), Step::Seal, Step::Emit(1, 3)]);
+        // The second consumer has the facts and confirms none.
+        history.extend([Step::Drain(0, 9), Step::Seal]);
+        history.extend([Step::Emit(0, 6), Step::Seal, Step::Lose]);
+        history.extend(restart.then_some(Step::Restart));
+        history.extend([Step::Emit(0, 4), Step::Drain(0, 9), Step::Drain(1, 9)]);
+        history.extend([Step::Restart, Step::Emit(1, 5)]);
+        let (m, d) = history_on_both(&history, &Tally::default(), true);
+        assert_eq!(m, d);
+        let told = |at: &str| {
+            m.iter()
+                .filter(|l| l.contains("ResetPoint") && l.contains(at))
+                .count()
+        };
+        assert_eq!(
+            (told("fa=None"), told("fa=Some")),
+            if restart { (0, 1) } else { (2, 0) },
+            "{m:#?}"
+        );
+    }
 }

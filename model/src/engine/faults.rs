@@ -3,6 +3,8 @@
 //! or cursor file (§3 Recovery, §9).
 
 use super::{ConsumerId, EntryBody, Error, FileId, MarkState, Model, WriteOutcome};
+use crate::recovery::LossCause;
+use crate::types::Position;
 
 impl Model {
     /// The store's file system is unmounted and mounted again within the
@@ -155,6 +157,25 @@ impl Model {
         self.disk.cursors.remove(&c);
         self.disk.latches.retain(|(id, _), _| *id != c);
         self.disk.lost_cursors.insert(c);
+        Ok(())
+    }
+
+    /// The facts at `from..=to` are in no file any more, which the running engine finds and records as lost (§8
+    /// Corrupt block). Refused where another kind of entry lies there.
+    pub fn lose_facts(&mut self, from: Position, to: Position) -> Result<(), Error> {
+        let v = self.vol_mut()?;
+        let lost = v.entries.range(from..=to);
+        if !lost.clone().all(|(_, e)| e.fact().is_some()) {
+            return Err(Error::BadFault("only facts"));
+        }
+        let lost: Vec<Position> = lost.map(|(p, _)| *p).collect();
+        v.entries.retain(|p, _| *p < from || to < *p);
+        for file in self.disk.files.values_mut() {
+            for b in &mut file.batches {
+                b.retain(|e| e.position < from || to < e.position);
+            }
+        }
+        self.record_runs(&lost, LossCause::Corruption);
         Ok(())
     }
 }
