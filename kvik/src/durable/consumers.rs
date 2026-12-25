@@ -7,15 +7,30 @@ use std::task::Waker;
 
 use kvik_log::entries::{Entry, RouteOp, Routing, Selection, consumer_name_ok};
 
-use super::deliver::Hub;
+use super::deliver::{Ctx, CursorError, Deliverer, Hub, Polled, ReadBack};
 use super::routing::{add_change, emits_in, funnel_out};
-use super::{Emitted, LogAck, Queued, Writer, lock};
+use super::{Decided, Emitted, Queued, Writer, lock};
 use crate::backend::Error;
 use crate::consume::{Delivery, DeliveryId, Funnel, FunnelId, Select, Start};
 use crate::error::EmitError;
 use crate::error::Refusal;
 use crate::health::ConsumerStats;
 use crate::types::{Ack, Intent, Outcome, Reading};
+
+/// A take's hold on its name and slot, given up when the take ends however it ends.
+struct Taking<'a> {
+    hub: &'a Hub,
+    name: &'a str,
+    held: bool,
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.hub.run_quiet(|dl, _| dl.end_taking(self.name));
+        }
+    }
+}
 
 impl Writer {
     pub(super) fn hub(&self) -> Result<&Arc<Hub>, Error> {
@@ -40,28 +55,24 @@ impl Writer {
     pub(crate) fn tick(&self) {
         self.drive_repair();
         if let Some(h) = &self.hub {
-            h.ticked();
-            let r = h.run(|d, c| {
-                d.pump(c);
-                d.tick(c);
-                d.flush_due(c)
-            });
-            if let Err(e) = r {
-                h.failed(&e);
-            }
+            h.tick();
         }
     }
 
-    /// Takes the acknowledged batches, then runs the timers that are due, before a call is decided, as the model
-    /// backend runs them (Q-1119); the cursor files are left to the `kvik-deliver` thread. With no consumer there is
-    /// nothing to evaluate (Q-706).
+    /// Takes the batches acknowledged and runs the timers due, without a tick's cursor file writes.
+    #[cfg(test)]
     pub(crate) fn run_timers(&self) {
+        self.hub().unwrap().run(|d, c| {
+            d.pump(c);
+            d.tick(c);
+        });
+    }
+
+    /// Notes that the timers due run before the call being decided, as the model backend runs them (Q-1119, Q-13317).
+    /// With no consumer there is nothing to evaluate (Q-706).
+    pub(crate) fn owe_timers(&self) {
         if let Some(h) = self.hub.as_ref().filter(|h| h.has_consumers()) {
-            h.ticked();
-            h.run(|d, c| {
-                d.pump(c);
-                d.tick(c)
-            });
+            h.owe_timers();
         }
     }
 
@@ -69,7 +80,7 @@ impl Writer {
     /// registry file and the unsealed segments: up to the last synced mark, which the change's acknowledgement
     /// moved past it. From the deliverer's index once it has taken the log that far; the store's own reader
     /// otherwise.
-    fn write_registry_file(&self) -> Result<(), Error> {
+    pub(super) fn write_registry_file(&self) -> Result<(), Error> {
         let mut written = lock(&self.registry_written);
         let Some(st) = self.log().as_ref().map(kvik_log::writer::Log::stats) else {
             return Err(Error::Closed);
@@ -92,30 +103,14 @@ impl Writer {
             |e| {
                 let f = super::open::registry_fault(&self.dir, &e);
                 *lock(&self.own_fault) = Some(f);
+                // Woken once the entry is no longer in progress ([`Writer::commit_decided`]).
+                if let Some(h) = &self.hub {
+                    h.run_quiet(|d, _| d.wake_all_next());
+                }
                 Error::ReadOnly(e.to_string())
             },
         )?;
         *written = Some(st.mark_synced);
-        Ok(())
-    }
-
-    /// Commits a routing change and writes the registry file after it.
-    pub(super) fn commit_routing(
-        &self,
-        d: &mut super::ingest::Decider,
-        change: Routing,
-    ) -> Result<LogAck, Error> {
-        let ack = self.commit_entry_held(d, Entry::Routing(Box::new(change)))?;
-        self.write_registry_file()?;
-        Ok(ack)
-    }
-
-    /// Writes the cursor files that are due; a failure turns the store read-only.
-    fn flush(&self, r: std::io::Result<()>) -> Result<(), Error> {
-        if let (Err(e), Some(h)) = (r, &self.hub) {
-            h.failed(&e);
-            return Err(Error::ReadOnly(e.to_string()));
-        }
         Ok(())
     }
 
@@ -140,123 +135,133 @@ impl Writer {
         // Before the pumps below (Q-706). A take refused after this leaves the flag raised for the run, which
         // only costs emits the work they would skip.
         hub.consumer_coming();
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Option<Routing>, Error> {
-            dl.pump(c);
-            if dl.is_bound(name) {
-                return Err(Error::ConsumerInUse(name.to_string()));
-            }
-            let view = dl.view();
-            let known = view.consumers.contains_key(name);
-            if view.emits(name) == emits || (!known && emits == Selection::None) {
-                return Ok(None);
-            }
-            let change = Routing {
-                consumer: name.to_string(),
-                op: RouteOp::Emits,
-                funnel: None,
-                selection: None,
-                operator: None,
-                emits: emits.clone(),
-                condition: None,
-                gate: None,
-            };
-            if let Some(cycle) = view.cycle_with(Some(&change), None) {
-                return Err(Error::RouteCycle(cycle.join(" -> ")));
-            }
-            Ok(Some(change))
+        let mut taking = Taking {
+            hub: &hub,
+            name,
+            held: false,
+        };
+        self.commit_prepared(|| {
+            hub.run_quiet(|dl, c| {
+                dl.pump(c);
+                // Decided again after another entry or a wait for room.
+                if std::mem::take(&mut taking.held) {
+                    dl.end_taking(name);
+                }
+                if dl.is_bound(name) {
+                    return Err(Error::ConsumerInUse(name.to_string()));
+                }
+                let view = dl.view();
+                let known = view.consumers.contains_key(name);
+                if view.emits(name) == emits || (!known && emits == Selection::None) {
+                    return Ok(Decided::Done(()));
+                }
+                let change = Routing {
+                    consumer: name.to_string(),
+                    op: RouteOp::Emits,
+                    funnel: None,
+                    selection: None,
+                    operator: None,
+                    emits: emits.clone(),
+                    condition: None,
+                    gate: None,
+                };
+                if let Some(cycle) = view.cycle_with(Some(&change), None) {
+                    return Err(Error::RouteCycle(cycle.join(" -> ")));
+                }
+                // Nothing the take below refuses may be found once the change is committed.
+                dl.begin_taking(name, start, c)?;
+                taking.held = true;
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
+            })
         })?;
-        if let Some(change) = change {
-            self.writable()?;
-            self.commit_routing(&mut d, change)?;
-        }
-        drop(d);
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::TakeCommitted);
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
         let mut starter = hub.starter(name);
-        let r = hub.run(|dl, c| {
+        let written = hub.take(name, start, |dl, c| {
+            if std::mem::take(&mut taking.held) {
+                dl.end_taking(name);
+            }
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
             self.hub()?;
             dl.pump(c);
-            dl.take(name, start, c)
+            Ok(())
         })?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeSetUp);
         starter.judge(None);
         drop(starter);
-        self.flush(r)
+        self.written(written)
     }
 
     /// Adds a funnel: a routing change that takes effect at its position.
     pub(crate) fn route(&self, name: &str, funnel: &Funnel) -> Result<FunnelId, Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Result<Routing, FunnelId>, Error> {
-            dl.pump(c);
-            if !dl.is_bound(name) {
-                return Err(Error::Closed);
-            }
-            // Before the shortcut below, so that a funnel stored with a pattern the grammar refuses is refused when
-            // routed again (Q-670 (b)).
-            if let Select::Names(p) = &funnel.series {
-                crate::pattern::check(p).map_err(Error::Pattern)?;
-            }
-            let view = dl.view();
-            // The same definition again (a consumer that routes at every start) is the funnel in force, with its
-            // latch (Q-91 (c)).
-            if let Some((id, _)) = view
-                .funnels(name)
-                .find(|(_, f)| funnel_out(f, &view.registry) == *funnel)
-            {
-                return Ok(Err(FunnelId(id)));
-            }
-            let id = view.consumers.get(name).map_or(0, |r| r.max_funnel) + 1;
-            let change = add_change(&view.registry, name, id, funnel, view.emits(name))?;
-            if let Some(cycle) = view.cycle_with(Some(&change), None) {
-                return Err(Error::RouteCycle(cycle.join(" -> ")));
-            }
-            Ok(Ok(change))
+        let id = self.commit_prepared(|| {
+            hub.run_quiet(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(name) {
+                    return Err(Error::Closed);
+                }
+                // Before the shortcut below, so that a funnel stored with a pattern the grammar refuses is refused when
+                // routed again (Q-670 (b)).
+                if let Select::Names(p) = &funnel.series {
+                    crate::pattern::check(p).map_err(Error::Pattern)?;
+                }
+                let view = dl.view();
+                // The same definition again (a consumer that routes at every start) is the funnel in force, with its
+                // latch (Q-91 (c)).
+                if let Some((id, _)) = view
+                    .funnels(name)
+                    .find(|(_, f)| funnel_out(f, &view.registry) == *funnel)
+                {
+                    return Ok(Decided::Done(FunnelId(id)));
+                }
+                let id = view.consumers.get(name).map_or(0, |r| r.max_funnel) + 1;
+                let change = add_change(&view.registry, name, id, funnel, view.emits(name))?;
+                if let Some(cycle) = view.cycle_with(Some(&change), None) {
+                    return Err(Error::RouteCycle(cycle.join(" -> ")));
+                }
+                Ok(Decided::Entry(
+                    Entry::Routing(Box::new(change)),
+                    FunnelId(id),
+                ))
+            })
         })?;
-        let change = match change {
-            Ok(c) => c,
-            Err(existing) => return Ok(existing),
-        };
-        let id = change.funnel.unwrap_or(0);
-        self.commit_routing(&mut d, change)?;
-        drop(d);
         hub.run(|_, _| ());
-        Ok(FunnelId(id))
+        Ok(id)
     }
 
     /// Removes a funnel: a routing change; its latch is dropped.
     pub(crate) fn unroute(&self, name: &str, funnel: FunnelId) -> Result<(), Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Routing, Error> {
-            dl.pump(c);
-            if !dl.is_bound(name) {
-                return Err(Error::Closed);
-            }
-            let view = dl.view();
-            if !view.funnels(name).any(|(id, _)| id == funnel.0) {
-                return Err(Error::Route("no such funnel".into()));
-            }
-            Ok(Routing {
-                consumer: name.to_string(),
-                op: RouteOp::Remove,
-                funnel: Some(funnel.0),
-                selection: None,
-                operator: None,
-                emits: view.emits(name),
-                condition: None,
-                gate: None,
+        self.commit_prepared(|| {
+            hub.run_quiet(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(name) {
+                    return Err(Error::Closed);
+                }
+                let view = dl.view();
+                if !view.funnels(name).any(|(id, _)| id == funnel.0) {
+                    return Err(Error::Route("no such funnel".into()));
+                }
+                let change = Routing {
+                    consumer: name.to_string(),
+                    op: RouteOp::Remove,
+                    funnel: Some(funnel.0),
+                    selection: None,
+                    operator: None,
+                    emits: view.emits(name),
+                    condition: None,
+                    gate: None,
+                };
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
             })
         })?;
-        self.commit_routing(&mut d, change)?;
-        drop(d);
         hub.run(|dl, _| dl.forget_latch(name, funnel.0));
         Ok(())
     }
@@ -276,19 +281,60 @@ impl Writer {
         waker: Option<&Waker>,
     ) -> Result<Option<Delivery>, Error> {
         let hub = self.hub()?;
-        hub.ticked();
-        let r = hub.run(|dl, c| {
+        let mut polled = hub.run(|dl, c| {
             dl.pump(c);
-            let r = dl.poll(name, c);
-            if let (Ok(None), Some(w)) = (&r, waker) {
+            self.poll_step(hub, dl, name, None, waker, c)
+        });
+        loop {
+            // Also between the reads of a long catch-up.
+            self.hub()?;
+            let job = match polled? {
+                Polled::Ready(d) => return Ok(Some(d)),
+                Polled::Nothing => return Ok(None),
+                Polled::Read(job) => job,
+            };
+            polled = hub.read_back(job, |dl, read, c| {
+                self.poll_step(hub, dl, name, Some(read), waker, c)
+            });
+        }
+    }
+
+    /// A poll in one turn of the deliverer, `read` being the read of the log the turn before asked for. On a store with
+    /// a fault, a consumer nothing is ready for and nothing owed is refused with it (Q-13321). With nothing ready,
+    /// `waker` is registered in the same turn, so that a fault set from then on wakes it.
+    fn poll_step(
+        &self,
+        hub: &Hub,
+        dl: &mut Deliverer,
+        name: &str,
+        read: Option<ReadBack>,
+        waker: Option<&Waker>,
+        c: &Ctx<'_>,
+    ) -> Result<Polled, Error> {
+        let fault = hub.fault().map(|f| self.fault_of(&f));
+        if dl.cursor_failed() && dl.is_bound(name) {
+            return Err(fault.map_or_else(
+                || Error::ReadOnly("a cursor file write failed".into()),
+                Error::Fault,
+            ));
+        }
+        dl.note_fault(fault.is_some(), c);
+        if fault.is_some() && read.is_none() {
+            // Also for a consumer whose poll stops before its timers: what is owed is judged once they have run.
+            dl.tick(c);
+        }
+        let polled = dl.poll(name, read, waker.is_some(), c)?;
+        if let Polled::Nothing = polled {
+            if let Some(f) = fault
+                && !hub.owes(dl, name, c)
+            {
+                return Err(Error::Fault(f));
+            }
+            if let Some(w) = waker {
                 dl.register(name, w);
             }
-            r
-        });
-        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(Error::Closed);
         }
-        r
+        Ok(polled)
     }
 
     /// Confirms a delivery and those handed out before it.
@@ -296,12 +342,23 @@ impl Writer {
         let hub = self.hub()?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
-        let r = hub.run(|dl, c| {
-            // Checked again once the deliverer is held: a shutdown may have written the last cursor files (Q-13298).
+        // Checked again once the deliverer is held: a shutdown may have written the last cursor files (Q-13298).
+        let written = hub.confirm(name, id, || self.hub().map(|_| ()))?;
+        self.written(written)
+    }
+
+    /// Answers a call whose cursor file write is over. One a shutdown kept from being written is not promised: a clean
+    /// one writes it last, a faulted one never (Q-13298).
+    fn written(&self, r: Result<bool, CursorError>) -> Result<(), Error> {
+        // The fault health and `try_next` name, whatever refused the write.
+        let named = |e| {
+            let fault = self.fault().map(|f| Error::Fault(self.fault_of(&f)));
+            fault.unwrap_or_else(|| Error::from(e))
+        };
+        if !r.map_err(named)? {
             self.hub()?;
-            dl.confirm(name, id, c)
-        })?;
-        self.flush(r)
+        }
+        Ok(())
     }
 
     /// The handle was dropped.
@@ -313,7 +370,7 @@ impl Writer {
 
     /// Per-consumer statistics.
     pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
-        self.hub.as_ref()?.run(|dl, c| dl.stats(name, c))
+        self.hub.as_ref()?.consumer_stats(name)
     }
 
     /// Readings a consumer emits through its own handle (`spec.md` §4 Routing): a reading on a series outside its
@@ -323,19 +380,16 @@ impl Writer {
         name: &str,
         readings: &[Reading],
     ) -> Result<Emitted, EmitError> {
-        let hub = self.hub().map_err(|e| e.emit(&self.dir))?.clone();
-        let declared: Vec<bool> = hub
-            .run(|dl, c| -> Result<Vec<bool>, Error> {
-                dl.pump(c);
-                if !dl.is_bound(name) {
-                    return Err(Error::Closed);
-                }
-                Ok(readings
-                    .iter()
-                    .map(|r| dl.view().may_emit(name, r.series.0))
-                    .collect())
-            })
-            .map_err(|e| e.emit(&self.dir))?;
+        let hub = self.hub().map_err(|e| e.emit(&self.dir))?;
+        // A routing change or a definition is published before the call that made it returns.
+        let emits = hub
+            .emits(name)
+            .ok_or_else(|| Error::Closed.emit(&self.dir))?;
+        let declared: Vec<bool> = {
+            let d = lock(&self.decider);
+            let holds = |r: &Reading| emits.holds(&d.registry, r.series.0);
+            readings.iter().map(holds).collect()
+        };
         {
             let mut c = lock(&self.counters);
             for (r, ok) in readings.iter().zip(&declared) {
@@ -387,15 +441,22 @@ impl Writer {
 }
 
 #[cfg(test)]
+mod take_tests;
+#[cfg(test)]
+mod timer_tests;
+#[cfg(test)]
+mod turn_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use kvik_log::entries::{RouteOp, Routing, Selection};
+    use kvik_log::entries::{Entry, RouteOp, Routing, Selection};
 
-    use super::super::{Emitted, Writer, lock};
+    use super::super::{Emitted, Writer};
     use crate::backend::Error;
     use crate::config::{LogConfig, StoreConfig};
     use crate::consume::{DeliveryKind, Funnel, Select, Start};
@@ -461,10 +522,7 @@ mod tests {
             condition: None,
             gate: None,
         };
-        {
-            let mut d = lock(&w.decider);
-            w.commit_routing(&mut d, change).unwrap();
-        }
+        w.commit_given(Entry::Routing(Box::new(change))).unwrap();
         w.release("c");
         w.shutdown().unwrap();
         drop(w);

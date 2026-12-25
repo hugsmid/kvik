@@ -208,7 +208,7 @@ fn a_consumer_taken_after_an_emit_left_its_batch_starts_at_or_after_that_batch()
 }
 
 #[test]
-fn an_emit_waits_while_a_consumer_is_set_up_instead_of_leaving_its_batch() {
+fn an_emit_returns_while_a_consumer_is_set_up_and_its_batch_is_taken_once_afterwards() {
     let (w, id, dir, t) = open("setting-up");
     let setting_up = Gate::new(&dir, Point::SetUpPump);
     let taker = {
@@ -221,20 +221,15 @@ fn an_emit_waits_while_a_consumer_is_set_up_instead_of_leaving_its_batch() {
         let w = w.clone();
         std::thread::spawn(move || tx.send(emit(&w, id, t, 0)).unwrap())
     };
-    assert!(
-        rx.recv_timeout(Duration::from_secs(1)).is_err(),
-        "an emit returned without its batch while a consumer was being set up"
-    );
+    let got = rx.recv_timeout(Duration::from_secs(5));
     setting_up.release();
+    let p = got.expect("the emit waited for the consumer to be set up");
     taker.join().unwrap().unwrap();
-    let p = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     emitter.join().unwrap();
-    // The delivery thread takes the batch after the emit returns (Q-1119); the deadline only catches a hang.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while taken(&w) < p.sequence {
-        assert!(Instant::now() < deadline, "the batch was never taken");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    assert!(w.consumer_stats("c").unwrap().cursor >= p);
+    w.route("c", &Funnel::facts(Select::All)).unwrap();
+    let q = emit(&w, id, t, 1);
+    assert_eq!(facts(&w, "c"), vec![q.sequence]);
     w.shutdown().unwrap();
 }
 

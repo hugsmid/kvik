@@ -33,7 +33,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-173 | §7 Manifest, `api.md` | The operator call `rebuild_manifest`: finality, a readable manifest, several corrupt records |
 | Q-175 | §7 Manifest (rebuild step 2) | An intermediate output no record and no local file describes |
 | Q-198 | §8 Deep, Encryption, Generations, Restore; `api.md` Backup and restore | The backup and restore interfaces ahead of their implementations |
-| Q-202 | §3 Back-pressure, Commit; `api.md` Writing | A definition waiting for its acknowledgement holds up every other decision |
 | Q-203 | §3 Recovery rule 2, Order of a start step 4; §8 Acknowledging a loss | The identity of a loss found while the store is open that grows downward before a start records it |
 | Q-210 | §8 Bucket; `api.md` Backup and restore; `format.md` A.17 Probe | Telling a bucket that reports no checksum from another sink failure |
 | Q-211 | §7 Manifest, §8 Generations; `format.md` A.14, A.17 | An uploaded epoch written again after the last two synced records are damaged |
@@ -1302,28 +1301,6 @@ is ignored, since `Refused::OtherStore` and `RestoreError::SeveralStores` carry 
 canonical encoding (`Record::encode`, as the manifest port hands out decoded records); the attach probe checks the
 key against `<sid>/STORE` (`Refused::WrongKey`). Two mismatches remained, Q-213 and Q-214; roadmap 8.3b settled both.
 **Model.** Not modelled.
-
-## Q-202 — A definition waiting for its acknowledgement holds up every other decision
-
-**Scenario.** The ingest queue holds 60,000 readings behind a slow sync. A `define_series`, `alias`, `retire`,
-parameter or zone change finds room, queues its entry and waits for its acknowledgement (after its batch's sync and
-the forced mark sync) with the durable backend's decision lock held, so that no later decision sees an entry that is
-not yet durable and two definitions of one name cannot take two ids. Until then every `emit` and `try_emit` waits
-for that lock: `try_emit` does not wait for room in the queue, but it does wait for the definition.
-**Now.** No lock is held while a call waits for room (`kvik/tests/durable.rs`
-`with_the_queue_full_try_emit_is_busy_at_once_while_other_calls_wait_for_room`); the wait for an entry's
-acknowledgement is under the lock. A routing change (roadmap 5.2) is decided with the lock already held, so it
-waits for room in a full queue with the lock held too. With the disk critical and the queue full nothing leaves the
-queue, so that routing change holds the decision lock, and the read side of the log's lock, until free space
-returns: `try_emit` waits for the decision lock instead of returning `Busy(Wait::DiskFull)`, and `shutdown` does not
-return, since it needs the write side of the log's lock to stop the log. Calls waiting for room hold no lock and are
-not affected. Every entry waited so before definitions, aliases, retirements, parameters and zones moved to waiting
-for room with no lock held (`commit_entry`); routing changes still do (`commit_entry_held`). Seen by a probe, not
-pinned by a test; which lock `shutdown` waits on is by reading.
-**Needed.** A choice between taking an entry into the decision state when it is queued (a failure leaves the store
-read-only, so nothing is decided after it) and keeping the present wait as an accepted limit of `try_emit`, measured
-with the routing and delivery benchmarks of roadmap 5.5; and for routing changes, waiting for room before taking
-the lock (`offer` with `wait_room`, as `commit_entry` does) or a wait that does not hold the log's guard.
 
 ## Q-203 — The identity of a loss found while the store is open that grows downward before a start records it
 
@@ -2616,7 +2593,7 @@ through the delivery reader (`pump`) and waits for the consumers it woke; before
 run the timers. With no consumer registered none of this has an observer, and leaving it to the `kvik-deliver`
 thread lets the caller decide its next call while that thread reads: a prototype measured about twice the readings
 per second at 2,000 readings per call. A consumer would see nothing different if a flag were raised before a
-consumer is taken: registering pumps under the decision lock before it sets the consumer up, so every batch
+consumer is taken: registering pumps before it sets the consumer up, so every batch
 acknowledged before the flag was read is taken before the consumer exists, as now. Two things outside delivery do
 change, both in `Health::delivery` (`DeliveryStats`):
 - `refresh_errors`: today each acknowledged emit reads, so with the delivery reader's lease write failing, n emits add
@@ -2635,8 +2612,9 @@ the read-back stays on the caller's thread until acknowledged batches are handed
 the `kvik-deliver` thread counts them shortly after, and `refresh_errors` counts reads, not calls (`api.md` Health and
 statistics). `emit` runs no timers, takes no batch and waits for no wake while the hub's consumer flag is lowered
 (`kvik/src/durable/consumers.rs`, `deliver/hub.rs`). The flag is never lowered. `take_consumer` raises it before its
-two pumps (under the decision lock, then under the deliverer's lock with the setup); an emit that read it lowered
-therefore had its batch acknowledged before both, and either takes it before the consumer's start is computed. A take refused after the raise
+two pumps (one as its change of `emits` is decided, with the decision lock free, Q-13316; one in the deliverer's
+turn that sets the consumer up); an emit that read it lowered therefore had its batch acknowledged before both, and
+either takes it before the consumer's start is computed. A take refused after the raise
 leaves the flag raised for the run, which costs only the work emits would skip. The flag also starts raised when the
 start found any consumer (named by a cursor file or the log); that is a precaution, since a consumer not taken in this
 run is neither fed nor evaluated. Tests that count the delivery reader's work take a consumer
@@ -2647,7 +2625,7 @@ thread ran at most 3,500 to 6,000 readings behind the last acknowledged position
 **Pinned by.** `with_no_consumer_an_emit_returns_without_taking_its_batch`,
 `with_no_consumer_an_emit_never_waits_for_the_deliverer`,
 `a_consumer_taken_after_an_emit_left_its_batch_starts_at_or_after_that_batch` (the pumps of a take),
-`an_emit_waits_while_a_consumer_is_set_up_instead_of_leaving_its_batch` (the raise before the setup),
+`an_emit_returns_while_a_consumer_is_set_up_and_its_batch_is_taken_once_afterwards` (Q-13317),
 `an_emit_returning_after_a_consumer_is_set_up_has_taken_its_batch`,
 `an_emit_acknowledged_before_a_take_and_returning_after_it_has_taken_its_batch`,
 `with_a_consumer_an_emit_returns_after_taking_its_batch_and_waking_it` (unit tests in
@@ -2660,8 +2638,8 @@ thread ran at most 3,500 to 6,000 readings behind the last acknowledged position
 Recorded by the deliver-idle item (Q-1387, Q-1441). Provisional.
 **Scenario.** Q-706 took the read-back off an emit's path while no consumer is known, but the `kvik-deliver` thread
 still read every batch back on each progress of the writer: about six read calls a commit, 0.37 points of a core at
-W0 and 0.6 at W0x2 in the fan-out harness, for batches nobody reads. A take pumps under the decision lock and again
-under the deliverer's lock before it computes the consumer's start, so a consumer receives the same whether the
+W0 and 0.6 at W0x2 in the fan-out harness, for batches nobody reads. A take pumps when it is decided and again
+in the turn that computes the consumer's start, so a consumer receives the same whether the
 thread read the batches or not.
 **Question.** May the thread's read-back lag the writer by up to about a second while no consumer is known?
 Four things follow: `refresh_errors` and `corruptions` lag by as much (Q-706 already lets them lag an emit's
@@ -8854,7 +8832,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-196 (c) | 8.3 | Store-level metadata beyond the store id (tzdata version, durable position, reset stamp) with the export call in the store's interface; the saved point of a continued export after 5.3; settled by the owner, 2026-11-16; the store id is in every file already, from `Reader::store_id` |
 | Q-197 (calendar lengths) | 7.3 | Interval ends of calendar-length series from the interval zone, tzdata version in the metadata; settled by the owner, 2026-11-16; built with calendar-length interval series |
 | Q-198 | 8.1b, 8.3 | Backup and restore interfaces; recorded at the interfaces commit; (a) to (d) decided and built by 8.1b to 8.3d; (e) and (f) settled by `format.md` A.17 at 8.1a; the remaining mismatches, Q-213 and Q-214, settled by 8.3b |
-| Q-202 | 5.5 | Entries acknowledged under the decision lock; recorded by the review of the durable backend |
 | Q-203 | 5.6 | Gate, with Q-123 (d); recorded by the review of the durable backend |
 | Q-210 | 8.1c | A sink's report of a missing checksum; recorded by roadmap 8.1a |
 | Q-211 | 6.3d | An uploaded epoch written again after a damaged tail; recorded by roadmap 8.1a |
@@ -9411,6 +9388,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-110 | The residual cost of resynchronising over nested batch images | `format.md` common rules (Scan bound), A.2, A.14; `design.md` Budgets; `SECURITY.md` (ruled by the owner: kvik defends against crafted files by bounding scan work per file, rather than placing a file crafted by a writer of the store outside the restart budget. Scenario: resynchronisation candidates whose framing and `batch_crc32c` hold can nest one per 80 bytes, and each was checksummed in full, about 40 n² bytes for n images in one 8 MiB window; boundary reads along a chain of blocks whose bodies are batch images walked the rest of the chain at every kept batch; the manifest's forward search checksummed each record image. Implemented by roadmap 4.9d: one prefix-CRC pass, a body checksum derived from two prefix values by a CRC shift, each block judged once by the boundary reads, each chain of block headers walked once per scan and never more than a batch beyond its candidate (so the block starts remembered span one batch), the tail's readable commit blocks found alongside the candidates and only below the last non-zero byte (so the table is asked in rising order), the same acceptance rule; the reference scan kept as test support checksums directly, walks every chain to its end afresh in each region and reads every boundary in full, as before. `log/src/scan/tests.rs` `nested_batch_images_checksum_at_most_twice_the_window`, `boundary_reads_along_one_chain_judge_each_block_once`, `resynchronising_in_many_regions_walks_a_shared_chain_once`, `walked_chains_longer_than_a_batch_remember_at_most_a_batch_of_block_starts`, `a_torn_tail_with_readable_commits_checksums_each_byte_once`; `log/src/manifest.rs` `the_forward_search_over_nested_records_checksums_linear_bytes`; `log/tests/scan_bound.rs`; `files/src/image.rs` `nested_records_checksum_at_most_twice_the_file`; the segment and manifest fuzz targets assert the bound. The body checks are Q-230, the cost on undamaged segments Q-231. Fix round after the review, by the owner's ruling applying this directive: checksummed bytes were bounded but time was not, as each failing candidate had its bodies decoded in full; a crafted 8 MiB window of 42,000 nested facts images sharing columns of 65,536 rows took 304 s, a 10 MB manifest of 20,000 records sharing one field list 148 s. The fix round allowed at most K = 8 failed reads (a candidate read in full, at least one body checked, rejected: a resynchronisation candidate, a boundary read keeping no batch, a manifest record whose fields are rejected) per window of file offsets, 8 MiB in a segment and 16 MiB in the manifest; past K no other candidate in the window is read in full, and the rest of the window is passed as damaged and reported as lost with the invalid region, corrupt record or torn tail it falls in, so self-repair can restore it from a copy. The reason given for K, that damage gives a handful of failed reads at most, did not hold (re-check below). The reference scan keeps no cap. `log/tests/crafted_files.rs` (the review's probes, with a smoke ceiling on time and the body bytes failed reads check per window); `files/src/image.rs` `a_crafted_search_passes_the_rest_of_a_window_once_failed_reads_use_its_budget`, `a_full_crafted_window_stays_within_the_budget_and_a_smoke_ceiling`; `ScanStats` counts body bytes checked and the most charged to failed reads in a window, and `within_bound`, which the fuzz targets assert, checks both. A search that passes a window and finds no later record is Q-650. Re-check, by the lead's decision applying the owner's directive: a count of failed reads is reached by ordinary damage, as each damaged batch of two or more blocks is one failed read; nine bit flips or zeroed sectors in one 8 MiB window made the bounded scan drop 1.1 to 2.9 MB of healthy batches the reference scan keeps, which breaks the condition that damage is never affected. The count is replaced by a byte budget: once the failed reads starting in a window have checked 16 MiB of body (`FAILED_READ_BUDGET`), the rest of the window is passed as damaged and reported as before. 16 MiB because failed reads caused by damage check disjoint bodies, each inside its own batch, so those starting in one 8 MiB segment window check less than the window and one batch beyond it; crafted nesting reaches it, as its bodies share bytes. Older complete batches left at their offsets (Q-87, Q-117) fail only on their sequence and are disjoint too: `log/tests/scan_bound.rs` `stale_complete_batches_ahead_of_kept_data_stay_under_the_budget` (about 8 MB charged over a 15 MiB run). Through the writer they can only lie beyond the write point, as a truncation removes them and new batches overwrite them in order, so none precedes kept data. A manifest record needs a valid checksum to be a failed read, so damage charges nothing there. `log/tests/scan_bound.rs` `the_bounded_scan_agrees_with_the_reference_scan_under_disjoint_damage_in_one_window` (1 to 64 disjoint bit flips, zeroed 512-byte sectors or 4 KiB pages in one window of engine-shaped batches; it fails under the count of eight); `ScanStats::failed_bytes_peak` replaces the count. The worst case and the 1 s budget are Q-230 and Q-651) |
 | Q-200 | Corruption found while the store is open | §3 Recovery rule 2 (a region below the mark found by a read of the writer's process or of a reader process is reported by that process from then on, not yet recorded, and recorded under the same identity by the next start; once the writer's process has found it, its facts are in no key's history, so a replay is recorded again), §11 Health, `api.md` Health (`recorded` false until then). Scenario: three acknowledged batches; the second is damaged on disk while the store is open; readers returned two facts, `losses()` was empty, health was `Ok`, and a replay of the lost reading was acknowledged `Duplicate` against the writer's in-memory history, so the adapter could not repair it until a restart (`kvik/tests/durable_losses.rs` `a_batch_damaged_while_the_store_is_open_is_reported_at_once_and_its_replay_recorded`). Ruling (review of the durable backend): a region found that overlaps a loss already found or recorded is that loss grown, under its first identity (§3 Order of a start step 4); the grown loss is `recorded` only while a record covers its whole range, and an acknowledgement covers only the range the loss had when it was given (§8 Acknowledging a loss), so growth degrades health again. A process also reads again bytes it has read when the newest batch it has read no longer reads the same (the reader voids back to the last batch that does); a loss it found stays found across that void, since lost positions are never reused. Scenarios: (i) ONE, TWO, THREE; THREE damaged and found, then acknowledged; FOUR written and damaged: FOUR was swallowed by the found loss of the same identity, its replay was `Duplicate` and health stayed `Ok` (`damage_next_to_a_found_loss_extends_it_and_needs_a_new_acknowledgement`; with a restart between, `damage_next_to_a_recorded_loss_grows_it_unrecorded_until_the_next_start`); (ii) TWO damaged and found by both processes, then THREE, which both had read, damaged: the reader process voided THREE with the loss and did not report the region again, so it showed one fact, no loss and health `Ok`, and the replay of THREE was `Duplicate` (`damage_to_a_batch_read_after_a_found_loss_extends_it_in_every_process`). Accepted limits: damage to a batch the process has already read is not found by `losses()` or `health()` unless it is the newest; it is found when a query of the process reads it; until then a replay of a fact still in the recent window is dropped, and one outside it is recorded unchecked (Q-750); other readers and the next start find it (Q-928; `damage_to_the_kept_log_is_found_by_the_stores_first_read_of_it`, `a_replay_of_a_fact_of_the_damaged_kept_log_is_dropped_while_its_key_is_in_the_window`); a lost range holding a definition leaves the writer's registry ahead of its readers until the next start, as Q-33 describes for a start; the identity a start records for a found loss that grew downward is open (Q-203) |
 | Q-201 | Loss reports that cannot be read | §11 Health (they degrade health: `losses_unknown`), `api.md` Health (`Reason::LossesUnknown`; `losses()` keeps the signature accepted at gate 3.3 and returns the reports the process already holds). Scenario: the mark file of an open store becomes unreadable; `losses()` turned the reader's error into an empty list and health said `Ok`, although a loss could not be ruled out (`kvik/tests/durable_losses.rs` `unreadable_loss_reports_degrade_health`, `losses_keep_the_grown_range_the_process_holds_when_the_reports_cannot_be_read`) |
+| Q-202 | A definition waiting for its acknowledgement holds up every other decision | §3 Back-pressure, `api.md` Writing (lead's ruling before gate 5.6): the decision lock is free while a definition, a change of a series or of the site zone, or a routing change waits for its acknowledgement, and a flag keeps every later decision until it is durable and applied: `emit` and other entries wait for it, and `try_emit` returns `Busy(Wait::EntryInProgress)` with nothing queued. Every entry, routing changes included, waits for room in a full queue with no lock held and is decided again. What is left: `try_emit` still waits for another call's decision and, with a consumer, for the delivery's lock. Scenario: with the disk critical a definition is queued and never acknowledged; `try_emit` did not return, and with the queue full as well a routing change waiting for room kept `shutdown` from returning (`kvik/tests/waits.rs` `try_emit_is_busy_at_once_while_a_definition_waits_on_a_critical_disk`, `a_routing_change_waits_for_room_without_holding_up_other_calls`, `shutdown_returns_with_the_queue_full_and_the_disk_critical`) |
 | Q-230 | Body checks of checksum-valid bodies that nest | `format.md` common rules (Scan bound), A.2, A.5, A.6, A.14; `design.md` Budgets; `SECURITY.md` (settled by the owner's ruling after roadmap 4.9d: the per-window cost is bounded by a constant fixed by the format, so the total is accepted for v1 and the exact bound stated instead of "linear whatever its bytes". Scenario: a block whose checksums hold still has its body checked by type, and a writer of the file can nest such bodies, n facts blocks a few dozen bytes apart each running to its own commit block with a valid `batch_crc32c`, so the decoding grows with the square of n within one window. Bound: each body is checked a bounded number of times per candidate; a resynchronisation candidate is read in full only at the offset its commit block names, so at most one per commit block, its bodies within w = 8 MiB; a manifest forward-search candidate is one per 8-byte step, its body within w = 16 MiB; so at most about L/8 × w for a file of L bytes. Reaching it needs the checksums right, so only a writer of the file can. Superseded by the budget of Q-110's fix round, as the measured figure was about 40 minutes per 64 MiB segment: body checks now total at most 2L, the direct read that found damage, and per window 16 MiB of failed reads plus the read that reached it (two batches), that is about 390 MiB of bodies for a 64 MiB segment and 100 MiB for a 16 MiB one; at least 20 bytes per facts row and about 100 ns per row at most (a 255-byte text value, release build) give about 2 s and 0.6 s. A manifest window holds its valid records once and 16 MiB of failed reads plus one body: at most about 0.25 s per 16 MiB for the start's reader and 0.45 s for the whole-file reader, measured at 0.16 s and 0.28 s on a crafted 16.5 MB window (load about 4 on a shared 4-core machine). The review's crafted segment construction measured 0.12 s per 16 MiB. Above the 1 s budget at 64 MiB: Q-651) |
 | Q-231 | The bounded scan's cost on undamaged segments | `format.md` common rules (Scan bound); `design.md` Budgets (settled by the owner's ruling after roadmap 4.9d: undamaged segments take a cheap path, the bounded path runs only once damage is found, and a crafted file must not be able to force the slow path repeatedly. Scenario: on a full, undamaged 64 MiB segment in a release build the bounded scan took 170 ms with 280,000 small batches and 76 ms with 15,000 large ones, against 56 ms and 29 ms for the reference scan, with restarts measured at 0.39–0.74 s against the 1 s budget. Implemented: a scan reads each batch at a boundary once with direct checksums until the first boundary read that finds no complete batch; from there to the end of that scan it uses the prefix table and the remembered verdicts. The switch is one way, so a crafted file costs at most one failed direct read per scan (at most a batch) before the bounded path, and the bytes checksummed stay within 2L plus that read. After: 52 ms and 32 ms on the same segments, equal to the reference. `log/src/scan/tests.rs` `an_undamaged_segment_is_read_in_one_pass_of_direct_reads`; the crafted-file tests of Q-110 and the differential property are unchanged) |
 | Q-240 | An alert on every repaired corruption, and when it ends | §8 Self-repair, Attention; §11 Health; `api.md` `attention`, `acknowledge_corruptions` (settled by roadmap 8.5a under the owner's ruling that an alert is raised on every repaired corruption; how long it lasts was decided there). Scenario: a hot segment is found damaged and swapped for its copy from deep within seconds; health never leaves `Ok`, and a person who looks once a day would never learn that the disk corrupts data, if the alert ended with the repair or at a restart. Ruling: each corruption alerts from its finding until a manifest record names it as seen (`acknowledge_corruptions`, `acknowledge_losses` naming the loss it caused, `acknowledge_manifest_rebuild` for a manifest record); a restart, time, a read of health and the end of the repair never clear it, and a corruption's alert never degrades health, so that a repaired store is `Ok` and still asks for a person (repeated corruption does, Q-247). A truncated tail and a `possible_loss` are not corruptions. Applied again at the review of roadmap 8.5a, by the owner's ruling that every repaired corruption alerts: a hot segment swapped from deep and seen was damaged again a week later and swapped again, with no alert and no count, because a corruption was named by its file and a second quarantine record for the file was not written. Each finding is now a corruption of its own, named by its quarantine record's epoch (`format.md` A.14 corruption seen, 24 bytes), so a second finding alerts and counts. `tests/self_repair.rs` `s8_self_repair_alerts_on_a_repaired_corruption_until_it_is_seen`, `s8_self_repair_a_second_corruption_of_the_same_file_alerts_and_counts`, `s8_self_repair_a_start_records_a_second_finding_made_while_stopped` |
@@ -13294,9 +13272,11 @@ the log and, after a power loss or a torn tail, a power loss of as many batches 
 It cannot tell the model of a confirmation the crash lost: the durable cursor may lag, which the rules test allows,
 so the differential leaves out facts replayed at or below the last confirmation, a resume's included. Not generated,
 so covered only by `deliveries_after_crashes_follow_the_rules` (`consumer_properties.rs`): overflow
-(`limits.consumer_queue`), where the model pauses a catch-up by reads and the engine by queue room; a power loss that
-lets part of the unsynced work through; deliveries drained and confirmed inside the crash window; `Tick` and
-`Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
+(`limits.consumer_queue`) before a crash, where the model pauses a catch-up by reads and the engine by queue room
+(over clean restarts `deliveries_follow_the_model_over_restarts` compares overflow and the bound on unconfirmed
+deliveries, half its histories with a queue of 1 to 8; the histories with gates keep the default queue, as the model
+neither queues nor drops transitions); a power loss that lets part of the unsynced work through; deliveries drained
+and confirmed inside the crash window; `Tick` and `Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
 **Provisional default (recommended).** Keep the lost-confirmation gap until a model fault for a lost cursor append.
 Overflow is the design's step 2 scope (generator coverage for starts, overflow and saved points), so step 2 stays
 open for it and roadmap 5.5 is not ticked (Q-10555); the other three gaps come with step 3.
@@ -18125,6 +18105,208 @@ cursor file: one that returns a fault writes none, not even one already due whil
 `a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_writer_s_cursor_file_alone`
 (`kvik/src/durable/open/shutdown/tests.rs`).
 **Settle by.** The next change to what a shutdown waits for.
+
+## Q-13306 — What the bound on unconfirmed deliveries counts (lead)
+Lead, API. At most `limits.consumer_queue` deliveries are handed out and not confirmed (spec §4 Consumer state). A
+consumer with gates holds transitions beside facts and condition deliveries, and one resync can have more parts than
+the queue holds deliveries: with a queue of 1 and 300 series routed, a resync of two parts whose first part counted
+to the bound would never give its last part, the only one whose confirmation counts.
+**Provisional default (recommended).** Every delivery handed out counts: facts, condition deliveries, gate
+transitions, a changed generation and each part of a resync. The parts of one resync are handed out whole, past the
+bound if need be; nothing follows them until the last is confirmed anyway. `ConsumerStats.unconfirmed` is the same
+count, so it can exceed the queue by the parts of one resync. Pinned on both backends in
+`kvik/tests/consumer_bound.rs`; the model engine by itself counts a resync as one
+and no transition, so the model backend holds the bound too.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13307 — How long an entry is in progress (lead)
+Lead, API. A routing change is in the registry file when its call returns (Q-130), which takes a write and a sync
+after its acknowledgement. `try_emit` could be let through once the change is applied, or only once the file is
+written.
+**Provisional default (recommended).** `Wait::EntryInProgress` covers the file: calls were held for as long before
+the reason existed, and no later change can then be decided, and its file written, ahead of this one's. Pinned as
+`try_emit_is_busy_while_a_routing_change_is_committed`.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13308 — Which calls count as waiting (lead)
+Lead, statistics. `IngestStats.waiting_calls` could count waiting emits only, or every call that waits before it is
+queued: a definition or a routing change waits for room in the same queue, and an emit waits for an entry in
+progress, for a few milliseconds when nothing is wrong.
+**Provisional default (recommended).** Every such call counts, once for each reason it meets, and health names each
+reason, `EntryInProgress` included, for as long as it lasts. A brief `Degraded` beside a definition is accepted: on a
+critical disk the same wait has no end. An entry that is queued and waits for its acknowledgement is not counted; the
+log names that wait.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13309 — A gate transition whose place is before the last delivery of a full queue (lead)
+Lead, order. A batch's fact takes the last slot of a consumer's queue and a gate timer that ended before the batch
+is judged with it: the transition's position is below the fact's. Neither rule of spec §4 Overflow fits: starting the
+catch-up after the transition's position would deliver the queued fact twice, and starting it after the fact would
+deliver the transition after a later fact.
+**Provisional default (recommended).** The transition is queued at its place although the queue is full, and the
+consumer stays live. A queue holds at most twice `limits.consumer_queue` this way; past that the transition waits for
+a catch-up that starts after everything queued, so no fact comes twice and only the transition's place is given up.
+Pinned in `kvik/src/durable/gates/overflow_tests.rs`.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13310 — A start point is read twice by a take that changes `emits` (lead)
+Lead, API. A take checks its slot and its start point before its routing change is committed, so that a refused take
+changes nothing. It then reads the start point again when the consumer is set up, since the last position has moved
+past the change. Both reads are made with no call's decision waiting for them, unless another entry passed the
+change (Q-13316). For `start: time` that is a second read of the log or of the compacted files, which can fail where
+the first did not: the take is then refused with its change committed.
+**Provisional default (recommended).** Accept it: it needs a file to turn unreadable between two reads, and the
+name then known starts with a resync at its next take, which loses nothing.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13311 — Whether the status file shows calls that wait for queue room (lead)
+Lead, format. Health names the reasons calls wait for (Q-13308), but the status file's level, reasons and pressure
+flag (format A.18) come from the log's own reasons. While a slow disk keeps the queue full and calls wait for room,
+health in the writer's process is `Degraded` and another process reads a status file with the flag clear.
+**Provisional default (recommended).** A.18 says so, and nothing changes yet: the file is written at once on a change
+of its level or flag, so the short waits of Q-13308 would first need a rule for how long a wait counts.
+**Settle by.** Roadmap 9.0e, which gives the file the rest of the reasons.
+
+## Q-13316 — Which calls may wait for the delivery's lock (lead)
+Lead, API. Delivery is one state behind one lock. A call that needs it waits for what the holder does, and some of that
+reads the disk: a window's seed, a gate's history, the replay of a consumer taken again.
+**Provisional default (recommended).** That work stays in the holder's turn. A catch-up's read of the log, which may
+be as long as the consumer is behind, does not: the poll that needs it makes it with the lock free and goes on with
+it afterwards, dropping it for another if the log was rewritten meanwhile. One such read is made at a time, so that
+consumers behind together stay within `limits.delivery_memory` (Q-12516). The calls that offer or only ask never
+take the lock: `try_emit`, the decision of an `emit`, `consumer.try_emit`, `health`, `stats` and `consumer_stats`. The
+last four read a copy made at the end of every turn, before the lock is given up, so they show what the last turn left
+and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
+`confirm`, the routing calls, `series` and `series_stats` may still wait for the lock. A routing change, a take's
+change of `emits` and an alias need the deliverer to be decided, so they are decided before the lock an emit's decision
+takes, and again if another entry was applied meanwhile. The second decision counts as an entry in progress from
+before it is made (Q-13307): `try_emit` answers `Busy(EntryInProgress)`, and `emit` and every other entry wait for it,
+so no other entry passes it and it stands: a change is decided at most twice, and so again after a wait for room.
+Otherwise one made beside a thread that defines series in a loop was decided again hundreds of times. What is left is
+the wait for an entry in progress itself, which keeps no order (Q-13324). The price is that an emit then waits for what that decision reads, for a take
+with `start: time` a read of the log. A change that meets a full queue lets others decide while it waits for room.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13317 — An emit notes the timers due instead of running them (lead)
+Lead, durability. An emit used to take the batches waiting and run the timers before it was decided, as the model does,
+so it waited for whatever held the delivery's lock: a consumer being set up, a read of the log, the sync of a cursor
+file. A timer must still fire at the position the model gives (Q-1119), so it cannot simply be left to the next pass.
+**Provisional default (recommended).** The emit notes the instant and the last durable position and returns. Whoever
+takes the batches next makes that run once every batch up to the position is taken and before the first one above it, as
+of the emit's instant or the latest one already used, whichever is later. An emit thus also returns while a consumer is
+set up; its batch is taken once afterwards. An exact repeat is dropped. At most 1,024 runs are kept: at that bound one
+that sorts last replaces the last, so a timer due by the replaced run fires at the newest one's position, and a condition that
+held only between the two is missed. That takes 1,024 emits with no turn of the deliverer between them, as while a
+disk hangs. Likewise at most 65,536 acknowledgement instants are kept; a batch without one is taken as of the turn that
+takes it.
+**Cost, measured.** 16 threads emitting two readings a call to a store with one consumer, on a virtual machine of four
+cores: CPU per reading falls by 15 %, but readings per second fall by 5 % too (16 pairs of runs, all lower). With the
+idle cores kept from sleeping by loops of idle priority the two are level (8 runs each, within 0.1 %), so the loss is
+inferred to be the time a sleeping core takes to wake, which lengthens the measured sync and with it the interval
+between syncs, not work added. With no consumer nothing is lost. With 32 consumers the emits are 4.5 times as fast, and
+under that overload a delivery comes later: 5.3 s after its emit in place of 3.2 s.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13318 — Which thread makes the timed cursor writes (lead)
+Lead, durability. A cursor file due once a second is written by a confirmation or by `kvik-deliver`, now with no lock
+held. If the disk hangs in a write of that thread, polls, confirmations of other consumers and emits go on, but nobody
+is left to take new batches unasked: a consumer waiting in `next` is not woken, and a condition on a silent series does
+not fire until some call takes the batches or runs the timers. This is the weakest point for an alarm on silence.
+**Provisional default (recommended).** The writes stay on `kvik-deliver`, with no new thread, one consumer at a time in
+name order. Health names the write that hangs (Q-13319), so a caller that watches health learns of it, and one that
+polls with a timeout is not affected. The alternative is a thread of its own for the files, woken by this one.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13319 — How health names a cursor file write that hangs (lead)
+Lead, API. Since nothing else waits for a cursor file write any more, one that hangs would show nowhere.
+**Provisional default (recommended).** `Reason::CursorWriteSlow { consumer, waited }` once a write, or a call's wait for
+another write of the same file, has lasted a second: the longest one, by the process's clock. It needs attention. It
+goes when the write ends; a write that fails makes the store read-only as before.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13320 — A confirmation that changes no latch while the file is being written (lead)
+Lead, durability. A consumer's file takes one write at a time. A confirmation that must be on disk before it returns (a
+latch, a gate transition, a resync carrying `forget_above`, a take) waits for the running write and then makes its own.
+**Provisional default (recommended).** One that is due at most once a second does not wait: it returns, and its position
+is written by the next write due, as when it comes within a second of the last write today. After a crash the
+deliveries since the file's position come again, as they do then. `Store::tick` does wait for the writes running when
+it is called, so the files due are written when it returns.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13321 — What a consumer is told after a fault, and how long its timers are waited for (lead)
+Lead, API. After a failed log sync a waiting `next` was never told, and after a failed cursor sync only a consumer
+polled by hand was: two answers to one condition. Ending every consumer at the fault would lose an alarm on silence that
+is still owed: a stale-for trigger fires when readings stop, which a fault makes certain.
+**Provisional default (recommended).** A fault wakes every consumer. Each gets what is ready, then waits for what its
+timers may still fire, then ends: `next` gives `None`, `try_next` the store's fault. The wait is bounded from the
+instant the fault was first seen, per funnel: a stale-for's staleness limit and duration, a held-for's duration, for an
+operator its width, the series' staleness limit (a last reading counts in the window until then) and the duration of
+the condition over it. A gate is waited for while it has a timer due, at most its window, cadence and longest hold, or
+its staleness limit. Each is counted from when the last fact ahead of `now` takes effect, for a threshold too, since
+such a fact can fire it. A condition that fired and has no fact ahead owes nothing. Both the monotonic clock and `now`
+must have passed the bound. If the writer's thread itself has stopped, no thread runs the timers and nothing is waited
+for. A consumer held back by its own unconfirmed deliveries is not ended while more is ready behind them. A consumer
+behind whose reads fail is not waited for beyond its timers: it gets the rest after a restart. Every fault ends the
+consumers. The read-only state of a corrupt manifest record, which would end by itself, is not built; once it is, it
+must end none.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13322 — Whether owed triggers are delivered after a cursor file fault (lead)
+Lead, durability. After a failed cursor file write the cursors are still right in memory, and a trigger still owed
+could be delivered, as after a log fault. Its confirmation could not be kept, though: no cursor file is written again, so
+after the restart the same state would be reported again as a transition.
+**Provisional default (recommended).** As before: nothing further is delivered, neither what is ready nor what is owed,
+and every consumer ends at once. The restart's `resync` carries each state.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13323 — How often a failed catch-up read is made again (lead)
+Lead, API. A consumer behind whose read of the log fails stayed behind until the next batch, confirmation or poll, so on
+an idle store for ever. Under a high commit rate every batch woke it to read again.
+**Provisional default (recommended).** A waiting `next` reads again once a second has passed, woken by the
+`kvik-deliver` thread's next pass, at most a second later; whatever else wakes it meanwhile does not make it read.
+`try_next` reads at every call, since its caller sets the pace.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13324 — Whether calls that wait for an entry in progress go in turn (lead)
+Lead, API. A call that finds an entry in progress is woken at its end, but a thread that commits entries in a loop has
+often queued the next one before the woken call runs, and the call waits again, with no bound. An `emit` waits in the
+same way. A routing change, a take, a watch or an alias meets this far more often since it is decided before the
+decision lock is taken (Q-13316): decided under it, a change made between two definitions went straight in; now, as
+inferred from the code, a definition is nearly always applied during its first decision, so it waits for an entry in
+progress once or twice.
+**Cost, measured.** How long one `route` takes while other threads define series one call at a time, and how many
+definitions are committed meanwhile, on a virtual machine of four cores, the two builds run by turns:
+
+| Threads defining | Changes decided | Runs | Median | Middle half | Range | Definitions meanwhile |
+|---|---|---|---|---|---|---|
+| one | under the decision lock, as before | 36 | 2.3 ms | 1.7 to 6.0 ms | 1.6 to 220 ms | median 0, at most 144 |
+| one | before it, as now | 36 | 58 ms | 32 to 152 ms | 3.6 to 336 ms | median 30, at most 212 |
+| four | under the decision lock, as before | 24 | 14 ms | 9.4 to 22 ms | 2.2 to 35 ms | median 6, at most 14 |
+| four | before it, as now | 24 | 20 ms | 13 to 28 ms | 3.5 to 67 ms | median 8.5, at most 39 |
+
+So beside one such thread the median call takes about 25 times as long as it did, and the longest are of the same order.
+The call is late; nothing is lost.
+
+**Provisional default (recommended).** No order, as since the lock is free while an entry commits (Q-202). It costs time
+at a first start only, when many series are defined one call at a time. A turn by arrival would bound it, at the price of
+a sleeping thread to wake between any two entries while calls wait.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13325 — Which facts the live state of the `resync` that ends a resume counts (lead)
+Lead, semantics. The `resync` that ends a resume carries the live state "evaluated now" (§4 Resync). In the history
+below the engine hands the `resync` at position 9 out with the value of a series' fact at position 10, committed after
+the restart and delivered next; the model's says that series has none. The queue of six is full of replayed facts
+then, so the `resync` is inferred to be made up only once a poll frees room.
+Found by `deliveries_follow_the_model_over_restarts` once in 1,024 cases; the history fails every time, and did before
+delivery's disk work left its lock: queue 6, no small windows, `overflowing(6, 2)`, then `Emit(3, 0), Advance(0),
+Emit(0, 61), Advance(0), Advance(0), Advance(0), Emit(3, 0), Emit(0, 150), Alias, Route(0, Ids(0)), Advance(0), Define,
+Route(0, Pattern), Route(0, Threshold(0)), Emit(0, 0), Restart, Retake(0), Emit(0, 0), Restart, Emit(0, 0), Emit(0, 0),
+Emit(0, 0), Emit(0, 0), Emit(1, 0), Emit(0, 0), Emit(0, 0)`.
+**Ruled (lead).** The engine's answer stands: a consumer acts on state, and the later one is nearer to now; the fact that
+follows changes nothing. On both sides the `resync` is made up once the consumer's queue has room for it, whatever
+entries follow the last fact replayed.
+**Pinned by.** `kvik/tests/consumer_properties.rs`
+`the_resync_that_ends_a_resume_carries_the_state_as_the_queue_gets_room_for_it`.
 
 ## Q-13299 — The live value of a series whose newest facts are released, after a start with no series directory (lead)
 Lead, reads. Found with Q-13286, not caused by it. After a loss is recorded no series directory of before it is kept, and

@@ -138,8 +138,7 @@ impl Bench {
             from: None,
             items: vec![("k".into(), LabelOp::Set("v".into()))],
         });
-        let mut d = crate::durable::lock(&self.w.decider);
-        self.w.commit_entry_held(&mut d, label).unwrap();
+        self.w.commit_given(label).unwrap();
     }
 
     fn drain(&self, c: &mut Consumer, confirm: bool) -> Sent {

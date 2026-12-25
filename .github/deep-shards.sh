@@ -187,7 +187,7 @@ kvik-gates-core kvik  lib         gates::differential::
 kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
 kvik-gates-apart kvik lib         durable::gates::start_tests::
-kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
+kvik-gates-history kvik lib      durable::gates::tests::judging::bounded_history_reads_
 kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
 kvik-repair-matrix kvik lib      durable::repair_matrix::histories::the_durable_store_equals_the_model_over_generated_file_faults
 '

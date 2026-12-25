@@ -15,6 +15,14 @@ pub(crate) enum Point {
     AfterAck,
     /// A call that met a full ingest queue, with the decision lock dropped, before it waits for room.
     WaitingForRoom,
+    /// An entry is decided with the deliverer, before the decision lock is taken to queue it.
+    EntryPrepared,
+    /// An entry is queued and in progress, before its acknowledgement is waited for, with no lock held.
+    EntryQueued,
+    /// In `take_consumer`, once the start point is read, under the deliverer's lock.
+    StartRead,
+    /// In `take_consumer`, once its routing change is committed, if it has one, with no lock held.
+    TakeCommitted,
     /// In `take_consumer`, under the deliverer's lock, before the pump that sets the consumer up.
     SetUpPump,
     /// In `take_consumer`, once the consumer is set up.
@@ -35,6 +43,10 @@ pub(crate) enum Point {
     SettleBatch,
     /// In a confirmation and in the take of a consumer, past the closed check, before the deliverer is held.
     BeforeDeliverer,
+    /// Before a catch-up's read of the log, with the deliverer free.
+    CatchUpRead,
+    /// In a cursor file write, before the file is touched, with no lock held.
+    CursorWrite,
     /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
     ShutdownCursors,
     /// In a shutdown, once the store's lock is free, before the deliverer is closed.

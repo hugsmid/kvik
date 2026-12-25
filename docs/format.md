@@ -1645,7 +1645,7 @@ store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u3
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
 unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
 behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
-manifest held, 21 files refused, 22 manifest long, 24 stray file, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+manifest held, 21 files refused, 22 manifest long, 24 stray file, 25 cursor write slow, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
@@ -1655,7 +1655,9 @@ after which it writes no file; a reader ignores its pressure flag and its level.
 **Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
 is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set
 aside, and disk filling below its warning, are codes that leave the level at 0 (Q-13226). Losses are as of the last
-change the writer saw or the last 60 s, since finding them can read the log (Q-13228).
+change the writer saw or the last 60 s, since finding them can read the log (Q-13228). Ingest waiting, and with it the
+pressure flag, follows the reasons the log itself gives: a call that waits before it is queued, which health names,
+raises neither (Q-13311).
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
 each seal, once the mark is synced past it, and when the writer is told that a sealed segment changed under its name

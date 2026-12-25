@@ -3,7 +3,8 @@
 
 use kvik_log::writer::Position as LogPos;
 
-use super::{Ctx, Deliverer, load_part};
+use super::opening::load_part;
+use super::{Ctx, Deliverer};
 use crate::backend::Error;
 
 impl Deliverer {

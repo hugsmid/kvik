@@ -105,6 +105,8 @@ pub mod reason {
     pub const MANIFEST_LONG: u16 = 22;
     /// A copy of a log segment lies under a further name.
     pub const STRAY_FILE: u16 = 24;
+    /// A write of a consumer's cursor file is slow.
+    pub const CURSOR_WRITE_SLOW: u16 = 25;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }

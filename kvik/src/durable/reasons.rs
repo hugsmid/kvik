@@ -13,9 +13,10 @@ use kvik_log::writer::STATUS_INTERVAL;
 use super::acks::Acks;
 use super::manifest::unlisted::{Unlisted, Waiting};
 use super::manifest::{DamagedSegments, Rebuilds};
-use super::{Counters, backup, compact, lock, loss, pos, repair_copy, scrub, tree};
+use super::{Counters, backup, compact, lock, loss, pos, repair_copy, scrub, tree, waiting};
 use crate::config::Limits;
 use crate::disk::{Look, Watch as DiskWatch};
+use crate::error::Wait;
 use crate::health::{LossKind, PathStats, Reason, SetAsideReport};
 
 /// How long the hook keeps the manifest's length.
@@ -43,6 +44,8 @@ pub(crate) struct Sources {
     pub(crate) limits: Limits,
     pub(crate) disk: Mutex<DiskWatch>,
     pub(crate) backup: Arc<backup::Backup>,
+    /// The calls that wait before they are queued.
+    pub(crate) calls: Arc<waiting::Waiting>,
     pub(crate) last: Mutex<Last>,
 }
 
@@ -50,7 +53,6 @@ pub(crate) struct Sources {
 #[derive(Debug, Default)]
 pub(crate) struct Last {
     losses: Option<(Seen, Losses)>,
-    delivery: Unchecked,
     filling: Option<Reason>,
     /// The manifest's length and when it was taken.
     manifest: Option<(Duration, u64)>,
@@ -78,17 +80,6 @@ struct Unchecked {
     deliveries: u64,
     evaluations: u64,
     regions: u64,
-}
-
-impl Unchecked {
-    fn of(d: &super::deliver::Deliverer) -> Self {
-        let s = d.delivery_stats();
-        Self {
-            deliveries: s.unchecked,
-            evaluations: s.evaluations_unchecked,
-            regions: d.regions_unreported(),
-        }
-    }
 }
 
 /// Who asks.
@@ -143,6 +134,10 @@ impl Sources {
         let unlisted = self.unlisted();
         out.extend(log.iter().cloned().map(super::status::health_reason));
         out.extend(unlisted.blocked(&log));
+        // The file follows the log's own reasons for a wait (Q-13311).
+        if ask == Ask::Caller {
+            self.calls_wait(&mut out);
+        }
         // Q-750, Q-755, Q-929: decisions made this run without data that could not be read, and damaged regions no
         // lost range and no report of the process stands for, from their own counts (not `duplicates_unchecked`,
         // which a fact on no local tier also raises).
@@ -165,7 +160,7 @@ impl Sources {
         out.extend(lock(&r.acks).suspect_reason(&r.repair, r.env.clock.wall().0));
         out.extend(losses.error.map(|error| Reason::LossesUnknown { error }));
         out.extend(self.set_aside.iter().cloned().map(Reason::SetAside));
-        let d = self.unchecked(ask);
+        let d = self.unchecked();
         let regions = start_regions + d.regions;
         if readings + d.deliveries + d.evaluations + regions > 0 {
             out.push(Reason::LocalDataUnreadable {
@@ -175,6 +170,8 @@ impl Sources {
                 regions,
             });
         }
+        let slow = r.hub.upgrade().and_then(|h| h.slow_cursor_write());
+        out.extend(slow.map(|(consumer, waited)| Reason::CursorWriteSlow { consumer, waited }));
         let behind = self.tree.as_ref().and_then(|t| t.behind());
         out.extend(behind.map(|cause| Reason::TreeBehind { cause }));
         let wall = r.env.clock.wall().0;
@@ -201,6 +198,17 @@ impl Sources {
         let waiting = unlisted.waiting(&log, |_| 0);
         out.extend(self.backup.reason(&*r.env.clock, waiting));
         out
+    }
+
+    /// A full queue is what calls wait for whatever holds the log; a reason of the log's own says more.
+    fn calls_wait(&self, out: &mut Vec<Reason>) {
+        let named = out.iter().any(|r| matches!(r, Reason::IngestWaiting(_)));
+        for w in self.calls.now().reasons {
+            let r = Reason::IngestWaiting(w);
+            if !(out.contains(&r) || named && w == Wait::QueueFull) {
+                out.push(r);
+            }
+        }
     }
 
     fn mono(&self) -> Duration {
@@ -281,17 +289,16 @@ impl Sources {
         }
     }
 
-    fn unchecked(&self, ask: Ask) -> Unchecked {
+    fn unchecked(&self) -> Unchecked {
         let Some(hub) = self.reports.hub.upgrade() else {
             return Unchecked::default();
         };
-        if ask == Ask::Caller {
-            return hub.run_quiet(|d, _| Unchecked::of(d));
+        let s = hub.delivery_stats();
+        Unchecked {
+            deliveries: s.unchecked,
+            evaluations: s.evaluations_unchecked,
+            regions: hub.regions_unreported(&self.reports.latch),
         }
-        let now = hub.try_quiet(Unchecked::of);
-        let mut last = lock(&self.last);
-        last.delivery = now.unwrap_or(last.delivery);
-        last.delivery
     }
 
     fn filling(&self, ask: Ask, mark_held: bool) -> Option<Reason> {
@@ -369,6 +376,7 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::CompactionBehind { .. } => reason::COMPACTION_BEHIND,
         Reason::CompactedFileDamaged { .. } => reason::COMPACTED_FILE_DAMAGED,
         Reason::StrayFile { .. } => reason::STRAY_FILE,
+        Reason::CursorWriteSlow { .. } => reason::CURSOR_WRITE_SLOW,
         Reason::Superseded { .. } => return None,
         Reason::Other { .. } | Reason::ClockSkew(_) => reason::OTHER,
     })

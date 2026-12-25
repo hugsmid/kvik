@@ -588,3 +588,64 @@ fn a_region_a_consumer_met_first_is_no_longer_counted_once_the_process_reports_i
     );
     block_on(s.shutdown()).unwrap();
 }
+
+/// Two versions of a key, the later one outranked, read back from the log for a consumer behind: the flags of the
+/// second, `damage` having been done to the first before.
+fn read_back_behind(name: &str, damage: bool) -> kvik::DeliveryFlags {
+    let mut w = World::new(name);
+    w.delivery_records = Some(4);
+    w.consumer_queue = Some(2);
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
+    let mut config = w.config();
+    config.compaction.enabled = false;
+    config.log.seal_interval = Duration::from_millis(20);
+    let s = block_on(Store::open(config)).unwrap();
+    let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))
+        .unwrap();
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![v])))).unwrap();
+    sealed(&w, 1);
+    let version = |secs, value, c| Reading {
+        changed_at: Some(c),
+        ..num(v, secs, value)
+    };
+    block_on(s.emit(&[version(0, 1.0, 5)])).unwrap();
+    let facts = sealed_holding(&w, &[1.0]);
+    w.clock.advance(Duration::from_secs(3_600));
+    block_on(s.emit(&[version(3_600, 2.0, 5)])).unwrap();
+    sealed(&w, 3);
+    drain(&mut c);
+    common::scanned(&s);
+    if damage {
+        flip(&w, &facts);
+    }
+    // Past the queue and the records kept.
+    for i in 1..10 {
+        block_on(s.emit(&[version(3_600 + i, 2.0, 5)])).unwrap();
+    }
+    block_on(s.emit(&[version(0, 3.0, 3)])).unwrap();
+    for i in 10..30 {
+        block_on(s.emit(&[version(3_600 + i, 2.0, 5)])).unwrap();
+    }
+    let got = drain(&mut c);
+    let flags = got
+        .iter()
+        .find_map(|d| match &d.kind {
+            DeliveryKind::Fact(f) if f.t == num(v, 0, 0.0).t => Some(d.flags),
+            _ => None,
+        })
+        .expect("the version was delivered");
+    assert_eq!(got.len(), 30);
+    assert!(flags.replayed, "not read back: {flags:?}");
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    flags
+}
+
+#[test]
+fn a_versioned_fact_read_back_for_a_consumer_behind_keeps_its_outranked_and_unchecked_flags() {
+    let whole = read_back_behind("read-back-whole", false);
+    assert!(whole.outranked && !whole.unchecked, "{whole:?}");
+    let damaged = read_back_behind("read-back-damaged", true);
+    assert!(!damaged.outranked && damaged.unchecked, "{damaged:?}");
+}

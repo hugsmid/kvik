@@ -33,11 +33,12 @@ the rest is filled in by the roadmap items named.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
-  5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
-  (Q-1115). A `Reader` owns no query thread: the first live session of the writer's process starts
-  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a reader whose streams hold
-  query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns its
-  upload workers, `kvik-sink-<n>`.
+  5.2: routing, funnel timers, those an emit found due among them, the cursor writes due once a second, one
+  consumer at a time, and waking the consumers that wait at a fault or to read the log again), and `kvik-scan` while a
+  seeded start scans the log below its seed (Q-1115). A `Reader` owns no query thread: the first live session of the
+  writer's process starts `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a
+  reader whose streams hold query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns
+  its upload workers, `kvik-sink-<n>`.
 - With `log.commit_on_caller` on, `emit` may run the batch write and sync on the calling thread before it returns
   (spec §3 Threads, Q-3207): the call blocks that thread for a sync, and for as long as the device stalls; on a
   single-threaded async executor, other tasks wait meanwhile. Off (the default), `kvik-writer` commits every batch.
@@ -99,9 +100,9 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the fraction from 0 to below 1, judged in whole per cent, so 0.995 and above is all of the disk and below 0.005 none; any bytes. The larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | any; a mark no disk reaches makes every write wait (`Wait::DiskFull`) |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | both below 292 years, the lateness bound > 0 |
+| `limits.consumer_queue` | `usize` deliveries | 4,096 | ≥ 1. Deliveries a consumer's queue holds before it catches up from the log (spec §4 Overflow, with the exception for gate transitions), and the most handed out and not confirmed: a consumer that does not confirm at least once every `consumer_queue` deliveries is given nothing more (Consuming) |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
 | `limits.delivery_memory` | `u64` bytes | 64 MiB (`DELIVERY_MEMORY_DEFAULT`) | ≥ 64 KiB. The deliverer's records of the kept log for consumers behind live, counted at 224 bytes a record (Q-12516): taken records past it leave oldest first, and a consumer that needs them reads them from the log again, a part of the bound at a time; delivery order and once-only delivery are unchanged. |
-| `limits.consumer_queue` | `usize` deliveries | 4,096 | ≥ 1. A consumer whose queue is full switches to catch-up from the log |
 | `limits.max_consumers` | `usize` | 64 | At most 65,536. Consumers a store can have |
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0, below 292 years; any count. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0, below 292 years. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
@@ -133,7 +134,7 @@ retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait f
 they are sent. Bounded by configuration:
 `limits.window_memory` (the counted bytes of window entries and revised-key entries; a window's allocation can hold
 up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
-yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each), and per log reader at most one segment's
+yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each, up to twice that with gate transitions, Q-13309, and at most as many handed out and not confirmed), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
 latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
@@ -152,7 +153,7 @@ losses this process found with their regions, the lost ranges the decisions hold
 (one per start) and one commit time per batch. A key whose versions outgrow a quarter of the decision budget is read whole from the log at each of its calls, that read held for the call.
 After a start whose read of the log was voided part-way (a recovery entry voiding batches taken in an earlier part),
 the summaries are rebuilt once, at the first such call, by two reads of the log in parts that keep no facts; they
-run under the deliverer's lock, so emits with a consumer registered and entry calls wait for them. Worst case of the slow path, under the decision lock that
+run under the deliverer's lock, so polls, confirmations and entry calls wait for them, and emits do not (Q-13316). Worst case of the slow path, under the decision lock that
 every `emit` and entry call takes: the first read of a segment after a start scans it whole (64 MiB at the default
 `segment_size`, about a second at 60 MB/s), later reads only the batches whose event times may hold the key and those
 appended since (`docs/measurements/store-emit-throughput.md`).
@@ -202,7 +203,7 @@ pub struct ZoneName(String);       // an IANA name; checked against the tzdata r
 pub enum Refusal {                 // per reading, in Ack; each counted per series
     UnknownSeries, Retired, WrongType, StateOutOfRange, TextTooLong, ChangedAtMissing, ChangedAtUnexpected,
     ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared }
-pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked }                // back-pressure: not a refusal, not a fault
+pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked, EntryInProgress }   // back-pressure: not a refusal, not a fault
 pub enum EmitError {               // per call
     Busy(Wait),                    // try_emit only: nothing was queued
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
@@ -388,7 +389,7 @@ reader.label_keys()? -> Vec<(Key, u32)>;  reader.label_values(&key)? -> Vec<(Val
 ## Writing (accepted at gate 3.3)
 ```rust
 pub async fn emit(&self, readings: &[Reading]) -> Result<Ack, EmitError>;           // waits under back-pressure
-pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // never waits; Err(Busy(w))
+pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError>;         // Err(Busy(w)) for every `Wait` (Back-pressure)
 pub struct Pending;  /* impl Future<Output = Result<Ack, EmitError>> */              // may be dropped
 pub struct Ack { pub outcomes: Vec<Outcome> }                                        // one per reading, by index
 pub enum Outcome { Recorded { position: Position, outranked: bool, unchecked: bool },   // `durability: Durability` comes later
@@ -428,12 +429,22 @@ store.emit_with(&readings, Intent::Revise).await?;
   §2.2, Q-195).
 - **Back-pressure** is a wait, with its reason: `try_emit` returns `Busy(Wait)`, including `UnsyncedClock` when the
   call holds a host-stamped reading, and `SealBlocked` while 8 segments wait to be sealed (Q-115 (n)); `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
-  no timeout parameter: a caller that must not wait uses `try_emit`.
+  no timeout parameter: a caller that must not wait uses `try_emit`. While a definition, a change of a series or of the
+  site zone, or a routing change is being committed, nothing later is decided: `emit` waits and `try_emit` returns
+  `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
+- `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
+  call's decision, which may read the log for a key's earlier facts. It never waits for delivery, nor do
+  `consumer.try_emit`, `health()`, `stats()` and `consumer_stats`: these four read what the last call or pass of
+  delivery left (Q-13316). A routing change, an alias or the take of a consumer reads the log before it holds up any
+  decision, unless another entry was committed meanwhile: it is then decided once more, and counts as being committed
+  from before that.
+- `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
+  waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
   the call as unacknowledged (it re-sends; the duplicate rule absorbs the repeat).
 - After a fault the store is read-only; a call whose batch may or may not be stored returns `OutcomeUnknown` and is
-  never acknowledged (spec §3 Write or sync failure).
+  never acknowledged (spec §3 Write or sync failure). What consumers get is under Consuming.
 
 ## Consuming (funnels)
 ```rust
@@ -491,15 +502,41 @@ enum Live { Value(Fact), None, Unknown }
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
-  it, whatever `start`. The model backend supports only `Start::Now`.
+  it, whatever `start`. The model backend supports only `Start::Now`. A refused take changes nothing, its `emits`
+  included: the slot and the start point are checked before the change is committed (Q-13310).
 - A waiting `next` is woken only for its own consumer: a delivery queued for it, a catch-up, a transition, a resync,
   an entry in a batch, or its own confirmation freeing room; another consumer's deliveries and confirmations never
   wake it (Q-1119). The backends differ on when a consumer is woken after an `emit`: the durable backend wakes it
   shortly after, from the delivery thread; the model backend wakes it inside `emit`. Either way a `poll` always
   sees a delivery whose `emit` returned.
+- The delivery thread also writes the cursor files due and runs the timers. While a disk hangs in such a write, no
+  consumer is woken and no timer fires unless a call takes the batches or runs the timers: a condition on silence can be
+  late by as long as the write hangs. Health names the write once it has lasted a second (`CursorWriteSlow`), and a
+  consumer that polls with a timeout is not affected (Q-13318).
+- **After a fault** every waiting `next` is woken, and every consumer gets the same answer, whatever failed: first
+  what is ready, then what its timers still owe, then its end. At the end `next` gives `None` and `try_next` gives
+  `Err(ConsumerError::Write(WriteError::ReadOnly(fault)))`, the fault `health()` names; until then `next` waits and
+  `try_next` gives `Ok(None)`. No batch commits any more, so what the timers owe is bounded from when the fault was
+  first seen: a stale-for by its staleness limit and duration, a held-for by its duration, a window by its width and
+  its series' staleness limit, a gate by its longest hold, its `stale_after` and its window, each after the last fact
+  ahead of now takes effect. A consumer of facts, or of a threshold with no such fact, ends at once. A failed
+  confirmation ends no consumer by itself (Q-13321). One exception: after a failed write of a cursor file nothing
+  further is delivered, owed triggers included (Q-13322). What a consumer still behind did not get is delivered after a
+  restart. The
+  model backend gives the same answer; its faults take effect at the next open, so none meets a consumer that waits.
+- A consumer that is behind reads the log again on its own thread, in `next` or `try_next`, with nothing held that another
+  consumer, `confirm` or an emit needs; one such read is made at a time, within `limits.delivery_memory`, and another
+  consumer that is behind waits for it. A read that fails is counted (`refresh_errors`) and nothing is skipped: `try_next`
+  reads again at its next call, and a waiting `next` is woken to read again after a second, at most once a second, also on
+  an idle store (Q-13323).
 - `confirm` is cheap and batched; the cursor is written at most once a second, at once when the confirmation changes
   a latch (it returns once the file is synced, Q-132), on shutdown and when a resync carrying `forget_above` is
   confirmed.
+- At most `limits.consumer_queue` deliveries are handed out and not confirmed. At the bound `try_next` gives
+  `Ok(None)` and `next` waits until a confirmation frees room, so a consumer confirms at least once every
+  `consumer_queue` deliveries, and never from a task that first awaits another `next`. The parts of one resync are
+  handed out whole (Q-13306). Other consumers and their timers are unaffected. `ConsumerStats.unconfirmed` is the
+  count.
 - A resync may carry `forget_above` = X: the consumer must drop every position above X from its de-duplication
   memory, its own last confirmation included, because such a position can now name a different fact (spec §3
   Recovery rule 3, §4 At-least-once). It confirms that resync only when the forgetting is durable wherever that
@@ -1020,6 +1057,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // OutOfSpace, Failed, Stopped (a step panicked: no more compaction until the next open, Q-4111)
     FilesRefused { free: u64 },    // the disk takes no new log segment though `free` bytes are free, as without inodes or over a quota (Q-13813)
     ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
+    CursorWriteSlow { consumer: String, waited: Duration },  // a cursor file write, or a wait for one, over a second; the longest (Q-13319)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247); losses a restore carried from its source are not counted (Q-13815)
@@ -1140,7 +1178,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // DiskStats { free, paths: Vec<PathStats> /* empty with the model backend or no free-space source */ }
 // PathStats { kind: PathKind, free, total /* 0 unknown */, used: Option<f64>, store_bytes /* the log's bytes */,
 //             growth_per_day: Option<u64>, growth_last_24h, days_left: Option<f32>, same_device_as_hot: Option<bool> }
-// IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
+// IngestStats { queue_depth, waiting: Option<Wait>, waiting_calls, waited: Duration, waits /* by reason */, batches, syncs, commit_latency: Latency { p50, p99, max },
 //               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
 //               start_whole /* the start read the log whole into memory, Q-752 */,
@@ -1205,7 +1243,8 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
                                                                    // absent_supplied, latest_t, counter_regressions /* the
                                                                    // model backend's only */ (Q-13234)
 pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
-// ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels }
+// ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels (in force), unconfirmed }
+// unconfirmed: deliveries handed out and not confirmed; at `limits.consumer_queue` no more come
 // cursor_age: now less the commit time of the batch at the cursor; zero with nothing committed after it; None when that
 // batch cannot be found in the local log (released, lost, or a cursor before the first batch). A consumer whose funnels
 // match little has an old cursor without being behind: `catching_up` tells the two apart. No health reason names a
@@ -1324,7 +1363,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   (`corruptions`), and reads of the local log for facts outside its recent window (`slow_path`). An `emit` returns
   without reading its batch back; the `kvik-deliver` thread reads it shortly after (within about a second while no consumer is known, Q-1490, Q-1610;
   meanwhile the thread sleeps through commits, woken by a seal, a fault, a consumer taken, shutdown or once a second, Q-3270),
-  or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
+  or the next call that takes batches, as of the emit's acknowledgement (Q-1119). The timers an emit finds due run then too, at the position they would have had before it (Q-13317). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
 - Clock jumps are a statistic, not a health reason: their number and the size of the last. The durable backend does not
   measure them yet and leaves `ClockStats` at its default (Q-13032).

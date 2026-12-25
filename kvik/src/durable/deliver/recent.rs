@@ -241,6 +241,11 @@ impl Recent {
         self.series.get(&series).map_or(i64::MIN, |w| w.floor)
     }
 
+    /// The latest `t` of a series' facts taken, whatever became of them since.
+    pub(super) fn latest(&self, series: u32) -> Option<i64> {
+        self.series.get(&series).map(|w| w.latest)
+    }
+
     /// The window's facts of a series with `t ≤ to`, newest first.
     fn newest_first(&self, series: u32, to: i64) -> impl Iterator<Item = &Stored> {
         let w = self.series.get(&series);
@@ -429,74 +434,86 @@ impl Deliverer {
         ctx: &Ctx<'_>,
     ) -> Result<Span<ReadFact>, Unread> {
         self.slow.set(self.slow.get() + 1);
-        let mut reader =
-            crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
-        let chunks = crate::durable::read::chunks::Chunks::try_read(
-            &*ctx.env.fs,
-            ctx.dir,
-            &self.store_id,
-            u64::MAX,
+        read_facts(
+            (ctx.dir, ctx.env, &self.store_id),
+            (at, to),
+            &mut |file_id, start, end| self.note_unread(file_id, start, end),
+            &mut |keys| self.read_keys(keys),
         )
-        .map_err(|_| Unread::Failed)?;
-        let compacted = |p: LogPos| chunks.compacted(p);
-        // A search that fails leaves the read of the whole log.
-        let placed = reader.start_from(super::before(at)).unwrap_or(false);
-        let read = read_positions(
-            &mut parts(&mut reader),
-            at,
-            to,
-            placed,
-            &compacted,
-            &mut |file_id, start, end| {
-                // A region the open did not pass over: the consumer misses what it held (Q-750). Health counts it while
-                // no scanning reader of the process has reported it (Q-929).
-                if !self.damaged.covers(file_id, start, end) {
-                    let mut unread = self.unread.borrow_mut();
-                    if !unread.covers(file_id, start, end) {
-                        unread.insert(file_id, start, end);
-                        self.regions_unread.set(self.regions_unread.get() + 1);
-                    }
-                }
-            },
-        );
-        let _ = reader.close();
-        let Span {
-            facts: out,
-            commits,
-            after,
-        } = read?;
-        let mut keys: Vec<Key> = out
-            .iter()
-            .filter(|s| s.row.changed_at.is_some())
-            .map(|s| (s.row.series_id, s.row.t))
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let found = if keys.is_empty() {
-            Found::default()
-        } else {
-            self.read_keys(&keys)
-        };
-        let facts =
-            out.into_iter()
-                .map(|s| {
-                    let key = (s.row.series_id, s.row.t);
-                    let Some(c) = s.row.changed_at else {
-                        return (s, false, false);
-                    };
-                    let outranked = found.facts.get(&key).into_iter().flatten().any(|f| {
-                        f.position < s.position && f.row.changed_at.is_some_and(|d| d > c)
-                    });
-                    let unchecked = !outranked && found.unreadable.contains(&key);
-                    (s, outranked, unchecked)
-                })
-                .collect();
-        Ok(Span {
-            facts,
-            commits,
-            after,
-        })
     }
+
+    /// Counts an invalid region a read met that the open did not pass over: the consumer misses what it held (Q-750).
+    /// Health counts it while no scanning reader of the process has reported it (Q-929).
+    pub(crate) fn note_unread(&self, file_id: u64, start: u64, end: u64) {
+        if !self.damaged.covers(file_id, start, end) {
+            let mut unread = self.unread.borrow_mut();
+            if !unread.covers(file_id, start, end) {
+                unread.insert(file_id, start, end);
+                self.regions_unread.set(self.regions_unread.get() + 1);
+            }
+        }
+    }
+}
+
+/// The facts of `span`, its end not included, as [`Deliverer::facts_between`] gives them: each invalid region met
+/// goes to `region`, and `lookup` finds every fact of the keys of versioned facts.
+pub(super) fn read_facts(
+    (dir, env, store_id): (&std::path::Path, &crate::env::Env, &[u8; 16]),
+    span: (LogPos, LogPos),
+    region: &mut dyn FnMut(u64, u64, u64),
+    lookup: &mut dyn FnMut(&[Key]) -> Found,
+) -> Result<Span<ReadFact>, Unread> {
+    let mut reader = crate::durable::start::log_reader(dir, env).map_err(|_| Unread::Failed)?;
+    let chunks = crate::durable::read::chunks::Chunks::try_read(&*env.fs, dir, store_id, u64::MAX)
+        .map_err(|_| Unread::Failed)?;
+    let compacted = |p: LogPos| chunks.compacted(p);
+    // A search that fails leaves the read of the whole log.
+    let placed = reader.start_from(super::before(span.0)).unwrap_or(false);
+    let read = read_positions(
+        &mut parts(&mut reader),
+        span.0,
+        span.1,
+        placed,
+        &compacted,
+        region,
+    );
+    let _ = reader.close();
+    let Span {
+        facts: out,
+        commits,
+        after,
+    } = read?;
+    let mut keys: Vec<Key> = out
+        .iter()
+        .filter(|s| s.row.changed_at.is_some())
+        .map(|s| (s.row.series_id, s.row.t))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let found = if keys.is_empty() {
+        Found::default()
+    } else {
+        lookup(&keys)
+    };
+    let facts = out
+        .into_iter()
+        .map(|s| {
+            let key = (s.row.series_id, s.row.t);
+            let Some(c) = s.row.changed_at else {
+                return (s, false, false);
+            };
+            let mut others = found.facts.get(&key).into_iter().flatten();
+            let outranked =
+                others.any(|f| f.position < s.position && f.row.changed_at.is_some_and(|d| d > c));
+            let unchecked = !outranked && found.unreadable.contains(&key);
+            (s, outranked, unchecked)
+        })
+        .collect();
+    Ok(Span {
+        facts,
+        commits,
+        after,
+    })
 }
 
 /// Whether a generation whose first kept batch starts at `first` lacks `at`: same generation, and above `at` and above the

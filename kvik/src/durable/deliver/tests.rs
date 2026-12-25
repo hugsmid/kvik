@@ -9,6 +9,7 @@ use kvik_log::manifest::LossCause;
 use kvik_log::store::{NewStore, StoreDir};
 use kvik_log::writer::{Clock, Log, LogWriter, SystemClock, WriterConfig};
 
+use super::opening::kept_resets;
 use super::*;
 
 #[derive(Debug, Default)]

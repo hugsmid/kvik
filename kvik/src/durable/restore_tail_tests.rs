@@ -333,7 +333,7 @@ fn take(s: &Store, start: Start, most: usize) -> (Vec<Position>, Vec<ResyncCause
 fn unreported(s: &Store) -> u64 {
     let w = s.writer().unwrap();
     let hub = w.hub.as_ref().unwrap();
-    hub.run_quiet(|d, _| d.regions_unreported())
+    hub.regions_unreported(&w.latch)
 }
 
 #[test]

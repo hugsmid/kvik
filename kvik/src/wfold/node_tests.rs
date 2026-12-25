@@ -302,17 +302,17 @@ fn a_wide_seed_takes_clean_aligned_units_as_nodes_and_reads_only_the_rest() {
 }
 
 #[test]
-fn a_source_without_nodes_is_asked_for_the_same_readings_as_before() {
+fn a_source_without_nodes_is_asked_for_an_hour_of_readings_at_a_time() {
     let (width, now) = (3 * HOUR, hm(5, 20) + 17 * SECOND);
     let (lo, hi) = (hm(2, 20), hm(5, 21));
     let mut want = vec![
-        (lo, hm(3, 20)),
-        (hm(3, 20), hm(4, 20)),
-        (hm(4, 20), hm(5, 20)),
-        (hm(5, 20), hi),
+        (lo, hm(3, 0)),
+        (hm(3, 0), hm(4, 0)),
+        (hm(4, 0), hm(5, 0)),
+        (hm(5, 0), hi),
         (hi, Nanos::MAX),
     ];
-    assert_eq!(want[0].1 - want[0].0, SEED_SPAN);
+    assert_eq!(want[1].1 - want[1].0, SEED_SPAN);
     let mut plain = Spans(Store::default(), Vec::new());
     every(20 * SECOND, hm(2, 0), now, &mut plain.0);
     let mut f = Fold::new(1, gauge(), width);

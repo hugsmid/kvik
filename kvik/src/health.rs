@@ -53,7 +53,7 @@ pub enum Reason {
         /// The window.
         within: Span,
     },
-    /// An emit is waiting, for this reason.
+    /// Calls wait, for this reason.
     IngestWaiting(Wait),
     /// Free space below the low mark.
     DiskLow {
@@ -193,6 +193,15 @@ pub enum Reason {
     TreeBehind {
         /// Why: the last failed job's error, or how long no checkpoint has succeeded.
         cause: String,
+    },
+    /// A consumer's cursor file has been waiting on the disk for over a second. Nothing else waits for it but the
+    /// calls that write one; while the store's own thread does, consumers waiting for a delivery are not woken
+    /// (Q-13318, Q-13319).
+    CursorWriteSlow {
+        /// The consumer whose write, or wait for one, has lasted longest.
+        consumer: String,
+        /// How long.
+        waited: Duration,
     },
     /// The chunk job is more than an hour behind the oldest listed segment it has not compacted; cleared below half
     /// an hour (compaction design §4 The lag limit).
@@ -379,6 +388,11 @@ impl fmt::Display for Reason {
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
+            Reason::CursorWriteSlow { consumer, waited } => write!(
+                f,
+                "cursor file of {consumer} not written for {} s",
+                waited.as_secs()
+            ),
             Reason::CompactionBehind { lag, cause } => {
                 write!(f, "compaction {} s behind: {cause}", lag.as_secs())
             }
@@ -671,11 +685,14 @@ pub struct Latency {
 pub struct IngestStats {
     /// Readings queued now.
     pub queue_depth: usize,
-    /// Why an emit is waiting now, if one is.
+    /// Why calls wait now, if any does: the log's own reason first, else the first in [`Wait`]'s order of those the
+    /// waiting calls have.
     pub waiting: Option<Wait>,
-    /// Total time emits have waited (not measured by the model backend).
+    /// Calls waiting now, before they are queued: emits, definitions and other entries (Q-13308).
+    pub waiting_calls: usize,
+    /// Total time calls have waited, those waiting now included (not measured by the model backend).
     pub waited: Duration,
-    /// Waits by reason.
+    /// Waits by reason, counted once a call; a `try_emit` that returns `Busy` counts as one.
     pub waits: BTreeMap<Wait, u64>,
     /// Batches committed.
     pub batches: u64,
@@ -982,6 +999,8 @@ pub struct ConsumerStats {
     pub catching_up: bool,
     /// Funnels in force.
     pub funnels: usize,
+    /// Deliveries handed out and not confirmed; at `limits.consumer_queue` nothing more is delivered.
+    pub unconfirmed: usize,
 }
 
 #[cfg(test)]

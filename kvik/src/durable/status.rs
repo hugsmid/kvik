@@ -190,13 +190,14 @@ impl Writer {
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
-        // Before the counters are taken: each may wait or read, and the status file's hook takes the counters.
+        // Before the counters are taken: some of it reads, and the status file's hook takes the counters.
         let delivery = self
             .hub
             .as_ref()
-            .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
+            .map(|h| h.delivery_stats())
             .unwrap_or_default();
         let backup = self.backup.stats(|| self.sources.waiting());
+        let calls = self.waiting.now();
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -215,9 +216,10 @@ impl Writer {
         Stats {
             ingest: IngestStats {
                 queue_depth,
-                waiting,
-                waited: c.waited,
-                waits: c.waits.clone(),
+                waiting: waiting.or(calls.reasons.first().copied()),
+                waiting_calls: calls.calls,
+                waited: calls.waited,
+                waits: calls.waits,
                 batches: ls.as_ref().map_or(0, |s| s.batches),
                 syncs: ls.as_ref().map_or(0, |s| s.syncs),
                 sync_holds: ls.as_ref().map_or(0, |s| s.sync_holds),

@@ -33,6 +33,8 @@ mod derived;
 mod drill;
 mod emit;
 mod entries;
+#[cfg(test)]
+mod entries_tests;
 pub(crate) mod fast;
 mod gates;
 #[cfg(test)]
@@ -93,6 +95,7 @@ mod summary;
 #[cfg(test)]
 mod torn_tail_tests;
 mod tree;
+mod waiting;
 #[cfg(test)]
 mod wakes_tests;
 pub(crate) mod windows;
@@ -101,7 +104,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -321,8 +324,6 @@ struct Counters {
     start_unreadable: Vec<u64>,
     /// Readings recorded unchecked because local data could not be read (Q-750).
     unchecked_readings: u64,
-    waits: BTreeMap<Wait, u64>,
-    waited: Duration,
     slow_path: u64,
     latencies: VecDeque<Duration>,
     max_latency: Duration,
@@ -342,9 +343,13 @@ pub(crate) struct Writer {
     own_fault: Arc<Mutex<Option<LogFault>>>,
     store_id: [u8; 16],
     decider: Mutex<Decider>,
+    /// Notified when `Decider::entry` is lowered.
+    entry_done: Condvar,
     /// The slow path's reads of local data, taken after the decision lock (roadmap 11.0).
     local: Mutex<Box<dyn keys::LocalFacts>>,
     counters: Arc<Mutex<Counters>>,
+    /// The calls waiting to be queued.
+    pub(crate) waiting: Arc<waiting::Waiting>,
     /// Shared with the tree job's call for it, which never holds the writer (see [`Writer::readers`]).
     reader: ReaderSlot,
     /// What the manifest says is acknowledged and seen; empty with no manifest writer (B1: never held apart).
@@ -478,6 +483,7 @@ impl Writer {
         Superseder {
             superseded: self.backup.superseded_cell(),
             own_fault: self.own_fault.clone(),
+            hub: self.hub.as_ref().map(Arc::downgrade).unwrap_or_default(),
             log: self.log().as_ref().map(Log::stopper),
             dir: self.dir.clone(),
         }
@@ -736,6 +742,8 @@ mod tests {
 pub(crate) struct Superseder {
     superseded: Arc<Mutex<Option<u32>>>,
     own_fault: Arc<Mutex<Option<LogFault>>>,
+    /// Weak: the consumers are woken while the store lives, which this must not prolong.
+    hub: Weak<deliver::Hub>,
     log: Option<kvik_log::writer::Stopper>,
     dir: PathBuf,
 }
@@ -748,10 +756,14 @@ impl Superseder {
             kind: io::ErrorKind::Other,
             message: format!("generation {by} was claimed by a restore"),
         };
-        lock(&self.own_fault).get_or_insert_with(|| f.clone());
+        // The generation first, so that no call names the fault without it.
         lock(&self.superseded).get_or_insert(by);
+        lock(&self.own_fault).get_or_insert_with(|| f.clone());
         if let Some(log) = &self.log {
             log.stop_writes(f);
+        }
+        if let Some(h) = self.hub.upgrade() {
+            h.wake_all();
         }
     }
 }

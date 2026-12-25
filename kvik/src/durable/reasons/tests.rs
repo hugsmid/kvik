@@ -221,6 +221,14 @@ fn table() -> Vec<(Reason, Option<u16>)> {
         ),
         (Reason::FilesRefused { free: 1 }, Some(21)),
         (Reason::ManifestLong { bytes: 1 }, Some(22)),
+        (Reason::StrayFile { file: e() }, Some(24)),
+        (
+            Reason::CursorWriteSlow {
+                consumer: e(),
+                waited: Duration::ZERO,
+            },
+            Some(25),
+        ),
         (Reason::Superseded { generation: 1 }, None),
         (Reason::Other { reason: e() }, Some(0xffff)),
         (Reason::ClockSkew(SeriesId(1)), Some(0xffff)),
@@ -241,7 +249,10 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
     let (level, codes) = status(&all);
     assert_eq!(level, health::CRITICAL);
-    assert_eq!(codes, (2..=22).chain([0xffff]).collect::<Vec<u16>>());
+    assert_eq!(
+        codes,
+        (2..=22).chain([24, 25, 0xffff]).collect::<Vec<u16>>()
+    );
     assert_eq!(status(&[]), (health::OK, Vec::new()));
 }
 
@@ -472,10 +483,16 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
     emit(&r.w, &r.clock, 1.0);
     let s = r.w.sources.clone();
     let hub = r.w.hub.as_ref().unwrap();
+    hub.run_quiet(|d, _| [1, 2].map(|file_id| d.note_unread(file_id, 0, 1)));
+    let regions = Reason::LocalDataUnreadable {
+        readings: 0,
+        deliveries: 0,
+        evaluations: 0,
+        regions: 2,
+    };
     // Held first: the store's own hook looks once a second too.
     let deliverer = hub.hold();
     let watch = lock(&r.w.reports.watch);
-    lock(&s.last).delivery.regions = 2;
     // Not quiet, so the losses are asked for, and an interval past the last answer.
     r.w.reports
         .failed
@@ -501,17 +518,12 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
             Reason::LossesUnknown {
                 error: "old".into()
             },
-            Reason::LocalDataUnreadable {
-                readings: 0,
-                deliveries: 0,
-                evaluations: 0,
-                regions: 2,
-            },
+            regions.clone(),
         ])
     );
     drop((deliverer, watch));
     until("the hook never asked again", || {
-        ask(s.clone()) == Some(Vec::new())
+        ask(s.clone()) == Some(vec![regions.clone()])
     });
     r.w.shutdown().unwrap();
 }

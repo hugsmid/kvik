@@ -4279,6 +4279,13 @@ impl Model {
             {
                 // The `resync` that ends the resume, carrying a reset point
                 // at the last position.
+                // It is made up once the queue has room for it, with the state
+                // then (Q-13325).
+                if c.queue.len() >= c.decl.capacity {
+                    c.mode = Mode::CatchUp { next };
+                    c.pending = flush;
+                    return Ok(());
+                }
                 let position = flush.map_or(stop, |rp| rp.id.max(stop));
                 c.mode = Mode::CatchUp {
                     next: position.next(),
@@ -4350,7 +4357,9 @@ impl Model {
                 .position(|d| d.position == a && d.resync().is_some())
                 .map_or(0, |k| k + 1)
         });
-        let n = max.min(held.unwrap_or(c.queue.len()));
+        // At most as many as the queue holds are taken and not confirmed (§4 Consumer state).
+        let room = c.decl.capacity.saturating_sub(c.unconfirmed.len());
+        let n = max.min(held.unwrap_or(c.queue.len())).min(room);
         let out: Vec<Envelope> = c.queue.drain(..n).collect();
         let session = c.session;
         for d in &out {

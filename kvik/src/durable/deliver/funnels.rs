@@ -341,6 +341,8 @@ impl Deliverer {
 
     /// Runs the timers of every condition funnel that is due (`spec.md` §4 Timers, §6 Cadence).
     pub(crate) fn tick(&mut self, ctx: &Ctx<'_>) {
+        self.ticked = true;
+        self.ticked_at = self.ticked_at.max(ctx.stamp());
         // Every poll ticks: only consumers with something to evaluate are visited.
         let names: Vec<String> = self
             .consumers

@@ -504,6 +504,7 @@ impl Writer {
         let watch_log = log.watch();
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
+        let waiting = Arc::new(super::waiting::Waiting::default());
         let own_fault = Arc::new(Mutex::new(start_fault));
         let published = kvik_log::published::Published::new();
         let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
@@ -573,10 +574,11 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
-            h.start(log.watch()).map_err(|source| OpenError::Io {
-                path: dir.clone(),
-                source,
-            })?;
+            h.start(log.watch(), own_fault.clone())
+                .map_err(|source| OpenError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
         }
         let reader = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
@@ -650,6 +652,7 @@ impl Writer {
             limits: config.limits.clone(),
             disk: Mutex::default(),
             backup: backup.clone(),
+            calls: waiting.clone(),
             last: Mutex::default(),
         });
         hook.share(sources.clone(), slot_count);
@@ -665,6 +668,7 @@ impl Writer {
             own_fault,
             store_id: descriptor.store_id,
             decider: Mutex::new(decider),
+            entry_done: Condvar::new(),
             local: Mutex::new(Box::new(keys::chunks::Layered {
                 log: local,
                 chunks: keys::chunks::ChunkFacts::new(
@@ -675,6 +679,7 @@ impl Writer {
                 ),
             })),
             counters,
+            waiting,
             reader,
             acks,
             inflight: Mutex::new(BTreeMap::new()),
@@ -864,6 +869,8 @@ impl Writer {
                 d.pump(c);
                 d.stopping();
             });
+            // Before the log stops: a faulted shutdown releases the store's lock inside it (Q-13298).
+            h.cursor_writes_end();
         }
         let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.

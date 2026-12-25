@@ -11,15 +11,21 @@
 //! `forget_above`, and ends a resume with a `resync` that carries each funnel's state now ([`resync`]). Confirmations
 //! move the cursor and the latches, which the cursor file holds ([`confirm`]).
 //!
-//! The work is done on the calling thread of the call that needs it (an emit's acknowledgement while a consumer is
-//! registered, a poll, a confirmation, [`crate::Store::tick`]) and by the `kvik-deliver` thread ([`Hub`]), never on the writer thread.
+//! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
+//! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
+//! acknowledged and that the timers are due ([`owed`]). Cursor files are written ([`cursors`]) and a catch-up's reads
+//! of the log made ([`catch_read`]) with the deliverer free. After a fault each consumer gets what is ready and owed,
+//! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
 //! Not here yet: starting at a time, timer sequences in the cursor file and the
 //! catch-up statistics (roadmap 5.3).
 
 mod age;
+mod catch_read;
 mod confirm;
+mod cursors;
+mod ending;
 mod folds;
 mod funnels;
 mod gate_history;
@@ -31,6 +37,9 @@ mod gates;
 mod held;
 mod hub;
 mod intake;
+mod opening;
+mod owed;
+mod published;
 mod recent;
 mod resync;
 mod seeded;
@@ -38,11 +47,17 @@ mod signal;
 mod skipped;
 mod take;
 
+pub(crate) use catch_read::ReadBack;
+pub(crate) use cursors::CursorError;
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
 pub(crate) use hub::Hub;
 #[cfg(test)]
 pub(crate) use hub::IDLE_READ_AT_OPEN;
+pub(crate) use opening::Below;
+#[cfg(test)]
+pub(crate) use opening::LOAD_PARTS;
+pub(crate) use resync::Polled;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -50,7 +65,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::task::Waker;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kvik_log::content::Item;
 use kvik_log::cursor::{self, Latch};
@@ -63,36 +78,13 @@ use kvik_model::condition::{ConditionState as MState, Runner};
 
 use super::LogClock;
 use super::clock::Clocks;
-use super::index::{Index, Stored, pos};
+use super::index::{Index, Stored};
 use super::loss::{Finder, Latch as LossLatch, Regions};
 use super::routing::{View, funnel_out};
 use crate::backend::Error;
 use crate::consume::{Delivery, Funnel, FunnelId, ResyncCause, TriggerCause};
 use crate::env::Env;
-use crate::health::{ConsumerStats, DeliveryStats};
-
-/// Items the open takes from the log at a time.
-const LOAD_PART: usize = 1 << 16;
-
-/// Part sizes tests set for the store in a directory, in place of [`LOAD_PART`].
-#[cfg(test)]
-pub(crate) static LOAD_PARTS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Items the deliverer's reads of the whole log take at a time.
-fn load_part(dir: &Path) -> usize {
-    #[cfg(test)]
-    if let Some((_, p)) = LOAD_PARTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(d, _)| d == dir)
-    {
-        return *p;
-    }
-    let _ = dir;
-    LOAD_PART
-}
+use crate::health::DeliveryStats;
 
 /// How often a consumer's cursor file is written at most, and the timer cadence (`spec.md` §4 Consumer state, §6
 /// Cadence).
@@ -134,6 +126,16 @@ pub(crate) struct Ctx<'a> {
     pub(crate) now: i64,
     pub(crate) wall: i64,
     pub(crate) mono: i64,
+}
+
+impl Ctx<'_> {
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            now: self.now,
+            wall: self.wall,
+            mono: self.mono,
+        }
+    }
 }
 
 /// The clocks at an instant: the store's `now`, the wall clock and the monotonic clock.
@@ -253,6 +255,8 @@ struct Rt {
     resume: Option<LogPos>,
     /// A reset point's resync is queued and nothing routed has followed it yet.
     reset_open: bool,
+    /// When its last read of the log failed, until it may read again ([`catch_read`]).
+    read_failed: Option<Instant>,
     /// Reading stopped at a reset point until its resync is confirmed and its cursor file synced.
     paused: bool,
     /// The `forget_above` of a `NoCursor` resync not yet confirmed: a second take in this run sends it again.
@@ -272,18 +276,24 @@ struct Rt {
     // Durable state.
     has_cursor: bool,
     cursor: LogPos,
-    /// The commit time read from the log for a cursor below the seed, by the cursor's value ([`age`]).
-    age_read: Cell<Option<(LogPos, Option<i64>)>>,
     latches: BTreeMap<u32, Latch>,
     reset: Option<LogPos>,
     file_end: Option<u64>,
     dirty: bool,
+    /// Changes to that state in this run: a write clears `dirty` only when none was made since it began.
+    changes: u64,
+    /// `changes` at the confirmation of a resync carrying `forget_above`, until a write that covers it is synced:
+    /// nothing further is delivered meanwhile.
+    closing: Option<u64>,
+    /// The log could not sync the mark past its state, nor ever will: its file gets no timed write any more, and a
+    /// confirmation that asks for one is refused.
+    refused: bool,
     last_write: Option<i64>,
     /// The gate cursor the cursor file holds (field 4), for a consumer whose gates are not judged in this run.
     gate_saved: Option<kvik_log::cursor::GateCursor>,
     /// The last valid gate checkpoint the cursor file holds: replayed from at the first take, carried into a file
     /// written again (`format.md` A.15).
-    checkpoint: Option<kvik_log::cursor::Checkpoint>,
+    checkpoint: Option<Arc<kvik_log::cursor::Checkpoint>>,
     /// When the last checkpoint was written, on the monotonic clock.
     checkpoint_at: Option<i64>,
     /// The gate cursor moved since the last checkpoint was written (cond2 design §4.3).
@@ -298,6 +308,8 @@ pub(crate) struct Deliverer {
     /// Also read for facts outside the recent window, from calls that hold the deliverer shared ([`recent`]).
     reader: RefCell<Option<LogReader>>,
     store_id: [u8; 16],
+    /// The sealed segment the reader was started past, with every one before it (Q-7645).
+    past: Option<(u32, u64)>,
     /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
     index: Index,
     recent: recent::Recent,
@@ -336,6 +348,8 @@ pub(crate) struct Deliverer {
     items_from: LogPos,
     /// Records `items` and one catch-up read may hold, from `limits.delivery_memory` (Q-12516).
     items_cap: usize,
+    /// Times [`Deliverer::void`] ran: a read of the log from before one is not used.
+    voids: u64,
     /// The last catch-up read from the log, kept across polls within the bound's reserve for one read (Q-12556).
     side: Option<intake::SideSlot>,
     /// Every entry that is not a fact, by position: the routes and registry at any position.
@@ -355,6 +369,8 @@ pub(crate) struct Deliverer {
     /// The seed of a seeded start: commit times below it are read from the log when needed.
     seeded: Option<LogPos>,
     view: View,
+    /// Entries applied to `view` and times it was rebuilt.
+    view_changes: u64,
     head: LogPos,
     /// The commit time of the batch at `head`.
     last_commit_time: i64,
@@ -363,8 +379,6 @@ pub(crate) struct Deliverer {
     /// `conditions.replay_max` and `conditions.checkpoint_interval`, in nanoseconds and facts (spec §6 Gates, Resume).
     gate_config: gate_resume::GateConfig,
     judging: gate_start::Judging,
-    /// The segment the reader started past, with every one before it (Q-7645).
-    past: Option<(u32, u64)>,
     /// A floor the tests set in place of the commit clock's.
     #[cfg(test)]
     floor_hold: Option<(i64, LogPos)>,
@@ -384,6 +398,8 @@ pub(crate) struct Deliverer {
     /// `after` among those entries.
     lost: BTreeMap<String, LogPos>,
     consumers: BTreeMap<String, Rt>,
+    /// Consumers whose take is committing its routing change: each holds its name, and a slot if it is new.
+    taking: BTreeSet<String>,
     /// Condition delivery sequences, per consumer and funnel, from 1 at every start (`spec.md` §4 Order).
     sequences: BTreeMap<(String, u32), u64>,
     capacity: usize,
@@ -393,9 +409,20 @@ pub(crate) struct Deliverer {
     /// The consumers something they may be waiting for changed for since their wakers were last woken: only they are
     /// woken, so a delivery or a confirm costs no wake of any other consumer.
     notify: BTreeSet<String>,
+    /// Every waker is to be woken, not only those of `notify`.
+    wake_all: bool,
+    /// When the store's fault was first seen here: what the timers still owe is bounded from then (Q-13321).
+    faulted: Option<Stamp>,
     /// A cursor file write or sync failed: no cursor file is written again and nothing further is delivered until a
     /// restart (`spec.md` §3 Write or sync failure: a failed sync is never retried).
     failed: bool,
+    /// Runs of the timers emits noted (Q-13317).
+    owed: owed::Owed,
+    /// The latest instant the timers ran as of.
+    ticked_at: Stamp,
+    /// The timers of every consumer ran since the hub last looked: a poll that returns before them must not count
+    /// as a run.
+    ticked: bool,
     stats: DeliveryStats,
     loading: bool,
     /// The index held every batch up to the mark the clean shutdown synced when the reader was closed.
@@ -415,44 +442,6 @@ pub(crate) struct Deliverer {
 /// Bytes one held record costs: its map slot and its shared fact, as measured on a day-sized feed (Q-12516).
 const RECORD_BYTES: u64 = 224;
 
-/// The reset points the registry file's recovery entries give at a start in `generation`, with the consumers each
-/// names as having no cursor file: every entry of that generation that no recorded lost range holds (`spec.md` §4
-/// Resync, §11 Health; Q-1033).
-fn kept_resets<'a>(
-    file: &'a kvik_log::registry::RegistryFile,
-    generation: u32,
-    lost: &'a [kvik_log::manifest::LostRange],
-) -> impl Iterator<Item = (LogPos, LogPos, &'a [String])> + 'a {
-    file.entries
-        .iter()
-        .filter(move |_| file.generation == generation)
-        .filter_map(move |(seq, _, e)| {
-            let Entry::Recovery(r) = e else {
-                return None;
-            };
-            let at = (file.generation, *seq);
-            if lost
-                .iter()
-                .any(|l| (l.first.0, l.first.1) <= at && at <= (l.last.0, l.last.1))
-            {
-                return None;
-            }
-            let pos = |sequence| LogPos {
-                generation: file.generation,
-                sequence,
-            };
-            Some((pos(*seq), pos(r.after), r.consumers.as_slice()))
-        })
-}
-
-/// What a start from the log restored from the compacted files below the kept log.
-#[derive(Default)]
-pub(crate) struct Below {
-    pub(crate) rows: Vec<crate::durable::read::chunk_source::EntryRow>,
-    /// Each series' latest key in the compacted copy, when it stands in for a released or torn prefix.
-    pub(crate) latest: Option<BTreeMap<u32, i64>>,
-}
-
 impl Deliverer {
     /// The store runs in generation `to`, started by a restore of generation `from`.
     pub(crate) fn set_restored(&mut self, from: u32, to: u32) {
@@ -462,267 +451,6 @@ impl Deliverer {
     #[cfg(test)]
     pub(crate) fn arrival_taken(&self, s: u32) -> Option<i64> {
         self.last_arrival.get(s).copied()
-    }
-
-    /// Takes what the compacted files hold below the kept log before the log is loaded, so the load ranks and
-    /// routes against it (Q-11702, Q-12055, Q-12056).
-    fn take_below(&mut self, below: Below) {
-        let Below { mut rows, latest } = below;
-        rows.retain(|r| !r.2.is_label());
-        rows.sort_by_key(|r| r.0);
-        rows.dedup_by_key(|r| r.0);
-        if self.index.restore_below(rows.iter().cloned()) {
-            for (p, _, e) in rows {
-                self.view.apply(p, &e);
-                self.entries.insert(p, e);
-            }
-        }
-        // Q-11640: the kept log alone cannot say which keys the released or torn prefix held.
-        for (id, t) in latest.into_iter().flatten() {
-            let span = crate::durable::history::span_of(&self.view.registry, id);
-            self.recent.claim_through(id, t, span);
-        }
-    }
-
-    /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
-    /// manifest's lost ranges and every cursor file, and sets each known consumer up to resume (`spec.md` §3 Order of
-    /// a start, step 7).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open(
-        dir: &Path,
-        env: &Env,
-        clocks: &Clocks,
-        store_id: [u8; 16],
-        capacity: usize,
-        max_consumers: usize,
-        window_budget: usize,
-        latch: Arc<LossLatch>,
-        fold: Option<Arc<super::derived::SeriesFold>>,
-        generation: u32,
-        past: Option<(u32, u64)>,
-        below: Below,
-    ) -> io::Result<Deliverer> {
-        let mut d = Deliverer::new(
-            dir,
-            env,
-            store_id,
-            capacity,
-            max_consumers,
-            window_budget,
-            latch,
-            fold,
-        )?;
-        // The start's origin read passed over this segment and those before it as a torn prefix (Q-7645).
-        if let Some((g, f)) = past
-            && let Some(r) = d.reader.get_mut().as_mut()
-            && r.start_past(g, f)
-                .map_err(|e| io::Error::other(e.to_string()))?
-                .is_none()
-        {
-            return Err(io::Error::other(format!(
-                "no segment after {f} to start past"
-            )));
-        }
-        d.past = past;
-        d.take_below(below);
-        d.load(dir, env, clocks)?;
-        d.finish(dir, env, generation)?;
-        Ok(d)
-    }
-
-    /// A deliverer with its log reader open and nothing taken.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        dir: &Path,
-        env: &Env,
-        store_id: [u8; 16],
-        capacity: usize,
-        max_consumers: usize,
-        window_budget: usize,
-        latch: Arc<LossLatch>,
-        fold: Option<Arc<super::derived::SeriesFold>>,
-    ) -> io::Result<Deliverer> {
-        let mut id = [0u8; 16];
-        env.entropy.fill(&mut id);
-        let mut cfg = LogReaderConfig::new(
-            dir,
-            env.fs.clone(),
-            Arc::new(LogClock::new(env.clock.clone())),
-            env.boot.current(),
-            id,
-        );
-        cfg.lease_refresh = Duration::from_secs(30 * 60);
-        cfg.set_aside = (*env.set_aside).clone();
-        let reader = LogReader::open(cfg).map_err(|e| io::Error::other(e.to_string()))?;
-        let mut d = Deliverer {
-            restored: None,
-            reader: RefCell::new(Some(reader)),
-            store_id,
-            index: Index::without_facts(),
-            recent: recent::Recent::with_limits(
-                crate::durable::history::WINDOW_FACTS,
-                window_budget,
-            ),
-            folds: RefCell::default(),
-            window_budget,
-            window_shed: 0,
-            damaged: Regions::default(),
-            finder: Finder::default(),
-            chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
-                env.fs.clone(),
-                dir.to_path_buf(),
-                store_id,
-                latch.clone(),
-            )),
-            latch,
-            closed_seen: 0,
-            slow: Cell::new(0),
-            incomplete: Cell::new(false),
-            unchecked: 0,
-            evaluations_unchecked: 0,
-            unread: std::cell::RefCell::new(Regions::default()),
-            regions_unread: Cell::new(0),
-            items: BTreeMap::new(),
-            items_from: LogPos::default(),
-            items_cap: intake::cap_of(crate::config::DELIVERY_MEMORY_DEFAULT),
-            entries: BTreeMap::new(),
-            pending: VecDeque::new(),
-            stamps: BTreeMap::new(),
-            stamped: Stamp::default(),
-            last_arrival: crate::durable::by_id::ById::default(),
-            arrival_unknown: RefCell::new(BTreeMap::new()),
-            seeded: None,
-            view: View::default(),
-            head: LogPos::default(),
-            last_commit_time: i64::MIN,
-            gate_floor: None,
-            gate_config: gate_resume::GateConfig::default(),
-            judging: gate_start::Judging::default(),
-            past: None,
-            #[cfg(test)]
-            floor_hold: None,
-            #[cfg(test)]
-            gate_fail_at: None,
-            #[cfg(test)]
-            gate_reads: Cell::new(0),
-            #[cfg(test)]
-            gate_facts_read: Cell::new(0),
-            resets: BTreeMap::new(),
-            gate_losses: gate_losses::GateLosses::default(),
-            lost: BTreeMap::new(),
-            consumers: BTreeMap::new(),
-            sequences: BTreeMap::new(),
-            capacity,
-            max_consumers,
-            wakers: BTreeMap::new(),
-            notify: BTreeSet::new(),
-            failed: false,
-            stats: DeliveryStats::default(),
-            loading: true,
-            closed_complete: false,
-            stopping: false,
-            closed: false,
-            side: None,
-            #[cfg(test)]
-            records: 0,
-            #[cfg(test)]
-            held_peak: 0,
-        };
-        if let Some(f) = fold {
-            d.index.set_fold(f);
-        }
-        Ok(d)
-    }
-
-    /// The context the open takes the log with: `now` places the recent window (roadmap 11.0).
-    pub(crate) fn loading_ctx<'a>(dir: &'a Path, env: &'a Env, clocks: &'a Clocks) -> Ctx<'a> {
-        Ctx {
-            watch: None,
-            env,
-            dir,
-            clocks,
-            now: clocks.now(),
-            wall: 0,
-            mono: 0,
-        }
-    }
-
-    /// Takes the whole kept log, in parts, before anything is delivered: a read that fails stops the open.
-    fn load(&mut self, dir: &Path, env: &Env, clocks: &Clocks) -> io::Result<()> {
-        let ctx = Deliverer::loading_ctx(dir, env, clocks);
-        loop {
-            let read = self
-                .reader
-                .get_mut()
-                .as_mut()
-                .map(|r| r.refresh_some(load_part(dir)))
-                .transpose()
-                .map_err(|e| io::Error::other(e.to_string()))?;
-            let Some((u, more)) = read else { break };
-            self.take_events(u.events, u.state.durable);
-            self.take_pending(&ctx);
-            if !more {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Ends the open once the log is taken: the reset points of the manifest's lost ranges and the registry file's
-    /// recovery entries, and every consumer with or without a cursor file set up to resume.
-    pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
-        let d = self;
-        d.loading = false;
-        let lost: Vec<_> = d
-            .reader
-            .get_mut()
-            .as_ref()
-            .map(|r| r.lost_ranges().to_vec())
-            .unwrap_or_default();
-        let store_id = d.store_id;
-        if let Ok(Some((_, file))) = kvik_log::registry::read_latest(&*env.fs, dir, &store_id) {
-            for (p, after, consumers) in kept_resets(&file, generation, &lost) {
-                d.resets.entry(p).or_insert(after);
-                for c in consumers {
-                    let l = d.lost.entry(c.clone()).or_insert(after);
-                    *l = (*l).min(after);
-                }
-            }
-        }
-        d.take_losses(&lost, dir, env);
-        // Consumers with a cursor file resume after it; known ones without a readable one start without a cursor.
-        for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id)? {
-            let rt = d.consumers.entry(name).or_default();
-            match r {
-                Ok(f) => {
-                    rt.has_cursor = true;
-                    rt.cursor = f.state.position;
-                    rt.latches = f.state.latches.iter().map(|l| (l.funnel, *l)).collect();
-                    rt.reset = f.state.reset;
-                    rt.gate_saved = f.state.gate;
-                    rt.checkpoint = f.checkpoint;
-                    rt.file_end = Some(f.end);
-                    rt.behind = Some(next(f.state.position));
-                    rt.resume = Some(d.head);
-                }
-                Err(_) => rt.dormant = true,
-            }
-        }
-        let known: Vec<String> = d
-            .view
-            .consumers
-            .keys()
-            .chain(d.lost.keys())
-            .cloned()
-            .collect();
-        for name in known {
-            d.consumers.entry(name).or_insert_with(|| Rt {
-                dormant: true,
-                ..Rt::default()
-            });
-        }
-        d.prune();
-        Ok(())
     }
 
     /// The routes and registry in force.
@@ -837,17 +565,6 @@ impl Deliverer {
         self.bound(name).is_ok()
     }
 
-    /// Per-consumer statistics.
-    pub(crate) fn stats(&self, name: &str, ctx: &Ctx<'_>) -> Option<ConsumerStats> {
-        let rt = self.consumers.get(name)?;
-        Some(ConsumerStats {
-            cursor: pos(rt.cursor),
-            cursor_age: self.cursor_age(rt, ctx),
-            catching_up: rt.behind.is_some(),
-            funnels: self.view.funnels(name).count(),
-        })
-    }
-
     /// Registers a waker of consumer `name` to wake when its deliveries may be ready.
     pub(crate) fn register(&mut self, name: &str, w: &Waker) {
         let ws = match self.wakers.get_mut(name) {
@@ -862,6 +579,7 @@ impl Deliverer {
     /// The wakers to wake once the lock is released: every one with `all`, else those of the consumers something
     /// changed for since they were last woken.
     pub(crate) fn take_wakers(&mut self, all: bool) -> Vec<Waker> {
+        let all = std::mem::take(&mut self.wake_all) || all;
         let notify = std::mem::take(&mut self.notify);
         if all {
             return std::mem::take(&mut self.wakers)

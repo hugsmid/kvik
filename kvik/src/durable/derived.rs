@@ -422,7 +422,7 @@ impl SealHook for Hook {
         let log = &s.reports.log;
         let st = log.stats();
         let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        let (waited, p50, p99, max) = {
+        let (p50, p99, max) = {
             let c = lock(&s.counters);
             let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
             sorted.sort_unstable();
@@ -432,7 +432,7 @@ impl SealHook for Hook {
                     .copied()
                     .unwrap_or_default()
             };
-            (c.waited, pct(50), pct(99), c.max_latency)
+            (pct(50), pct(99), c.max_latency)
         };
         Some(StatusContent {
             health: level,
@@ -441,7 +441,7 @@ impl SealHook for Hook {
             reasons,
             counters: vec![
                 (counter::QUEUE_DEPTH, log.queue_depth() as u64),
-                (counter::WAITED_NS, ns(waited)),
+                (counter::WAITED_NS, ns(s.calls.now().waited)),
                 (counter::BATCHES, st.batches),
                 (counter::SYNCS, st.syncs),
                 (counter::COMMIT_P50_NS, ns(p50)),

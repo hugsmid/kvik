@@ -283,7 +283,8 @@ impl Fold {
     fn minute_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
         let lo = minute_floor(start);
         let hi = minute_floor(now).saturating_add(MINUTE);
-        if self.seeded {
+        let seeding = !self.seeded;
+        if !seeding {
             self.advance(lo, hi);
         } else {
             self.seed(lo, hi, rd);
@@ -294,6 +295,10 @@ impl Fold {
             self.before_dirty = false;
         }
         self.settle(reopened, rd);
+        if seeding {
+            // Room for the minutes a seed held before they were merged.
+            self.units.shrink_to_fit();
+        }
         self.evaluate(start, now)
     }
 

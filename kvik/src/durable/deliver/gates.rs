@@ -171,6 +171,15 @@ pub(super) fn before(t: &MTransition, p: &Pend) -> bool {
     }
 }
 
+/// The position of a queued delivery.
+fn position(p: &Pend) -> LogPos {
+    match p {
+        Pend::Fact { rec, .. } => rec.stored.position,
+        Pend::Trigger { position, .. } | Pend::Resync { position, .. } => *position,
+        Pend::Transition { t, .. } => log_pos(t.id.at),
+    }
+}
+
 /// What a log item gives the gates cores: a fact with whether it is outranked, a gate routing entry, or a position.
 pub(super) enum Feed<'a> {
     Fact(crate::gates::FactItem, bool),
@@ -356,7 +365,7 @@ impl Deliverer {
                 .expect("looked up above");
             rt.gates = Some(GateRun::new(core));
             // The first cursor write after the first watch carries the gate cursor and a checkpoint.
-            rt.dirty = true;
+            rt.touch();
         }
         if let Feed::Routing(r) = feed
             && let (RouteOp::Watch, Some(g)) = (r.op, &r.gate)
@@ -570,8 +579,15 @@ impl Deliverer {
             return;
         }
         if rt.behind.is_none() && rt.queue.len() >= capacity {
-            // Catch up from after its position (`spec.md` §4 Overflow): the queue holds every earlier delivery.
-            rt.behind = Some(next(log_pos(t.id.at)));
+            // A transition whose place is before a queued delivery is queued there past the bound, up to twice the
+            // bound (Q-13309). Otherwise the catch-up starts after everything queued (spec §4
+            // Overflow).
+            let fits = place(&rt.queue, &t) < rt.queue.len()
+                && rt.queue.len() < capacity.saturating_mul(2);
+            if !fits {
+                let last = rt.queue.back().map(position);
+                rt.behind = Some(next(last.max(Some(log_pos(t.id.at))).unwrap_or_default()));
+            }
         }
         if rt.behind.is_some() || rt.dormant {
             if run.deferred.len() >= capacity {
@@ -730,13 +746,17 @@ fn push_outstanding(run: &mut GateRun, t: MTransition) {
     run.outstanding.push_back(t);
 }
 
-/// Queues a live transition at its place by position among the deliveries not yet handed out.
-pub(super) fn enqueue(rt: &mut super::Rt, t: MTransition, replayed: bool) {
-    let i = rt
-        .queue
+/// The place of a live transition by position among the deliveries not yet handed out.
+fn place(queue: &VecDeque<Pend>, t: &MTransition) -> usize {
+    queue
         .iter()
-        .rposition(|p| !before(&t, p))
-        .map_or(0, |i| i + 1);
+        .rposition(|p| !before(t, p))
+        .map_or(0, |i| i + 1)
+}
+
+/// Queues a live transition at its place.
+pub(super) fn enqueue(rt: &mut super::Rt, t: MTransition, replayed: bool) {
+    let i = place(&rt.queue, &t);
     rt.queue.insert(
         i,
         Pend::Transition {

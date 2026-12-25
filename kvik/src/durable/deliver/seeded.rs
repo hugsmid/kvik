@@ -216,7 +216,7 @@ pub(super) fn read_window(
         None => true,
     };
     let read = loop {
-        let Ok((u, more)) = reader.refresh_upto(LOAD_PART, through) else {
+        let Ok((u, more)) = reader.refresh_upto(super::opening::LOAD_PART, through) else {
             break None;
         };
         take(&u.events);
