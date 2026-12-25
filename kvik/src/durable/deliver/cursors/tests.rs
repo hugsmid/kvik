@@ -239,6 +239,8 @@ fn a_consumer_the_log_refuses_a_mark_sync_keeps_no_other_from_its_timed_write() 
             ["c", "d"].map(|n| (d.consumers[n].refused, d.consumers[n].dirty))
         });
         assert_eq!(got, [(true, true), (false, false)], "within: {within}");
+        r.clock.advance(Duration::from_secs(2));
+        assert!(hub.run(|d, c| hub.next_due(d, None, c).is_none()));
         drop(thread);
         w.shutdown().unwrap_err();
     }
