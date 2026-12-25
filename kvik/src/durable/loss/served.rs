@@ -62,7 +62,7 @@ fn first_unserved(
 /// Leaves out of each `data_lost` report the positions live compacted files serve: one served whole goes, one
 /// served in its lower part keeps its identity, starts above it and drops the commit time below its old first
 /// (Q-11121). One restored from its copies stays whole, also before its closing record, since live files serve it by
-/// then (Q-12878); so `state` is set before this runs.
+/// then (Q-12878); so `state` is set before this runs. Any other closed one served whole stays too (Q-13862).
 pub(crate) fn unserved(
     reports: &mut Vec<LossReport>,
     chunks: &Chunks,
@@ -92,8 +92,9 @@ pub(crate) fn unserved(
         ) {
             return true;
         }
+        let closed = matches!(r.state, Some(LossState::Closed(_)));
         let Some(p) = first_unserved(&through, &good, &bad, log_pos(a), log_pos(b)) else {
-            return false;
+            return closed;
         };
         if p != log_pos(a) {
             r.first = Some(pos(p));

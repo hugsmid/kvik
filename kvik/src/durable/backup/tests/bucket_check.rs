@@ -782,6 +782,7 @@ fn an_object_is_never_judged_lost_on_no_lookup() {
 }
 
 mod copy_answers;
+mod holder_copy;
 mod local_files;
 mod long_step;
 mod steps;

@@ -170,9 +170,8 @@ impl Segments for SlotSegments {
         let mut d = self.slot.0.get()?.drive().ok()?;
         // Asked under the drive of the append (I-9).
         let oracle = self.oracle(d.appender().catalogue());
-        let copy = ask_copy.then_some(&oracle as &dyn CopyOracle);
         let marked = crate::durable::compact::job::release_holds(&self.latch);
-        let r = d.record_segment_loss(l, copy, marked, self.by, now);
+        let r = d.record_segment_loss(l, (Some(&oracle), ask_copy), marked, self.by, now);
         if let (Ok(LossOutcome::Recorded(_) | LossOutcome::Nothing), Some(s), Some(range)) =
             (&r, l.series, l.range)
         {

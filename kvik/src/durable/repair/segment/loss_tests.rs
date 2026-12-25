@@ -63,11 +63,16 @@ impl Segments for Judged {
         now: i64,
     ) -> Option<Result<LossOutcome, String>> {
         let says = Says(*self.answer.lock().unwrap());
-        let copy = ask_copy.then_some(&says as &dyn CopyOracle);
         let mut d = self.slot.slot.0.get()?.drive().ok()?;
         Some(
-            d.record_segment_loss(l, copy, Default::default(), Recorder::default(), now)
-                .map_err(|e| e.to_string()),
+            d.record_segment_loss(
+                l,
+                (Some(&says), ask_copy),
+                Default::default(),
+                Recorder::default(),
+                now,
+            )
+            .map_err(|e| e.to_string()),
         )
     }
 

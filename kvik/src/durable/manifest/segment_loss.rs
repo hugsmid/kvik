@@ -27,12 +27,12 @@ fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
 
 impl StoreManifest {
     /// Appends one log-scoped `0x23` per span of `l` not recorded yet, each built from the catalogue as it stands at
-    /// the append. `copy` is asked where the file is not the one described (I-9); `marked` are
-    /// the files this run found damaged or unsupported.
+    /// the append. `copies` is asked of the segment under `ask_own`, where the file is not the one described (I-9), and
+    /// always of its damaged compacted files (Q-13862); `marked` are the files this run found damaged or unsupported.
     pub(crate) fn record_segment_loss(
         &mut self,
         l: &SegmentLoss<'_>,
-        copy: Option<&dyn CopyOracle>,
+        (copies, ask_own): (Option<&dyn CopyOracle>, bool),
         marked: Marked,
         by: Recorder,
         written_at: i64,
@@ -59,11 +59,17 @@ impl StoreManifest {
         if owed.is_empty() {
             return Ok(LossOutcome::Nothing);
         }
-        if copy.is_some_and(|o| o.answer(file, written_at) == CopyAnswer::MayCome) {
+        let may_come = |f| copies.is_some_and(|o| o.answer(f, written_at) == CopyAnswer::MayCome);
+        if ask_own && may_come(file) {
             return Ok(LossOutcome::MayCome);
         }
-        if covering(c, range, &Damaged::of(marked, c)).is_some() {
+        let damaged = Damaged::of(marked, c);
+        if covering(c, range, &damaged).is_some() {
             return Ok(LossOutcome::Covered);
+        }
+        let whole = covering(c, range, &Damaged::default());
+        if whole.is_some_and(|h| h.into_iter().all(|f| !damaged.contains(&f) || may_come(f))) {
+            return Ok(LossOutcome::MayCome);
         }
         for s in &owed {
             let first = (l.generation, s.first);

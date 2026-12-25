@@ -111,7 +111,7 @@ fn a_damaged_segment_under_a_compacted_run_records_no_loss() {
         .unwrap()
         .record_segment_loss(
             &loss_of(&d, &spans),
-            Some(&NoCopy),
+            (Some(&NoCopy), true),
             Default::default(),
             Default::default(),
             11,
@@ -192,7 +192,7 @@ fn a_record_built_from_a_description_taken_before_the_restatement_is_not_appende
     let mut record = |d: &FileDescription| {
         let (marked, by) = Default::default();
         drive
-            .record_segment_loss(&loss_of(d, &spans), None, marked, by, 13)
+            .record_segment_loss(&loss_of(d, &spans), (None, false), marked, by, 13)
             .unwrap()
     };
     assert_eq!(record(&d), LossOutcome::Conflict);

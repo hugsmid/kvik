@@ -130,7 +130,7 @@ pub(crate) struct Recorder {
 pub(crate) enum LossOutcome {
     /// This many records were appended.
     Recorded(usize),
-    /// A copy may still come (I-9).
+    /// A copy of the segment (I-9), or of a damaged compacted file that holds its facts, may still come.
     MayCome,
     /// Live compacted files hold every fact of the segment (I-16).
     Covered,

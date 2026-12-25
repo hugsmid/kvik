@@ -18190,3 +18190,14 @@ that only the torn record named is removed, also over an input that is damaged s
 record beside a damaged segment, are refused as before (`a_kill_at_each_manifest_append_beside_a_damaged_segment_starts_as_with_the_record_never_begun`,
 `a_torn_tail_beside_a_listed_segment_with_no_file_still_refuses`).
 **Settle by.** The next change to the start over a manifest that does not read whole.
+
+## Q-13862 — A segment's loss while its damaged holder's copy may come (lead)
+Lead, durability. A segment is damaged with no copy in the bucket, and so is the compacted file over it, whose own copy
+may still come. The segment's positions were recorded lost at once, and the loss stayed, closed or not, once the file was back.
+**Provisional default (recommended).** The loss is recorded only when no damaged file over the segment may still have a
+copy, as for the segment's own copy; a file recorded lost holds nothing, so the operator can end the wait
+(`a_segment_is_not_recorded_lost_while_the_copy_of_its_damaged_holder_may_come`). A copy judged lost can still come in a later run:
+a loss closed by then stays in `losses()` with its whole range, as every closed loss does (`spec.md` §8), so the alert that names
+it finds it there (`a_restored_or_closed_loss_that_is_served_whole_stays_listed_with_its_whole_range`). One still open
+then is left out (Q-10445) while its alert names it, until the file is damaged again.
+**Settle by.** The repair of a segment from its copy.
