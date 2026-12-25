@@ -71,11 +71,14 @@ enum Stop {
     Unread,
 }
 
+/// The least and greatest `t` of some series.
+type Extents = BTreeMap<u32, (i64, i64)>;
+
 /// What the index of each live file read says of the series judged, and of no other: a file may list many more.
 struct Indexes {
     judged: BTreeSet<u32>,
-    /// The least and greatest `t` of each; `None` once the file could not be read.
-    files: BTreeMap<u64, Option<BTreeMap<u32, (i64, i64)>>>,
+    /// By file id; `None` once the file could not be read.
+    files: BTreeMap<u64, Option<Extents>>,
 }
 
 impl Judged<'_> {
