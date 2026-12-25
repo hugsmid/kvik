@@ -25,7 +25,9 @@ fn both_damaged() -> (Rig, Store, Arc<Watch>, [FileDescription; 2]) {
     let s = open(&r);
     ingest(&r, &s, 8, 4);
     shut(s);
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
     let s = open_with(&r, configured);
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let sink = Arc::new(Watch::default());
     attach(&s, sink.clone()).unwrap();
     until_published(&r, &s, 0);

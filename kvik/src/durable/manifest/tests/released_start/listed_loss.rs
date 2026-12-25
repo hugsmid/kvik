@@ -148,6 +148,9 @@ fn a_start_refused_beside_a_damaged_segment_names_it_and_the_steps_that_open_the
         opened.unwrap().shutdown().unwrap();
         let back = usize::from(!remove);
         assert_eq!(everything(&r, id).len(), rows + back, "{what}");
+        if remove {
+            assert_eq!(log_losses(&r).len(), 1, "{what}: still listed");
+        }
     }
 }
 
