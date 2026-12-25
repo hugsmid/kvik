@@ -115,8 +115,11 @@ impl Rig {
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
-            let n = sealed();
-            if covered(&n) && n.is_subset(&listed()) {
+            let mut n = sealed();
+            let all = covered(&n);
+            // A restore lists the older generations' segments, but for those it set aside, which stay unlisted.
+            n.retain(|(g, _)| *g == target.generation);
+            if all && n.is_subset(&listed()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));

@@ -640,7 +640,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (roadmap 4.6). Roadmap 5.4 adds `live`, windows, `buckets` and calendar results, evaluated from the facts the
   reader holds (a tree checkpoint plus the log since it serves them from roadmap 7.1). A reader process keeps its
   own window clock, `now`, from its open. It has no instant of the writer's last commit, so it measures the live
-  staleness of an observed series from the receipt of the live-state fact, `now − received_at` (Q-140): it can say
+  staleness of an observed series from the commit time of the batch that holds the live-state fact (Q-140): it can say
   stale while the writer's process, refreshed by a late fact or a revision since, says fresh.
 - `reader.health()` reports what the files hold (loss reports), not the writer's counters.
 - From roadmap 9.0c a reader process holds per series the bounded latest-value state of the series directory

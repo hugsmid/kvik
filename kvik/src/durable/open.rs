@@ -426,9 +426,7 @@ impl Writer {
                 generation: writer.generation(),
                 clock: clock.clone(),
                 engine: env.clock.clone(),
-                set_aside: Arc::new(kvik_log::setaside::SetAside::new(
-                    writer.directory_start().restored,
-                )),
+                set_aside: env.set_aside.clone(),
                 settings: compact::job::Settings::of(
                     config,
                     opening.as_ref().is_some_and(manifest::Opening::holds),

@@ -6,6 +6,7 @@ use kvik_log::reader::ReadEvent;
 use kvik_log::writer::Position as LogPos;
 
 use super::*;
+use crate::env::FixedBootId;
 use crate::health::LossKind;
 use crate::read::{Aggregate, Window};
 use crate::time::{TimeRange, Timestamp};
@@ -174,6 +175,24 @@ fn damage_in_the_restored_log_is_reported_where_it_is() {
     }
 }
 
+/// How the page cache of a running store is lost (`spec.md` §3 Recovery rules 1 and 3).
+#[derive(Clone, Copy, Debug)]
+enum Kill {
+    /// A power loss: the next start has another boot identity.
+    Reboot,
+    /// The file system is remounted within the boot: rule 1's accepted limit is the last batch acknowledged.
+    Remount,
+}
+
+/// Opens `DST` on the `n`th start after the store ran, under the boot identity `kill` gives it.
+fn open_after(r: &Rig, kill: Kill, n: u8) -> Store {
+    let mut env = r.env();
+    if let Kill::Reboot = kill {
+        env.boot = Arc::new(FixedBootId::new(Some([0x10 + n; 16])));
+    }
+    block_on(Store::open(r.config(DST).env(env))).unwrap()
+}
+
 /// Q-13341, Q-12707: a start that repairs what a kill left of the new generation's log begins at its series directory,
 /// and the next start reads the same facts and reports the same losses.
 #[test]
@@ -200,14 +219,17 @@ fn a_restored_store_torn_by_a_kill_reads_the_same_in_the_next_two_starts() {
     assert!(images.len() >= 6);
     let mut torn = 0;
     for (i, fs) in images.iter().enumerate() {
-        for seed in 0..2u64 {
+        for (kill, seed) in [Kill::Reboot, Kill::Remount]
+            .into_iter()
+            .flat_map(|k| [(k, 0u64), (k, 1)])
+        {
             let r = Rig {
                 fs: fs.snapshot(),
                 clock: whole.clock.clone(),
             };
             r.fs.power_loss_partial(seed);
-            let case = format!("image {i}, seed {seed}");
-            let s = r.open(DST).unwrap();
+            let case = format!("image {i}, {kill:?}, seed {seed}");
+            let s = open_after(&r, kill, 1);
             let got = (positions(&s, ids), lost(&s));
             let recovered = s.stats().restore.report.unwrap().generation;
             assert!(recovered > end.generation, "{case}");
@@ -218,21 +240,68 @@ fn a_restored_store_torn_by_a_kill_reads_the_same_in_the_next_two_starts() {
             };
             shut(s);
             r.fs.power_loss_partial(seed + 2);
-            let s = r.open(DST).unwrap();
+            let s = open_after(&r, kill, 2);
             assert_eq!((positions(&s, ids), lost(&s)), got, "{case}");
             shut(s);
-            let s = r.open(DST).unwrap();
+            let s = open_after(&r, kill, 2);
             assert_eq!((positions(&s, ids), lost(&s)), got, "{case}: once more");
             shut(s);
             if let Some((_, before)) = acked.iter().rev().find(|(from, _)| *from < i) {
                 // The facts of the emit under way may or may not be there; those before it are.
                 let kept = &before[..before.len() - 1];
-                assert!(kept.iter().all(|p| got.0.contains(p)), "{case}");
+                let missing: Vec<_> = kept.iter().filter(|p| !got.0.contains(p)).collect();
+                match kill {
+                    Kill::Reboot => assert!(missing.is_empty(), "{case}: {missing:?}"),
+                    Kill::Remount => assert!(
+                        missing.is_empty()
+                            || missing == [&kept[kept.len() - 1]] && !got.1.is_empty(),
+                        "{case}: {missing:?}, reported {:?}",
+                        got.1
+                    ),
+                }
             }
             torn += usize::from(!got.1.is_empty());
         }
     }
     assert!(torn > 0, "a kill tore the log above the synced mark");
+}
+
+/// The synced mark names the first of two facts acknowledged in one segment: the second outlives a power loss, and is
+/// reported when a remount within the boot takes it.
+#[test]
+fn an_acknowledged_fact_above_the_synced_mark_outlives_a_power_loss() {
+    let whole = Rig::new();
+    let (ids, _) = restored(&whole, 0);
+    let mut config = whole.config(DST);
+    config.log.seal_interval = Duration::from_secs(3_600);
+    config.log.mark_sync = crate::config::MarkSync::Interval(Duration::from_secs(3_600));
+    let s = block_on(Store::open(config)).unwrap();
+    for k in 0..2 {
+        emit(&s, ids[0], 2_000 + k, 1.0);
+    }
+    let held = positions(&s, ids);
+    let image = whole.fs.snapshot();
+    shut(s);
+    for kill in [Kill::Reboot, Kill::Remount] {
+        let r = Rig {
+            fs: image.snapshot(),
+            clock: whole.clock.clone(),
+        };
+        r.fs.power_loss();
+        let s = open_after(&r, kill, 1);
+        let got = (positions(&s, ids), lost(&s));
+        shut(s);
+        match kill {
+            Kill::Reboot => assert_eq!(got, (held.clone(), Vec::new())),
+            Kill::Remount => {
+                assert_eq!(got.0, held[..held.len() - 1]);
+                assert!(
+                    got.1.iter().any(|l| l.0 == LossKind::PossibleLoss),
+                    "{got:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Seals what `s` holds and opens the store again with the seed files of its generation written.
