@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use kvik::env::{Fs, OpenMode};
 use kvik::{Health, OpenError, Reader, ReaderConfig, Reason, SeriesId, Store, StoreConfig};
+use kvik_log::fs::aside_name;
 use kvik_log::name::SegmentName;
 
 use super::block_on;
@@ -23,8 +24,10 @@ pub struct Rig {
     pub config: StoreConfig,
     pub store: Option<Store>,
     pub series: Vec<SeriesId>,
-    /// The copies put in the log directory, with their bytes.
+    /// The files put in the log directory that lie where they were put, with their bytes; see [`Rig::look`].
     pub copies: BTreeMap<SegmentName, Vec<u8>>,
+    /// Those a seal has moved aside since, by the name they have now.
+    pub aside: BTreeMap<String, Vec<u8>>,
     /// Every segment seen sealed, with its bytes.
     pub sealed: BTreeMap<SegmentName, Vec<u8>>,
     next: i64,
@@ -48,6 +51,7 @@ impl Rig {
             store: Some(store),
             series,
             copies: BTreeMap::new(),
+            aside: BTreeMap::new(),
             sealed: BTreeMap::new(),
             next: 0,
         }
@@ -67,7 +71,7 @@ impl Rig {
     }
 
     pub fn path(&self, n: SegmentName) -> PathBuf {
-        Path::new(&self.w.dir).join("log").join(n.to_string())
+        self.log().join(n.to_string())
     }
 
     pub fn is_there(&self, n: SegmentName) -> bool {
@@ -76,7 +80,7 @@ impl Rig {
 
     /// Every segment file of the log by name, copies included.
     pub fn names(&self) -> Vec<SegmentName> {
-        let log = Path::new(&self.w.dir).join("log");
+        let log = self.log();
         let mut v: Vec<_> = self
             .w
             .fs
@@ -91,6 +95,7 @@ impl Rig {
 
     /// The log's own sealed segments now, lowest first; their bytes are kept.
     pub fn segments(&mut self) -> Vec<SegmentName> {
+        self.look();
         let v: Vec<_> = self
             .names()
             .into_iter()
@@ -129,6 +134,51 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(2));
         }
         out
+    }
+
+    /// Takes in what seals did to the files put: each has its bytes, under its own name or one a seal gave it.
+    pub fn look(&mut self) {
+        let displaced: Vec<_> = self
+            .copies
+            .iter()
+            .filter(|(n, b)| self.w.fs.read(&self.path(**n)).as_ref() != Some(b))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in displaced {
+            let bytes = self.copies.remove(&n).unwrap();
+            let name = (0..8)
+                .map(|k| aside_name(&n.to_string(), k))
+                .find(|a| {
+                    !self.aside.contains_key(a)
+                        && self.w.fs.read(&self.log().join(a)).as_ref() == Some(&bytes)
+                })
+                .unwrap_or_else(|| panic!("the file put at {n} is lost"));
+            self.aside.insert(name, bytes);
+        }
+        for (name, b) in &self.aside {
+            assert!(
+                self.w.fs.read(&self.log().join(name)).as_ref() == Some(b),
+                "{name}"
+            );
+        }
+    }
+
+    fn log(&self) -> PathBuf {
+        Path::new(&self.w.dir).join("log")
+    }
+
+    /// The file ids the running writer has issued and not sealed: the one in use and the one created ahead, waited for.
+    pub fn unsealed(&self) -> [u64; 2] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let names = self.names();
+            let open: Vec<_> = names.iter().filter(|n| !n.sealed).collect();
+            if let [a, b] = open[..] {
+                return [a.file_id, b.file_id];
+            }
+            assert!(Instant::now() < deadline, "unsealed: {open:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn put(&mut self, n: SegmentName, bytes: &[u8]) {
@@ -249,20 +299,36 @@ impl Rig {
         strays_in(&self.store().health())
     }
 
-    /// The names of the copies put, as health gives them.
-    pub fn copy_names(&self) -> Vec<String> {
-        self.copies.keys().map(|n| format!("log/{n}")).collect()
+    /// The names the files put have now, as health gives them.
+    pub fn copy_names(&mut self) -> Vec<String> {
+        self.look();
+        let put = self.copies.keys().map(|n| n.to_string());
+        let mut v: Vec<_> = put
+            .chain(self.aside.keys().cloned())
+            .map(|n| format!("log/{n}"))
+            .collect();
+        v.sort();
+        v
     }
 
-    /// Every copy put is there with its bytes.
-    pub fn copies_unchanged(&self) {
-        for (n, b) in &self.copies {
-            assert!(self.w.fs.read(&self.path(*n)).as_ref() == Some(b), "{n}");
+    /// Waits until health names the files put, and no other, by the names they have now.
+    pub fn wait_named(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.named_strays() != self.copy_names() {
+            let (named, put) = (self.named_strays(), self.copy_names());
+            assert!(Instant::now() < deadline, "{named:?}, put {put:?}");
+            std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Every file put is there with its bytes, under the name it was given.
+    pub fn copies_unchanged(&mut self) {
+        self.look();
+        assert_eq!(self.aside.keys().collect::<Vec<_>>(), [""; 0]);
     }
 }
 
-pub fn strays_in(h: &Health) -> Vec<String> {
+fn strays_in(h: &Health) -> Vec<String> {
     let reasons = match h {
         Health::Degraded { reasons } | Health::ReadOnly { reasons, .. } => &reasons[..],
         _ => &[],
