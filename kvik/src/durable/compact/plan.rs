@@ -96,7 +96,7 @@ pub(crate) fn candidates(
                 generation,
                 file_id,
                 // A stray under a released name is not the segment (format.md A.12).
-                seal: (!sealed.strays.contains(&(generation, file_id)))
+                seal: (!sealed.strays.named.contains(&(generation, file_id)))
                     .then(|| read_trailer(fs, &path))
                     .flatten(),
                 path,

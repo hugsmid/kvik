@@ -270,7 +270,11 @@ mod tests {
             inputs: Vec::new(),
         };
         let name = segment_name(&d);
-        for side in [format!("{name}.copy.tmp"), format!("{name}.damaged-4")] {
+        for side in [
+            format!("{name}.copy.tmp"),
+            format!("{name}.damaged-4"),
+            kvik_log::fs::aside_name(&name, 0),
+        ] {
             drop(
                 fs.open(&log.join(&side), kvik_log::fs::OpenMode::CreateNew)
                     .unwrap(),

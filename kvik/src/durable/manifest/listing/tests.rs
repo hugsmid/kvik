@@ -661,6 +661,59 @@ fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
     assert!(sealed_in_log(&r.fs, &r.dir, store_id).is_err());
 }
 
+/// Q-13691. Each file has one length, as a segment may have that of the file it displaced.
+#[test]
+fn a_remembered_stray_is_judged_again_once_the_name_is_a_segments_and_the_kept_file_is_listed() {
+    const STORE: [u8; 16] = [3; 16];
+    let fs = MemFs::new();
+    let dir = PathBuf::from("durable-unit/listing/displaced");
+    let name = |file_id, sealed| {
+        let n = SegmentName {
+            generation: 0,
+            file_id,
+            sealed,
+        };
+        n.to_string()
+    };
+    let log = dir.join(LOG_DIR);
+    let put = |name: &str, header: u64| {
+        let k = kvik_log::header::kind::LOG_SEGMENT;
+        let h = kvik_log::header::FileHeader::new(k, 0, header, 0, STORE);
+        let f = fs.open(&log.join(name), kvik_log::fs::OpenMode::CreateNew);
+        f.unwrap().write_at(&h.encode(), 0).unwrap();
+    };
+    let look = || super::sealed_in_log_listed(&fs, &dir, STORE, &Default::default()).unwrap();
+    let ids = |s: &BTreeSet<(u32, u64)>| s.iter().map(|n| n.1).collect::<Vec<_>>();
+    put(&name(1, true), 1);
+    put(&name(5, true), 1);
+    let sealed = look();
+    assert_eq!(
+        (ids(&sealed.kept), ids(&sealed.strays.named)),
+        (vec![1], vec![5])
+    );
+    // The seal between two looks.
+    let kept = kvik_log::fs::aside_name(&name(5, true), 0);
+    fs.rename(&log.join(name(5, true)), &log.join(&kept))
+        .unwrap();
+    put(&name(5, true), 5);
+    let sealed = look();
+    assert_eq!(
+        (ids(&sealed.kept), ids(&sealed.strays.named)),
+        (vec![1, 5], vec![])
+    );
+    assert_eq!(sealed.strays.aside, BTreeSet::from([kept]));
+    // A file without a header counts as a segment only while no unsealed one is there.
+    let f = fs.open(&log.join(name(7, true)), kvik_log::fs::OpenMode::CreateNew);
+    f.unwrap().write_at(&[0xEE; 900], 0).unwrap();
+    assert_eq!(ids(&look().kept), [1, 5, 7]);
+    put(&name(7, false), 7);
+    let sealed = look();
+    assert_eq!(
+        (ids(&sealed.kept), ids(&sealed.strays.named)),
+        (vec![1, 5], vec![7])
+    );
+}
+
 #[test]
 fn a_sealed_name_listed_with_length_zero_is_not_a_sealed_segment() {
     let fs = MemFs::new();

@@ -49,7 +49,7 @@ fn agrees(store_id: &[u8; 16], n: &SegmentName, h: &FileHeader) -> bool {
 }
 
 /// Whether the header at `path` agrees with `name` now.
-pub(crate) fn holds_own(fs: &dyn Fs, store_id: &[u8; 16], name: &SegmentName, path: &Path) -> bool {
+pub fn holds_own(fs: &dyn Fs, store_id: &[u8; 16], name: &SegmentName, path: &Path) -> bool {
     header_of(fs, path).is_some_and(|h| is_own(store_id, name, &h))
 }
 
@@ -86,17 +86,17 @@ pub(crate) fn judge(
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         detail,
     };
-    let Some(h) = header else {
-        let e = misnamed("no valid header, and the unsealed segment is there".to_owned());
-        return beside(fs, store_id, name, path, e).unwrap_or(Named::Unreadable);
-    };
-    if is_own(store_id, name, h) {
+    if header.is_some_and(|h| is_own(store_id, name, h)) {
         return Named::Own;
     }
     let (listed, released) = manifest.ask(|m| (m.lists(name), m.released(name)));
     if listed && !released {
         return Named::Unreadable;
     }
+    let Some(h) = header else {
+        let e = misnamed("no valid header, and the unsealed segment is there".to_owned());
+        return beside(fs, store_id, name, path, e).unwrap_or(Named::Unreadable);
+    };
     // A released segment's name refuses nothing: what lies there may still be a copy.
     let refused = |e| {
         if released {
@@ -243,16 +243,37 @@ pub fn names_another(fs: &dyn Fs, path: &Path, name: &SegmentName) -> bool {
         .is_some_and(|h| (h.generation, h.file_id) != (name.generation, name.file_id))
 }
 
-/// Whether the file under the sealed name `n` in `log_dir` is left out of the log, as [`check_sealed`] finds it.
-pub fn is_stray(fs: &dyn Fs, log_dir: &Path, n: &SegmentName) -> bool {
+/// Why a file under a sealed name is no part of the log (A.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stray {
+    /// An identical copy of the segment its header names.
+    Copy,
+    /// Whatever it holds, the segment of its name is still unsealed beside it.
+    Beside,
+}
+
+/// Why the file under the sealed name `n` in `log_dir` is left out of the log of store `store_id`, as [`check_sealed`]
+/// finds it; `None` when it is not.
+pub fn stray_of(
+    fs: &dyn Fs,
+    log_dir: &Path,
+    store_id: &[u8; 16],
+    n: &SegmentName,
+) -> Option<Stray> {
     let path = log_dir.join(n.to_string());
-    header_of(fs, &path).is_some_and(|h| {
-        let manifest = OnDisk::beside(fs, log_dir, &h.store_id);
-        matches!(
-            judge(fs, &h.store_id, n, &path, Some(&h), &manifest),
-            Named::Copy | Named::Beside(_)
-        )
-    })
+    let header = header_of(fs, &path);
+    let manifest = OnDisk::beside(fs, log_dir, store_id);
+    match judge(fs, store_id, n, &path, header.as_ref(), &manifest) {
+        Named::Copy => Some(Stray::Copy),
+        Named::Beside(_) => Some(Stray::Beside),
+        Named::Own | Named::Unreadable | Named::Refused(_) => None,
+    }
+}
+
+/// [`stray_of`] for a file whose header decodes, by the store that header names.
+pub(crate) fn is_stray(fs: &dyn Fs, log_dir: &Path, n: &SegmentName) -> bool {
+    header_of(fs, &log_dir.join(n.to_string()))
+        .is_some_and(|h| stray_of(fs, log_dir, &h.store_id, n).is_some())
 }
 
 /// A newer `format_major` or a kind other than a log segment is a version refusal, judged before the name (A.3).

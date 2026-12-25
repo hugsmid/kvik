@@ -42,8 +42,8 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
-    /// Copies of a log segment the latest look at the log directory found, by the name they lie under (Q-13694).
-    strays: std::collections::BTreeSet<(u32, u64)>,
+    /// The files in the log directory that are no part of the log, as the latest look found them (Q-13694).
+    strays: super::manifest::listing::Strays,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -225,26 +225,27 @@ impl Latch {
     }
 
     /// Replaces the strays by those a look at the whole log directory found.
-    pub(crate) fn set_strays(&self, strays: std::collections::BTreeSet<(u32, u64)>) {
+    pub(crate) fn set_strays(&self, strays: super::manifest::listing::Strays) {
         self.lock().strays = strays;
     }
 
     /// One reason a stray file, in name order.
     pub(crate) fn stray_reasons(&self) -> Vec<crate::health::Reason> {
-        self.lock()
-            .strays
-            .iter()
-            .map(|&(generation, file_id)| crate::health::Reason::StrayFile {
-                file: format!(
-                    "{}/{}",
-                    kvik_log::store::LOG_DIR,
-                    kvik_log::name::SegmentName {
-                        generation,
-                        file_id,
-                        sealed: true,
-                    }
-                ),
-            })
+        let state = self.lock();
+        let named = state.strays.named.iter().map(|&(generation, file_id)| {
+            let n = kvik_log::name::SegmentName {
+                generation,
+                file_id,
+                sealed: true,
+            };
+            n.to_string()
+        });
+        let mut names: Vec<_> = named.chain(state.strays.aside.iter().cloned()).collect();
+        names.sort_unstable();
+        let file = |n| format!("{}/{n}", kvik_log::store::LOG_DIR);
+        names
+            .into_iter()
+            .map(|n| crate::health::Reason::StrayFile { file: file(n) })
             .collect()
     }
 

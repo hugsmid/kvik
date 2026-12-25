@@ -570,10 +570,24 @@ fn unlisted_counts_sealed_segments_no_record_names() {
     assert_eq!(r.read_count(seg(7)), 0);
 }
 
+/// A name a seal moved a file to, which is no segment's.
 #[test]
-fn unlisted_leaves_out_copies_which_are_named_as_strays() {
-    let mut r = Rig::new("unlisted-stray");
-    let store_id = [7; 16];
+fn unlisted_leaves_out_a_file_kept_aside_which_is_named_as_a_stray() {
+    let mut r = Rig::new("unlisted-aside");
+    create_store(&r, [7; 16]);
+    r.add(seg(1), 100);
+    let log = r.path(seg(7)).parent().unwrap().to_owned();
+    let segment = r.path(seg(7));
+    let name = kvik_log::fs::aside_name(segment.file_name().unwrap().to_str().unwrap(), 0);
+    r.fs.open(&log.join(&name), OpenMode::CreateNew).unwrap();
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 0);
+    let file = format!("log/{name}");
+    assert_eq!(r.latch.stray_reasons(), [Reason::StrayFile { file }]);
+}
+
+fn create_store(r: &Rig, store_id: [u8; 16]) {
     let new = kvik_log::store::NewStore {
         store_id,
         created_at: 0,
@@ -582,6 +596,13 @@ fn unlisted_leaves_out_copies_which_are_named_as_strays() {
         software: "test".into(),
     };
     kvik_log::store::StoreDir::open(Arc::new(r.fs.clone()), &r.dir, Some(&new)).unwrap();
+}
+
+#[test]
+fn unlisted_leaves_out_copies_which_are_named_as_strays() {
+    let mut r = Rig::new("unlisted-stray");
+    let store_id = [7; 16];
+    create_store(&r, store_id);
     r.add(seg(1), 100);
     let segment = kvik_log::header::FileHeader::new(kind::LOG_SEGMENT, 1, 7, 0, store_id).encode();
     for file_id in [7, 8] {

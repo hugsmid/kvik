@@ -7,7 +7,7 @@ use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs};
 
 use super::executor::{appender, compacted, drive, later, present, releaser, step, step_on};
 use super::*;
-use crate::durable::manifest::listing::{Sealed, sealed_by_catalogue, sealed_in_log};
+use crate::durable::manifest::listing::{Sealed, Strays, sealed_by_catalogue, sealed_in_log};
 use crate::durable::open::released_prefix;
 use crate::durable::release_executor::{Did, segment_path};
 
@@ -123,7 +123,10 @@ fn a_copy_of_a_released_segment_is_set_aside_by_the_lister_with_and_without_the_
     let look = || sealed_in_log(&r.fs, &r.dir, store_id(&r)).unwrap();
     let sealed = |kept: &[FileDescription], strays: &[(u32, u64)]| Sealed {
         kept: kept.iter().map(key).collect(),
-        strays: strays.iter().copied().collect(),
+        strays: Strays {
+            named: strays.iter().copied().collect(),
+            aside: BTreeSet::new(),
+        },
     };
     assert_eq!(look(), sealed(&descs, &[(g, 900)]));
     drive(&mut releaser(), &mut appender(&r), &r, &later(&r));
