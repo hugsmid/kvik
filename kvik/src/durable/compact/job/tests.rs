@@ -48,6 +48,8 @@ fn rig(name: &str) -> Rig {
 enum Job {
     On,
     ListOnly,
+    /// `ListOnly` with a seal timer long enough for several batches in a segment on a busy machine.
+    ListLong,
     /// On, with the maintenance share at its floor: only a settle makes progress quickly.
     Slow,
     /// On through `compaction.enabled` alone.
@@ -93,7 +95,7 @@ impl Rig {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
-            seal_interval: SEAL,
+            seal_interval: if job == Job::ListLong { 5 * SEAL } else { SEAL },
             release_after: match job {
                 Job::Release => Some(Duration::from_secs(24 * 3_600)),
                 Job::ReleaseOff => None,
@@ -109,8 +111,8 @@ impl Rig {
         // The scheduled check takes the manifest slot between steps, so a hand-driven job's step counts would vary.
         config.scrub.period = None;
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
-        config.compaction =
-            CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
+        config.compaction = CompactionConfig::default()
+            .enabled(!matches!(job, Job::ListOnly | Job::ListLong | Job::Off));
         if job == Job::Slow {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)

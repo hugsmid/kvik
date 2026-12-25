@@ -30,7 +30,7 @@ fn between(name: &str) -> (Rig, [u8; 16], FileDescription) {
 
 fn tried(name: &str) -> Option<(Rig, [u8; 16], FileDescription)> {
     let r = rig(name);
-    let w = r.open(Job::ListOnly);
+    let w = r.open(Job::ListLong);
     let id = w.store_id;
     let s = define(&w);
     for k in 0..3 {
