@@ -13,14 +13,30 @@ fn log_losses(r: &Rig) -> Vec<LostRange> {
         .collect()
 }
 
+/// Seals the open segment, the log's `k`-th, with no emission: whether one made once the seal is due joins this segment
+/// or the next depends on whether the next has been created yet.
+fn seal_as_is(r: &Rig, w: &Arc<Writer>, k: u64) {
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        // A mark sync gives the writer a turn.
+        w.log().as_ref().unwrap().sync_mark().unwrap();
+        w.log().as_ref().unwrap().stats().sealed_segments > k
+    });
+}
+
 /// Three listed segments, the middle one's first batch, its only one or not with `part`, damaged and recorded lost by a
 /// run, then two empty records; with that segment's path and its bytes before the damage.
 fn recorded(name: &str, part: bool) -> (Rig, SeriesId, LostRange, (std::path::PathBuf, Vec<u8>)) {
-    let (mut r, w, id) = sealed_store(name, 1);
-    if part {
-        emit(&w, id, 5, "MORE");
+    let (mut r, w, id) = sealed_store(name, 0);
+    for k in 0..3 {
+        emit(&w, id, 10 * k as i64, &format!("SEG-{k}"));
+        if part && k == 1 {
+            emit(&w, id, 15, "MORE");
+        }
+        seal_as_is(&r, &w, k);
     }
-    (1..3).for_each(|k| seal_one(&r, &w, id, k));
+    emit(&w, id, 30, "OPEN");
     w.shutdown().unwrap();
     drop(w);
     r.config.compaction = crate::config::CompactionConfig::default().enabled(false);
