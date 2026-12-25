@@ -65,7 +65,9 @@ fn drop_leases(r: &Rig) {
 
 #[test]
 fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no_loss() {
-    let (r, id, descs, _) = compacted("rc18-stalled-cut");
+    let (r, w, id) = sealed_store("rc18-stalled-cut", 3);
+    let names = sealed_names(&r);
+    let descs: Vec<_> = names.iter().map(|n| describe(&r, w.store_id, n)).collect();
     // The lowest segment's facts: positions 1 to 3, event times 0 and 1.
     let wanted: Vec<_> = (1..=3)
         .flat_map(|sequence| {
@@ -85,8 +87,16 @@ fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no
     let hour = Duration::from_secs(3_600);
     let reader = DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap();
     reader.refresh().unwrap();
+    // Older than the compaction, so it reads the log for the positions the release takes.
     let cut = reader.snapshot().unwrap();
-    assert!(!reader.lookup_at(&cut, &wanted).unwrap().is_empty());
+    let before = reader.lookup_at(&cut, &wanted).unwrap();
+    assert!(!before.is_empty());
+    compact_and_release(&r, &w, 2, false);
+    w.shutdown().unwrap();
+    drop(w);
+    let compacted = durable_reader(&r);
+    compacted.refresh().unwrap();
+    let served = compacted.snapshot().unwrap();
     // Stopped past its lease's hour: the lease no longer holds the unlink.
     drop_leases(&r);
     let did = release_all(&r);
@@ -104,6 +114,8 @@ fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no
     }];
     let got = reader.lookup_at(&cut, &last);
     assert!(matches!(got, Err(QueryError::CutExpired)), "{got:?}");
+    // A cut that knows the compacted files reads these positions from them.
+    assert_eq!(compacted.lookup_at(&served, &wanted).unwrap(), before);
     reader.find_losses().unwrap();
     assert_eq!(lost_count(&r, &store_id), 0);
 }

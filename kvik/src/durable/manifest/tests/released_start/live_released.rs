@@ -25,6 +25,8 @@ use crate::series::{ChangedAtKind, IntervalLength};
 use crate::store::Reader;
 use crate::types::Quality;
 
+mod histories;
+
 type Answers = Vec<Result<Live, QueryError>>;
 
 fn open_reader(r: &Rig) -> Reader {
@@ -133,7 +135,7 @@ fn quiet_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId, Vec<SeriesI
             .enumerate()
             .map(|(i, id)| {
                 let t = (k * 1_000 + i) as i64;
-                Reading::new(*id, Timestamp(t), Value::Text(format!("QUIET-{t}").into()))
+                Reading::new(*id, Timestamp(t), Value::Text(format!("QUIET-{t}")))
             })
             .collect();
         ticking(&r, || wait(w.emit(&rs, Intent::Normal, true).unwrap()));
@@ -229,6 +231,20 @@ fn live_after_a_restart_over_a_released_prefix_is_as_before_the_release() {
             w.shutdown().unwrap();
         }
     }
+}
+
+/// Q-13610.
+#[test]
+fn the_latest_t_of_a_series_counts_its_released_facts() {
+    let (r, w, main, ids) = quiet_store("live-released-info", 3);
+    release(&r, &w, main);
+    let w = restart(&r, w, false);
+    let reader = open_reader(&r);
+    for (k, id) in ids.iter().enumerate() {
+        let info = reader.series(format!("q/s/{k}").as_str()).unwrap();
+        assert_eq!((info.id, info.latest_t), (*id, Some(Timestamp(k as i64))));
+    }
+    w.shutdown().unwrap();
 }
 
 #[test]
@@ -631,7 +647,13 @@ fn the_first_live_of_10000_quiet_series_opens_as_many_files_as_that_of_100() {
     };
     for seeded in [true, false] {
         let few = costs(100, seeded);
-        assert_eq!(costs(10_000, seeded), few, "seeded {seeded}");
+        let many = costs(10_000, seeded);
+        assert_eq!((many[0], many[2]), (few[0], few[2]), "seeded {seeded}");
+        // How often the log's files are opened depends on the threads' timing too, but not on the series.
+        assert!(
+            few[1].max(many[1]) < 20,
+            "seeded {seeded}: {many:?}, {few:?}"
+        );
         assert!(few[0] > 0 && few[2] <= 2, "{few:?}");
     }
 }

@@ -299,7 +299,8 @@ kind: Kind::Interval { value: ValueType::Decimal { scale: 3 }, length: IntervalL
 enum IntervalLength { Fixed { d: Duration, phase: Duration }, Calendar { unit: CalendarUnit, zone: ZoneName } }
 enum CalendarUnit { Day { start: LocalTime }, Month }
 ```
-`SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2).
+`SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2). Over a released log prefix
+`latest_t` counts the released facts too (Q-13610).
 
 ## Labels (after 1.0)
 Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views). Specified and modelled; the `kvik` crate
@@ -980,8 +981,8 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
 // repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. Queries of
 // facts return the rows of a loss closed as Restored at once, but a run that was opened while the file was lost may
-// record a resent fact of it once more until the next open, and `live` may miss a newest value only that file holds,
-// also after the next open (Q-13257). The engine
+// record a resent fact of it once more until the next open (Q-13257); `live` takes a newest value only that file holds
+// from the listing on. The engine
 // writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
 // after the swap that brings the last file back, Q-249); ResendRequest (series
 // always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose

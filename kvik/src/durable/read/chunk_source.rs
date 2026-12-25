@@ -3,6 +3,7 @@
 //! directory records, each read with the file reader's checks (`format-compacted.md` B.1). A file that fails a check
 //! is marked damaged (C2b2) and every read over it is an error naming it, never fewer rows (V-4).
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,12 @@ use crate::durable::compact::{final_path, layout};
 use crate::durable::index::Stored;
 use crate::durable::loss::Latch;
 use crate::error::QueryError;
+
+/// The event times asked of one series: its id, the first and the last.
+pub(crate) type Span = (u32, i64, i64);
+
+/// From this many spans on a file's index is read once, whole, rather than a block for each.
+const WHOLE_INDEX: usize = 64;
 
 /// See the module documentation. `blocks` counts the data blocks it decoded.
 pub(crate) struct ChunkSource<'a> {
@@ -180,16 +187,21 @@ impl ChunkSource<'_> {
         final_path(self.dir, f.generation, f.file_id)
     }
 
-    /// Whether `f` may hold a row of `pass` at or below C(g).
-    fn picks(&self, f: &LiveFile, pass: &Pass<'_>) -> bool {
+    /// Whether `f` may hold a row of `spans` at or below C(g), above `above` and at or below `upto`.
+    fn picks(&self, f: &LiveFile, spans: &[Span], (above, upto): (Option<LogPos>, LogPos)) -> bool {
         let class =
             f.class == FileClass::Current || (self.history && f.class == FileClass::Revision);
         let l = &f.layout;
-        let period =
-            l.period_start <= pass.to && l.period_start.saturating_add(l.period_len) > pass.from;
+        let end = l.period_start.saturating_add(l.period_len);
         let (first, last) = (linear(f.range.0), linear(f.range.1));
-        let positions = pass.above.is_none_or(|a| last > linear(a)) && first <= linear(pass.upto);
-        class && period && positions && l.fact_count > 0 && self.chunks.compacted(f.range.0)
+        let positions = above.is_none_or(|a| last > linear(a)) && first <= linear(upto);
+        class
+            && positions
+            && l.fact_count > 0
+            && self.chunks.compacted(f.range.0)
+            && spans
+                .iter()
+                .any(|&(_, from, to)| l.period_start <= to && end > from)
     }
 
     /// Why a live file is absent: retired when the manifest moved since the view's witness, damage when it did not,
@@ -209,19 +221,40 @@ impl ChunkSource<'_> {
         }
     }
 
-    /// The rows of `pass` in `f`, appended to `rows` while `held` stays within `budget`; `Ok(false)` once it would not.
-    fn read_file(
+    /// `read` on live file `f`, opened and checked against its publish record; damage marks the file (C2b2).
+    fn with_file<T>(
         &mut self,
         f: &LiveFile,
-        pass: &Pass<'_>,
-        budget: u64,
-        runs: &mut Vec<Vec<Stored>>,
-        held: &mut u64,
-    ) -> Result<bool, Fail> {
-        let path = self.path(f);
+        read: impl FnOnce(&mut Self, &CompactedFile<At>) -> Result<T, Fail>,
+    ) -> Result<T, QueryError> {
+        let key = (f.generation, f.file_id);
+        if self.latch.damage(key).is_some() {
+            return Err(QueryError::Corrupt { file: self.path(f) });
+        }
+        // Before the open: a repair after it must not be marked by what the old file held (Q-11994).
+        let repairs = self.latch.repairs(key);
+        let got = self.open_file(f).and_then(|cf| read(self, &cf));
+        got.map_err(|e| match e {
+            Fail::Damaged(why) => {
+                self.latch.mark_damaged_at(key, repairs, why);
+                QueryError::Corrupt { file: self.path(f) }
+            }
+            Fail::Unsupported(e) => {
+                self.latch.mark_unsupported(key);
+                unsupported(self.path(f), &e)
+            }
+            Fail::Io(source) => QueryError::Io {
+                path: self.path(f),
+                source,
+            },
+            Fail::Moved => QueryError::CutExpired,
+        })
+    }
+
+    fn open_file(&self, f: &LiveFile) -> Result<CompactedFile<At>, Fail> {
         let file = self
             .fs
-            .open(&path, OpenMode::Read)
+            .open(&self.path(f), OpenMode::Read)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => self.absent(),
                 _ => Fail::Io(e),
@@ -238,24 +271,55 @@ impl ChunkSource<'_> {
                 "its layout differs from its publish record".into(),
             ));
         }
-        let (above, upto) = (pass.above.map(linear), linear(pass.upto));
+        Ok(cf)
+    }
+
+    /// The rows of `spans` in `f`, appended to `runs` while `held` stays within `budget`; `Ok(false)` once it would not.
+    #[allow(clippy::too_many_arguments)]
+    fn read_file(
+        &mut self,
+        f: &LiveFile,
+        cf: &CompactedFile<At>,
+        spans: &[Span],
+        (above, upto): (Option<LogPos>, LogPos),
+        budget: u64,
+        runs: &mut Vec<Vec<Stored>>,
+        held: &mut u64,
+    ) -> Result<bool, Fail> {
+        let (above, upto) = (above.map(linear), linear(upto));
         let wanted = |p: LogPos| {
             above.is_none_or(|a| linear(p) > a) && linear(p) <= upto && self.chunks.compacted(p)
         };
-        for &series in pass.series {
-            for (j, e) in cf.series(series)?.into_iter().enumerate() {
+        let index = match spans.len() {
+            n if n >= WHOLE_INDEX => Some(cf.index()?),
+            _ => None,
+        };
+        for &(series, from, to) in spans {
+            let own;
+            let entries = match &index {
+                Some(i) => {
+                    let start = i.partition_point(|e| e.series_id < series);
+                    let len = i[start..].partition_point(|e| e.series_id == series);
+                    &i[start..start + len]
+                }
+                None => {
+                    own = cf.series(series)?;
+                    &own[..]
+                }
+            };
+            for (j, e) in entries.iter().enumerate() {
                 if e.set_aside()
-                    || e.max_t < pass.from
-                    || e.min_t > pass.to
+                    || e.max_t < from
+                    || e.min_t > to
                     || above.is_some_and(|a| linear(lp(e.last)) <= a)
                     || linear(lp(e.first)) > upto
                 {
                     continue;
                 }
-                let d = cf.directory(&e)?;
+                let d = cf.directory(e)?;
                 let mut rows = Vec::new();
                 for (i, b) in d.blocks.iter().enumerate() {
-                    if b.last_t < pass.from || b.first_t > pass.to {
+                    if b.last_t < from || b.first_t > to {
                         continue;
                     }
                     let key = (f.generation, f.file_id, series, j, i);
@@ -264,12 +328,12 @@ impl ChunkSource<'_> {
                         Some(facts) => facts,
                         None => {
                             self.blocks += 1;
-                            cf.read_block(&e, &d, i)?
+                            cf.read_block(e, &d, i)?
                         }
                     };
                     for tf in &facts {
                         let p = lp(tf.fact.position);
-                        if tf.fact.t < pass.from || tf.fact.t > pass.to || !wanted(p) {
+                        if tf.fact.t < from || tf.fact.t > to || !wanted(p) {
                             continue;
                         }
                         let row = log_row(&tf.fact)
@@ -284,7 +348,7 @@ impl ChunkSource<'_> {
                             row,
                         });
                     }
-                    if b.first_t < pass.from || b.last_t > pass.to {
+                    if b.first_t < from || b.last_t > to {
                         self.carried.keep(key, facts);
                     }
                 }
@@ -295,44 +359,31 @@ impl ChunkSource<'_> {
         }
         Ok(true)
     }
-}
 
-impl Source for ChunkSource<'_> {
-    fn read(&mut self, pass: &Pass<'_>, budget: u64, _expect: u64) -> Result<Read, QueryError> {
+    /// The rows of `spans` above `above` and at or below `upto`, each file opened once.
+    pub(crate) fn read_spans(
+        &mut self,
+        spans: &[Span],
+        above: Option<LogPos>,
+        upto: LogPos,
+        budget: u64,
+    ) -> Result<Read, QueryError> {
         let mut rows = Vec::new();
         let mut held = 0u64;
+        let within = (above, upto);
         let files: Vec<LiveFile> = self
             .chunks
             .files()
             .iter()
-            .filter(|f| self.picks(f, pass))
+            .filter(|f| self.picks(f, spans, within))
             .cloned()
             .collect();
         for f in &files {
-            let key = (f.generation, f.file_id);
-            if self.latch.damage(key).is_some() {
-                return Err(QueryError::Corrupt { file: self.path(f) });
-            }
-            // Before the open: a repair after it must not be marked by what the old file held (Q-11994).
-            let repairs = self.latch.repairs(key);
-            match self.read_file(f, pass, budget, &mut rows, &mut held) {
-                Ok(true) => {}
-                Ok(false) => return Ok(Read::TooMany),
-                Err(Fail::Damaged(why)) => {
-                    self.latch.mark_damaged_at(key, repairs, why);
-                    return Err(QueryError::Corrupt { file: self.path(f) });
-                }
-                Err(Fail::Unsupported(e)) => {
-                    self.latch.mark_unsupported(key);
-                    return Err(unsupported(self.path(f), &e));
-                }
-                Err(Fail::Io(source)) => {
-                    return Err(QueryError::Io {
-                        path: self.path(f),
-                        source,
-                    });
-                }
-                Err(Fail::Moved) => return Err(QueryError::CutExpired),
+            let whole = self.with_file(f, |s, cf| {
+                s.read_file(f, cf, spans, within, budget, &mut rows, &mut held)
+            })?;
+            if !whole {
+                return Ok(Read::TooMany);
             }
         }
         let held: u64 = rows.iter().map(super::cache::held).sum();
@@ -341,6 +392,36 @@ impl Source for ChunkSource<'_> {
             merge::sort(run, room);
         }
         Ok(Read::Rows(merge::runs(rows)))
+    }
+
+    /// The greatest `t` of each series among the chunks of `f` whose first and last position `meets` takes, from its
+    /// index alone.
+    pub(crate) fn newest(
+        &mut self,
+        f: &LiveFile,
+        meets: impl Fn(LogPos, LogPos) -> bool,
+    ) -> Result<BTreeMap<u32, i64>, QueryError> {
+        self.with_file(f, |_, cf| {
+            let mut out = BTreeMap::new();
+            for e in cf.index()? {
+                if !e.set_aside() && meets(lp(e.first), lp(e.last)) {
+                    let t = out.entry(e.series_id).or_insert(e.max_t);
+                    *t = (*t).max(e.max_t);
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+impl Source for ChunkSource<'_> {
+    fn read(&mut self, pass: &Pass<'_>, budget: u64, _expect: u64) -> Result<Read, QueryError> {
+        let spans: Vec<Span> = pass
+            .series
+            .iter()
+            .map(|id| (*id, pass.from, pass.to))
+            .collect();
+        self.read_spans(&spans, pass.above, pass.upto, budget)
     }
 }
 

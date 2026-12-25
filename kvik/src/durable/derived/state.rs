@@ -284,6 +284,14 @@ impl State {
         }
     }
 
+    /// Takes that good facts the state was not given may lie up to `t`: one with a later `t` clears it, unless `t` is
+    /// ahead of `now`, since kept facts ahead that fall due do not bound those.
+    pub(crate) fn unread_to(&mut self, t: i64, now: i64) {
+        self.latest_t = self.latest_t.max(Some(t));
+        self.unsure_until = self.unsure_until.max(Some(t));
+        self.ahead_lost |= t > now;
+    }
+
     pub(crate) fn entry(&self, id: u32, defined: bool) -> SeriesEntry {
         SeriesEntry {
             series_id: id,

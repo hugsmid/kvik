@@ -3662,6 +3662,9 @@ ends with `CutExpired`, and a plain `live` is then computed once more under a ne
 the lookups'. Each names only the cuts its log reader holds, so the writer keeps nothing older than the oldest of
 them; one lease per reader comes with roadmap 9.0f's sources, which replace the fact index. The lookups' mutex is
 the one lock a reader holds across a read: lookups at a cut run one at a time.
+Since log segments can be released, a position at or below the compacted mark is read from the compacted files, and a
+series with a fact there that the state did not fold is searched for as an unsure one, from its latest `t` instead of
+from `now` (Q-13608).
 **Pinned by.** `kvik/src/durable/read/latest/cases.rs`
 `a_bad_latest_fact_is_passed_over_and_a_candidate_corrected_to_bad_is_searched_for_once`,
 `a_candidate_above_the_readers_now_is_not_live`,
@@ -15718,19 +15721,18 @@ run learn of the rows?
   key in a run opened before the loss. From the next open each is a duplicate again. The second fact stays for good: the
   history holds two equal facts of the key, the current view one, the later.
 - **Latest values.** For a series whose newest fact only the file holds, the store's own reader, a reader opened before
-  the listing and one opened after it all give no live state, or an older fact as the latest if the kept log holds one.
-  **The next open does not mend it.** The listing voids the series directories (Q-12881), and without one the latest
-  values are folded from the kept log alone. A store that never lost a file gives the same answer once its segments are
-  released and it has no series directory, so the cause is not the loss.
-**Provisional default.** Both stay so: no fact is lost, and `api.md` says it (Health and statistics, `Closed`).
-Alternatives: at the listing the duplicate check notes each series of the file with its newest time, as a start does for
-the files listed then, so that every key of it is looked up; and the latest values are taken from the compacted files
-where the kept log and the series directory have none, which mends the store without a loss too.
+  the listing and one opened after it gave no live state, or an older fact as the latest, also after the next open: the
+  latest values were folded from the kept log alone. A store that never lost a file gave the same answer once its
+  segments were released and it had no series directory.
+**Provisional default.** The latest values are taken from the compacted files where the kept log and the series
+directory have none, from the listing on (applied, Q-13608). The duplicate check stays so: no fact is lost, and
+`api.md` says it (Health and statistics, `Closed`). Alternative: at the listing it notes each series of the file with
+its newest time, as a start does for the files listed then, so that every key of it is looked up.
 **Pinned by.** `released_start/copy_repair/lost_back/running.rs`
 `a_run_opened_while_a_file_was_lost_takes_its_key_again_until_the_next_open`,
 `a_key_below_the_window_is_a_duplicate_as_soon_as_its_file_is_back`,
 `a_run_opened_before_the_loss_drops_a_replay_once_the_file_is_back` and
-`the_latest_value_of_a_series_only_the_file_holds_stays_missing_while_its_facts_are_served`.
+`the_latest_value_of_a_series_only_the_file_holds_is_served_once_the_file_is_listed`.
 **Settle by.** The API freeze.
 
 ## Q-13258 — Aggregates between the listing and the next checkpoint (lead)
@@ -15789,3 +15791,35 @@ records. The command attaches no bucket, so no attach is ever tried in its run a
 **Provisional default.** The refusal stands, and the application makes the call after an attach. Alternatives: a flag
 that gives up the copy, or a command that attaches the bucket first.
 **Settle by.** The command line's first release with a sink of its own (Q-10262).
+
+## Q-13608 — The live state of a series whose newest fact the reader did not fold (lead)
+Lead, correctness. A reader folds the kept log from its start or from a series directory. The facts of a released
+prefix, and those of a file listed again after a loss, are only in the compacted files. When may its state answer for a
+series, and what does it cost to know?
+**Provisional default (applied).** The reader notes the position ranges it did not fold. When there is one, its round
+reads the index of each compacted file that meets it, once, and keeps the greatest `t` of each series there. A
+candidate at or below that `t`, or none, is not an answer: the live fact is looked up in the log and the files, all such
+series in one lookup at the first need. A file whose index cannot be read stands for every series up to the end of its
+period, so `live` of a series that may lie there is an error, never none or an older fact; the round itself does not
+fail. A series with a later candidate opens no compacted file, and with no such range no index is read. Alternative:
+the round reads the facts themselves, which costs every reader what only some calls need.
+**Pinned by.** `released_start/live_released.rs` and `released_start/live_released/histories.rs`
+`live_over_any_release_equals_live_before_it`.
+**Settle by.** The first release that can release log segments.
+
+## Q-13609 — The series directory of a run that started from the log over a released prefix (lead)
+Lead, correctness. Such a run folds the kept log alone, so the directory it writes named no series whose facts are all
+released, and a reader that continued it gave none for them.
+**Provisional default (applied).** The start marks each series with a released fact unsure up to its greatest `t` there,
+read from the files' indexes, until a later good fact; a file whose index cannot be read leaves the run without a
+series directory. Alternative: the start reads the facts and folds them, so that the next reader has nothing to look
+up; where a start does so, that replaces the marks. A directory written before this is not detected.
+**Pinned by.** `live_after_a_restart_over_a_released_prefix_is_as_before_the_release`.
+**Settle by.** The first release that can release log segments.
+
+## Q-13610 — What `SeriesInfo` says of released facts (lead)
+Lead, API. A reader that folded the kept log alone knows the greatest `t` of a series' released facts from the files'
+indexes (Q-13608), but not which of them count for the lateness reference, nor how many there are.
+**Provisional default (applied).** `latest_t` counts them; the lateness reference stays the kept log's. Alternative: read
+the facts for both.
+**Settle by.** The API freeze.

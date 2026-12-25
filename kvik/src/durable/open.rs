@@ -8,6 +8,7 @@ pub(crate) mod released;
 mod seeded;
 mod served;
 mod shutdown;
+mod unread;
 mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
@@ -299,6 +300,16 @@ impl Writer {
                 if passed_through.is_some() {
                     derived::passed_over(&hook);
                 }
+                unread::mark(
+                    &hook,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &index,
+                    &restored,
+                    &latch,
+                    wall,
+                );
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,

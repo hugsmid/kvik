@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, LostFile};
 use kvik_files::compaction::{Judgement, compacted_through, judge};
 use kvik_files::desc::{FileClass, kind};
 use kvik_files::layout::CompactedLayout;
@@ -37,6 +37,8 @@ pub(crate) struct Chunks {
     /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
     /// C-1) and compacted files recorded lost.
     withheld: Vec<(LogPos, LogPos)>,
+    /// Ranges of the compacted files recorded lost and listed again since, retired or not (Q-13257).
+    back: Vec<(LogPos, LogPos)>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -111,14 +113,22 @@ impl Chunks {
                     .is_some_and(|n| n > 0)
             })
             .filter_map(|e| e.description.range);
+        let range_of = |l: &LostFile| {
+            c.file(l.file)
+                .and_then(|e| e.description.range)
+                .unwrap_or((l.record.first, l.record.last))
+        };
         let lost = c
             .lost_files()
             .filter(|l| l.file.kind == kind::COMPACTED)
-            .map(|l| {
-                c.file(l.file)
-                    .and_then(|e| e.description.range)
-                    .unwrap_or((l.record.first, l.record.last))
-            });
+            .map(range_of);
+        let back = c
+            .losses()
+            .flat_map(|l| l.files.iter())
+            .filter(|f| c.is_back(f))
+            .map(range_of)
+            .map(|(a, b)| (pos(a), pos(b)))
+            .collect();
         Ok(Chunks {
             epoch,
             files: live_files(described, &through)?,
@@ -128,6 +138,7 @@ impl Chunks {
                 .chain(lost)
                 .map(|(a, b)| (pos(a), pos(b)))
                 .collect(),
+            back,
             witness: None,
         })
     }
@@ -282,6 +293,11 @@ impl Chunks {
     /// Ranges the live files may not hold whole: see the field.
     pub(crate) fn withheld(&self) -> &[(LogPos, LogPos)] {
         &self.withheld
+    }
+
+    /// Ranges of files that are back: see the field.
+    pub(crate) fn back(&self) -> &[(LogPos, LogPos)] {
+        &self.back
     }
 
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.

@@ -204,17 +204,18 @@ fn a_run_opened_before_the_loss_drops_a_replay_once_the_file_is_back() {
     }
 }
 
-/// Q-13257: the latest values are folded from the kept log alone where there is no series directory, whether a file
-/// was lost or not, so neither a new reader nor the next open mends them; a fact query reads the file.
+/// Q-13257: while the file is recorded lost the value is missing with its facts; once it is listed again both are served,
+/// in a reader opened before, in one opened after, in the store's own and after the next open.
 #[test]
-fn the_latest_value_of_a_series_only_the_file_holds_stays_missing_while_its_facts_are_served() {
+fn the_latest_value_of_a_series_only_the_file_holds_is_served_once_the_file_is_listed() {
+    let quiet = Some(row(5, "QUIET"));
     let never_lost = {
         let r = quiet_store("back-running-never-lost");
         kvik_log::directory::void_series(&r.fs, &r.dir).unwrap();
         let reader = open_reader(&r);
         newest(reader.live(SeriesId(2)).unwrap())
     };
-    assert_eq!(never_lost, None);
+    assert_eq!(never_lost, quiet);
 
     let l = opened_while_lost("back-running-latest", None);
     assert_eq!(l.quiet, SeriesId(2));
@@ -227,18 +228,21 @@ fn the_latest_value_of_a_series_only_the_file_holds_stays_missing_while_its_fact
     before.refresh().unwrap();
     let after = open_reader(&l.r);
     for (reader, what) in [(&before, "opened before"), (&after, "opened after")] {
-        assert_eq!(of(reader, l.quiet), None, "{what}");
+        assert_eq!(of(reader, l.quiet), quiet, "{what}");
         let served = rows(reader, l.quiet, View::Current);
         assert_eq!(served, [row(5, "QUIET")], "{what}");
         assert_eq!(of(reader, l.main), Some(row(1_000, "ABOVE")), "{what}");
     }
-    assert_eq!(own(), None, "the store's own");
-    // An older fact in the log is then given as the latest.
+    assert_eq!(own(), quiet, "the store's own");
+    // An older fact in the log is never given as the latest.
     assert_eq!(put(&l.w, l.quiet, 3, "OLDER"), 1);
-    after.refresh().unwrap();
-    assert_eq!(of(&after, l.quiet), Some(row(3, "OLDER")));
+    for (reader, what) in [(&before, "opened before"), (&after, "opened after")] {
+        reader.refresh().unwrap();
+        assert_eq!(of(reader, l.quiet), quiet, "{what}, with an older fact");
+    }
+    assert_eq!(own(), quiet, "the store's own, with an older fact");
     l.w.shutdown().unwrap();
     let w = open_with(&l.r, &l.source);
-    assert_eq!(of(&open_reader(&l.r), l.quiet), Some(row(3, "OLDER")));
+    assert_eq!(of(&open_reader(&l.r), l.quiet), quiet, "after an open");
     w.shutdown().unwrap();
 }

@@ -73,11 +73,7 @@ impl At<'_> {
     pub(super) fn due(&self, registry: &Registry, id: SeriesId, live: &Live) -> Option<i64> {
         let s = registry.get(id.0)?;
         let p = windows::params(&s.def);
-        let versioned = s.def.versioning != Versioning::None;
-        let state = self
-            .v
-            .latest()
-            .due(id.0, versioned, &p, (self.now, self.unsure));
+        let state = self.v.latest().due(id.0, &p, (self.now, self.unsure));
         let stale = match (live, p.staleness) {
             (Live::Value(v), Some(limit)) if !v.stale => Some(
                 match (p.timing, self.r.clocks().since_refresh(id.0)) {
