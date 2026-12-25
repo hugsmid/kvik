@@ -15379,10 +15379,24 @@ an idle store for ever. Under a high commit rate every batch woke it to read aga
 
 ## Q-13324 — Whether calls that wait for an entry in progress go in turn (lead)
 Lead, API. A call that finds an entry in progress is woken at its end, but a thread that commits entries in a loop has
-often queued the next one before the woken call runs, and the call waits again. A routing change begun while a
-definition commits, beside one thread that defines series in a loop, saw 5 to 176 definitions pass (10 to 260 ms, 12
-runs) when changes were decided under the decision lock, and 63 to 245 (93 to 390 ms, 12 runs) now that it may wait so
-twice (Q-13316). Beside four such threads it is 2 to 16 and 2 to 19. An `emit` waits in the same way.
+often queued the next one before the woken call runs, and the call waits again, with no bound. An `emit` waits in the
+same way. A routing change, a take, a watch or an alias meets this far more often since it is decided before the
+decision lock is taken (Q-13316): decided under it, a change made between two definitions went straight in; now, as
+inferred from the code, a definition is nearly always applied during its first decision, so it waits for an entry in
+progress once or twice.
+**Cost, measured.** How long one `route` takes while other threads define series one call at a time, and how many
+definitions are committed meanwhile, on a virtual machine of four cores, the two builds run by turns:
+
+| Threads defining | Changes decided | Runs | Median | Middle half | Range | Definitions meanwhile |
+|---|---|---|---|---|---|---|
+| one | under the decision lock, as before | 36 | 2.3 ms | 1.7 to 6.0 ms | 1.6 to 220 ms | median 0, at most 144 |
+| one | before it, as now | 36 | 58 ms | 32 to 152 ms | 3.6 to 336 ms | median 30, at most 212 |
+| four | under the decision lock, as before | 24 | 14 ms | 9.4 to 22 ms | 2.2 to 35 ms | median 6, at most 14 |
+| four | before it, as now | 24 | 20 ms | 13 to 28 ms | 3.5 to 67 ms | median 8.5, at most 39 |
+
+So beside one such thread the median call takes about 25 times as long as it did, and the longest are of the same order.
+The call is late; nothing is lost.
+
 **Provisional default (recommended).** No order, as since the lock is free while an entry commits (Q-202). It costs time
 at a first start only, when many series are defined one call at a time. A turn by arrival would bound it, at the price of
 a sleeping thread to wake between any two entries while calls wait.
