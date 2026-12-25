@@ -15,7 +15,7 @@ use crate::durable::tree::tests::found_loss_in;
 use crate::env::MemFs;
 use crate::health::LossKind;
 
-fn log(fs: &MemFs, dir: &Path) -> LogReader {
+pub(in crate::durable) fn log(fs: &MemFs, dir: &Path) -> LogReader {
     LogReader::open(kvik_log::reader::ReaderConfig::new(
         dir,
         Arc::new(fs.clone()),

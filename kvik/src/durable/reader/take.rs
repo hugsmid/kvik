@@ -97,3 +97,6 @@ pub(super) fn lost_entries(ranges: &[LostRange]) -> Vec<LostEntry> {
     }
     by.into_values().collect()
 }
+
+#[cfg(test)]
+mod tests;

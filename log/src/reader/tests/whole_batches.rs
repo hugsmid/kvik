@@ -29,6 +29,19 @@ fn flip(fs: &MemFs, b: &WholeBatch) {
     fs.poke(&path, at, &[byte ^ 0xFF]);
 }
 
+/// Writes the mark anew with `change` made to it.
+fn mark_behind(fs: &MemFs, change: impl FnOnce(&mut crate::mark::MarkSlot)) {
+    let path = Path::new("s")
+        .join(crate::store::LOG_DIR)
+        .join(crate::store::MARK);
+    let (_, mut m) = crate::mark::read_mark(&fs.read(&path).unwrap(), &[1; 16])
+        .unwrap()
+        .unwrap();
+    m.counter += 1;
+    change(&mut m);
+    fs.poke(&path, 0, &crate::mark::encode_mark_file([Some(m), None]));
+}
+
 /// The batches of `r` that reach `a`'s first position to `z`'s last, and the regions met.
 fn whole(r: &mut LogReader, a: &WholeBatch, z: &WholeBatch) -> (Vec<WholeBatch>, Vec<(u64, u64)>) {
     let regions = std::cell::RefCell::new(Vec::new());
@@ -115,21 +128,25 @@ fn the_whole_batches_leave_out_those_above_the_mark_and_the_positions_a_recovery
         "and one in part"
     );
     log.shutdown().unwrap();
-    // A mark behind the last batches.
-    let path = Path::new("s")
-        .join(crate::store::LOG_DIR)
-        .join(crate::store::MARK);
-    let (_, m) = crate::mark::read_mark(&fs.read(&path).unwrap(), &[1; 16])
-        .unwrap()
-        .unwrap();
-    let behind = crate::mark::MarkSlot {
-        counter: m.counter + 1,
-        last_sequence: kept[1].last.sequence,
-        ..m
-    };
-    let mark = crate::mark::encode_mark_file([Some(behind), None]);
-    fs.poke(&path, 0, &mark);
+    mark_behind(&fs, |m| m.last_sequence = kept[1].last.sequence);
     assert_eq!(whole(&mut reader(&fs, 3), &all[0], &last).0, kept[..2]);
+}
+
+#[test]
+fn a_region_above_the_mark_is_not_met() {
+    let (fs, log) = store(6);
+    log.shutdown().unwrap();
+    let all = refreshed(&fs, 1);
+    let [a, b, c] = [all[1], all[2], all[3]];
+    flip(&fs, &c);
+    let region = (c.offset, all[4].offset);
+    assert_eq!(whole(&mut reader(&fs, 1), &a, &b).1, [region]);
+    mark_behind(&fs, |m| {
+        assert_eq!(m.file_id, 1);
+        m.last_sequence = b.last.sequence;
+        m.offset = c.offset;
+    });
+    assert_eq!(whole(&mut reader(&fs, 2), &a, &b), (vec![a, b], vec![]));
 }
 
 #[test]

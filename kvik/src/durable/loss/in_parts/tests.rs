@@ -51,6 +51,18 @@ fn a_range_cut_by_the_end_of_a_part_is_noted_once_the_scan_has_passed_it() {
 }
 
 #[test]
+fn a_batch_on_the_last_position_of_a_range_is_noted_with_those_before_it_at_once() {
+    let latch = Latch::default();
+    let recorded: Arc<[LostRange]> = [record(10, 10, 19)].into();
+    let mut scan = InParts::default();
+    let changes = latch.changes();
+    scan.take(&latch, &recorded, &[batch(10, 18)]);
+    scan.take(&latch, &recorded, &[batch(19, 19)]);
+    assert_eq!(latch.changes(), changes + 1);
+    assert_eq!(out(&latch, &recorded), []);
+}
+
+#[test]
 fn a_scan_that_ends_inside_a_range_notes_what_it_read() {
     let latch = Latch::default();
     let recorded: Arc<[LostRange]> = [record(10, 10, 19)].into();
