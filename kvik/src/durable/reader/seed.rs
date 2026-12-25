@@ -181,7 +181,7 @@ impl DurableReader {
             }
             Err(_) => Vec::new(),
         };
-        // Reader-cuts 3.6: the mark is read again after the compacted entries (Q-7860).
+        // The mark is read again after the compacted entries (Q-7860).
         if !log.mark_holds(st)? {
             return Err(ReaderError::Unsettled);
         }
@@ -210,6 +210,26 @@ impl DurableReader {
             Err(e) => return Err(e),
         }
         Ok(())
+    }
+
+    /// The registry of a new index after [`Self::complete_index`] against the log's state as `change` leaves it; `None`
+    /// if the index was dropped.
+    #[cfg(test)]
+    pub(crate) fn completed_index(
+        &self,
+        change: impl FnOnce(&mut LogState),
+    ) -> Option<crate::durable::registry::Registry> {
+        let mut log = self.second_reader().unwrap();
+        log.reread().unwrap();
+        let mut st = log.state();
+        change(&mut st);
+        let index = Index::default();
+        let mut facts = Some(FactsReader { log, index });
+        self.complete_index(&mut facts, &st).unwrap();
+        facts.map(|f| {
+            let _ = f.log.close();
+            f.index.registry().clone()
+        })
     }
 
     /// `Uncovered` when the sealed segments the seed would read pass [`READER_ALLOWANCE`], or the longest sealed segment where that is longer, and the reader does not scan

@@ -200,3 +200,77 @@ fn a_reader_whose_fact_index_is_behind_a_release_reads_on() {
     }
     w.shutdown().unwrap();
 }
+
+/// Nothing is released: the whole log is kept, with one damaged batch that the compacted copy serves (Q-13598).
+#[test]
+fn a_broken_state_refuses_every_series_while_a_compacted_file_is_unreadable_and_a_whole_one_none() {
+    let (r, w, id) = sealed_store("broken-kept-damaged", 3);
+    compact_and_release(&r, &w, 3, false);
+    emit(&w, id, 1_000, "ABOVE");
+    let kind = Kind::Gauge {
+        value: ValueType::F64,
+    };
+    let in_log = w.define(&SeriesSpec::new("a/b/log", kind, "W")).unwrap();
+    emit(&w, in_log, 5, "LOG");
+    let (own, whole) = (reader(&r), reader(&r));
+    let ids = [id, in_log];
+    let before = ids.map(|id| known(&own, id).unwrap());
+    assert_eq!(ids.map(|id| known(&whole, id).unwrap()), before);
+    damage_batch(&r.fs, &r.dir, 4);
+    assert_eq!(read_all(&r.fs, &r.dir, own.latch()), 1);
+    assert_eq!(ids.map(|id| known(&own, id).unwrap()), before);
+    let files = live_compacted(&w);
+    for f in &files {
+        damage(&r, f);
+    }
+    for id in ids {
+        let got = known(&own, id).unwrap_err();
+        assert!(got.contains(".kvc") && got.contains("corrupt"), "{got}");
+    }
+    assert_eq!(ids.map(|id| known(&whole, id).unwrap()), before);
+    let refused = w.record_file_lost(call(&files[0])).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            RecordLostError::Refused(LostRefusal::LogHolds { .. })
+        ),
+        "{refused:?}"
+    );
+    let reopened = reader(&r);
+    for id in ids {
+        known(&reopened, id).unwrap();
+    }
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_broken_state_reads_the_definitions_of_the_compacted_files_once() {
+    let (r, w, [a, b, _]) = read_then_released("lost-running-once", false);
+    let own = w.reader().unwrap();
+    let files = files_of_facts(&w);
+    let [other, lost] = &files[..] else {
+        panic!("{files:?}")
+    };
+    damage(&r, lost);
+    w.record_file_lost(call(lost)).unwrap();
+    known(&own, b).unwrap();
+    damage(&r, other);
+    emit(&w, a, 3 * WEEK, "NEXT");
+    let names = own.with_latest(|v| Ok(latest::registry(v).iter().count()));
+    assert_eq!(names.unwrap(), 3);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn an_index_takes_no_definition_above_the_durable_position_and_is_dropped_if_the_mark_moved() {
+    let (_r, w, _) = read_then_released("index-completed-at", false);
+    let own = w.reader().unwrap();
+    let series = |change: fn(&mut kvik_log::reader::ReaderState)| {
+        own.completed_index(change)
+            .map(|registry| registry.iter().count())
+    };
+    assert_eq!(series(|_| {}), Some(3));
+    assert_eq!(series(|st| st.durable.sequence = 2), Some(2));
+    assert_eq!(series(|st| st.generation += 1), None);
+    w.shutdown().unwrap();
+}
