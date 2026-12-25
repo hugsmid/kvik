@@ -792,21 +792,21 @@ fn a_span_is_lost_whole_inside_a_found_region_and_on_its_start_alone_only_to_the
     let (file_id, (a, z)) = (f.file_id, f.span);
     latch.note(&[f]);
     let none = |_: u64, _: u64, _: u64| false;
-    assert!(latch.judge(none, file_id, a, z));
+    assert!(latch.judge(0, none, file_id, a, z));
     assert!(
-        latch.judge(none, file_id, a, TAIL),
+        latch.judge(0, none, file_id, a, TAIL),
         "Q-7790: no batch above it"
     );
     assert!(
-        !latch.judge(none, file_id, a, z + 1),
+        !latch.judge(0, none, file_id, a, z + 1),
         "a batch may lie above it"
     );
     assert!(
-        !latch.judge(none, file_id, z, TAIL),
+        !latch.judge(0, none, file_id, z, TAIL),
         "starts past the region"
     );
     assert!(
-        latch.judge(|_, _, _| true, file_id, z + 5, z + 9),
+        latch.judge(0, |_, _, _| true, file_id, z + 5, z + 9),
         "recorded"
     );
 }

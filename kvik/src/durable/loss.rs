@@ -193,9 +193,11 @@ impl Latch {
     }
 
     /// Whether the damaged span `start..end` of segment `file_id`, or a span from `start` to the segment's end when
-    /// `end` is [`TAIL`], is lost: one rule for every lookup of the process (Q-7790).
+    /// `end` is [`TAIL`], is lost: one rule for every lookup of the process (Q-7790). `mark`: what
+    /// [`Latch::followed_by`] gave as the lookup began.
     pub(crate) fn judge(
         &self,
+        mark: usize,
         recorded: impl Fn(u64, u64, u64) -> bool,
         file_id: u64,
         start: u64,
@@ -207,7 +209,7 @@ impl Latch {
             return self.lock().regions.holds_start(file_id, start);
         }
         if recorded(file_id, start, end) {
-            self.passed_over(file_id, start, end);
+            self.passed_over(mark, file_id, start, end);
             return true;
         }
         self.covers(file_id, start, end)
@@ -246,9 +248,12 @@ impl Latch {
         new
     }
 
-    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did.
-    pub(crate) fn followed_by(&self, reader: &mut LogReader) {
-        reader.scan_again(&self.lock().scan_again);
+    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did; gives how many
+    /// such segments there have been, for [`Latch::judge`].
+    pub(crate) fn followed_by(&self, reader: &mut LogReader) -> usize {
+        let s = self.lock();
+        reader.scan_again(&s.scan_again);
+        s.scan_again.len()
     }
 
     /// Every loss found.

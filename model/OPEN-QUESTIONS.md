@@ -329,6 +329,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13775 | §5.6; Q-13773, Q-13288 | What the count of losses left out cannot tell (provisional, lead) |
 | Q-13776 | §5.6; Q-13582 | A loss answered but never recorded, whose region the next start reads whole (provisional, lead) |
 | Q-13777 | §5.6; Q-13582 | A loss the tree job folded without, withdrawn before a discard answered it (provisional, lead) |
+| Q-13856 | §5.6; Q-13773, Q-13775 | A query's lookup that returns facts of a recorded region reads its range once more (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -9041,6 +9042,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13775 | 8.5 | With the next change to the tree root's format, or a run that shows one of them |
 | Q-13776 | 8.5 | With the next change to the tree root's format, or with the change that records a loss while the store runs |
 | Q-13777 | 8.5 | With the next change to the tree job's reads of facts |
+| Q-13856 | 8.5 | With the next change to the lookups' caches, or a run that shows the cost |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -18400,15 +18402,16 @@ as left out until the process has read whole a batch that reaches it; a find tha
 again, and so does a lookup that passes the batch over as a recorded loss, for no scan reads it a second time. Only the
 batches that begin in the region passed over are taken away: a range of which one batch stays lost would otherwise
 change at every lookup. A lookup keeps the regions it passed over, so once another read finds a batch of the range whole
-the lookups scan its segment again; without that they would take the batch away at every use, a discard each time. The
-start's reads, the scan below a seed, each round of a reader and the tree job's own reads of facts all say what they
-read. The writer's start, its checkpoints, a reader's cut and the deliverer's folds compare by that one
-rule, so each change of the region costs one discard, and a region that stays readable one in all. A task of the job
-whose own reads change the answer publishes nothing and begins again. A record of a compacted file always counts, and a
-row a compacted file serves says nothing of the log (Q-10445). The bytes of a root are unchanged. Roots an older build
-wrote while such a region read whole are trusted, as directories of before Q-12661 are: one whose nodes hold the
-region and that counts it lost is discarded once if the region reads whole at the next start, and is wrong if it is
-lost again by then.
+the lookups scan its segment again; without that they would take the batch away at every use, a discard each time. A
+lookup that began before such a segment was named takes nothing away, for the same reason. The start's reads, the scan
+below a seed, each round of a reader and every lookup of a reader that returns facts, for a query or for the tree job,
+all say what they read; a lookup's facts do so for the whole recorded range they lie in (Q-13856). The writer's start,
+its checkpoints, a reader's cut and the deliverer's folds compare by that one rule, so each change of the region costs
+one discard, and a region that stays readable one in all. A task of the job whose own reads change the answer publishes
+nothing and begins again. A record of a compacted file always counts, and a row a compacted file serves says nothing of
+the log (Q-10445). The bytes of a root are unchanged. Roots an older build wrote while such a region read whole are
+trusted, as directories of before Q-12661 are: one whose nodes hold the region and that counts it lost is discarded once
+if the region reads whole at the next start, and is wrong if it is lost again by then.
 The alternative, to discard whenever a scan takes a batch of a recorded range, discards at every start for as long as
 the region reads whole, and misses the facts a checkpoint or a backfill reads by itself.
 **Pinned by.** `kvik/src/durable/tree/loss_tests/again.rs` and `walks.rs`, `kvik/src/durable/loss/held.rs`, the
@@ -18442,24 +18445,26 @@ Lead, reads. Limits of Q-13773.
    met the region.
 5. Facts the tree job read whole, whose region is lost and met by another read of the process before the job has said
    what it read, are held as read whole although lost. The next start counts the region and discards the tree.
-6. What the process holds as read whole from a row of the tree job, or from a withdrawal, does not say where its batch
-   lies. If no scan of the process has read that batch, a lookup that passes it over does not take it away, and the
-   nodes keep its facts until a scan finds it lost or the next start.
+6. What the process holds as read whole from a withdrawal does not say where its batch lies. If no scan of the process
+   has read that batch and no lookup has returned a fact of it since, a lookup that passes it over does not take it
+   away, and the nodes keep its facts until a scan finds it lost or the next start. The same holds of a fact whose
+   recorded segment is gone or replaced, so that no batch of it covers the fact.
 7. The deliverer and the decisions take a region as lost only if their start passed it over or the process found it. A
    recorded region that this start read whole and that is lost since is unreadable to them, not lost, and their lookups
    say nothing of it: a wide window may be answered from nodes that hold it until a reader's or the job's lookup or a
    scan meets it.
-8. A query's lookup that returns the facts of a recorded region says nothing either. Measured: a start seeded above a
-   region that reads whole, its tree written while the region was lost, gave a count of 101 from nodes where the facts
-   gave 103. It lasts until the scan below the seed has come to the region. A seeded reader process has no such scan and
-   stays so until the writer has written the tree again. So does a process whose lookups scan the segment again of
-   themselves after the bytes have come back, until its next scan or start.
+8. Settled. A query's lookup that returned the facts of a recorded region said nothing either. Measured: a start seeded
+   above a region that reads whole, its tree written while the region was lost, gave a count of 101 from nodes where the
+   facts gave 103, and a seeded reader process, which has no scan below its seed, gave it until the writer had written
+   the tree again. Such a lookup now has the process read the recorded range whole (Q-13856), so only an answer given
+   before any lookup of the process returned a fact of the region may still be 101.
 **Provisional default (adopted).** Accepted: 1 and 2 need several changes of the disk below one K with no read between
 them, 5 needs the loss to fall within one read of the job, and 6 and 7 need a region that has come back to be lost again
 within the run. For 1 and 2 a hash of the ranges left out, with the batches read whole in each, would tell them apart,
 in four bytes that then mean something else.
-**Recommended for 8.** Let the reader's lookups note the rows they return from the log inside a recorded range, as the
-tree job does for its own. It closes the case but lets any query cause a discard, so it is a change of its own.
+**Pinned by.** For 8 and 6, `kvik/src/durable/tree/loss_tests/queries.rs`: the measured case, for the writer's own reader
+and for a reader process; one discard for a change of the region however many queries follow, also with a range of two
+batches; and `a_region_held_from_a_withdrawal_and_lost_again_is_taken_away_by_a_lookup`.
 **Settle by.** The next change to the tree root's format, or a run that shows one of them.
 
 ## Q-13776 — A loss answered but never recorded, whose region the next start reads whole (lead)
@@ -18576,6 +18581,20 @@ set-aside segment that holds an entry other than a fact now stalls compaction (Q
 before. A file written before this holds its set-aside facts as served ones until its period is merged. Pinned by
 `a_restored_store_serves_no_set_aside_fact_after_compaction`.
 **Settle by.** The mark or rule for set-aside entries of Q-1413.
+
+## Q-13856 — A query's lookup that returns facts of a recorded region reads its range once more (lead)
+Lead, reads, cost. A lookup returns rows, and a row says neither where its batch lies nor what the other batches of its
+recorded range read as. If each query noted its own rows, queries over different batches of one range would each change
+what the process holds of it, and a region lost again could not be taken away by place.
+**Provisional default (adopted).** After an answer that holds a fact of a recorded range of the log not yet noted, the
+reader scans the range's segment once more, under the lookups' lock, and notes all its whole batches in one change with
+their places. The query waits for that scan of one segment. It is made once for each change of what the range reads as.
+A segment that is gone, or whose batches do not cover the fact, has the fact alone noted and is not scanned again. An
+error of the scan is dropped, and nothing is noted if a loss was taken in since the lookup began: the next query tries
+again.
+**Pinned by.** `kvik/src/durable/loss/held.rs`, `kvik/src/durable/tree/loss_tests/queries.rs` and, for the scan itself,
+`log/src/reader/tests/whole_batches.rs`.
+**Settle by.** The next change to the lookups' caches, or a run that shows the cost.
 
 ## Q-13861 — A torn manifest tail beside a damaged segment (lead)
 Lead, durability. A sealed segment that no longer verifies stays in `log/`, its loss reported, and a restart opens. The

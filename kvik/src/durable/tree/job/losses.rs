@@ -1,6 +1,6 @@
 //! The losses the process found, met by the job (Q-1429, Q-2182, Q-13287): a discard answers those found before the
 //! facts of its next nodes are read, a checkpoint those above the K it starts from. A recorded loss counts while no
-//! batch of it was read whole (Q-13773); what the job itself reads may show that.
+//! batch of it was read whole (Q-13773); the lookups of the job's own reads may show that.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,19 +19,6 @@ use crate::durable::reader::DurableReader;
 pub(super) struct Met {
     left_out: Arc<[LostRange]>,
     cleared: u64,
-}
-
-/// Tells the latch of the `rows` read from the log inside a recorded range: the start's scan or a reader may not have
-/// come to them yet. A compacted copy's rows say nothing of the log (Q-10445).
-pub(super) fn report(r: &DurableReader, v: &View, rows: &[Stored]) {
-    if v.lost_ranges().is_empty() {
-        return;
-    }
-    let log = rows
-        .iter()
-        .map(|s| s.position)
-        .filter(|&p| !v.chunks().compacted(p));
-    r.latch().read_rows(v.lost_ranges(), log);
 }
 
 /// [`each_row`] for the nodes, which then leave out the facts of every loss that stands during the read (Q-13777).

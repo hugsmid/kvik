@@ -752,7 +752,6 @@ fn facts_of(
 ) -> Result<Vec<Fact>, String> {
     let mut rows: Vec<Stored> = Vec::new();
     losses::each_folded_row(r, v, plan, from, to, |s| rows.push(s))?;
-    losses::report(r, v, &rows);
     Ok(facts_from(series, rows))
 }
 

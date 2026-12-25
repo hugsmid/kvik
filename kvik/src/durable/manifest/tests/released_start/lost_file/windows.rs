@@ -76,17 +76,24 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
 /// Damages the first batch of facts of log segment `d`; gives its loss as a start records it. One recorded over a
 /// batch that reads whole is no loss to the tree (Q-13773).
 fn damage_segment(r: &Rig, d: &FileDescription) -> LostRange {
-    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches};
-    let batches = fact_batches(&r.fs, &r.dir);
-    let b = batches.iter().find(|b| b.file_id == d.file_id).unwrap();
-    damage_at(&r.fs, &r.dir, b);
+    let (b, loss) = first_batch(r, d);
+    crate::durable::tree::loss_tests::found::damage_at(&r.fs, &r.dir, &b);
+    loss
+}
+
+/// The first batch of facts of log segment `d`, and a record of its loss.
+fn first_batch(r: &Rig, d: &FileDescription) -> (kvik_log::reader::ReadBatch, LostRange) {
+    let batches = crate::durable::tree::loss_tests::found::fact_batches(&r.fs, &r.dir);
+    let b = batches.into_iter().find(|b| b.file_id == d.file_id);
+    let b = b.unwrap();
     let first = (b.first.generation, b.first.sequence);
-    LostRange {
+    let loss = LostRange {
         identity: first,
         first,
         last: (b.last.generation, b.last.sequence),
         ..log_loss(d)
-    }
+    };
+    (b, loss)
 }
 
 fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
@@ -262,6 +269,39 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let now = root(&r);
     assert_eq!((old.lost, now.lost), (0, 1));
     assert!(now.floor > old.floor, "discarded");
+    w.shutdown().unwrap();
+}
+
+/// Q-10445: the log is still read below C(g) by a lookup of whole ranges (Q-4046).
+#[test]
+fn a_row_a_compacted_copy_serves_does_not_say_that_the_logs_range_reads_whole() {
+    let (r, w, id, segments) = two_files("lost-window-served-rows", false);
+    let own = w.reader().unwrap();
+    own.end(own.snapshot().unwrap()).unwrap();
+    let (b, loss) = first_batch(&r, &segments[0]);
+    let body = Body::LostRange(loss);
+    slot(&w).wait().unwrap().append(body, 13).unwrap();
+    let v = own.snapshot().unwrap();
+    assert_eq!(v.lost_ranges().len(), 1);
+    assert!(v.chunks().compacted(b.first));
+    // The rounds of a reader have read the log itself.
+    let (first, last) = (b.first.sequence, b.last.sequence);
+    let find = crate::durable::tree::tests::a_find(b.first.generation, first, last);
+    w.latch.read_lost([&find]);
+    assert!(!w.latch.holds_any());
+    let wanted = [kvik_log::reader::Wanted {
+        series_id: id.0,
+        from: 0,
+        to: 3 * WEEK,
+    }];
+    let facts = own.lookup(&v, &wanted).unwrap();
+    assert!(
+        facts
+            .iter()
+            .any(|f| b.first <= f.position && f.position <= b.last)
+    );
+    assert!(!w.latch.holds_any());
+    own.end(v).unwrap();
     w.shutdown().unwrap();
 }
 

@@ -1114,6 +1114,7 @@ mod at_cut;
 mod catalogue;
 mod errors;
 pub(crate) mod facts;
+mod noted;
 mod seed;
 mod take;
 #[cfg(test)]

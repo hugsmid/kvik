@@ -687,8 +687,10 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
   stale. A recorded loss that a scan of the process, or its tree's own read of facts, has read whole again counts as
   none, in that number and in the root's, until a scan finds it lost once more or a lookup passes it over as lost. A
-  process that has not read the region so cannot know, and counts it as lost; that a lookup for a query returned its
-  facts does not count as reading it (Q-13773, Q-13775).
+  lookup for a query that returns a fact of the region from the log counts as reading it: the process then reads the
+  other batches of the recorded range too, once for each change of the region (Q-13856). A process that has done none
+  of these cannot know, and counts the region as lost: it may answer from nodes without the region's facts until one of
+  its lookups has returned one (Q-13773, Q-13775).
   A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
   that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
   reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do

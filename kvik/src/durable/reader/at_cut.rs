@@ -19,7 +19,7 @@ use crate::error::QueryError;
 
 /// Why a read by the lookups' log reader gave no answer.
 #[derive(Debug)]
-enum Ended {
+pub(super) enum Ended {
     /// A segment it needs was released by a record the view's cut is not older than.
     Released(ReaderError),
     With(QueryError),
@@ -36,7 +36,9 @@ impl DurableReader {
     /// process found are lost, any other damage or a segment that cannot be read is `NotAvailable`, and a mark under
     /// another reset stamp or generation than the cut's ends it.
     pub(crate) fn lookup(&self, v: &View, wanted: &[Wanted]) -> Result<Vec<FoundFact>, QueryError> {
+        let cleared = self.latch.held_cleared();
         let log = self.at_cut(v, |r, lost| r.lookup(wanted, lost))?;
+        self.note_read(v, &log, cleared);
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
         Ok(self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
@@ -80,7 +82,10 @@ impl DurableReader {
         wanted: &[Wanted],
         within: Within,
     ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
-        self.once_more(|| self.log_once(v, wanted, within))
+        let cleared = self.latch.held_cleared();
+        let got = self.once_more(|| self.log_once(v, wanted, within))?;
+        self.note_read(v, got.0.as_deref().unwrap_or_default(), cleared);
+        Ok(got)
     }
 
     fn log_once(
@@ -184,7 +189,9 @@ impl DurableReader {
             .filter(|w| !v.chunks().compacted(w.position))
             .copied()
             .collect();
+        let cleared = self.latch.held_cleared();
         let log = self.at_cut(v, |r, lost| r.lookup_at(&above, lost))?;
+        self.note_read(v, &log, cleared);
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.t, w.t)).collect();
         let mut found = self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
@@ -273,7 +280,7 @@ impl DurableReader {
 
     /// `read` on the lookups' log reader, opened at the first, with the regions taken as lost at `v`: those the
     /// manifest records and those the process found.
-    fn with_lookups<T>(
+    pub(super) fn with_lookups<T>(
         &self,
         v: &View,
         read: impl FnOnce(&mut LogReader, &dyn Fn(u64, u64, u64) -> bool) -> Result<T, ReaderError>,
@@ -286,7 +293,7 @@ impl DurableReader {
             );
         }
         let reader = g.as_mut().expect("opened above");
-        self.latch.followed_by(reader);
+        let mark = self.latch.followed_by(reader);
         reader.serve_through(v.chunks().through());
         let recorded = v.lost_ranges();
         let skip = |file_id: u64, start: u64, end: u64| {
@@ -295,7 +302,7 @@ impl DurableReader {
                     l.file_id == f && l.offset <= a && z <= l.offset.saturating_add(l.length)
                 })
             };
-            self.latch.judge(in_recorded, file_id, start, end)
+            self.latch.judge(mark, in_recorded, file_id, start, end)
         };
         let epoch = v.cut().epoch;
         read(reader, &skip).map_err(|e| match e {

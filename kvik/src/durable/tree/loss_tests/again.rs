@@ -29,7 +29,7 @@ pub(super) fn recorded_once(name: &str, how: Start) -> (Store, Region, u8, Vec<S
     (st, region, boot, before)
 }
 
-fn seeded(st: &Store) -> bool {
+pub(super) fn seeded(st: &Store) -> bool {
     crate::durable::lock(&st.w.counters).start_seeded
 }
 
@@ -149,7 +149,7 @@ fn a_region_read_whole_and_lost_in_the_same_run_leaves_the_tree() {
 }
 
 /// A shut store whose tree and series directory were written while the region was lost, which then reads whole.
-fn seeded_above(name: &str) -> (Store, Region, u8) {
+pub(super) fn seeded_above(name: &str) -> (Store, Region, u8) {
     let (mut st, region, boot, _) = recorded_once(name, Start::SameBoot);
     assert_run(&mut st, boot, "lost");
     write_directory(&env(&st, boot), &st.dir, usize::MAX);
