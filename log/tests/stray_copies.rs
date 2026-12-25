@@ -393,6 +393,36 @@ fn a_start_that_removes_an_unused_segment_keeps_the_file_beside_it_aside() {
     }
 }
 
+/// The segment holds bytes the mark must not pass while it is there.
+#[test]
+fn a_start_that_cannot_keep_aside_the_file_beside_an_unused_segment_with_bytes_is_read_only() {
+    for (what, bytes) in foreign(&stopped()) {
+        let mut r = stopped();
+        let n = next_name(&r);
+        let open = SegmentName { sealed: false, ..n };
+        let f = r.fs.open(&path(open), OpenMode::ReadWrite).unwrap();
+        f.write_at(&[0xEE; 40], 300).unwrap();
+        f.sync_all().unwrap();
+        put(&r, n, &bytes);
+        let held = r.fs.read(&path(open));
+        let mark = dir().join("log").join("MARK");
+        let before = r.fs.read(&mark).unwrap();
+        let busy = std::io::ErrorKind::PermissionDenied;
+        r.fs.fail_nth(FaultOp::Rename, ".aside-", 0, busy);
+        r.open();
+        let fault = r.w.as_ref().unwrap().fault().cloned().expect(what);
+        assert_eq!(fault.path, path(open), "{what}");
+        assert_eq!(fault.kind, std::io::ErrorKind::ResourceBusy, "{what}");
+        assert_eq!(r.fs.read(&path(open)), held, "{what}");
+        assert_eq!(r.fs.read(&path(n)).as_ref(), Some(&bytes), "{what}");
+        assert_eq!(r.fs.read(&mark).unwrap(), before, "{what}");
+        r.w = None;
+        start(&mut r);
+        assert_eq!(r.w.as_ref().unwrap().fault(), None, "{what}");
+        assert_eq!(aside(&r, n, 0).as_ref(), Some(&bytes), "{what}");
+    }
+}
+
 #[test]
 fn a_file_that_cannot_be_moved_holds_its_seal_back_and_no_commit() {
     let mut r = stopped();
