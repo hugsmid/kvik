@@ -1,7 +1,5 @@
 //! A restore of 150,000 real sealed segments, more than one block's restore record lists (Q-292).
 
-use std::time::Instant;
-
 use kvik_backup::envelope::Envelope;
 use kvik_backup::marker::{Marker, Summary};
 use kvik_backup::uploaded::UploadedRecord;
@@ -53,16 +51,6 @@ fn segment(id: SegmentIdentity, sequence: u64, series: u32, t: i64) -> Vec<u8> {
         .unwrap();
     img.set_len(end);
     img.into_bytes()
-}
-
-/// The highest resident size since the last call, in MiB.
-fn peak() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let _ = std::fs::write("/proc/self/clear_refs", "5");
-    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
-    line.and_then(|l| l.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
-        .unwrap_or(0)
-        / 1024
 }
 
 /// Puts `n` segments in `sink`: those of a small real store, which define the series, then one fact each. One record
@@ -190,23 +178,12 @@ fn log_facts(r: &Rig, store_id: [u8; 16], series: SeriesId) -> Vec<(Position, Ti
 }
 
 fn check(n: u64, parts: usize) {
-    let mut began = Instant::now();
     let r = Rig::new();
     let sink = Arc::new(MemSink::new());
     let a = fill(&r, &sink, n);
-    let mut say = |what: &str| {
-        println!(
-            "{what}: {:.1} s, peak {} MiB",
-            began.elapsed().as_secs_f64(),
-            peak()
-        );
-        began = Instant::now();
-    };
-    say("bucket made");
     let report = r
         .restore_report(DST, sink.clone(), RestoreMode::Full)
         .unwrap();
-    say("restored");
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let store_id = report.store_id;
     let bytes =
@@ -219,9 +196,7 @@ fn check(n: u64, parts: usize) {
     assert_eq!(written.count(), parts);
 
     let s = r.open(DST).unwrap();
-    say("opened");
     let logged = log_facts(&r, store_id, a);
-    say("read from the log");
     // The small store's one fact, then the one of each segment made.
     let made = &logged[1..];
     assert!(n - made.len() as u64 <= 4, "{} facts", logged.len());
@@ -252,12 +227,10 @@ fn check(n: u64, parts: usize) {
         let facts: Vec<_> = facts.map(|f| (f.position, f.t, f.value)).collect();
         assert_eq!(facts, (from..=to).map(expected).collect::<Vec<_>>());
     }
-    say("read by query");
     let id = block_on(s.define_series(gauge("site/c/power"))).unwrap();
     emit(&s, id, 1, 1.0);
     assert_eq!(history(&s, id)[0].position.generation, 1);
     shut(s);
-    say("ingested and shut");
     drop(fs);
 
     // The restored generation is the source of the next restore. In a file system of its own: a directory sync of `MemFs`
@@ -285,7 +258,6 @@ fn check(n: u64, parts: usize) {
         (end.source_generation, end.restored_end),
         (1, report.restored_end)
     );
-    say("drill of the restored generation");
 }
 
 #[test]
@@ -294,7 +266,7 @@ fn a_bucket_of_generated_segments_restores_and_reads_the_same_as_its_source() {
 }
 
 #[test]
-#[ignore = "150,000 segments take minutes and gigabytes; run in release"]
+#[ignore = "150,000 segments take minutes and gigabytes; the deep shard `kvik-restore-full` runs them"]
 fn the_150000_segment_bucket_restores_and_reads_the_same_as_its_source() {
     let n = std::env::var("KVIK_SEGMENTS")
         .ok()
