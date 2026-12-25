@@ -203,3 +203,45 @@ fn restart_after_released_reads_on_from_the_prefix_and_keeps_a_cut_held_before_i
     assert_eq!(first.map(|p| p.sequence), Some(spans[&all[2].file_id].0));
     r.check_cut(cut.id).unwrap();
 }
+
+/// A segment that lost everything, above a released prefix and with a recorded loss of its own at its end, lost only
+/// what lies between the two.
+#[test]
+fn the_lost_end_of_the_lowest_segment_starts_after_the_released_prefix_and_ends_before_its_recorded_loss()
+ {
+    let (fs, all, spans) = stopped();
+    let released = spans[&all[0].file_id].1;
+    record_released_through(&fs, &[(all[0], released)]);
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    let (first, last) = spans[&all[1].file_id];
+    assert_eq!(first, released + 1);
+    let recorded = first + (last - first) / 2;
+    assert!(recorded > first);
+    record_lost(&fs, all[1].file_id, recorded, last);
+    let f = fs.open(&segment_path(all[1]), OpenMode::ReadWrite).unwrap();
+    let len = f.len().unwrap();
+    f.write_at(&vec![0xff; len as usize], 0).unwrap();
+
+    let events = reader(&fs, 99).refresh().unwrap().events;
+    assert_eq!(holes(&events), []);
+    let lost: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Corruption {
+                file_id,
+                region,
+                through,
+                ..
+            } => Some((*file_id, region.last_sequence_before, *through)),
+            _ => None,
+        })
+        .collect();
+    let want = (all[1].file_id, Some(released), Some(recorded - 1));
+    assert_eq!(lost, [want]);
+    let mut r = reader(&fs, 100);
+    assert!(!complete(&mut r));
+    let file = all[1].file_id;
+    let taken = |f, _, _| f == file;
+    let got = r.lookup_within(&wanted(), &taken, Within::default());
+    assert!(got.unwrap().complete.iter().all(|&c| c));
+}

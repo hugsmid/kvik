@@ -1,6 +1,8 @@
 //! What a log says is lost at the end of a segment (`spec.md` §3 Recovery rule 2): only the mark's segment can have a
 //! torn tail, and bytes its file does not hold complete no batch.
 
+#[path = "lost_end/damaged_again.rs"]
+mod damaged_again;
 #[allow(dead_code)]
 mod short_rig;
 
@@ -658,9 +660,8 @@ fn place() -> impl Strategy<Value = Place> {
         })
 }
 
-/// Checks that every way to read a log of `shapes` with `places` damaged names the same positions, and each
-/// acknowledged one is read or named, never both.
-fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
+/// A log of `shapes`, its writer stopped.
+fn written(shapes: &[Shape], zeros: bool) -> Rig {
     let mut r = Rig::new();
     r.open();
     for (k, (batches, sealed)) in shapes.iter().enumerate() {
@@ -685,18 +686,26 @@ fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
     }
     r.assert_no_fault();
     r.w = None;
+    r
+}
+
+/// The segment and bytes each of `places` damages, but for one in a segment with no batch, and the position up to
+/// which a live reader reads first: it stops below all damage, as what it read before is not read again (Q-928).
+fn spans_of(r: &Rig, places: &[Place]) -> (Vec<(Span, Fill)>, u64) {
     let mark = r.mark();
     let segments: Vec<u64> = r.segments().iter().map(|s| s.0.file_id).collect();
     let segments: Vec<u64> = segments
         .into_iter()
         .filter(|&f| f <= mark.file_id)
         .collect();
-    // The live reader stops below all damage: what it read before is not read again (Q-928).
     let mut upto = u64::MAX;
     let mut spans = Vec::new();
     for place in places {
         let file_id = segments[usize::from(place.segment) % segments.len()];
-        let batches = layout(&r, file_id);
+        let batches = layout(r, file_id);
+        if batches.is_empty() {
+            continue;
+        }
         let b = &batches[usize::from(place.batch) % batches.len()];
         // `at` u16::MAX - k is k bytes before the batch's end.
         let near_end = u64::from(u16::MAX - place.at);
@@ -716,8 +725,27 @@ fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
         let first = if place.header { &batches[0] } else { b };
         let below = first.content.first_sequence - 1;
         upto = upto.min(below * u64::from(place.read) / 255);
-        spans.push((file_id, (from, to), place.fill));
+        spans.push(((file_id, from, to), place.fill));
     }
+    (spans, upto)
+}
+
+/// Whether a start judges the log from its first position: with no batch or trailer left in the newest sealed segment.
+fn judged_from_the_first(r: &Rig) -> bool {
+    let newest = r.segments().into_iter().rfind(|(n, _)| n.sealed);
+    newest.is_some_and(|(n, p)| {
+        let bytes = r.fs.read(&p).unwrap();
+        let s = scan(&bytes, &identity(&n), ScanLimit::End).unwrap();
+        s.seal.is_none() && s.batches.is_empty()
+    })
+}
+
+/// Checks that every way to read a log of `shapes` with `places` damaged names the same positions, and each
+/// acknowledged one is read or named, never both.
+fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
+    let mut r = written(shapes, zeros);
+    let mark = r.mark();
+    let (spans, upto) = spans_of(&r, places);
     let mut live = r.reader();
     let mut followed = Seen::default();
     let position = |sequence| Position {
@@ -730,8 +758,8 @@ fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
         look_up(&mut live, &[]);
     }
 
-    for (file_id, span, fill) in spans {
-        damage(&r, file_id, span, fill);
+    for ((file_id, from, to), fill) in spans {
+        damage(&r, file_id, (from, to), fill);
     }
 
     let seen = new_reader(&mut r);
@@ -770,13 +798,7 @@ fn check(shapes: &[Shape], places: &[Place], zeros: bool, new_boot: bool) {
         }
     }
 
-    // With no batch or trailer left in the newest sealed segment, a start judges the log from its first position.
-    let newest = r.segments().into_iter().rfind(|(n, _)| n.sealed);
-    let from_the_first = newest.is_some_and(|(n, p)| {
-        let bytes = r.fs.read(&p).unwrap();
-        let s = scan(&bytes, &identity(&n), ScanLimit::End).unwrap();
-        s.seal.is_none() && s.batches.is_empty()
-    });
+    let from_the_first = judged_from_the_first(&r);
     r.kill();
     r.boot += u8::from(new_boot);
     let report = r.open();
