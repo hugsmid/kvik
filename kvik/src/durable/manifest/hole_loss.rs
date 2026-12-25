@@ -4,13 +4,14 @@ use kvik_files::catalogue::{Catalogue, Tier};
 use kvik_files::compaction::compacted_through;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::kind;
+use kvik_files::record::Body;
 use kvik_files::release::covering;
 
 use super::super::repair::copy::{CopyAnswer, CopyOracle};
 use super::super::repair::segment::Listed;
 use super::super::repair::segment::hole::ranges::{Ranges, minus};
-use super::super::repair::segment::hole::{Below, HoleLoss};
-use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder};
+use super::super::repair::segment::hole::{Below, Described, HoleLoss, Stands};
+use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder, positions};
 use super::segment_loss::listed;
 use super::{DriveError, StoreManifest};
 
@@ -97,10 +98,56 @@ impl StoreManifest {
         if l.listed.is_some() && copy.answer(l.file_id, written_at) == CopyAnswer::MayCome {
             return Ok(LossOutcome::MayCome);
         }
-        spans.iter().for_each(found);
-        for s in &spans {
-            self.append_lost(l.generation, l.file_id, s, by, written_at)?;
-        }
+        self.lose((l.generation, l.file_id), &spans, by, written_at, found)?;
         Ok(LossOutcome::Recorded(spans.len()))
+    }
+
+    fn lose(
+        &mut self,
+        (generation, file_id): (u32, u64),
+        spans: &[LostSpan],
+        by: Recorder,
+        written_at: i64,
+        found: &dyn Fn(&LostSpan),
+    ) -> Result<(), DriveError> {
+        spans.iter().for_each(found);
+        for s in spans {
+            self.append_lost(generation, file_id, s, by, written_at)?;
+        }
+        Ok(())
+    }
+
+    /// Records what is still owed of the lost positions of `s`, which no record lists, and only then its description:
+    /// a restore ends the log at the first gap that no recorded loss covers, so a described range must claim no
+    /// position in silence. `found` is told as for [`Self::record_hole_loss`].
+    pub(crate) fn describe_as_it_stands(
+        &mut self,
+        s: &Stands,
+        marked: Marked,
+        by: Recorder,
+        written_at: i64,
+        found: &dyn Fn(&LostSpan),
+    ) -> Result<Described, DriveError> {
+        let c = self.appender.catalogue();
+        let d = s.description();
+        if c.file(d.file_ref()).is_some() {
+            return Ok(Described::Listed);
+        }
+        if self.appender.holds() {
+            return Ok(Described::Refused);
+        }
+        if let Some(range) = s.range {
+            let missing = owed(c, s.generation, range, &Damaged::of(marked.clone(), c));
+            let spans: Vec<LostSpan> = s.spans.iter().flat_map(|l| l.clip(&missing)).collect();
+            self.lose((s.generation, s.file_id), &spans, by, written_at, found)?;
+            let c = self.appender.catalogue();
+            let held = minus(vec![range], &positions(&s.spans));
+            let left = owed(c, s.generation, range, &Damaged::of(marked, c));
+            if !minus(left, &held).is_empty() {
+                return Ok(Described::Refused);
+            }
+        }
+        self.append(Body::Sealed(vec![d]), written_at)?;
+        Ok(Described::Listed)
     }
 }

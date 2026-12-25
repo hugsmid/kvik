@@ -12,11 +12,15 @@ use kvik_log::writer::share::{Background, Next};
 use super::loss::{LossOutcome, LostSpan};
 use super::{Examine, Listed, Retry, Segments, SlotSegments};
 use crate::durable::loss::{Hole, Latch};
+use crate::durable::manifest::DriveError;
+use crate::durable::manifest::listing::Blocks;
 use crate::durable::scrub::PIECE;
 use crate::env::Clock;
 
+mod describe;
 mod look;
 pub(crate) mod ranges;
+pub(crate) use describe::{Described, Stands};
 use look::{Look, Piece, Place, Seen, Target};
 use ranges::Ranges;
 #[cfg(test)]
@@ -50,6 +54,10 @@ pub(crate) trait Records: Segments {
     /// Records the positions of `l`, noted in the latch once it is known that they are recorded now.
     fn record_hole(&mut self, l: &HoleLoss<'_>, now: i64) -> Option<Result<LossOutcome, String>>;
     fn on_way(&self) -> Option<Arc<BTreeSet<u64>>>;
+    /// The damaged segments that hold back the listing.
+    fn blocked(&self) -> Vec<(u32, u64)>;
+    /// Records the lost positions of `s`, then its description, under one drive.
+    fn describe(&mut self, s: &Stands, now: i64) -> Option<Result<Described, String>>;
 }
 
 /// Lost positions that no record of a listed segment's own examination names.
@@ -75,6 +83,7 @@ impl Listed {
 pub(crate) struct SlotRecords {
     pub(crate) segments: SlotSegments,
     pub(crate) log: LogCell,
+    pub(crate) blocks: Arc<Blocks>,
 }
 
 impl Segments for SlotRecords {
@@ -129,6 +138,25 @@ impl Records for SlotRecords {
 
     fn on_way(&self) -> Option<Arc<BTreeSet<u64>>> {
         self.log.get().and_then(|f| f())
+    }
+
+    fn blocked(&self) -> Vec<(u32, u64)> {
+        self.blocks.named()
+    }
+
+    fn describe(&mut self, s: &Stands, now: i64) -> Option<Result<Described, String>> {
+        let mut d = self.segments.slot.0.get()?.drive().ok()?;
+        let latch = &self.segments.latch;
+        let marked = crate::durable::compact::job::release_holds(latch);
+        let found = |l: &LostSpan| latch.note_lost(s.generation, s.file_id, l);
+        let r = match d.describe_as_it_stands(s, marked, self.segments.by, now, &found) {
+            Err(DriveError::AboveMark { .. }) => Ok(Described::Later),
+            r => r.map_err(|e| e.to_string()),
+        };
+        if r == Ok(Described::Listed) {
+            self.blocks.listed((s.generation, s.file_id));
+        }
+        Some(r)
     }
 }
 
@@ -497,21 +525,31 @@ impl Background for Holes {
     }
 }
 
-/// The two examinations as one turn of the maintenance thread: the listed segments' first.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Segments,
+    Holes,
+    Describe,
+}
+
+/// The examinations as one turn of the maintenance thread, in this order.
 pub(crate) struct Examination {
     pub(crate) segments: Examine,
     pub(crate) holes: Holes,
+    describe: describe::Describe,
     /// Whose step [`Background::next`] named.
-    at_holes: bool,
+    at: At,
 }
 
 impl Examination {
-    pub(crate) fn new(p: super::Parts, records: Box<dyn Records>) -> Self {
-        let holes = Holes::new(&p, records);
+    pub(crate) fn new(p: super::Parts, records: impl Records + Clone + 'static) -> Self {
+        let holes = Holes::new(&p, Box::new(records.clone()));
+        let describe = describe::Describe::new(&p, Box::new(records));
         Self {
             segments: Examine::new(p),
             holes,
-            at_holes: false,
+            describe,
+            at: At::Segments,
         }
     }
 }
@@ -519,17 +557,27 @@ impl Examination {
 impl Background for Examination {
     fn next(&mut self) -> Next {
         self.holes.gone.append(&mut self.segments.gone);
-        let n = self.segments.next();
-        self.at_holes = n == Next::Idle;
-        if self.at_holes { self.holes.next() } else { n }
+        self.at = At::Segments;
+        let mut n = self.segments.next();
+        if n == Next::Idle {
+            self.at = At::Holes;
+            n = self.holes.next();
+        }
+        if n == Next::Idle {
+            self.at = At::Describe;
+            n = self.describe.next();
+        }
+        n
     }
 
     fn step(&mut self) {
-        if self.at_holes {
-            self.holes.step();
-            self.segments.handed.extend(self.holes.handed.drain(..));
-        } else {
-            self.segments.step();
+        match self.at {
+            At::Segments => self.segments.step(),
+            At::Holes => {
+                self.holes.step();
+                self.segments.handed.extend(self.holes.handed.drain(..));
+            }
+            At::Describe => self.describe.step(),
         }
     }
 }

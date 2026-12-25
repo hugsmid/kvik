@@ -8,6 +8,7 @@ use kvik_log::writer::{Fault, Watch};
 
 use super::super::compact::job::{Compactor, Shared};
 use super::super::loss::Latch;
+use super::super::manifest::listing::Blocks;
 use super::super::repair::driver::RepairDriver;
 use super::super::repair::segment::hole::{Examination, LogCell, SlotRecords};
 use super::super::repair::segment::loss::Recorder;
@@ -28,6 +29,7 @@ pub(super) struct Examined<'a> {
     pub(super) check: Option<Arc<Handle>>,
     pub(super) stamp: Option<kvik_log::mark::ResetStamp>,
     pub(super) log: &'a LogCell,
+    pub(super) blocks: &'a Arc<Blocks>,
 }
 
 impl Examined<'_> {
@@ -56,8 +58,9 @@ impl Examined<'_> {
         let records = SlotRecords {
             segments,
             log: self.log.clone(),
+            blocks: self.blocks.clone(),
         };
-        Examination::new(parts, Box::new(records))
+        Examination::new(parts, records)
     }
 }
 

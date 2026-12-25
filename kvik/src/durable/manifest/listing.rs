@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::record::Body;
@@ -14,9 +14,9 @@ use kvik_log::fs::Fs;
 use kvik_log::name::SegmentName;
 use kvik_log::segment::SealedFile;
 use kvik_log::writer::share::{Background, Next};
-use kvik_log::writer::{Clock, Watch};
+use kvik_log::writer::{Clock, Reason, Watch};
 
-use super::{Busy, DriveError, Slot};
+use super::{Busy, DriveError, Driver, Slot};
 
 /// Descriptions in one record at most: a record stays far below the block limit during a catch-up (Q-3641).
 pub(crate) const PER_RECORD: usize = 1024;
@@ -45,6 +45,66 @@ pub(crate) struct Ctx {
 
 /// Set once the log has started; the lister is idle until then.
 pub(crate) type Handle = Arc<OnceLock<Ctx>>;
+
+/// The damaged segments that hold back the listing, as `(generation, file_id)`: at most the lowest unlisted one of each
+/// generation, for the examination to describe as it stands (`docs/spec.md` §8 Corrupt block).
+#[derive(Debug, Default)]
+pub(crate) struct Blocks(Mutex<Blocked>);
+
+#[derive(Debug, Default)]
+struct Blocked {
+    named: BTreeSet<(u32, u64)>,
+    /// Segments taken out because a record lists them: a change wakes the lister.
+    listed: u64,
+}
+
+impl Blocks {
+    fn lock(&self) -> MutexGuard<'_, Blocked> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The segments named, ascending.
+    pub(crate) fn named(&self) -> Vec<(u32, u64)> {
+        self.lock().named.iter().copied().collect()
+    }
+
+    /// Replaces the segments named; call with the slot driven, so that none listed since is named again.
+    pub(crate) fn publish(&self, named: BTreeSet<(u32, u64)>) {
+        self.lock().named = named;
+    }
+
+    /// Takes out a segment that a record lists; call with the slot driven.
+    pub(crate) fn listed(&self, segment: (u32, u64)) {
+        let mut b = self.lock();
+        if b.named.remove(&segment) {
+            b.listed += 1;
+        }
+    }
+}
+
+/// What the lister last looked for a block with: only a change has it look again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    /// The segments whose check failed, less those the writer has still to act on.
+    damaged: BTreeSet<u64>,
+    /// [`Blocked::listed`].
+    listed: u64,
+}
+
+/// The lowest unlisted segment of each generation in `sealed`, where it is one of `damaged`: what lies above a segment
+/// still waiting for its description is not judged.
+fn blocked(
+    sealed: &BTreeSet<(u32, u64)>,
+    damaged: &BTreeSet<u64>,
+    listed: impl Fn(u64) -> bool,
+) -> BTreeSet<(u32, u64)> {
+    let mut lowest = BTreeMap::new();
+    for &(g, id) in sealed.iter().filter(|s| !listed(s.1)) {
+        lowest.entry(g).or_insert(id);
+    }
+    lowest.retain(|_, id| damaged.contains(id));
+    lowest.into_iter().collect()
+}
 
 /// The description a sealed-segment record carries for `f` (`format.md` A.14, kind 1).
 pub(crate) fn description(f: &SealedFile) -> FileDescription {
@@ -179,7 +239,7 @@ pub(crate) const READ_FAILURES: u32 = 64;
 enum Wait {
     /// Asked again at the next idle check: the slot was held, the mark was below, or the directory unreadable.
     Retry,
-    /// Until a new description arrives: a lower sealed segment in the same generation has none yet.
+    /// Until a new description arrives or a block changes: a lower sealed segment in the same generation has none yet.
     Description,
 }
 
@@ -201,6 +261,9 @@ pub(crate) struct Lister {
     en_route: bool,
     /// Consecutive failed reads of the log's state and the last error (Q-4282).
     failures: (u32, Option<String>),
+    /// Where the segments that hold the listing back are named.
+    blocks: Option<Arc<Blocks>>,
+    looked: Option<Look>,
 }
 
 impl Lister {
@@ -222,7 +285,39 @@ impl Lister {
             store_id: None,
             en_route: false,
             failures: (0, None),
+            blocks: None,
+            looked: None,
         }
+    }
+
+    /// Names the damaged segments that hold back the listing in `blocks`.
+    pub(crate) fn name_blocks(&mut self, blocks: Arc<Blocks>) {
+        self.blocks = Some(blocks);
+    }
+
+    /// What a look for a block would go by now; `None` where none is named. A segment that could not be read
+    /// ([`Reason::SegmentUnreadable`]) is waited for and is no block.
+    fn sight(&self, ctx: &Ctx) -> Option<Look> {
+        let listed = self.blocks.as_ref()?.lock().listed;
+        let failed = |r: Reason| match r {
+            Reason::SegmentDamaged { file_id } => Some(file_id),
+            _ => None,
+        };
+        let mut damaged: BTreeSet<u64> =
+            ctx.watch.reasons().into_iter().filter_map(failed).collect();
+        if !damaged.is_empty() {
+            let way = ctx.watch.on_way();
+            damaged.retain(|f| !way.contains(f));
+        }
+        Some(Look { damaged, listed })
+    }
+
+    /// Whether a segment's check failed, or a block was listed, since the last look.
+    fn unlooked(&self, now: Option<&Look>) -> bool {
+        now.is_some_and(|n| match &self.looked {
+            Some(l) => l != n,
+            None => !n.damaged.is_empty(),
+        })
     }
 
     /// Records appended in this process: a change means a segment newly listed.
@@ -259,6 +354,8 @@ impl Lister {
     }
 
     fn list(&mut self, ctx: &Ctx) -> Option<Wait> {
+        // Before the slot is driven: a change after this is seen by the next look.
+        let sight = self.sight(ctx);
         let sealed = match self.sealed() {
             Ok(s) => {
                 self.failures = (0, None);
@@ -277,17 +374,9 @@ impl Lister {
                 return None;
             }
         };
-        let catalogue = d.appender().catalogue();
-        let listed = |id| {
-            catalogue
-                .file(FileRef {
-                    kind: kind::LOG_SEGMENT,
-                    file_id: id,
-                })
-                .is_some()
-        };
-        let batch = appendable(&self.pending, &sealed, listed);
+        let batch = appendable(&self.pending, &sealed, listed_in(&d));
         if batch.is_empty() {
+            self.name_blocked(&d, &sealed, sight);
             return Some(Wait::Description);
         }
         let ids: Vec<u64> = batch.iter().map(|d| d.file_id).collect();
@@ -297,6 +386,7 @@ impl Lister {
                     self.pending.remove(&id);
                 }
                 self.appended += 1;
+                self.name_blocked(&d, &sealed, sight);
                 None
             }
             Err(DriveError::AboveMark { .. }) => Some(Wait::Retry),
@@ -308,6 +398,27 @@ impl Lister {
     }
 }
 
+impl Lister {
+    fn name_blocked(&mut self, d: &Driver, sealed: &BTreeSet<(u32, u64)>, sight: Option<Look>) {
+        if let (Some(blocks), Some(l)) = (&self.blocks, &sight) {
+            blocks.publish(blocked(sealed, &l.damaged, listed_in(d)));
+            self.looked = sight;
+        }
+    }
+}
+
+/// Whether a record that `d` holds names a segment.
+fn listed_in(d: &Driver) -> impl Fn(u64) -> bool {
+    let catalogue = d.appender().catalogue();
+    move |file_id| {
+        let f = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id,
+        };
+        catalogue.file(f).is_some()
+    }
+}
+
 impl Background for Lister {
     fn next(&mut self) -> Next {
         let Some(ctx) = self.ctx.get().filter(|_| !self.stopped) else {
@@ -315,12 +426,14 @@ impl Background for Lister {
         };
         self.en_route = ctx.watch.en_route();
         let new = ctx.watch.take_sealed();
-        if !new.is_empty() {
+        let sight = self.sight(ctx);
+        let look = self.unlooked(sight.as_ref());
+        if !new.is_empty() || (look && self.wait == Some(Wait::Description)) {
             self.wait = None;
         }
         self.pending
             .extend(new.iter().map(|f| (f.id.file_id, description(f))));
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && !look {
             return Next::Idle;
         }
         match self.wait {

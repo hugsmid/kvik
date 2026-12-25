@@ -244,12 +244,18 @@ impl Base {
             latch: latch.clone(),
             check: None,
         };
-        let records = SlotRecords { segments, log };
+        let blocks: Arc<Blocks> = Arc::default();
+        let records = SlotRecords {
+            segments,
+            log,
+            blocks: blocks.clone(),
+        };
         Direct {
             b: self.clone(),
             latch,
+            blocks,
             way,
-            e: Examination::new(parts, Box::new(records)),
+            e: Examination::new(parts, records),
         }
     }
 
@@ -313,6 +319,7 @@ impl Base {
 pub(super) struct Direct {
     pub(super) b: Base,
     pub(super) latch: Arc<Latch>,
+    pub(super) blocks: Arc<Blocks>,
     way: Arc<Mutex<Option<BTreeSet<u64>>>>,
     pub(super) e: Examination,
 }

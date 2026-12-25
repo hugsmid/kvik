@@ -14,7 +14,7 @@ use kvik_log::scan::{HeaderState, ScanLimit, scan};
 use kvik_log::store::LOG_DIR;
 
 use super::super::Listed;
-use super::super::loss::{LostSpan, spans};
+use super::super::loss::{LostSpan, positions, spans};
 use super::Records;
 use super::ranges::{Ranges, minus, within};
 use crate::durable::release::DeviceReadBack;
@@ -72,6 +72,15 @@ impl Names {
     pub(super) fn get(&self, file_id: u64) -> Option<SegmentName> {
         self.all.get(&file_id).copied()
     }
+
+    /// The highest id; 0 for none.
+    pub(super) fn last(&self) -> u64 {
+        self.all.last_key_value().map_or(0, |(f, _)| *f)
+    }
+
+    pub(super) fn swapping(&self, file_id: u64) -> bool {
+        self.swapping.contains(&file_id)
+    }
 }
 
 /// The store a look reads.
@@ -96,11 +105,11 @@ impl Place<'_> {
         Ok(n)
     }
 
-    fn path(&self, n: SegmentName) -> PathBuf {
+    pub(super) fn path(&self, n: SegmentName) -> PathBuf {
         self.dir.join(LOG_DIR).join(n.to_string())
     }
 
-    fn id(&self, n: SegmentName) -> SegmentIdentity {
+    pub(super) fn id(&self, n: SegmentName) -> SegmentIdentity {
         SegmentIdentity {
             store_id: self.store_id,
             file_id: n.file_id,
@@ -109,7 +118,7 @@ impl Place<'_> {
     }
 
     /// The first bytes of `n` from the device; `Ok(None)` if the cache was not dropped.
-    fn head(&self, n: SegmentName, len: usize) -> io::Result<Option<Vec<u8>>> {
+    pub(super) fn head(&self, n: SegmentName, len: usize) -> io::Result<Option<Vec<u8>>> {
         let f = self.fs.open(&self.path(n), OpenMode::Read)?;
         if !f.drop_cache()? {
             return Ok(None);
@@ -127,14 +136,14 @@ impl Place<'_> {
     }
 
     /// The base in `head` if it is `n`'s own valid header; 0 for one not yet in use.
-    fn base(&self, n: SegmentName, head: &[u8]) -> Option<u64> {
+    pub(super) fn base(&self, n: SegmentName, head: &[u8]) -> Option<u64> {
         let h = head.get(..HEADER_LEN).and_then(FileHeader::decode)?;
         let own = (h.store_id, h.file_id, h.generation);
         (own == (self.store_id, n.file_id, n.generation)).then_some(h.base_sequence)
     }
 
     /// Whether `file_id` is under neither name, asked of each name and not of a listing; any other error fails.
-    fn gone(&self, generation: u32, file_id: u64) -> io::Result<bool> {
+    pub(super) fn gone(&self, generation: u32, file_id: u64) -> io::Result<bool> {
         for sealed in [true, false] {
             let name = SegmentName {
                 generation,
@@ -226,7 +235,7 @@ impl Look {
                 break;
             }
             // A swap under way: the file is about to be another.
-            if names.swapping.contains(&id) {
+            if names.swapping(id) {
                 return Err(Seen::Undecided(None));
             }
             let Some(n) = of(id) else {
@@ -351,7 +360,7 @@ impl Look {
         let mut out = Vec::new();
         for r in &self.read {
             let file_id = r.name.file_id;
-            let mine: Vec<LostSpan> = r.lost.iter().flat_map(|s| clip(s, &missing)).collect();
+            let mine: Vec<LostSpan> = r.lost.iter().flat_map(|s| s.clip(&missing)).collect();
             if mine.is_empty() {
                 continue;
             }
@@ -430,17 +439,4 @@ impl Read {
         let below = self.base.map_or(0, |b| b.saturating_sub(1));
         self.held.last().map_or(below, |r| r.1)
     }
-}
-
-fn positions(spans: &[LostSpan]) -> Ranges {
-    spans.iter().map(|s| (s.first, s.last)).collect()
-}
-
-/// The parts of `s` that `missing` holds, each with its bytes: a record names no position another file holds.
-fn clip(s: &LostSpan, missing: &Ranges) -> Vec<LostSpan> {
-    let part = |(first, last)| LostSpan { first, last, ..*s };
-    within(missing, &[(s.first, s.last)])
-        .into_iter()
-        .map(part)
-        .collect()
 }

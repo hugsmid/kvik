@@ -397,14 +397,17 @@ impl Writer {
             },
             ..share
         };
+        let blocks: Arc<manifest::listing::Blocks> = Arc::default();
         let job = listing.clone().map(|h| {
+            let mut lister = manifest::listing::Lister::new(
+                h.clone(),
+                env.fs.clone(),
+                dir.join(LOG_DIR),
+                clock.clone(),
+            );
+            lister.name_blocks(blocks.clone());
             compact::job::Compactor::new(compact::job::Parts {
-                lister: manifest::listing::Lister::new(
-                    h.clone(),
-                    env.fs.clone(),
-                    dir.join(LOG_DIR),
-                    clock.clone(),
-                ),
+                lister,
                 ctx: h,
                 fs: env.fs.clone(),
                 dir: dir.clone(),
@@ -451,6 +454,7 @@ impl Writer {
                     check: scrub_handle.clone(),
                     stamp: writer.directory_start().stamp,
                     log: &hole_log,
+                    blocks: &blocks,
                 }
                 .build()
             });

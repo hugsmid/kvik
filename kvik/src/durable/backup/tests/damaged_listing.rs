@@ -34,10 +34,13 @@ fn config(on: bool, scrub: bool) -> impl Fn(StoreConfig) -> StoreConfig {
     }
 }
 
-fn seal_now(r: &Rig, s: &Store) {
+/// On the log's own clock: long enough that a round's batches go into one segment.
+const FILL: Duration = Duration::from_millis(300);
+
+fn seal_now(r: &Rig, s: &Store, interval: Duration) {
     r.clock.advance(Duration::from_secs(1));
     s.tick().unwrap();
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(interval + Duration::from_millis(40));
     s.tick().unwrap();
 }
 
@@ -51,20 +54,30 @@ fn sealed(r: &Rig) -> BTreeSet<u64> {
         .collect()
 }
 
-/// A closed store of [`ROUNDS`] sealed segments of `per` facts, the third harmed.
+/// A closed store of at least [`ROUNDS`] sealed segments, filled `per` batches of one fact at a time, one of them
+/// harmed: the one with the most batches among those with others on both sides.
 fn harmed(per: i64, harm: Option<Harm>) -> (Rig, SeriesId, u64) {
     let r = Rig::new();
-    let s = open_with(&r, config(false, false));
+    let s = open_with(&r, |c| {
+        let mut c = config(false, false)(c);
+        c.log.seal_interval = FILL;
+        c
+    });
     let id = block_on(s.define_series(gauge("site/a/power"))).unwrap();
     for i in 0..ROUNDS * per {
         emit(&s, id, i, i as f64);
         if (i + 1) % per == 0 {
-            seal_now(&r, &s);
+            seal_now(&r, &s, FILL);
         }
     }
     shut(s);
-    let f = *sealed(&r).iter().nth(2).unwrap();
-    let path = crate::durable::release_executor::segment_path(Path::new(SRC), 0, f);
+    let path_of = |f| crate::durable::release_executor::segment_path(Path::new(SRC), 0, f);
+    let all: Vec<u64> = sealed(&r).into_iter().collect();
+    let inner = all[2..all.len() - 1].iter().rev();
+    let f = *inner
+        .max_by_key(|f| r.fs.read(&path_of(**f)).unwrap().len())
+        .unwrap();
+    let path = path_of(f);
     let bytes = r.fs.read(&path).unwrap();
     let len = bytes.len();
     match harm {
@@ -119,7 +132,7 @@ fn width(lost: &[LossReport]) -> usize {
 fn later(s: &Store, r: &Rig, id: SeriesId, start: i64) {
     for i in 0..MORE {
         emit(s, id, 10_000 + 10 * start + i, i as f64);
-        seal_now(r, s);
+        seal_now(r, s, Duration::from_millis(20));
     }
 }
 
@@ -175,7 +188,7 @@ fn facts(s: &Store, id: SeriesId) -> Vec<Timestamp> {
 
 #[test]
 fn a_restore_over_a_segment_described_as_it_stands_ends_at_the_mark() {
-    for (harm, lost) in [(Harm::Middle, 1), (Harm::Trailer, 0), (Harm::Zeroed, 5)] {
+    for harm in [Harm::Middle, Harm::Trailer, Harm::Zeroed] {
         for scrub in [true, false] {
             let (r, id, f) = harmed(5, Some(harm));
             let sink = Arc::new(MemSink::new());
@@ -189,6 +202,13 @@ fn a_restore_over_a_segment_described_as_it_stands_ends_at_the_mark() {
             let end = listed.iter().filter_map(|e| e.description.range).max();
             let (_, end) = end.unwrap();
             let (want, reported) = (facts(&s, id), ranges(&data_lost(&s)));
+            let lost = width(&data_lost(&s));
+            match harm {
+                Harm::Middle => assert_eq!(lost, 1),
+                Harm::Trailer => assert_eq!(lost, 0),
+                // More than one, so that one bad batch leaves others.
+                Harm::Zeroed => assert!(lost > 1, "{reported:?}"),
+            }
             assert_eq!(want.len(), (5 * ROUNDS + MORE) as usize - lost, "{harm:?}");
             shut(s);
             let got = r.restore("restored", sink).unwrap();
