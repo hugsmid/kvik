@@ -19,7 +19,7 @@ use crate::writer::Position;
 /// Where a segment of an earlier generation ends, by what is around it. Headers are read afresh, not from
 /// [`super::continuity::Verified`], so that a pass and a lookup of any two readers judge the same file alike.
 #[derive(Clone, Copy, Debug, Default)]
-struct TailEnd {
+pub(super) struct TailEnd {
     /// The last sequence the segment, with any unreadable whole after it, can have held; set-aside ones included.
     held: Option<u64>,
     /// `held`, or the restored end if that is lower.
@@ -30,7 +30,7 @@ struct TailEnd {
 
 impl TailEnd {
     /// The last sequence no later segment of the generation is judged to miss.
-    fn floor(&self) -> Option<u64> {
+    pub(super) fn floor(&self) -> Option<u64> {
         self.held.or(self.in_force)
     }
 }
@@ -73,6 +73,10 @@ impl Unsealed {
             held: from.last_sequence.or(below_base(s.header())),
             seal_blocks,
         })
+    }
+
+    pub(super) fn held(&self) -> Option<u64> {
+        self.held
     }
 
     /// What follows `from`, the point read to, in a segment since cut below it to `len` bytes.
@@ -158,7 +162,7 @@ impl LogReader {
     /// Where segment `n` of an earlier generation ends, `last` the last sequence known held by then: below the first
     /// position of the next segment of its generation in `names` (by file id), and below a recorded loss of a later
     /// file (Q-13628). `SegmentMissing` if a segment named is gone.
-    fn tail_end(
+    pub(super) fn tail_end(
         &self,
         n: SegmentName,
         names: &[SegmentName],
@@ -220,7 +224,11 @@ impl LogReader {
 
     /// The `base_sequence` in the header of `n` as the file is now, if it is in use, and whether `n` is an identical
     /// copy of another segment.
-    fn base_now(&self, n: SegmentName, f: &dyn FsFile) -> Result<(Option<u64>, bool), ReaderError> {
+    pub(super) fn base_now(
+        &self,
+        n: SegmentName,
+        f: &dyn FsFile,
+    ) -> Result<(Option<u64>, bool), ReaderError> {
         let path = self.log_dir.join(n.to_string());
         let mut head = [0u8; HEADER_LEN];
         let got = read_at_full(f, &mut head, 0).map_err(io_err(&path))?;
@@ -230,7 +238,7 @@ impl LogReader {
     }
 
     /// `take` of a scan of the whole of `n`, open as `f`.
-    fn scan_whole<T>(
+    pub(super) fn scan_whole<T>(
         &self,
         n: SegmentName,
         f: &dyn FsFile,

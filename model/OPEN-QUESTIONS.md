@@ -16020,7 +16020,7 @@ mark has left it. Pinned in `log/tests/lost_end.rs`, over damage and cuts in any
 behind it and health take it from there, pinned in `kvik/src/durable/restore_tail_tests.rs`. A process that had read
 the segment before the damage meets it at a query or a consumer's read, as any damage (Q-928, Q-929). `kvik verify`
 states the lost positions on the row of the damaged segment and does not fail the next segment's row for the same gap,
-nor for what the restore set aside past them; where that next segment is missing or its header does not read, the
+nor for a gap that starts past the restored end, all of it set aside; where that next segment is missing or its header does not read, the
 manifest's entry gives its first position. Pinned in `cli/tests/verify_restored_tail.rs`.
 **Settle by.** The gate of restore (roadmap 8.4).
 
@@ -16237,3 +16237,49 @@ position, a pass reports the same gap as a hole, which the store's readers pass 
 and a lookup is incomplete until it is taken as lost. The next start records the same positions. Pinned as
 `a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`.
 **Settle by.** The release of 1.0.
+
+## Q-13639 — The last segments of an earlier generation gone whole (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Generation 0 was restored up to position 40. Segments 1 to 4 end at 32; segment 5, the last, is gone, and no
+record names it. No segment follows it in its generation, so no first position shows the gap, and no start, reader,
+lookup or verify said anything.
+**Provisional default (recommended).** Positions 33 to 40 are lost, by the rule of Q-13337 (b): reported once, when a read
+leaves the generation, up to the restored end or, with none known, below the last recorded loss of a later file. Recorded
+losses inside split the range. Released positions, and those compacted files hold, are not lost. The region is empty and
+names the id after the last segment before it, never a healthy segment, which a device read would find whole and so
+withdraw the loss. A lookup is incomplete until the region is taken as lost. `kvik verify` states the positions on the row
+of the last segment present. A damaged end of that segment already runs to the same end and covers both. Pinned in
+`log/tests/generation/missing_end.rs`, in `kvik/src/durable/restore_tail_tests.rs` and in
+`cli/tests/verify_restored_tail.rs`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13640 — A listed last segment of an earlier generation that is absent (lead)
+Lead, durability. Open, given a default.
+**Scenario.** As Q-13639, but the manifest lists segment 5, as a restore record lists every file it fetched. The positions
+could be reported as lost, and the rest served; or the segment is missing, as one between two others is.
+**Provisional default (recommended).** `SegmentMissing`, as for an inner one: the file may come back, and a store whose
+restore record lists a file that is gone does not open in any case (`RestoreUnfinished`). A reader process of such a store
+answers `NotAvailable`, where it answered without the facts before. One a recorded loss or a release names is not
+missing. Where the segment before it is damaged to its end, that region covers it and the read goes on. Pinned as
+`a_listed_last_segment_that_is_absent_is_missing` and
+`a_missing_last_segment_from_before_a_restore_is_reported_once_or_refused_as_missing`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13641 — An earlier generation with no segment left (lead)
+Lead, durability. Open, given a default.
+**Scenario.** Every segment of generation 1 is gone, and a later restore gives its end. Either all of it was released, or
+all of it is lost.
+**Provisional default (recommended).** The rule of Q-13639 from position 1, unless the manifest records the release, or
+lists segments of the generation: absent segments below every one present are taken for a released prefix (Q-7092). So a
+generation whose listed segments all went without a release is reported by no reader. `kvik verify` states it on the
+manifest's row. Pinned as `a_generation_with_no_segment_left_is_lost_from_its_first_position` and
+`a_released_last_segment_is_no_loss`.
+**Settle by.** The gate of restore (roadmap 8.4).
+
+## Q-13642 — An earlier generation whose end nothing gives (lead)
+Lead, durability. Open, given a default.
+**Scenario.** As Q-13639, but no restore record gives the end of generation 0 and no recorded loss lies past segment 4: the
+restore record was lost. The next generation starts at its own first position, whatever the one before it held.
+**Provisional default (recommended).** Nothing is reported, and `spec.md` §3 Recovery rule 2 says so: the segments present
+are whole, and any end would be a guess. Pinned as `a_missing_last_segment_with_no_known_end_is_not_reported`.
+**Settle by.** The gate of restore (roadmap 8.4).

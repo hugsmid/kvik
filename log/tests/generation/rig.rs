@@ -14,7 +14,7 @@ use kvik_log::entries::{
 };
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType};
 use kvik_log::fs::{Fs, MemFs, OpenMode};
-use kvik_log::manifest::{LostRange, RECORD_SEALED, read_manifest};
+use kvik_log::manifest::{LostRange, RECORD_RESIDENCE, RECORD_SEALED, read_manifest};
 use kvik_log::mark::{MarkSlot, ResetStamp, read_mark};
 use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReaderConfig};
@@ -419,24 +419,47 @@ pub fn spoil_header(r: &Rig, n: SegmentName) {
 
 /// Records `n` as sealed in the manifest, the last sequence of its description left 0.
 pub fn list_sealed(r: &Rig, n: SegmentName) {
-    let path = dir().join("MANIFEST");
-    let bytes = r.fs.read(&path).unwrap();
-    let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
-    let mut description = [0u8; 80];
-    description[0] = 1;
-    description[2] = 1;
+    append(&r.fs, RECORD_SEALED, &[(1, description(n, 0))]);
+}
+
+/// Records `segments`, each with its last sequence, as released; `ranged`: with ranges in their descriptions.
+pub fn record_released(fs: &MemFs, segments: &[(SegmentName, u64)], ranged: bool) {
+    let named = segments.iter().map(|&(n, last)| {
+        let mut d = description(n, last);
+        d[2] = u8::from(ranged);
+        (1, d)
+    });
+    let fields: Vec<_> = named.chain([(2, vec![1])]).collect();
+    append(fs, RECORD_RESIDENCE, &fields);
+}
+
+fn description(n: SegmentName, last: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 80];
+    b[0] = 1;
+    b[2] = 1;
     for at in [4, 16, 28] {
-        description[at..at + 4].copy_from_slice(&n.generation.to_le_bytes());
+        b[at..at + 4].copy_from_slice(&n.generation.to_le_bytes());
     }
-    description[8..16].copy_from_slice(&n.file_id.to_le_bytes());
+    b[8..16].copy_from_slice(&n.file_id.to_le_bytes());
+    b[32..40].copy_from_slice(&last.to_le_bytes());
+    b
+}
+
+/// Appends a manifest record of `record_type` with `fields`.
+fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
+    let path = dir().join("MANIFEST");
+    let bytes = fs.read(&path).unwrap();
+    let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
     let mut body = epoch.to_le_bytes().to_vec();
     body.extend_from_slice(&[0; 16]);
-    body.extend_from_slice(&1u16.to_le_bytes());
-    body.extend_from_slice(&80u16.to_le_bytes());
-    body.extend_from_slice(&description);
+    for (id, v) in fields {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        body.extend_from_slice(v);
+    }
     let mut block = Vec::new();
-    encode_block(RECORD_SEALED, 0, &body, &mut block).unwrap();
-    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    encode_block(record_type, 0, &body, &mut block).unwrap();
+    let f = fs.open(&path, OpenMode::ReadWrite).unwrap();
     f.write_at(&block, bytes.len() as u64).unwrap();
     f.sync_all().unwrap();
 }

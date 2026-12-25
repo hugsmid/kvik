@@ -560,3 +560,121 @@ proptest! {
         prop_assert!(seen == want, "{file:?}: neither {neither:?}, twice {twice:?}");
     }
 }
+
+/// Removes the last segment of generation `g`, with the restore record of `DST` naming it or not: the positions lost, and
+/// the id they are reported under.
+fn remove_last(r: &Rig, g: u32, listed: bool) -> (Position, Position, u64) {
+    let all = by_segment(r, g);
+    let last = all.last().unwrap();
+    let file = last[0].file_id;
+    r.fs.remove_file(&segment_path((g, file))).unwrap();
+    if !listed {
+        let path = Path::new(DST).join(kvik_files::MANIFEST);
+        let id = read_descriptor(&r.fs, Path::new(DST)).unwrap().store_id;
+        let bytes = r.fs.read(&path).unwrap();
+        let image = kvik_files::image::read(&bytes, &id).unwrap();
+        let mut out = bytes[..kvik_log::header::HEADER_LEN].to_vec();
+        for p in &image.records {
+            let mut record = p.record.clone();
+            if let Some(restore) = kvik_files::restore::RestoreRecord::from_body(&record.body) {
+                let mut restore = restore.unwrap();
+                restore.files.retain(|f| f.description.file_id != file);
+                record.body = restore.to_body();
+            }
+            out.extend(record.encode().unwrap());
+        }
+        r.fs.remove_file(&path).unwrap();
+        let f = r.fs.open(&path, kvik_log::fs::OpenMode::CreateNew).unwrap();
+        f.write_at(&out, 0).unwrap();
+        f.sync_all().unwrap();
+    }
+    (last[0].first, last.last().unwrap().last, file)
+}
+
+/// Q-13639, Q-13640: nothing names the segment, or the restore record does.
+#[test]
+fn a_missing_last_segment_from_before_a_restore_is_reported_once_or_refused_as_missing() {
+    let whole = Rig::new();
+    let (ids, end) = restored(&whole, 4);
+    let held = whole_facts(&whole, ids);
+    let r = copy(&whole);
+    let gone = remove_last(&r, end.generation, false);
+    assert_eq!(gone.1, end);
+    let open = || Reader::open(ReaderConfig::new(DST).env(r.env())).unwrap();
+    for start in 0..2 {
+        let s = r.open(DST).unwrap();
+        let once = |when: &str| {
+            assert_eq!(lost(&s), [data_lost(gone)], "start {start}, {when}");
+            let want = (vec![(Some(gone.0), Some(gone.1))], 1);
+            assert_eq!(loss_reasons(&s), want, "start {start}, {when}");
+        };
+        once("at the open");
+        assert_eq!(positions(&s, ids), without(&held, &[gone]));
+        once("after a query");
+        // The repair pass looks at each segment a reader found damaged; this one it cannot read.
+        for _ in 0..200 {
+            r.clock.advance(Duration::from_secs(1));
+            s.tick().unwrap();
+            settle(&s);
+        }
+        once("after repair");
+        assert_eq!(quarantined(&r), [] as [u64; 0]);
+        let rd = open();
+        assert_eq!(read_by(&rd, ids).unwrap(), without(&held, &[gone]));
+        assert_eq!(ends(&rd.losses()), [data_lost(gone)]);
+        drop(rd);
+        shut(s);
+    }
+
+    let r = copy(&whole);
+    let (_, _, file) = remove_last(&r, end.generation, true);
+    let refused = r.open(DST).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(refused, OpenError::RestoreUnfinished { files_left: 1 }),
+        "{refused:?}"
+    );
+    let rd = Reader::open(ReaderConfig::new(DST).env(r.env())).unwrap();
+    let e = read_by(&rd, ids).unwrap_err().to_string();
+    assert!(e.contains(&format!("segment {file} is missing")), "{e}");
+}
+
+#[test]
+fn a_consumer_behind_a_missing_last_segment_gets_every_kept_fact_once_and_the_loss_is_reported() {
+    let whole = Rig::new();
+    let (ids, end) = with_consumer(&whole, 12);
+    let held = whole_facts(&whole, ids);
+    // Gone before the start, then under a store that runs.
+    for running in [false, true] {
+        let r = copy(&whole);
+        let early = running.then(|| {
+            let gone = remove_last(&r, end.generation, false);
+            let path = segment_path((end.generation, gone.2));
+            let f = r.fs.open(&path, kvik_log::fs::OpenMode::CreateNew).unwrap();
+            f.write_at(&whole.fs.read(&path).unwrap(), 0).unwrap();
+            f.sync_all().unwrap();
+            gone
+        });
+        let gone = early.unwrap_or_else(|| remove_last(&r, end.generation, false));
+        let s = open_in_chunks(&r);
+        if running {
+            s.writer().unwrap().wait_scan();
+            r.fs.remove_file(&segment_path((end.generation, gone.2)))
+                .unwrap();
+        }
+        let (facts, causes) = take(&s, Start::Time(Timestamp(0)), usize::MAX);
+        assert_eq!(facts, without(&held, &[gone]), "running {running}");
+        assert!(
+            !causes.contains(&ResyncCause::CursorBehindLog),
+            "{causes:?}"
+        );
+        if running {
+            // The start had read the segment: a query meets the loss (Q-928).
+            assert_eq!((lost(&s), unreported(&s)), (vec![], 1));
+            assert_eq!(positions(&s, ids), without(&held, &[gone]));
+        }
+        assert_eq!(lost(&s), [data_lost(gone)], "running {running}");
+        assert_eq!(unreported(&s), 0);
+        assert_eq!(loss_reasons(&s).0, [(Some(gone.0), Some(gone.1))]);
+        shut(s);
+    }
+}

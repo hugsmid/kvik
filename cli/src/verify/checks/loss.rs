@@ -121,6 +121,101 @@ pub(crate) fn lost_end(seg: &LogSegmentInfo, summary: &StoreSummary) -> Option<(
     (first <= last).then_some((first, last))
 }
 
+/// States the positions each generation before a restore lost with its last segments, gone whole, on the row of its last
+/// segment present, or the manifest's with none: up to the restored end or, with none known, a recorded loss of a later
+/// file, less those compacted files hold (`spec.md` §3 Recovery rule 2, Q-13639).
+pub(crate) fn state_missing_ends(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
+    let Some(catalogue) = summary.manifest.as_ref().map(|m| &m.catalogue) else {
+        return;
+    };
+    let Some(restore) = catalogue.restores().last() else {
+        return;
+    };
+    let ends = restore.set_aside();
+    let recorded = |g: u32, file: u64| {
+        let logs = catalogue.losses().filter_map(|l| l.log.as_ref());
+        logs.filter(|r| r.first.0 == g && r.file_id > file)
+            .map(|r| r.first.1.saturating_sub(1))
+            .max()
+    };
+    let extents = merged_log_ranges(summary);
+    let segments = || summary.log_segments.iter();
+    let generations: BTreeSet<u32> = segments()
+        .map(|s| s.generation)
+        .chain(ends.ends().iter().map(|e| e.end.0))
+        .filter(|&g| g < restore.generation)
+        .collect();
+    for g in generations {
+        let last = segments()
+            .filter(|s| s.generation == g)
+            .max_by_key(|s| s.file_id);
+        // Its own lost end runs to the end of the generation.
+        if last.is_some_and(|s| lost_end(s, summary).is_some()) {
+            continue;
+        }
+        let held = last.map_or(0, |s| {
+            s.last_sequence.unwrap_or(s.base_sequence.saturating_sub(1))
+        });
+        let above = held.max(compacted_through(summary, g).unwrap_or(0));
+        let file = last.map_or(0, |s| s.file_id);
+        let Some(end) = restored_end(summary, g).or_else(|| recorded(g, file)) else {
+            continue;
+        };
+        if end <= above {
+            continue;
+        }
+        let row = last.map_or("MANIFEST", |s| s.path.as_str());
+        let Some(row) = rows.get_mut(row) else {
+            continue;
+        };
+        let parts = unrecorded(&extents, g, above, end);
+        if parts.is_empty() {
+            let first = above + 1;
+            row.note(
+                "A.4",
+                format!(
+                    "positions {first}-{end} of generation {g} are lost, covered by recorded losses"
+                ),
+            );
+            continue;
+        }
+        let parts: Vec<_> = parts.iter().map(|(a, z)| format!("{a}-{z}")).collect();
+        let detail = format!(
+            "positions {} of generation {g} are lost: no segment holds them",
+            parts.join(", ")
+        );
+        if row.result == ResultKind::Error {
+            row.add(&detail);
+        } else {
+            row.fail(ResultKind::Error, "A.4", detail);
+        }
+    }
+}
+
+/// The parts of `above + 1..=end` of generation `g` that no range of `extents` covers.
+fn unrecorded(
+    extents: &[(RecordPosition, RecordPosition)],
+    g: u32,
+    mut above: u64,
+    end: u64,
+) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for (from, to) in extents.iter().filter(|(a, z)| a.0 <= g && g <= z.0) {
+        let first = if from.0 < g { 0 } else { from.1 };
+        let last = if to.0 > g { u64::MAX } else { to.1 };
+        let before = first.saturating_sub(1).min(end);
+        if before > above {
+            out.push((above + 1, before));
+        }
+        above = above.max(last);
+        if above >= end {
+            return out;
+        }
+    }
+    out.push((above + 1, end));
+    out
+}
+
 /// The last position in force of `generation`, if a restore bounds it: what lies past it is set aside.
 pub(crate) fn restored_end(summary: &StoreSummary, generation: u32) -> Option<u64> {
     let restore = summary.manifest.as_ref()?.catalogue.restores().last()?;
@@ -226,7 +321,17 @@ fn merged_where(
 
 #[cfg(test)]
 mod tests {
-    use super::highest;
+    use super::{highest, unrecorded};
+
+    #[test]
+    fn the_unrecorded_parts_of_a_range_are_those_between_the_recorded_ones() {
+        let extents = [((0, 3), (0, 4)), ((0, 7), (0, 9)), ((1, 1), (1, 5))];
+        assert_eq!(unrecorded(&extents, 0, 0, 12), [(1, 2), (5, 6), (10, 12)]);
+        assert_eq!(unrecorded(&extents, 0, 3, 8), [(5, 6)]);
+        assert_eq!(unrecorded(&extents, 0, 6, 9), []);
+        assert_eq!(unrecorded(&extents, 1, 0, 6), [(6, 6)]);
+        assert_eq!(unrecorded(&[((0, 7), (2, 3))], 1, 0, 6), []);
+    }
 
     #[test]
     fn compacted_through_of_a_generation_ignores_compaction_of_other_generations() {

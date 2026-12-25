@@ -378,7 +378,12 @@ A.10) is treated as a different boot. The rules apply in this order:
    read, its first valid batch's; a segment that reads neither is passed over), before a recorded loss of a later file
    (Q-13628), or the restored end, whichever is
    lowest (Q-13337; with none known, Q-13629; in the mark's generation the region in the mark's segment then begins after the
-   last batch read). A trailer damaged alone loses no position.
+   last batch read). A trailer damaged alone loses no position. Where the last segments of a generation before a
+   restore are gone whole, what lies between its last segment present and the restored end, or a recorded loss of a later
+   file where no restored end is known, is lost in the same way, once, unless it is released or a recorded loss covers it
+   (Q-13639); a gone segment that the manifest lists is missing, as one between two others is (Q-13640). Where neither gives
+   the end, nothing can tell that a last segment is gone and nothing is reported: a later generation starts at its own
+   first position, so its start says nothing of the last one before it (Q-13642).
    Its positions are not reused. A file
    that ends before the mark's offset is a loss up to the mark's last position in the same way: a start neither extends
    the file nor writes at that offset, and its recovery entry goes to a new segment (rule 1 or 3, `format.md` A.4, Q-13588).

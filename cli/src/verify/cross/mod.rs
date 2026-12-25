@@ -44,6 +44,11 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
         if after_inclusive >= next_first {
             return false;
         }
+        // What lies past the restored end is set aside, whatever became of it (`docs/spec.md` §8 Restore step 1).
+        let restored_end = super::checks::restored_end(summary, generation);
+        if restored_end.is_some_and(|end| after_inclusive > end) {
+            return true;
+        }
         let gap_first = (generation, after_inclusive);
         let gap_last = (generation, next_first - 1);
         // Log-scoped parts only, merged (A.14; Q-11011, Q-11030).
@@ -63,7 +68,6 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
         let unheld = compacted.map_or(after_inclusive, |c| {
             after_inclusive.max(c.saturating_add(1))
         });
-        let restored_end = super::checks::restored_end(summary, generation);
         if lost_ends.iter().any(|&(g, (from, to))| {
             g == generation && from <= unheld && (next_first - 1 <= to || restored_end == Some(to))
         }) {

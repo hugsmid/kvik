@@ -328,6 +328,134 @@ fn verify_does_not_fail_the_next_segment_for_a_gap_past_the_restored_end() {
     assert!(rows[0].3.ends_with(&stated(inner, first, end)), "{rows:?}");
 }
 
+/// The rows of `fs` that `clean` does not have, but for files derived from the log.
+fn new_rows(
+    fs: &MemFs,
+    clean: &[(String, String, String, String)],
+) -> Vec<(String, String, String, String)> {
+    let mut rows = verify(fs, "");
+    rows.retain(|r| !clean.contains(r) && !r.0.starts_with("derived/"));
+    rows
+}
+
+#[test]
+fn verify_does_not_fail_the_next_segment_when_the_damage_lies_wholly_past_the_restored_end() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    // From the first position past the end, and from a later one.
+    for k in [1, 2] {
+        let (offset, first, _) = inner.batches[k];
+        for end in [first - 1, inner.batches[0].2] {
+            let fs = r.fs.snapshot();
+            restore_to(&fs, end);
+            let clean = verify(&fs, "");
+            overwrite(&fs, inner.name, offset);
+            let rows = new_rows(&fs, &clean);
+            assert_eq!(rows.len(), 1, "from {first}, end {end}: {rows:?}");
+            assert_eq!(rows[0].0, inner.row(), "not {}", last.name);
+            assert!(!rows[0].3.contains("are lost"), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn verify_still_fails_a_gap_that_starts_below_the_restored_end() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let first = inner.batches[0].1;
+    for (end, fails) in [(first, true), (first - 1, false)] {
+        let fs = r.fs.snapshot();
+        restore_to(&fs, end);
+        let clean = verify(&fs, "");
+        fs.remove_file(&path(inner.name)).unwrap();
+        let rows = new_rows(&fs, &clean);
+        let gap = |r: &&(String, String, String, String)| r.0 == last.row() && r.3.contains("gap");
+        assert_eq!(rows.iter().any(|r| gap(&r)), fails, "end {end}: {rows:?}");
+    }
+}
+
+#[test]
+fn verify_states_the_positions_of_a_missing_last_segment_of_an_older_generation_once() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let clean = verify(&r.fs, "");
+    let first = last.batches[0].1;
+    let says = |first: u64, last: u64| {
+        format!("positions {first}-{last} of generation 0 are lost: no segment holds them")
+    };
+    let stating = |fs: &MemFs| {
+        let mut rows = new_rows(fs, &clean);
+        rows.retain(|r| r.3.contains("are lost"));
+        rows
+    };
+    let fs = r.fs.snapshot();
+    fs.remove_file(&path(last.name)).unwrap();
+    let rows = stating(&fs);
+    let want = |s: &Segment, result: &str, detail: String| {
+        vec![(s.row(), result.to_owned(), "A.4".to_owned(), detail)]
+    };
+    assert_eq!(rows, want(inner, "error", says(first, last.last())));
+
+    // Up to a lower restored end, or not at all.
+    for end in [first, first - 1] {
+        let fs = fs.snapshot();
+        restore_to(&fs, end);
+        let rows = stating(&fs);
+        if end == first {
+            assert_eq!(rows, want(inner, "error", says(first, end)));
+        } else {
+            assert_eq!(rows, []);
+        }
+    }
+
+    // The one before it is missing too.
+    let both = fs.snapshot();
+    both.remove_file(&path(inner.name)).unwrap();
+    let from = inner.batches[0].1;
+    let rows = stating(&both);
+    assert_eq!(rows, want(&r.before, "error", says(from, last.last())));
+
+    // Every segment of the generation is.
+    let none = both.snapshot();
+    for n in segments(&none).into_iter().filter(|n| n.generation == 0) {
+        none.remove_file(&path(n)).unwrap();
+    }
+    let rows = stating(&none);
+    assert_eq!((rows.len(), rows[0].0.as_str()), (1, "MANIFEST"));
+    assert!(rows[0].3.ends_with(&says(1, last.last())), "{rows:?}");
+
+    // A row that fails for something else keeps it: `inner` is damaged between two batches.
+    let other = fs.snapshot();
+    let offset = inner.batches[1].0 as usize;
+    other.poke(&path(inner.name), offset + 40, &[0xff; 8]);
+    let rows = stating(&other);
+    assert_eq!((rows.len(), &rows[0].0), (1, &inner.row()));
+    assert!(!rows[0].3.starts_with("positions"), "{rows:?}");
+    assert!(rows[0].3.ends_with(&says(first, last.last())), "{rows:?}");
+
+    // Recorded in part, then whole.
+    for to in [last.last() - 1, last.last()] {
+        let fs = fs.snapshot();
+        record_lost(&fs, last, first, to);
+        let rows = stating(&fs);
+        if to < last.last() {
+            assert_eq!(rows, want(inner, "error", says(to + 1, last.last())));
+        } else {
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!((&rows[0].0, rows[0].1.as_str()), (&inner.row(), "ok"));
+            assert!(rows[0].3.ends_with("covered by recorded losses"));
+        }
+    }
+
+    // The damaged end of the segment before it covers both.
+    let (offset, first, _) = inner.batches[1];
+    overwrite(&fs, inner.name, offset);
+    let rows = stating(&fs);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].3.matches("are lost").count(), 1, "{rows:?}");
+    assert!(rows[0].3.contains(&format!("positions {first}-")));
+}
+
 #[test]
 fn verify_still_fails_the_segment_after_a_missing_one_that_follows_a_lost_end() {
     let r = restored();

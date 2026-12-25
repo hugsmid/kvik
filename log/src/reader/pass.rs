@@ -3,6 +3,7 @@
 
 use super::files::{HeldSegment, read_part};
 use super::lost_tail::{ToMark, Unsealed, Until};
+use super::missing_end::Left;
 use super::{
     Fingerprint, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent, ReaderError, Scratch,
     View, VoidCause, fingerprint, io_err,
@@ -83,6 +84,8 @@ impl LogReader {
         }
         let until = Until::of(mark);
         let mut listing = None;
+        // The names for `leave_generations` in a pass by file id, which `listing` would make strict of absent ids.
+        let mut own = None;
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
         'pass: loop {
@@ -108,10 +111,21 @@ impl LogReader {
                         sealed: file_id < mark.file_id,
                     }))
                 };
+            let by_id = listing.is_none();
             let mut prev: Option<(u32, u64)> = None;
             let mut pending: Option<(u64, u64)> = None;
             for name in names {
                 let file_id = name.file_id;
+                let left = self.leave_generations(
+                    view,
+                    events,
+                    name.generation,
+                    upto,
+                    (if by_id { &mut own } else { &mut listing }, mark),
+                )?;
+                if left == Left::Upto {
+                    return Ok(End::Upto);
+                }
                 let limit = if file_id == mark.file_id {
                     ScanLimit::Mark(mark.offset)
                 } else {
@@ -239,15 +253,27 @@ impl LogReader {
                                 });
                             }
                             if view.regions.insert((file_id, region.start, region.end)) {
+                                let earlier = n.generation < mark.generation;
+                                let through = if earlier {
+                                    self.in_force_through(n)?
+                                } else {
+                                    None
+                                };
+                                // The last positions of its segment: nothing after it misses them again.
+                                if let (None, Some(sequence)) =
+                                    (region.first_sequence_after, through)
+                                {
+                                    view.floor = view.floor.max(Position {
+                                        generation: n.generation,
+                                        sequence,
+                                    });
+                                }
                                 events.push(ReadEvent::Corruption {
                                     file_id,
                                     generation: n.generation,
-                                    earlier: n.generation < mark.generation,
+                                    earlier,
                                     region,
-                                    through: (n.generation < mark.generation)
-                                        .then(|| self.in_force_through(n))
-                                        .transpose()?
-                                        .flatten(),
+                                    through,
                                 });
                             }
                         }
@@ -368,7 +394,17 @@ impl LogReader {
             }
             break 'pass;
         }
-        Ok(End::Mark)
+        let names = if listing.is_some() {
+            &mut listing
+        } else {
+            &mut own
+        };
+        Ok(
+            match self.leave_generations(view, events, mark.generation, upto, (names, mark))? {
+                Left::Done => End::Mark,
+                Left::Upto => End::Upto,
+            },
+        )
     }
 
     /// Checks that the last batch returned still reads the same. If not, voids what was taken above the last

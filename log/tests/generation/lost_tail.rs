@@ -11,24 +11,25 @@ use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderError, TAIL, Wanted};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::setaside::{RestoredEnd, SetAside};
+use kvik_log::writer::Position;
 use proptest::prelude::*;
 
 use super::rig::*;
 
 /// What a reader says, in order, with the byte span of each region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Seen {
+pub(super) enum Seen {
     Read(u32, u64, u64),
     /// (generation, first, last): `last` is `None` where the event gives no end.
     Lost(u32, u64, Option<u64>),
     Hole(u32, u64, u64),
 }
-use Seen::{Hole, Lost, Read};
+pub(super) use Seen::{Hole, Lost, Read};
 
 /// The byte span of a region, with its segment.
-type Span = (u64, u64, u64);
+pub(super) type Span = (u64, u64, u64);
 
-fn seen(events: &[ReadEvent]) -> (Vec<Seen>, Vec<Span>) {
+pub(super) fn seen(events: &[ReadEvent]) -> (Vec<Seen>, Vec<Span>) {
     let mut out = Vec::new();
     let mut spans = Vec::new();
     // The last position read or known lost.
@@ -66,44 +67,44 @@ fn seen(events: &[ReadEvent]) -> (Vec<Seen>, Vec<Span>) {
 }
 
 /// The losses and holes among `seen`.
-fn missing(seen: &[Seen]) -> Vec<Seen> {
+pub(super) fn missing(seen: &[Seen]) -> Vec<Seen> {
     let is_read = |s: &&Seen| matches!(s, Read(..));
     seen.iter().filter(|s| !is_read(s)).copied().collect()
 }
 
 /// A log of a restored store, with the ends it was restored to.
 #[derive(Clone, Debug)]
-struct Log {
-    fs: MemFs,
-    set_aside: SetAside,
+pub(super) struct Log {
+    pub(super) fs: MemFs,
+    pub(super) set_aside: SetAside,
 }
 
 impl Log {
-    fn of((r, set_aside): (Rig, SetAside)) -> Self {
+    pub(super) fn of((r, set_aside): (Rig, SetAside)) -> Self {
         let fs = r.fs.snapshot();
         Self { fs, set_aside }
     }
 
-    fn copy(&self) -> Self {
+    pub(super) fn copy(&self) -> Self {
         Self {
             fs: self.fs.snapshot(),
             set_aside: self.set_aside.clone(),
         }
     }
 
-    fn reader(&self) -> LogReader {
+    pub(super) fn reader(&self) -> LogReader {
         reader(Arc::new(self.fs.clone()), &self.set_aside, 1)
     }
 
-    fn read(&self) -> (Vec<Seen>, Vec<Span>) {
+    pub(super) fn read(&self) -> (Vec<Seen>, Vec<Span>) {
         seen(&self.reader().refresh().unwrap().events)
     }
 
-    fn missing(&self) -> Vec<Seen> {
+    pub(super) fn missing(&self) -> Vec<Seen> {
         missing(&self.read().0)
     }
 
-    fn segments(&self, generation: u32) -> Vec<SegmentName> {
+    pub(super) fn segments(&self, generation: u32) -> Vec<SegmentName> {
         let mut v: Vec<SegmentName> = self
             .fs
             .paths()
@@ -115,11 +116,11 @@ impl Log {
         v
     }
 
-    fn bytes(&self, n: SegmentName) -> Vec<u8> {
+    pub(super) fn bytes(&self, n: SegmentName) -> Vec<u8> {
         self.fs.read(&log_path(&n.to_string())).unwrap()
     }
 
-    fn layout(&self, n: SegmentName) -> Layout {
+    pub(super) fn layout(&self, n: SegmentName) -> Layout {
         let bytes = self.bytes(n);
         let id = SegmentIdentity {
             store_id: STORE_ID,
@@ -138,7 +139,7 @@ impl Log {
     }
 
     /// Damages `n` from byte `from` to its end.
-    fn damage(&self, n: SegmentName, from: u64, fill: Fill) {
+    pub(super) fn damage(&self, n: SegmentName, from: u64, fill: Fill) {
         let path = log_path(&n.to_string());
         let left = self.bytes(n).len() - from as usize;
         match fill {
@@ -153,18 +154,22 @@ impl Log {
     }
 
     /// Damages `n` from its batch `k`; returns the last sequence before it, and `n`'s last.
-    fn damage_from(&self, n: SegmentName, k: usize, fill: Fill) -> (u64, u64) {
+    pub(super) fn damage_from(&self, n: SegmentName, k: usize, fill: Fill) -> (u64, u64) {
         let l = self.layout(n);
         self.damage(n, l.batches[k].2, fill);
         (l.batches[k].0 - 1, l.last())
     }
 
-    fn spoil_header(&self, n: SegmentName) {
+    pub(super) fn remove(&self, n: SegmentName) {
+        self.fs.remove_file(&log_path(&n.to_string())).unwrap();
+    }
+
+    pub(super) fn spoil_header(&self, n: SegmentName) {
         self.fs.poke(&log_path(&n.to_string()), 0, &[0xff; 64]);
     }
 
     /// Records the positions `first..=last` of generation 0 as lost with segment `file_id`.
-    fn record_lost(&self, file_id: u64, first: u64, last: u64) {
+    pub(super) fn record_lost(&self, file_id: u64, first: u64, last: u64) {
         let path = dir().join("MANIFEST");
         let bytes = self.fs.read(&path).unwrap();
         let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
@@ -191,7 +196,7 @@ impl Log {
     }
 
     /// Whether a lookup of every fact, by `r` or a new reader, is complete with `lost` taken as lost.
-    fn looks_whole(&self, r: &mut LogReader, lost: &[Span]) -> bool {
+    pub(super) fn looks_whole(&self, r: &mut LogReader, lost: &[Span]) -> bool {
         let every = Wanted {
             series_id: 5,
             from: i64::MIN,
@@ -205,38 +210,38 @@ impl Log {
     }
 }
 
-struct Layout {
+pub(super) struct Layout {
     /// Each batch's first and last sequence and its offset.
-    batches: Vec<(u64, u64, u64)>,
+    pub(super) batches: Vec<(u64, u64, u64)>,
     seal: u64,
 }
 
 impl Layout {
-    fn first(&self) -> u64 {
+    pub(super) fn first(&self) -> u64 {
         self.batches[0].0
     }
 
-    fn last(&self) -> u64 {
+    pub(super) fn last(&self) -> u64 {
         self.batches.last().unwrap().1
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Fill {
+pub(super) enum Fill {
     Ones,
     Zeros,
     Cut,
 }
 
-const FILLS: [Fill; 3] = [Fill::Ones, Fill::Zeros, Fill::Cut];
+pub(super) const FILLS: [Fill; 3] = [Fill::Ones, Fill::Zeros, Fill::Cut];
 
 /// Generation 0 restored up to `aside` positions before its end, and generation 1 after it.
-fn log(aside: u64) -> Log {
+pub(super) fn log(aside: u64) -> Log {
     Log::of(restored_log(aside))
 }
 
 /// Five segments of generation 0 and three of generation 1, both older, and generation 2.
-fn twice_restored() -> Log {
+pub(super) fn twice_restored() -> Log {
     static LOG: OnceLock<Log> = OnceLock::new();
     let made = LOG.get_or_init(|| {
         let (first, set_aside) = restored_log(0);
@@ -464,9 +469,7 @@ fn a_damaged_end_below_a_recorded_range_of_a_later_file_stops_below_it() {
     for (s, gone) in [(3, 4), (1, 2)] {
         let log = clean.copy();
         let lost = log.layout(old[gone]);
-        log.fs
-            .remove_file(&log_path(&old[gone].to_string()))
-            .unwrap();
+        log.remove(old[gone]);
         log.record_lost(old[gone].file_id, lost.first(), lost.last());
         assert_eq!(log.missing(), []);
         let (held, _) = log.damage_from(old[s], 2, Fill::Ones);
@@ -589,6 +592,8 @@ enum Damage {
     /// From this share, in 1/65,536, of the segment to its end.
     End(u16, Fill),
     Header,
+    /// The whole file.
+    Missing,
 }
 
 fn damages() -> impl Strategy<Value = Vec<(usize, Damage)>> {
@@ -598,38 +603,19 @@ fn damages() -> impl Strategy<Value = Vec<(usize, Damage)>> {
     let damage = prop_oneof![
         4 => (from, fill).prop_map(|(at, f)| Damage::End(at, f)),
         1 => Just(Damage::Header),
+        3 => Just(Damage::Missing),
     ];
-    prop::collection::vec((0usize..8, damage), 1..4)
+    prop::collection::vec((0usize..10, damage), 1..4)
 }
 
-/// Checks that every position of generations 0 and 1 up to `ends` is read or reported, never both.
-fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
-    let mut log = twice_restored();
-    let whole: Vec<(u32, u64)> = log
-        .read()
-        .0
-        .iter()
-        .flat_map(|s| match *s {
-            Read(g, a, z) => (a..=z).map(move |s| (g, s)),
-            s => panic!("{s:?}"),
-        })
-        .collect();
-    let restored = |(generation, end): (usize, &u64)| RestoredEnd {
-        generation: generation as u32 + 1,
-        end: (generation as u32, *end),
-    };
-    log.set_aside = SetAside::new(ends.iter().enumerate().map(restored).collect());
-    let old: Vec<SegmentName> = [log.segments(0), log.segments(1)].concat();
-    for &(s, d) in damages {
-        let len = log.bytes(old[s]).len() as u64;
-        match d {
-            Damage::End(at, fill) => log.damage(old[s], len * u64::from(at) / 65_536, fill),
-            Damage::Header if len >= 64 => log.spoil_header(old[s]),
-            Damage::Header => {}
-        }
-    }
-    let mut r = log.reader();
-    let mut events = Vec::new();
+/// Every position a pass by `r`, in parts of `part`, reads or names, each once, and the spans of the losses. A hole may lie
+/// over positions a loss names, and a loss with no end in the mark's generation is the hole after it.
+fn once(r: &mut LogReader, part: usize, ends: [u64; 2]) -> Named {
+    once_after(Vec::new(), r, part, ends)
+}
+
+/// [`once`] for a reader that has given `events`.
+fn once_after(mut events: Vec<ReadEvent>, r: &mut LogReader, part: usize, ends: [u64; 2]) -> Named {
     loop {
         let (u, more) = r.refresh_some(part).unwrap();
         events.extend(u.events);
@@ -638,29 +624,150 @@ fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
         }
     }
     let (all, spans) = seen(&events);
-    let mut met = BTreeSet::new();
-    let mut take = |g: u32, a: u64, z: u64| {
-        for s in a..=z {
-            assert!(met.insert((g, s)), "{g}:{s} twice in {all:?}");
-        }
-    };
+    let (mut read, mut lost, mut holed) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut holes, mut headless) = (false, false);
     for s in &all {
-        match *s {
-            Read(g, a, z) => take(g, a, z),
+        let (g, a, z) = match *s {
+            Read(g, a, z) => (g, a, z),
             Lost(g, a, z) => {
-                let z = z.expect("a restored end bounds it");
-                assert!(z <= ends[g as usize], "{s:?} past the restored end");
-                take(g, a, z);
+                let end = ends.get(g as usize);
+                assert!(end.is_none_or(|&e| z.unwrap() <= e), "{s:?} past the end");
+                (g, a, z.unwrap_or(a - 1))
             }
-            Hole(..) => panic!("{all:?}"),
+            Hole(g, a, z) => {
+                holes = true;
+                headless |= a == 1;
+                (g, a, z)
+            }
+        };
+        for q in a..=z {
+            let new = !read.contains(&(g, q)) && !lost.contains(&(g, q));
+            assert!(new, "{g}:{q} twice in {all:?}");
+            // Of a batch the restored end lies in, and of a hole past it, what is in force.
+            if ends.get(g as usize).is_some_and(|&e| q > e) {
+                continue;
+            }
+            match s {
+                Read(..) => read.insert((g, q)),
+                Lost(..) => lost.insert((g, q)),
+                Hole(..) => holed.insert((g, q)),
+            };
         }
     }
-    for p in whole {
-        let in_force = ends.get(p.0 as usize).is_none_or(|end| p.1 <= *end);
-        assert!(!in_force || met.contains(&p), "{p:?} in neither: {all:?}");
+    assert!(read.is_disjoint(&holed), "{all:?}");
+    lost.extend(holed);
+    Named {
+        read,
+        lost,
+        spans,
+        holes,
+        headless,
     }
-    assert!(log.looks_whole(&mut log.reader(), &spans), "{all:?}");
-    assert_eq!(log.looks_whole(&mut log.reader(), &[]), spans.is_empty());
+}
+
+struct Named {
+    read: BTreeSet<(u32, u64)>,
+    lost: BTreeSet<(u32, u64)>,
+    spans: Vec<Span>,
+    holes: bool,
+    /// A hole from a generation's first position.
+    headless: bool,
+}
+
+impl std::fmt::Debug for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "lost {:?}, spans {:?}, holes {}",
+            self.lost, self.spans, self.holes
+        )
+    }
+}
+
+/// Checks that every position in force, generations 0 and 1 restored up to `ends`, is read or named, never both, and
+/// that a pass, a reader that read what lies below the damage before it, a lookup and the next start name the same.
+fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
+    let mut log = twice_restored();
+    let restored = |(generation, end): (usize, &u64)| RestoredEnd {
+        generation: generation as u32 + 1,
+        end: (generation as u32, *end),
+    };
+    log.set_aside = SetAside::new(ends.iter().enumerate().map(restored).collect());
+    let whole = once(&mut log.reader(), usize::MAX, ends);
+    assert_eq!((whole.lost.len(), whole.holes), (0, false));
+    let segments = [0, 1, 2].map(|g| log.segments(g)).concat();
+    let lowest = segments[damages.iter().map(|d| d.0).min().unwrap()];
+    let mut live = log.reader();
+    let below = Position {
+        generation: lowest.generation,
+        sequence: log.layout(lowest).first() - 1,
+    };
+    let (before, _) = live.refresh_upto(usize::MAX, below).unwrap();
+    assert_eq!(missing(&seen(&before.events).0), []);
+    assert!(log.looks_whole(&mut live, &[]));
+    let is_missing = |s: usize| {
+        damages
+            .iter()
+            .any(|d| d.0 == s && matches!(d.1, Damage::Missing))
+    };
+    for &(s, d) in damages {
+        let n = segments[s];
+        // Without its header a segment does not show the positions missing before it.
+        let shows = s == 0 || segments[s - 1].generation != n.generation || !is_missing(s - 1);
+        if !log.fs.paths().contains(&log_path(&n.to_string())) {
+            continue;
+        }
+        let len = log.bytes(n).len() as u64;
+        match d {
+            Damage::End(at, fill) => log.damage(n, len * u64::from(at) / 65_536, fill),
+            Damage::Header if len >= 64 && shows => log.spoil_header(n),
+            Damage::Header => {}
+            Damage::Missing => log.remove(n),
+        }
+    }
+    let got = once(&mut log.reader(), part, ends);
+    let met: BTreeSet<_> = got.read.union(&got.lost).copied().collect();
+    assert!(met == whole.read, "{got:?}");
+
+    let after = once_after(before.events, &mut live, part, ends);
+    assert!(
+        (&after.read, &after.lost) == (&got.read, &got.lost),
+        "{after:?}, {got:?}"
+    );
+    assert_eq!(live.refresh().unwrap().events, []);
+    let gone = damages.iter().any(|d| matches!(d.1, Damage::Missing));
+    let mut new = log.reader();
+    // A reader that took a fact from a segment now gone answers nothing as whole (Q-1066), and a lookup judges the
+    // holes between segments present alone.
+    let readers = std::iter::once(&mut new).chain((!gone).then_some(&mut live));
+    for r in readers.filter(|_| !got.headless) {
+        // No caller can take a hole as lost, but with a region at the head of the segment after it (Q-951).
+        let whole = log.looks_whole(r, &got.spans);
+        let at_head = got.spans.iter().any(|s| s.1 == 64);
+        assert!(whole != got.holes || (whole && at_head), "{got:?}");
+        // One past the restored end counts too.
+        let whole = got.lost.is_empty() && !got.holes;
+        assert_eq!(log.looks_whole(r, &[]), whole, "{got:?}");
+        for k in 0..got.spans.len() {
+            let mut less = got.spans.clone();
+            less.remove(k);
+            assert!(!log.looks_whole(r, &less), "without {k} of {got:?}");
+        }
+    }
+
+    let mut start = generation_start(0);
+    start.generation = 2;
+    start.set_aside = log.set_aside.clone();
+    let mut r = Rig::on(log.fs.clone(), cfg(), Some(start));
+    let losses = r.open().losses;
+    let mut then = once(&mut log.reader(), part, ends);
+    then.lost.extend(
+        losses
+            .iter()
+            .flat_map(|l| (l.first.unwrap()..=l.last.unwrap()).map(|q| (2, q))),
+    );
+    then.lost.retain(|p| !got.read.contains(p));
+    assert_eq!(then.lost, got.lost, "{losses:?}");
 }
 
 /// The last positions of generations 0 and 1.

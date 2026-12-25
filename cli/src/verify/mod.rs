@@ -375,6 +375,7 @@ pub(crate) fn run(
     if !quick {
         cross::verify(&mut rows, &summary);
     }
+    checks::state_missing_ends(&mut rows, &summary);
 
     let mut table = Table::new(&["path", "kind", "result", "clause", "detail"]);
     let mut warnings = 0usize;

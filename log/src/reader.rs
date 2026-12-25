@@ -333,7 +333,8 @@ pub enum ReadEvent {
     /// An invalid region below the mark: the positions between the batches around it are lost (`spec.md` §3
     /// Recovery rule 2).
     Corruption {
-        /// The segment.
+        /// The segment. For positions a generation before the mark's lost with its last segments, gone whole, the id
+        /// after the last one before them, with an empty region.
         file_id: u64,
         /// The segment's generation, which every position lost in the region is of.
         generation: u32,
@@ -944,6 +945,7 @@ mod lookup;
 mod lookup_at;
 mod lost_tail;
 mod manifest;
+mod missing_end;
 mod named;
 mod pass;
 mod released;

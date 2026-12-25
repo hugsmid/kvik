@@ -760,10 +760,15 @@ impl LogReader {
             self.caches.listed = Some(out.listed.clone());
         }
         // RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole
-        // between two segments no recorded loss covers leaves every range incomplete.
-        match self.range_hole(&all, lost) {
-            Ok(None) => {}
-            Ok(Some(_)) => out.complete.fill(false),
+        // between two segments no recorded loss covers leaves every range incomplete, and so does the end of an earlier
+        // generation in no segment (Q-13639).
+        let missed = match self.range_hole(&all, lost) {
+            Ok(None) => self.ends_missing(&all, &mark, lost),
+            hole => hole.map(|h| h.is_some()),
+        };
+        match missed {
+            Ok(false) => {}
+            Ok(true) => out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {
                 if let e @ ReaderError::Released { .. } =
                     self.missing_or_released(file_id, mark.generation)

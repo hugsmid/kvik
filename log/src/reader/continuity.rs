@@ -11,7 +11,7 @@ use super::named::Refused;
 use super::{LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
-use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
+use crate::manifest::{LostRange, ManifestRead, listed_segments, read_manifest, released_segments};
 use crate::name::SegmentName;
 use crate::sealed_check::Named;
 use crate::setaside::SetAside;
@@ -151,7 +151,7 @@ pub(super) fn base_in(head: &[u8]) -> Option<u64> {
 pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Option<u64> {
     let at = view.taken.max(view.floor);
     if at.generation == generation && at.sequence > 0 {
-        Some(at.sequence + 1)
+        Some(at.sequence.saturating_add(1))
     } else if generation == 0 {
         (at == Position::default()).then_some(1)
     } else {
@@ -160,20 +160,23 @@ pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Opt
     }
 }
 
-/// Whether the ranges of generation `g` cover `first..=last` between them.
-fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
-    let mut ranges: Vec<(u64, u64)> = lost
-        .iter()
-        .filter(|r| r.first.0 <= g && r.last.0 >= g)
-        .map(|r| {
+/// The parts of `lost` in generation `g`: first and last sequence, and file id.
+pub(super) fn clipped(lost: &[LostRange], g: u32) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+    lost.iter()
+        .filter(move |r| r.first.0 <= g && r.last.0 >= g)
+        .map(move |r| {
             let a = if r.first.0 < g { 0 } else { r.first.1 };
             let z = if r.last.0 > g { u64::MAX } else { r.last.1 };
-            (a, z)
+            (a, z, r.file_id)
         })
-        .collect();
+}
+
+/// Whether the ranges of generation `g` cover `first..=last` between them.
+fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
+    let mut ranges: Vec<_> = clipped(lost, g).collect();
     ranges.sort_unstable();
     let mut next = first;
-    for (a, z) in ranges {
+    for (a, z, _) in ranges {
         if a > next {
             break;
         }
@@ -334,16 +337,8 @@ impl LogReader {
         Ok(self.sealed_last(n)?.into_iter().chain(restored).min())
     }
 
-    /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
-    /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
-    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
-    pub(super) fn judge(
-        &self,
-        prev: Option<u64>,
-        n: SegmentName,
-        first: u64,
-        last: u64,
-    ) -> Result<Judged, ReaderError> {
+    /// The manifest as it is now, with its bytes; an absent one is empty.
+    pub(super) fn manifest_now(&self) -> Result<(Vec<u8>, ManifestRead), ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
         let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
             Ok(f) => {
@@ -357,6 +352,20 @@ impl LogReader {
             Err(e) => return Err(io_err(&path)(e)),
         };
         let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
+        Ok((bytes, m))
+    }
+
+    /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
+    /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
+    /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released (Q-7092).
+    pub(super) fn judge(
+        &self,
+        prev: Option<u64>,
+        n: SegmentName,
+        first: u64,
+        last: u64,
+    ) -> Result<Judged, ReaderError> {
+        let (bytes, m) = self.manifest_now()?;
         let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         if covered(&lost, n.generation, first, last) {
             return Ok(Judged::Covered);

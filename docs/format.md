@@ -364,7 +364,10 @@ before the mark, whose positions run from after the last kept batch to the mark'
 need not land on a commit boundary (A.10). `kvik verify` reports covered ranges on the segment's row and fails any
 other. A sealed segment of a generation before a restore whose seal does not read is an error whatever covers it, and
 its row names the positions lost at its end, up to its known end (`spec.md` §3 Recovery rule 2), and whether recorded
-losses cover them (Q-13337; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
+losses cover them (Q-13337). Where the last segments of such a generation are gone whole, the row of its last segment
+present, or the manifest's with none, names the positions lost with them, once: an error for those no recorded loss
+covers, a note where recorded losses cover all (Q-13639). A gap that starts past the restored end of its generation is
+explained: what lies there is set aside (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
 
 ### A.5 Facts block body
 | Offset | Size | Field |
