@@ -231,6 +231,170 @@ fn a_second_file_lost_under_a_closed_identity_opens_it_again() {
     );
 }
 
+/// Q-7030, Q-10425: the closed range covers the nested file, whose own part is open until its finding is seen.
+#[test]
+fn a_file_lost_inside_a_closed_range_opens_the_loss_until_its_finding_is_seen() {
+    let a = file(100);
+    let b = FileDescription {
+        range: Some(((0, 3), (0, 6))),
+        ..file(101)
+    };
+    let Body::LostRange(nested) = file_lost(&b) else {
+        unreachable!()
+    };
+    let nested = LostRange {
+        first: (0, 3),
+        last: (0, 6),
+        extends: true,
+        ..nested
+    };
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        file_lost(&a),
+        closing(1, 1, 10, OUTCOME_RESEND_ENDED, None),
+        quarantined(&b),
+        Body::LostRange(nested),
+    ];
+    let whole = || report(Position::new(0, 1));
+    let l = state(&records, whole(), hour(), 0);
+    assert!(matches!(l.state, Some(LossState::AwaitingResend { .. })));
+    let acks = acks_of(&records);
+    assert!(acks.any_open());
+    let due = |at| acks.due(&hour(), at, |_| false);
+    assert!(due(1_005 + HOUR - 1).is_empty());
+    assert_eq!(due(1_005 + HOUR), [Position::new(0, 1)].into());
+    records.push(Body::Acknowledgement(Acknowledgement {
+        seen: acks.acknowledging(&whole()).1,
+        ..Default::default()
+    }));
+    let l = state(&records, whole(), hour(), 0);
+    assert_eq!(l.state, Some(LossState::Closed(Closed::ResendEnded)));
+    let acks = acks_of(&records);
+    assert!(!acks.any_open() && acks.due(&hour(), i64::MAX, |_| true).is_empty());
+}
+
+fn due(bodies: &[Body], repair: &RepairConfig, now: i64) -> Vec<Position> {
+    let due = acks_of(bodies).due(repair, now, |_| false);
+    due.into_iter().collect()
+}
+
+#[test]
+fn losses_that_share_one_position_are_due_as_one() {
+    let records = [log_lost(4, 4, 6), log_lost(6, 6, 8)];
+    assert_eq!(due(&records, &hour(), i64::MAX), [Position::new(0, 4)]);
+    let apart = [log_lost(4, 4, 6), log_lost(7, 7, 8)];
+    assert_eq!(due(&apart, &hour(), i64::MAX).len(), 2);
+}
+
+#[test]
+fn a_loss_is_due_under_its_lowest_identity_wherever_its_first_position_is() {
+    let records = [log_lost(5, 1, 6), log_lost(2, 2, 3)];
+    assert_eq!(due(&records, &hour(), i64::MAX), [Position::new(0, 2)]);
+}
+
+#[test]
+fn a_loss_of_two_records_is_due_a_wait_after_the_later() {
+    let records = [log_lost(4, 4, 6), log_lost(6, 6, 8)];
+    assert!(due(&records, &hour(), 1_001 + HOUR - 1).is_empty());
+    assert_eq!(due(&records, &hour(), 1_001 + HOUR).len(), 1);
+}
+
+/// Two identities that an older store gave ranges that meet: the operator closed the first while it stood alone, which
+/// is then never restored (Q-246), and the second is back from its copy (Q-249).
+#[test]
+fn a_loss_is_due_under_manual_when_only_the_part_left_open_is_restored() {
+    let manual = hour().acknowledge(RepairAcknowledge::Manual);
+    let lost = |d: &FileDescription, first, last| {
+        let Body::LostRange(l) = file_lost(d) else {
+            unreachable!()
+        };
+        Body::LostRange(LostRange {
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            ..l
+        })
+    };
+    let over = |id, first, last| FileDescription {
+        range: Some(((0, first), (0, last))),
+        ..file(id)
+    };
+    let publish = |published: &[&FileDescription], retired: &[&FileDescription]| {
+        Body::Publish(Publish {
+            published: published.iter().copied().cloned().collect(),
+            retired: retired.iter().copied().cloned().collect(),
+            ..Publish::default()
+        })
+    };
+    let from_copy = |d: &FileDescription, epoch| {
+        Body::Acknowledgement(Acknowledgement {
+            outcome: Some(kvik_files::record::OUTCOME_FROM_COPY),
+            seen: vec![Corruption::File {
+                file: d.file_ref(),
+                epoch,
+            }],
+            ..Default::default()
+        })
+    };
+    let (a, b) = (over(100, 1, 5), over(101, 5, 10));
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        lost(&a, 1, 5),
+        publish(&[], &[&a]),
+        publish(&[&a], &[]),
+        from_copy(&a, 2),
+        closing(1, 1, 5, OUTCOME_OPERATOR, None),
+        quarantined(&b),
+        lost(&b, 5, 10),
+        publish(&[], &[&b]),
+    ];
+    assert!(due(&records, &manual, i64::MAX).is_empty());
+    records.extend([publish(&[&b], &[]), from_copy(&b, 8)]);
+    assert_eq!(due(&records, &manual, 0), [Position::new(0, 1)]);
+}
+
+/// A start records no corruption for a truncated tail (Q-13108).
+#[test]
+fn closing_a_found_loss_names_its_range_seen_except_for_a_truncated_tail() {
+    let seen = |cause| {
+        let found = LossReport {
+            recorded: false,
+            cause,
+            ..ranged(4, 4, 6)
+        };
+        let (losses, seen) = Acks::default().acknowledging(&found);
+        assert_eq!(losses.len(), 1);
+        seen
+    };
+    assert_eq!(
+        seen(crate::LossCause::Corruption),
+        [Corruption::Loss((0, 4))]
+    );
+    assert!(seen(crate::LossCause::TruncatedTail).is_empty());
+}
+
+#[test]
+fn a_file_lost_over_two_losses_is_recorded_under_the_lower_identity() {
+    use crate::durable::lost_file::identity_of;
+    let a = file(100);
+    let records: Vec<_> = [
+        published(std::slice::from_ref(&a)),
+        log_lost(2, 2, 3),
+        log_lost(8, 8, 12),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(b, epoch)| Record::new(epoch, 0, 1_000, b))
+    .collect();
+    let c = Catalogue::replay(&records).unwrap();
+    let of = |range| identity_of(&c, a.file_ref(), range);
+    assert_eq!(of(((0, 1), (0, 10))), ((0, 2), true));
+    assert_eq!(of(((0, 4), (0, 10))), ((0, 8), true));
+    assert_eq!(of(((0, 4), (0, 7))), ((0, 4), false));
+}
+
 /// A-8: a record under an absorbed identity is never later than the record that absorbed it, since a new record
 /// takes the lowest identity it meets; `until` counts from the latest of either.
 #[test]
@@ -426,4 +590,70 @@ fn a_loss_is_copying_while_its_copy_answers_or_every_file_is_back_unclosed() {
     records.push(closing(1, 1, 10, OUTCOME_RESTORED, Some(20)));
     let closed = LossState::Closed(Closed::Restored { positions: 20 });
     assert_eq!(mark(&records, copying), (closed, 0, false));
+}
+
+/// A file a publish retires reads as repaired whatever is uncleared, unless it is lost; a log segment, which a release
+/// or its own loss retires, never does (Q-13113).
+#[test]
+fn an_open_finding_of_a_retired_file_reads_as_repaired_only_for_a_compacted_file_not_lost() {
+    let repaired = |bodies: &[Body]| -> Vec<bool> {
+        let every = acks_of(bodies).every_corruption();
+        every.into_iter().map(|(c, _)| c.repaired).collect()
+    };
+    let retiring = |d: &FileDescription, by: &[FileDescription]| {
+        let Body::Publish(p) = published(by) else {
+            unreachable!()
+        };
+        Body::Publish(Publish {
+            retired: vec![d.clone()],
+            ..p
+        })
+    };
+    let (old, new) = (file(10), file(11));
+    let segment = FileDescription {
+        kind: kind::LOG_SEGMENT,
+        class: FileClass::None,
+        inputs: vec![],
+        ..file(1)
+    };
+    for finding in [quarantined, lost_in_bucket] {
+        let found = |d: &FileDescription| vec![published(std::slice::from_ref(d)), finding(d)];
+        let of = |d: &FileDescription, rest: Vec<Body>| repaired(&[found(d), rest].concat());
+        assert_eq!(of(&old, vec![]), [false]);
+        assert_eq!(
+            of(&old, vec![retiring(&old, std::slice::from_ref(&new))]),
+            [true]
+        );
+        let lost = vec![file_lost(&old), retiring(&old, &[])];
+        assert_eq!(of(&old, lost), [false]);
+        let released = [
+            Body::Sealed(vec![segment.clone()]),
+            finding(&segment),
+            retiring(&segment, &[]),
+        ];
+        assert_eq!(repaired(&released), [false]);
+    }
+}
+
+/// The lost range takes one finding of the file; its rows are gone whichever one is asked about (Q-7341, Q-13113).
+#[test]
+fn every_finding_of_a_lost_file_reads_as_not_repaired() {
+    let old = file(10);
+    let retired = Body::Publish(Publish {
+        retired: vec![old.clone()],
+        ..Publish::default()
+    });
+    let repaired = |bodies: &[Body]| -> Vec<bool> {
+        let every = acks_of(bodies).every_corruption();
+        every.into_iter().map(|(c, _)| c.repaired).collect()
+    };
+    for (a, b) in [
+        (quarantined(&old), lost_in_bucket(&old)),
+        (lost_in_bucket(&old), quarantined(&old)),
+    ] {
+        let mut bodies = vec![published(std::slice::from_ref(&old)), a, b, file_lost(&old)];
+        assert_eq!(repaired(&bodies), [false, false]);
+        bodies.push(retired.clone());
+        assert_eq!(repaired(&bodies), [false, false]);
+    }
 }

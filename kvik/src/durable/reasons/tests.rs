@@ -296,7 +296,9 @@ fn the_status_file_carries_the_codes_of_the_reasons_health_lists() {
             reason::LOCAL_DATA_UNREADABLE,
         ),
         (
-            Box::new(|| w.latch.mark_damaged((0, 9), "bad".into())),
+            Box::new(|| {
+                w.latch.mark_damaged((0, 9), "bad".into());
+            }),
             reason::COMPACTED_FILE_DAMAGED,
         ),
         (

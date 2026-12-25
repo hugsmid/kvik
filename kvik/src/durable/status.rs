@@ -44,7 +44,7 @@ impl Writer {
             },
         );
         self.acknowledge(losses, seen)?;
-        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        // Q-12171, Q-13714: every closing record ends `repair_done`'s note, and a refused one keeps it.
         for l in closed {
             self.driver.forget(l);
         }

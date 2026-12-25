@@ -507,8 +507,9 @@ pub enum ManifestOp {
         stamp: Option<ResetStamp>,
     },
     /// A file recorded lost (`format.md` A.14 `0x23` fields 14 and 15): a
-    /// file-scoped part of the loss `identity`, acknowledged only once its
-    /// finding is seen (Q-7030).
+    /// file-scoped part of the loss `identity`, closed only once its finding is
+    /// seen or a later closing record of the engine covers it (Q-7030,
+    /// Q-10425).
     FileLost {
         /// The file.
         file: FileId,

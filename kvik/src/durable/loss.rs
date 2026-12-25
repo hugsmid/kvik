@@ -46,11 +46,15 @@ struct State {
     damaged: std::collections::BTreeMap<(u32, u64), (String, Duration)>,
     /// How often each compacted file was repaired or read back clean in this run (Q-11994).
     repairs: std::collections::BTreeMap<(u32, u64), u64>,
+    /// How many marks were ever made, a mark on a file already marked not counted (Q-13112).
+    marks_made: u64,
     /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
     /// they hold release and retirement as a damaged file does (Q-7060).
     unsupported: std::collections::BTreeSet<(u32, u64)>,
-    /// Files recorded lost: a mark on one never degrades health (corruption-ack design 5).
+    /// Files recorded lost, and marked files a publish retired: none is marked again (corruption-ack design 5, Q-13113).
     gone: std::collections::BTreeSet<(u32, u64)>,
+    /// Files a publish of this run retired: a reader on an older cut may still open one, and never marks it (Q-13113).
+    retired: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
     /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
@@ -67,20 +71,23 @@ struct State {
 }
 
 impl State {
+    /// `None` where the file has a mark or takes none.
     fn mark(
         &mut self,
         file: (u32, u64),
         error: String,
         since: Option<Duration>,
-    ) -> Option<Arc<Bell>> {
-        if self.gone.contains(&file) || self.damaged.contains_key(&file) {
+    ) -> Option<Option<Arc<Bell>>> {
+        let kept = self.gone.contains(&file) || self.retired.contains(&file);
+        if kept || self.damaged.contains_key(&file) {
             return None;
         }
+        self.marks_made += 1;
         let now = || Duration::from_nanos(self.clock.as_ref().map_or(0, |c| c.monotonic().0));
         let since = since.unwrap_or_else(now);
         self.damaged.insert(file, (error, since));
         self.standing.changed();
-        self.bell.clone()
+        Some(self.bell.clone())
     }
 
     fn repaired(&mut self, file: (u32, u64)) {
@@ -302,28 +309,34 @@ impl Latch {
         s.regions.unrecorded_finds(&s.found, recorded)
     }
 
-    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
-    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
-        let bell = self.lock().mark(file, error, None);
-        ring(bell);
+    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept. Returns whether
+    /// the mark is new.
+    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) -> bool {
+        let made = self.lock().mark(file, error, None);
+        rung(made)
     }
 
     /// [`Latch::mark_damaged`] for a file a finding of an earlier run names: its damage is as old as the run.
-    pub(crate) fn mark_known(&self, file: (u32, u64), error: String) {
-        let bell = self.lock().mark(file, error, Some(Duration::ZERO));
-        ring(bell);
+    pub(crate) fn mark_known(&self, file: (u32, u64), error: String) -> bool {
+        let made = self.lock().mark(file, error, Some(Duration::ZERO));
+        rung(made)
     }
 
     /// [`Latch::mark_damaged`] by a read that took [`Latch::repairs`] as `count` before it opened the file; nothing
     /// once the file was repaired since (Q-11994).
-    pub(crate) fn mark_damaged_at(&self, file: (u32, u64), count: u64, error: String) {
+    pub(crate) fn mark_damaged_at(&self, file: (u32, u64), count: u64, error: String) -> bool {
         let mut s = self.lock();
         if s.repairs.get(&file).copied().unwrap_or(0) != count {
-            return;
+            return false;
         }
-        let bell = s.mark(file, error, None);
+        let made = s.mark(file, error, None);
         drop(s);
-        ring(bell);
+        rung(made)
+    }
+
+    /// How many marks were ever made: unlike [`Latch::marks`], it only rises (Q-13112).
+    pub(crate) fn marks_made(&self) -> u64 {
+        self.lock().marks_made
     }
 
     /// How often compacted file `file` was repaired in this run: taken before the file is opened.
@@ -349,6 +362,16 @@ impl Latch {
         s.damaged.remove(&file);
         s.gone.insert(file);
         s.standing.changed();
+    }
+
+    /// Drops the mark of a file a publish retired and keeps any later one from being made (Q-13113). A file that had a
+    /// mark still serves no read; one that had none serves a reader on an older cut.
+    pub(crate) fn mark_retired(&self, file: (u32, u64)) {
+        let mut s = self.lock();
+        if s.damaged.remove(&file).is_some() {
+            s.gone.insert(file);
+        }
+        s.retired.insert(file);
     }
 
     /// Takes back [`Latch::mark_lost`]: the copy of `file` is swapped in and it is listed again (Q-12876), so it serves
@@ -431,10 +454,12 @@ impl Latch {
     }
 }
 
-fn ring(bell: Option<Arc<Bell>>) {
-    if let Some(b) = bell {
+/// Rings the bell of a mark that [`State::mark`] made, with the latch unlocked, and gives whether it made one.
+fn rung(made: Option<Option<Arc<Bell>>>) -> bool {
+    if let Some(Some(b)) = &made {
         b.ring();
     }
+    made.is_some()
 }
 
 /// Adds lost-data report `l` to `found`, ordered by first position: a report it overlaps is the same loss and grows
@@ -493,19 +518,14 @@ pub(crate) fn widen(into: &mut LossReport, by: &LossReport) -> bool {
     true
 }
 
-/// Whether ranges acknowledged under the identities folded into `l`, its own included, cover every position of
-/// it (Q-1108); positions follow one another within a generation.
+/// Whether ranges acknowledged under `ids`, the identities of one loss, cover every position of `first..=last`
+/// (Q-1108); positions follow one another within a generation.
 pub(crate) fn acknowledged(
-    l: &LossReport,
+    ids: impl Iterator<Item = Position>,
+    (first, last): (Position, Position),
     range: impl Fn(Position) -> Option<(Position, Position)>,
 ) -> bool {
-    let (Some(first), Some(last)) = (l.first, l.last) else {
-        return false;
-    };
-    let mut ranges: Vec<_> = std::iter::once(l.identity)
-        .chain(l.absorbed.iter().copied())
-        .filter_map(range)
-        .collect();
+    let mut ranges: Vec<_> = ids.filter_map(range).collect();
     ranges.sort();
     let mut need = first;
     for (a, b) in ranges {

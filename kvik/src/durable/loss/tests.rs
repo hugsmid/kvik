@@ -738,7 +738,9 @@ fn a_folded_loss_names_every_recorded_identity_it_absorbed() {
 /// Whether the loss is acknowledged with `acks` as `(identity, first, last)`.
 fn acked(l: &crate::health::LossReport, acks: &[(u64, u64, u64)]) -> bool {
     let p = |s| Position::new(0, s);
-    acknowledged(l, |i| {
+    let ids = std::iter::once(l.identity).chain(l.absorbed.iter().copied());
+    let range = (l.first.unwrap(), l.last.unwrap());
+    acknowledged(ids, range, |i| {
         acks.iter()
             .find(|(id, _, _)| p(*id) == i)
             .map(|(_, a, b)| (p(*a), p(*b)))

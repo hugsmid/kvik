@@ -4,6 +4,7 @@ use super::base::{LOWER, ONE, SEGMENT, TWO, UPPER};
 use super::restarts::{FIRST, ROW_3, SECOND, row_12};
 use super::seen::Raised;
 use super::*;
+use crate::durable::LOG_ON_ENV_CLOCK;
 use crate::durable::reader::facts::facts;
 use crate::durable::seed::WHOLE;
 use crate::error::{QueryError, WriteError};
@@ -60,27 +61,38 @@ fn made_again(p: &Pair, before: &[FileDescription], old: Twinned) {
     assert_eq!((report.repaired, report.repairs_failed), (1, 0));
 }
 
-/// No loss, and one corruption that alerts until it is seen. Its alert does not say repaired, and health names the
-/// retired file of `role` until the process restarts (Q-13113).
-fn repaired_without_loss(p: &mut Pair, role: usize) {
-    let alerts = |p: &Pair| -> Vec<(bool, Option<Position>)> {
-        let of = |a: &Alert| match a {
-            Alert::Corruption(c) => (c.repaired, c.loss),
-            a => panic!("{a:?}"),
-        };
-        p.w.attention().iter().map(of).collect()
+/// Whether each corruption that alerts reads as repaired, and its loss.
+fn alerts(p: &Pair) -> Vec<(bool, Option<Position>)> {
+    let of = |a: &Alert| match a {
+        Alert::Corruption(c) => (c.repaired, c.loss),
+        a => panic!("{a:?}"),
     };
+    p.w.attention().iter().map(of).collect()
+}
+
+/// Steps the job a new mark woke (Q-13112): the finding is recorded and alerts, then the file is made again.
+fn made_again_by_the_mark(p: &mut Pair) {
+    assert!(alerts(p).is_empty());
+    while alerts(p).is_empty() {
+        assert_ne!(p.tasks.job.next(), Next::Idle, "the mark woke the job");
+        p.tasks.job.step();
+    }
+    assert_eq!(alerts(p), [(false, None)]);
+    p.tasks.job_runs();
+}
+
+/// No loss, health `Ok` from the publish on, and one corruption that alerts as repaired until it is seen (Q-13113).
+fn repaired_without_loss(p: &mut Pair) {
     let lossless = |p: &Pair| p.w.losses().is_empty() && p.w.resend_requests().is_empty();
     assert!(lossless(p));
-    assert_eq!(alerts(p), [(false, None)]);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
-    assert_eq!(raised, BTreeSet::from([Raised::Damaged(role)]));
+    assert_eq!(alerts(p), [(true, None)]);
+    assert!(matches!(p.w.health(), Health::Ok));
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
     p.tasks = Tasks::new(&p.w, &p.config);
     p.tasks.job_turn();
     assert!(lossless(p) && matches!(p.w.health(), Health::Ok));
-    assert_eq!(alerts(p), [(false, None)]);
+    assert_eq!(alerts(p), [(true, None)]);
     let every = lock(&p.w.acks).every_corruption();
     let ids: Vec<CorruptionId> = every.iter().map(|(c, _)| c.id).collect();
     p.w.acknowledge_corruptions(&ids).unwrap();
@@ -97,11 +109,9 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
     p.tasks.check(old.file_id);
     let (_, raised) = projected(&p.w.health(), &p.twin);
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
-    // Nothing wakes a waiting job for a new mark (Q-13112).
-    assert_eq!(p.tasks.job.next(), Next::Idle);
-    p.tasks.job_turn();
+    made_again_by_the_mark(&mut p);
     made_again(&p, &before, old);
-    repaired_without_loss(&mut p, ONE);
+    repaired_without_loss(&mut p);
 }
 
 /// Every fact of the gauge `r` reads.
@@ -130,10 +140,10 @@ fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss(
     assert_eq!(file, path);
     let (_, raised) = projected(&p.w.health(), &p.twin);
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(TWO)]));
-    p.tasks.job_turn();
+    made_again_by_the_mark(&mut p);
     made_again(&p, &before, old);
     assert_eq!(power(&follower).unwrap(), whole);
-    repaired_without_loss(&mut p, TWO);
+    repaired_without_loss(&mut p);
     assert_eq!(power(&follower).unwrap(), whole);
 }
 
@@ -165,8 +175,8 @@ fn a_file_recorded_lost_twice_is_one_loss() {
     assert_eq!(p.w.losses(), before);
 }
 
-/// The refusal of a new reader the compare allows (Q-13114). A store's next series directory ends the refusal, so the
-/// rule is asked, not a reader.
+/// The refusal of a new reader the compare allows (Q-13114). The series directory a start writes may come after the
+/// loss and end the refusal, so the rule is asked, not a reader.
 #[test]
 fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded() {
     let mut p = Pair::new(Base::Released, quiet());
@@ -181,6 +191,63 @@ fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded()
     p.lose(ONE);
     assert!(p.excused(&refusal(&p, TWO)));
     assert!(!p.excused(&refusal(&p, LOWER)));
+}
+
+/// Q-13114, Q-13718: a directory written later in the writer's run counts the losses its start read, so none serves a
+/// new reader until the store is opened again.
+#[test]
+fn a_new_reader_is_refused_beside_a_damaged_file_until_the_writer_restarts_whatever_it_writes() {
+    let mut p = Pair::new(Base::Released, quiet());
+    p.w.shutdown().unwrap();
+    p.config.log.seal_interval = Duration::from_millis(200);
+    // No merge replaces the damaged files as the clock moves.
+    p.config.compaction.enabled = false;
+    LOG_ON_ENV_CLOCK.set(true);
+    p.w = Writer::open(&p.config).unwrap();
+    LOG_ON_ENV_CLOCK.set(false);
+    p.tasks = Tasks::new(&p.w, &p.config);
+    let newest = |p: &Pair| -> Option<PathBuf> {
+        let all = p.fs.paths().into_iter();
+        all.filter(|f| f.extension().is_some_and(|e| e == "sdir"))
+            .max()
+    };
+    let until = |f: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !f() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // Seals and waits for the directory that covers it.
+    let writes = |p: &Pair| {
+        let before = newest(p);
+        let (at, text) = (p.clock.wall(), Value::Text("LATER".into()));
+        base::commit(&p.w, &[Reading::new(Built::get().note, at, text)], None);
+        until(&|| {
+            p.clock.advance(Duration::from_secs(60));
+            newest(p) != before
+        });
+    };
+    let refused = |p: &Pair| {
+        let read = p.reader().map(|r| r.losses().map_err(|e| e.to_string()));
+        let e = read.and_then(|r| r).err();
+        e.is_some_and(|e| e.contains("could not be read over a released prefix"))
+    };
+    writes(&p);
+    // The twin takes no part: it has none of the texts above.
+    for role in [ONE, TWO] {
+        p.poke(role);
+        p.tasks.check(p.file(role).file_id);
+    }
+    p.w.record_file_lost(p.call(ONE)).unwrap();
+    for _ in 0..3 {
+        writes(&p);
+        assert!(refused(&p));
+    }
+    assert_eq!(p.reader().unwrap().attention(), p.w.attention());
+    p.w.shutdown().unwrap();
+    p.w = base::open(&p.config);
+    until(&|| !refused(&p));
 }
 
 #[test]
@@ -289,22 +356,23 @@ fn row_10_a_damaged_batch_of_the_open_tail_is_recorded_by_the_start_and_closes_a
     assert_eq!(p.alerting(), 1);
 }
 
-/// The operator's close of a loss only found names no corruption, so the start that records the loss raises one
-/// (Q-13108).
+/// The operator's close of a loss only found names the corruption the start records it with (Q-13108).
 #[test]
-fn a_found_loss_closed_by_the_operator_alerts_once_a_start_records_it() {
+fn a_found_loss_closed_by_the_operator_stays_quiet_when_a_start_records_it() {
     let mut p = Pair::new(Base::Released, quiet());
     p.tail(&["TAIL-BELOW", "TAIL-DAMAGED", "TAIL-ABOVE"]);
     p.damage_tail_read(1);
     assert_eq!((p.state(), p.alerting()), (LossState::Found, 0));
-    p.w.acknowledge_losses(&[p.notes[1].1]).unwrap();
+    p.repair_done(p.notes[1].1);
+    assert!(!p.w.driver.noted(p.notes[1].1), "it awaits no re-send");
+    p.acknowledge_losses(&[p.notes[1].1]);
     let closed = LossState::Closed(Closed::Operator);
     assert_eq!((p.state(), p.alerting()), (closed, 0));
-    p.w.shutdown().unwrap();
-    p.w = base::open(&p.config);
+    p.restart_after(quiet(), |_| ());
     let recorded = |l: &LossReport| l.recorded && l.state == Some(closed);
     assert!(p.w.losses().iter().any(recorded));
-    assert_eq!((p.state(), p.alerting()), (closed, 1));
+    assert_eq!((p.state(), p.alerting()), (closed, 0));
+    assert_eq!(lock(&p.w.acks).every_corruption().len(), 1);
 }
 
 #[test]
@@ -330,19 +398,21 @@ fn row_12_two_corruptions_in_the_window_make_the_storage_suspect_until_one_ages_
     }
 }
 
-/// The turn passes over a loss whose file's finding is seen (Q-13115): only a `tick`, `repair_done` or an open ends it.
+/// The turn asks what the reports ask, whether a closing record covers the loss (Q-13115).
 #[test]
-fn a_loss_whose_finding_is_seen_before_the_wait_ends_stays_open_until_a_tick() {
+fn a_loss_whose_finding_is_seen_before_the_wait_ends_is_closed_by_the_turn_alone() {
     let mut p = Pair::new(Base::Released, quiet());
     p.lose(ONE);
     p.acknowledge_corruptions(ONE);
-    p.advance(DAY);
-    p.tasks.repair_turn();
-    let until = p.clock.wall();
-    assert_eq!(p.state(), LossState::AwaitingResend { until });
+    let any_open = |p: &Pair| lock(&p.w.acks).any_open();
+    assert!(any_open(&p));
+    p.advance(DAY - TICK);
+    assert_eq!(p.tasks.turn.next(), Next::Idle);
+    p.advance(TICK);
     assert!(matches!(p.w.health(), Health::Degraded { .. }));
-    p.tick();
+    p.repair_turn();
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
+    assert!(!any_open(&p) && matches!(p.w.health(), Health::Ok));
 }
 
 impl Pair {

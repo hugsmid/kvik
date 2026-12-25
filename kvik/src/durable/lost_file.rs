@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, Loss};
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
@@ -159,8 +159,9 @@ impl Writer {
                 .map(|(_, n)| *n)
                 .sum()
         });
+        let (identity, extends) = identity_of(d.appender().catalogue(), f, (first, last));
         let lost = LostRange {
-            identity: first,
+            identity,
             first,
             last,
             file_id: f.file_id,
@@ -171,7 +172,7 @@ impl Writer {
             id_floor: 0,
             time_before: None,
             time_after: None,
-            extends: false,
+            extends,
             stamp: None,
             positions: Some(positions),
         };
@@ -375,6 +376,23 @@ fn naming(c: &Catalogue, f: FileRef) -> BTreeSet<Position> {
         .filter(|l| l.files.iter().any(|x| x.file == f))
         .map(|l| Position::new(l.identity().0, l.identity().1))
         .collect()
+}
+
+/// The identity a lost range of `f` over `first..=last` takes, and whether a loss has it already (`docs/spec.md` §3
+/// Order of a start, step 4; Q-13109). A file lost again keeps its own: a copy is swapped in only while every loss
+/// naming it holds it lost.
+pub(super) fn identity_of(
+    c: &Catalogue,
+    f: FileRef,
+    (first, last): (RecordPosition, RecordPosition),
+) -> (RecordPosition, bool) {
+    let own = naming(c, f).first().map(|p| (p.generation, p.sequence));
+    let meets = |l: &&Loss| {
+        let (a, z) = l.extent();
+        a <= last && first <= z
+    };
+    own.or_else(|| c.losses().filter(meets).map(Loss::identity).min())
+        .map_or((first, false), |i| (i, true))
 }
 
 /// The files `c` knows that this run marked damaged.

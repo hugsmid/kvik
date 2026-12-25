@@ -132,6 +132,24 @@ fn the_turn_is_idle_before_the_wait_and_reads_no_log() {
 }
 
 #[test]
+fn the_turn_closes_a_loss_whose_repair_done_was_refused_its_record() {
+    let (r, _) = on_clock("turn-noted", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    let mut t = turn(&w);
+    assert_eq!(t.next(), Next::Idle);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    slot.wait().unwrap().set_synced(Box::new(|| (0, 0)));
+    w.repair_done(id).unwrap_err();
+    assert_eq!(closings(&w), 0);
+    slot.wait().unwrap().set_synced(Box::new(|| (0, u64::MAX)));
+    assert_eq!(t.next(), DUE, "before the wait");
+    step_until_free(&mut t);
+    assert_eq!(closings(&w), 1);
+    assert_eq!(t.next(), Next::Idle);
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn the_turn_writes_nothing_under_manual() {
     let manual = RepairConfig::default().acknowledge(RepairAcknowledge::Manual);
     let (r, clock) = on_clock("turn-manual", manual);

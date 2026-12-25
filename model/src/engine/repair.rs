@@ -141,7 +141,7 @@ impl Model {
             .disk
             .lost_records()
             .into_iter()
-            .filter(|r| r.identity == l.identity)
+            .filter(|r| l.identities().any(|i| i == r.identity))
             .map(|r| r.at);
         let lost: BTreeSet<FileId> = self
             .disk
@@ -299,13 +299,8 @@ impl Model {
         let restored: Vec<(Loss, u64)> = self
             .losses()
             .into_iter()
-            // By state: a closed loss whose finding is unseen reads as not
-            // acknowledged (Q-7030) and stays closed (Q-246).
-            .filter(|l| {
-                l.kind == LossKind::DataLost
-                    && l.recorded
-                    && !matches!(l.state, Some(LossState::Closed(_)))
-            })
+            // A closed loss stays closed (Q-246).
+            .filter(|l| l.kind == LossKind::DataLost && l.recorded && !l.acknowledged)
             .filter(|l| {
                 !lost
                     .iter()

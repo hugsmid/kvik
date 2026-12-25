@@ -1088,7 +1088,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
     CursorWriteSlow { consumer: String, waited: Duration },  // a cursor file write, or a wait for one, over a second; the longest (Q-13319)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
-    CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
+    CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until its copy is swapped in, it is made again or the process restarts, after which its next read finds the damage again
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247); losses a restore carried from its source are not counted (Q-13815)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
@@ -1136,9 +1136,11 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
     // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
     // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. A finding two losses share names the last of them in `loss`,
+// CorruptionReport: `found_at` Q-7340; `repaired` Q-7341: the file has its copy, or a file made again from its inputs
+// took its place (Q-13113). A finding two losses share names the last of them in `loss`,
 // and acknowledging that one names it seen; for a compacted file lost under two, either does (Q-13601).
-// acknowledge_corruptions leaves out an id no record shows (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
+// acknowledge_corruptions leaves out an id no record shows (Q-7342); acknowledge_losses writes one manifest record, and
+// ends a repair_done of the losses it closes (Q-13714). A reader process takes the repair keys of its own
 // ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
 // (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing
 // records of outcome 1, also after the swap that brings the last file back (Q-249), then of outcome 2: at a start that
@@ -1308,7 +1310,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   finds, and a range found with no record names none there. Acknowledgements and closing records
   of every identity folded into a loss close it while together they cover its whole range, and each such identity
   keeps its own corruption in the repeated-corruption count (Q-1108). `acknowledge_losses` names a loss by its
-  `identity`; an identity in `absorbed` acknowledges nothing. When the loss reports cannot be read (the
+  `identity`; an identity in `absorbed` acknowledges nothing, and ends no stage in `repair_done` (Q-13713). A file
+  recorded lost over a loss's range grows that loss under its identity, which may then lie above `first` (Q-13109);
+  `CorruptionReport::loss` always names a reported identity. When the loss reports cannot be read (the
   mark or the manifest unreadable), `losses()` returns those the process already holds and health is at least
   `Degraded` with `LossesUnknown`, never `Ok` (spec §11 Health, Q-201). A sealed segment that disappears with no
   manifest record naming its removal is a loss only where a reader of the process had read from it: that reader's

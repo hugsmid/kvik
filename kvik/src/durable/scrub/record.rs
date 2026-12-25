@@ -141,13 +141,11 @@ impl Scrub {
         if finding {
             let new = if key.kind == kind::COMPACTED {
                 let f = (key.generation, key.file_id);
-                let new = self.latch.damage(f).is_none();
                 self.latch.mark_damaged_at(
                     f,
                     entry.repairs,
                     "the scheduled check read a hash other than the catalogue's twice".into(),
-                );
-                new && self.latch.damage(f).is_some()
+                )
             } else {
                 s.damaged.insert(key.file_id, entry.item).is_none()
             };

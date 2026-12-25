@@ -11,6 +11,7 @@ mod base;
 mod crashes;
 mod grown;
 mod histories;
+mod old_store;
 mod restarts;
 mod rows;
 mod seen;
@@ -125,6 +126,11 @@ impl Tasks {
     /// The chunk job from a plan to its next wait.
     fn job_turn(&mut self) {
         self.job.replan();
+        self.job_runs();
+    }
+
+    /// The chunk job, as its thread asks it, to its next wait.
+    fn job_runs(&mut self) {
         for _ in 0..1_000 {
             if self.job.next() == Next::Idle {
                 return;
@@ -287,12 +293,10 @@ impl Pair {
     /// Records the file of `role` lost; returns the loss's identity.
     fn record_lost(&mut self, role: usize) -> Position {
         let (f, call) = (self.file(role), self.call(role));
-        let (joins, at) = (self.joins(role), self.range(role).0);
-        let starts = |l: &LossReport| l.identity < at && Some(at) <= l.last;
-        let below = self.w.losses().iter().any(|l| l.recorded && starts(l));
-        let lost = self.w.record_file_lost(call);
-        // Under a loss that starts lower the file is recorded lost and the call still fails (Q-13109).
-        assert_eq!(lost.is_err(), below, "{lost:?}");
+        let (first, last) = self.range(role);
+        let lost = self.w.record_file_lost(call).unwrap().report;
+        assert!(lost.recorded && lost.first <= Some(first) && Some(last) <= lost.last);
+        assert!(self.w.losses().contains(&lost), "{lost:?}");
         self.twin.model.corrupt_hot(f.twin);
         let call = ModelCall {
             file: f.twin,
@@ -302,17 +306,8 @@ impl Pair {
         // No check reads a retired file.
         self.twin.model.disk.corrupt.remove(&f.twin);
         self.damaged.remove(&role);
-        if joins {
-            let at = self.twin.of(at);
-            let losses = self.twin.model.losses();
-            let holds = |l: &&Loss| l.recorded && l.first <= Some(at) && Some(at) <= l.last;
-            let identity = losses.iter().find(holds).unwrap().identity;
-            self.twin.taken_in.insert(at, identity);
-        }
         self.compare();
-        let losses = self.w.losses();
-        let holds = |l: &&LossReport| l.recorded && l.first <= Some(at) && Some(at) <= l.last;
-        losses.iter().find(holds).unwrap().identity
+        lost.identity
     }
 
     /// The first and last positions of the file of `role`.
@@ -355,7 +350,7 @@ impl Pair {
 
     fn repair_done(&mut self, identity: Position) {
         self.w.repair_done(identity).unwrap();
-        let p = self.twin.loss(identity);
+        let p = self.twin.of(identity);
         self.twin.model.repair_done(p).unwrap();
         // The call runs the whole step, which closes every loss that is due.
         self.twin.model.repair().unwrap();
@@ -364,7 +359,7 @@ impl Pair {
 
     fn acknowledge_losses(&mut self, ids: &[Position]) {
         self.w.acknowledge_losses(ids).unwrap();
-        let ids: Vec<P> = ids.iter().map(|p| self.twin.loss(*p)).collect();
+        let ids: Vec<P> = ids.iter().map(|p| self.twin.of(*p)).collect();
         self.twin.model.acknowledge_losses(&ids).unwrap();
         self.compare();
     }
