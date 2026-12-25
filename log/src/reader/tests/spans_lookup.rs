@@ -312,7 +312,7 @@ impl Fs for Watching {
             let left = |n: u64| n.checked_sub(1);
             let failing = &self.seen.failing;
             if failing
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, left)
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, left)
                 .is_ok()
             {
                 return Err(io::Error::other("a failed listing"));
