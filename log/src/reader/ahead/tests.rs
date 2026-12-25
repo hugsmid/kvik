@@ -1,26 +1,41 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use proptest::prelude::*;
 
 use super::*;
 use crate::fs::{DirEntry, FsFile, MemFs, Space};
-use crate::mark::{ResetStamp, encode_mark_file};
+use crate::mark::{MarkSlot, ResetStamp, encode_mark_file};
+use crate::reader::MARK_RETRIES;
+use crate::store::MARK;
 
 const ID: [u8; 16] = [3; 16];
 const GENERATION: u32 = 2;
 
-/// Names the files opened, found or not.
+/// A mark file with neither slot valid.
+const TORN: &str = "torn";
+
+/// Names the files opened, found or not, and gives [`TORN`] for the next `torn` opens of the mark.
 #[derive(Clone, Debug, Default)]
 struct Opens {
     inner: MemFs,
     opened: Arc<Mutex<Vec<String>>>,
+    torn: Arc<AtomicU32>,
 }
 
 impl Fs for Opens {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let left = self.torn.load(Ordering::Relaxed);
+        let torn = name == MARK && left > 0;
+        if torn {
+            self.torn.store(left - 1, Ordering::Relaxed);
+        }
         self.opened.lock().unwrap().push(name);
+        if torn {
+            return self.inner.open(&path.with_file_name(TORN), mode);
+        }
         self.inner.open(path, mode)
     }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -85,9 +100,15 @@ fn log(ends: &[u64]) -> Opens {
     };
     let at = Path::new("s").join(LOG_DIR).join(MARK);
     write(&fs, &at, &encode_mark_file([Some(mark), None]));
+    write(
+        &fs,
+        &at.with_file_name(TORN),
+        &encode_mark_file([None, None]),
+    );
     Opens {
         inner: fs,
         opened: Arc::default(),
+        torn: Arc::default(),
     }
 }
 
@@ -192,6 +213,15 @@ fn a_segment_missing_unused_or_with_a_damaged_header_leaves_it_to_the_next_one_u
 }
 
 #[test]
+fn a_mark_read_while_it_is_written_is_read_again() {
+    let fs = tens();
+    for (torn, past) in [(1, true), (MARK_RETRIES, true), (MARK_RETRIES + 1, false)] {
+        fs.torn.store(torn, Ordering::Relaxed);
+        assert_eq!(past_in(&fs, GENERATION, 0, 4), past, "{torn} torn reads");
+    }
+}
+
+#[test]
 fn a_log_that_does_not_read_is_not_past() {
     let fs = tens();
     for id in 7..=10 {
@@ -201,6 +231,13 @@ fn a_log_that_does_not_read_is_not_past() {
     let fs = tens();
     fs.inner.fail_reads(Some(".kvl"));
     assert!(!past_in(&fs, GENERATION, 0, 4), "a header that fails");
+    let fs = tens();
+    let asked = path(7).file_name().unwrap().to_string_lossy().into_owned();
+    fs.inner.fail_opens(Some(&asked));
+    assert!(
+        !past_in(&fs, GENERATION, 0, 4),
+        "a segment that fails to open"
+    );
     let fs = tens();
     let mark = Path::new("s").join(LOG_DIR).join(MARK);
     fs.inner.poke(&mark, 0, &encode_mark_file([None, None]));

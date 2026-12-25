@@ -127,30 +127,50 @@ fn a_tree_64_sealed_segments_behind_is_read_and_one_65_behind_is_not() {
     rig.w.shutdown().unwrap();
 }
 
+/// The files of the log opened since the last call.
+fn opened(fs: &Opens, rig: &ChunkRig) -> Vec<PathBuf> {
+    let log = rig.dir.join(LOG_DIR);
+    std::mem::take(&mut *fs.opened.lock().unwrap())
+        .into_iter()
+        .filter(|(p, _)| p.starts_with(&log))
+        .flat_map(|(p, n)| vec![p; n as usize])
+        .collect()
+}
+
+#[test]
+fn a_stretch_held_for_the_same_cut_opens_no_file_of_the_log() {
+    let rig = behind("segments-held", 2);
+    let fs = Opens::new(rig.fs.clone());
+    let r = reader_on(&rig, Arc::new(fs.clone()));
+    let v = r.snapshot().unwrap();
+    opened(&fs, &rig);
+    assert!(r.tree_at(&v).is_some());
+    assert!(!opened(&fs, &rig).is_empty(), "the stretch is read once");
+    assert!(r.tree_at(&v).is_some());
+    assert_eq!(opened(&fs, &rig), Vec::<PathBuf>::new());
+    rig.w.shutdown().unwrap();
+}
+
 #[test]
 fn a_passed_over_tree_opens_no_segment_above_its_checkpoint_but_one_header() {
     let rig = behind("segments-opens", SEGMENTS_MAX + 1);
     let fs = Opens::new(rig.fs.clone());
     let r = reader_on(&rig, Arc::new(fs.clone()));
-    let log = rig.dir.join(LOG_DIR);
-    let opened = || -> Vec<PathBuf> {
-        std::mem::take(&mut *fs.opened.lock().unwrap())
-            .into_iter()
-            .filter(|(p, _)| p.starts_with(&log))
-            .flat_map(|(p, n)| vec![p; n as usize])
-            .collect()
-    };
     let v = r.snapshot().unwrap();
-    opened();
+    opened(&fs, &rig);
     assert!(r.tree_at(&v).is_none());
-    let first = opened();
+    let first = opened(&fs, &rig);
     let segments = first.iter().filter(|p| p.extension().is_some()).count();
     assert_eq!((segments, first.len()), (1, 2), "and the mark: {first:?}");
     rig.emit(&[(0, -9, 0.25)]);
     let v = r.snapshot().unwrap();
-    opened();
+    opened(&fs, &rig);
     assert!(r.tree_at(&v).is_none());
-    assert_eq!(opened(), Vec::<PathBuf>::new(), "K is known to be too far");
+    assert_eq!(
+        opened(&fs, &rig),
+        Vec::<PathBuf>::new(),
+        "K is known to be too far"
+    );
     rig.w.shutdown().unwrap();
 }
 

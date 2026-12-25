@@ -3,17 +3,16 @@
 use std::io;
 use std::path::Path;
 
-use super::MARK_RETRIES;
 use super::files::read_upto;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
-use crate::mark::{MARK_LEN, MarkSlot, read_mark};
 use crate::name::SegmentName;
-use crate::store::{LOG_DIR, MARK};
+use crate::sealed_check::readable_mark;
+use crate::store::LOG_DIR;
 use crate::writer::Position;
 
-/// Whether more than `max` (1 or more) sealed segments below the mark's hold positions above `after`, by file id: an
-/// id without a file counts as one (Q-13735). `false` where that cannot be read.
+/// Whether more than `max` (1 or more) sealed segments below the mark's segment hold positions above `after`, by file
+/// id: an id without a file counts as one (Q-13735). `false` where that cannot be read.
 pub fn sealed_past(
     fs: &dyn Fs,
     dir: &Path,
@@ -31,7 +30,7 @@ fn past(
     after: Position,
     max: u64,
 ) -> io::Result<bool> {
-    let Some(mark) = mark(fs, &log.join(MARK), store_id)? else {
+    let Some(mark) = readable_mark(fs, log, store_id) else {
         return Ok(false);
     };
     if mark.generation != after.generation || mark.file_id <= max {
@@ -49,19 +48,6 @@ fn past(
         }
     }
     Ok(false)
-}
-
-/// The mark, read again while neither slot is valid (`format.md` A.10).
-fn mark(fs: &dyn Fs, path: &Path, store_id: &[u8; 16]) -> io::Result<Option<MarkSlot>> {
-    for _ in 0..=MARK_RETRIES {
-        let bytes = read_upto(&*fs.open(path, OpenMode::Read)?, MARK_LEN)?;
-        match read_mark(&bytes, store_id) {
-            Ok(Some((_, m))) => return Ok(Some(m)),
-            Ok(None) => std::thread::yield_now(),
-            Err(_) => return Ok(None),
-        }
-    }
-    Ok(None)
 }
 
 /// The `base_sequence` of the segment `name`; `None` when it is absent, was never in use or its header is not valid.

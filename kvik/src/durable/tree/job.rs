@@ -98,8 +98,8 @@ pub(crate) struct Job {
     /// What `behind` reads, copied from `state` after each step and settle batch so that a health call never waits on
     /// the state lock a settle holds (Q-3550).
     health: Mutex<Health>,
-    /// The ends of the newest segments sealed by this process ([`pace`]); apart from `state`, which a settle holds
-    /// for long.
+    /// The ends of the newest segments sealed by this process ([`pace`]); under its own lock, not
+    /// `state`'s, which a settle holds for long.
     seals: Mutex<BTreeSet<LogPos>>,
     /// A `settle` in progress and its waiters (Q-3450).
     settle: settle::Settle,

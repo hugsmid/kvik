@@ -1,5 +1,5 @@
-//! When a checkpoint is due by the positions or the sealed segments above K, how far behind a start keeps its tree, and whether a checkpoint's writes
-//! fit on the disk (design 7.1b A2.3 (e), (f), A1.9).
+//! When a checkpoint is due by the positions or the sealed segments above K, how far behind a start keeps its tree, and
+//! whether a checkpoint's writes fit on the disk (design 7.1b A2.3 (e), (f), A1.9).
 
 use std::time::Duration;
 

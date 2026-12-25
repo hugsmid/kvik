@@ -586,6 +586,39 @@ mod tests {
         }
     }
 
+    fn root(checkpoint: LogPos, reset: ResetStamp) -> Root {
+        Root {
+            header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 2, 3, 0, [7; 16]),
+            seq: 3,
+            checkpoint,
+            lost: 0,
+            reset,
+            next_file_id: 9,
+            floor: 0,
+            levels: kvik_tree::LEVELS.to_vec(),
+            parts: Vec::new(),
+            covered: Vec::new(),
+            floors: Vec::new(),
+            retired: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_refused_checkpoint_is_asked_about_again_only_under_another_reset_stamp() {
+        let k = LogPos {
+            generation: 2,
+            sequence: 100,
+        };
+        let stamp = |nonce| ResetStamp { sequence: 5, nonce };
+        let mut c = Cache::new(1);
+        c.hold(root(k, stamp(9)));
+        c.refused = Some(k);
+        c.keep_under(stamp(9));
+        assert_eq!(c.refused, Some(k));
+        c.keep_under(stamp(10));
+        assert_eq!(c.refused, None);
+    }
+
     #[test]
     fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
         let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
@@ -605,20 +638,7 @@ mod tests {
             durable: at(2, 100),
             stamp,
         };
-        let fit = Root {
-            header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 2, 3, 0, [7; 16]),
-            seq: 3,
-            checkpoint: at(2, 100),
-            lost: 0,
-            reset: stamp,
-            next_file_id: 9,
-            floor: 0,
-            levels: kvik_tree::LEVELS.to_vec(),
-            parts: Vec::new(),
-            covered: Vec::new(),
-            floors: Vec::new(),
-            retired: Vec::new(),
-        };
+        let fit = root(at(2, 100), stamp);
         assert!(fits(&fit, [7; 16], &cut, &[]));
         assert!(!fits(&fit, [8; 16], &cut, &[]), "another store");
         type Alter = fn(&mut Root);

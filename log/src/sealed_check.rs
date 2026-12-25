@@ -291,7 +291,7 @@ pub fn check_near(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
 }
 
 /// The mark, read again while it is torn, as a reader does (`format.md` A.10).
-fn readable_mark(fs: &dyn Fs, log_dir: &Path, store_id: &[u8; 16]) -> Option<MarkSlot> {
+pub(crate) fn readable_mark(fs: &dyn Fs, log_dir: &Path, store_id: &[u8; 16]) -> Option<MarkSlot> {
     let path = log_dir.join(crate::store::MARK);
     for _ in 0..=crate::reader::MARK_RETRIES {
         let bytes = crate::mark::read_file(fs, &path).unwrap_or_default();
