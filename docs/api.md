@@ -1336,12 +1336,12 @@ only, boxed `Send` futures):
   that lists more log segments than a manifest holds fails as `RestoreFailed` with both sizes in the reason, after the
   claim (`RecordTooLarge`; Q-13746). An unfinished restore is resumed by calling `Store::restore` again (Q-164 (c)).
   `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second restore of it
-  fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory `NotEmpty`. It returns once every file of the record's fetch set is installed
-  or recorded lost and the generation's first mark is written, in every mode; a call cut short before the mark is
-  finished by calling again. A transient sink fault is retried for as long as it lasts. A directory holding a restore of
-  the other mode is `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is
-  fetched. `NotEmpty`: the directory holds files and no restore record. `Superseded`: another restore claimed a higher
-  generation. `Drill`: the call is refused in a drill's store.
+  fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory `NotEmpty`. It returns
+  once every file of the record's fetch set is installed or recorded lost and the generation's first mark is written, in
+  every mode; a call cut short before the mark is finished by calling again. A transient sink fault is retried for as
+  long as it lasts. A directory holding a restore of the other mode is `RestoreFailed { file_id: 0, .. }` naming both
+  modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
+  record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's store.
 - **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
   same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
   drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the

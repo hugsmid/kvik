@@ -1115,11 +1115,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   A record must fit one block (A.2 sizes), which holds at most 131,070 log segments, fewer with compacted files. A
   longer one is written in **parts** (Q-292, Q-13743): n consecutive `0x25` records of one restore, 1 to n in order, each
   with field 19, read as one record. The 1 GiB a manifest may be bounds them all together (Q-13746).
-  Every part repeats fields 1 to 4, and field 10 in a drill's record, with equal values. The entries of fields 5 to 9 and
-  14 to 16 are split over the parts in order, a field 15 entry in the part of the field 14 entry it names and a field 16
-  entry in the part of the field 9 file it names, so each part keeps every rule above by itself and so do the joined
-  lists. Fields `0x8001` and `0x8002` are in part 1. A record that fits is written without field 19, and one without it is
-  whole.
+  Every part repeats fields 1 to 4, and field 10 in a drill's record, with equal values. The entries of fields 5 to 9
+  and 14 to 16 are split over the parts in order, a field 15 entry in the part of the field 14 entry it names and a
+  field 16 entry in the part of the field 9 file it names, so each part keeps every rule above by itself and so do the
+  joined lists. Fields `0x8001` and `0x8002` are in part 1. A version that adds a critical field to this record writes
+  it in part 1 as well, wherever else it is, since a restore looks at part 1 alone before it claims (Q-13541). A record
+  that fits is written without field 19, and one without it is whole.
   The parts are folded at the last one's epoch. A manifest that ends inside a run, a record of another kind inside it, a
   part missing, repeated or out of order, and parts that differ in n or in a repeated field are refused: a generation
   whose parts are not all there has no restore record, and no reader takes a part for a whole one. A rebuild carries the
@@ -1617,19 +1618,19 @@ reader finds the next. Fields whose flag is clear are zero.
 health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
 `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
 roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the store's reasons, set
-by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
-and clears it only after a whole status interval without it; 32 the
-store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
-`record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
-2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
-unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
-behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
-manifest held, 21 restore limit near, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
-queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
-segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
-11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
-its interval (or with no interval) says nothing about the writer: it may have stopped, crashed or turned read-only,
-after which it writes no file; a reader ignores its pressure flag and its level.
+by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set,
+wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure and clears it only after a
+whole status interval without it; 32 the store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count
+`u32`; 40 counter count `u32`; 44 reason `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code
+`u16`, 2 reserved; codes 1 data lost, 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt,
+7 segment damaged, 8 segment unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable,
+13 tree behind, 14 compaction behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused,
+19 listing blocked, 20 manifest held, 21 restore limit near, `0xffff` other. Counter (16): id `u16`, 6 reserved, value
+`u64`, in strictly ascending id; ids 1 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50,
+p99 and largest (ns), 9 sealed segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log
+directory cannot list; 8 and 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by
+`created_at`, than twice its interval (or with no interval) says nothing about the writer: it may have stopped, crashed
+or turned read-only, after which it writes no file; a reader ignores its pressure flag and its level.
 
 **Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
 is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set

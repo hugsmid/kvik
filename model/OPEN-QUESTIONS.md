@@ -17022,7 +17022,8 @@ longer holds to the letter; its rule does, since the claim is still put before a
 look is at epoch 1 also where a whole rebuilt manifest follows it; the read after the claim decodes every record listed,
 that one included, so it would fail there too. The record, up to 16 MiB, is fetched once: the read after the claim takes
 the bytes got here and judges them as it would its own. A retry has its claim, does not look and fetches the record
-itself. Of a restore record in parts the look sees the first alone. Pinned in `backup/tests/restore_parts.rs` as
+itself. Of a restore record in parts the look sees the first alone, so a version that adds a critical field to the
+record writes it in part 1 as well (`format.md` A.14 `0x25`). Pinned in `backup/tests/restore_parts.rs` as
 `the_record_looked_at_before_the_claim_is_not_fetched_twice`.
 Pinned in `backup/tests/restore_guards.rs` as
 `a_restore_record_a_later_version_wrote_in_the_newest_generation_is_refused_before_a_claim`,
