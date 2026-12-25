@@ -245,7 +245,11 @@ fn a_stale_for_condition_on_a_released_series_resumes_as_stale_after_any_start()
     for start in ["from the log", "seeded", "from the log over a directory"] {
         match start {
             "from the log" => drop_directory(&r),
-            "seeded" => assert!(start_and_stop(&r)),
+            "seeded" => {
+                // The start before may have stopped before it wrote its directory.
+                start_and_stop(&r);
+                assert!(start_and_stop(&r));
+            }
             _ => crate::durable::seed::WHOLE.set(true),
         }
         let got = resumed(&r);
