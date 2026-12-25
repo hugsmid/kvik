@@ -124,7 +124,7 @@ impl Latch {
         }
     }
 
-    /// [`Latch::read_whole`] of each batch of `events`.
+    /// [`Latch::read_whole`] of each batch of `events`: each is compared with every range of `recorded`, few in a store.
     pub(crate) fn read_events(&self, recorded: &[LostRange], events: &[ReadEvent]) {
         if recorded.is_empty() {
             return;

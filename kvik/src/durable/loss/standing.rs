@@ -21,7 +21,7 @@ pub(super) struct Standing {
     /// The losses that stood while the tree's job read facts since that discard: nodes may leave them out unanswered.
     folded: Vec<(LogPos, LogPos)>,
     /// Losses withdrawn whose facts nodes may leave out though they read whole again (Q-13582, Q-13777), each with the
-    /// floor of the root the next discard published; none yet: `u64::MAX`.
+    /// floor of the root the next discard published; none yet: `u64::MAX`. One entry a withdrawal, kept for the run.
     returned: Vec<(LossReport, u64)>,
     recorded: Arc<[LostRange]>,
     /// Rises with every change to the losses found or recorded and to the marks of compacted files.

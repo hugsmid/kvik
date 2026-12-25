@@ -273,7 +273,7 @@ holds a position of its range and has not found that batch lost, nor passed it o
 those facts (Q-13773). A process that has not read the range counts it. The count describes the nodes, not the manifest
 now: it changes only with a new K, whose facts are read at a cut that has those records, or with a root that covers
 nothing. A reader takes a root only when its count over the manifest at its cut, at the root's K, equals `lost`;
-otherwise it takes an older root that fits, or facts. It takes no root of another floor than the newest one it can read:
+otherwise it takes an older root that fits, or facts. From its next listing on it takes no root of another floor than the newest one it can read:
 a discard has said that those nodes are wrong, even if the count comes back to theirs (Q-13776). A start or a checkpoint
 that finds them unequal discards the tree (`spec.md` §5.6). The four bytes were reserved and zero before, so a root
 written without the field reads as folded before any loss: with a recorded loss at or below its K the tree is rebuilt

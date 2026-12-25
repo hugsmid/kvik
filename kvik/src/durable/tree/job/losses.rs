@@ -102,7 +102,7 @@ impl Job {
         })
     }
 
-    /// Discards the started tree because the log above K was released (A2.3 (e)).
+    /// Discards the started tree because the log above K was released.
     pub(super) fn discard_released(&self, st: &mut State, now: Duration) -> Result<(), String> {
         let found = self.latch.found_ranges();
         let files = st.files.as_mut().expect("started");

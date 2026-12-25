@@ -408,7 +408,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13583 | §2.4, §11 Health; Q-12928 | How long a window's deferral lasts before it is a health reason (provisional, lead) |
 | Q-13584 | §5.6; Q-13287, Q-10445 | A found loss that live compacted files serve discards the tree (provisional, lead) |
 | Q-13773 | §5.6, §7; `format-tree.md` T.12; Q-12661 | A recorded region that reads whole again, and the tree (provisional, lead) |
-| Q-13774 | §7; Q-12671, Q-12661 | A scan or a reader that meets a recorded region that reads whole voids the series directories (provisional, lead) |
+| Q-13774 | §7; Q-12671, Q-12661 | A directory written above a recorded region that reads whole again is voided by the scan or reader that meets it (provisional, lead) |
 | Q-13775 | §5.6; Q-13773, Q-13288 | What the count of losses left out cannot tell (provisional, lead) |
 | Q-13776 | §5.6; Q-13582 | A loss answered but never recorded, whose region the next start reads whole (provisional, lead) |
 | Q-13777 | §5.6; Q-13582 | A loss the tree job folded without, withdrawn before a discard answered it (provisional, lead) |
