@@ -474,3 +474,26 @@ fn records_that_change_no_upload_look_at_no_entry() {
     m.refresh();
     assert_eq!(m.view.visited(), before);
 }
+
+#[test]
+fn records_that_stop_short_of_the_last_synced_epoch_load_the_view_again() {
+    let mut m = Rig::new();
+    m.seal(1);
+    m.see();
+    m.seal(1);
+    m.seal(1);
+    let last = m.truth.last_epoch();
+    assert!(!m.view.apply(&m.unseen[..1], last));
+    assert!(m.view.apply(&m.unseen, last));
+}
+
+#[test]
+fn a_file_whose_size_could_not_be_read_is_asked_again_until_it_is() {
+    let mut m = Rig::new();
+    m.seal(2);
+    m.refresh();
+    assert_eq!(m.view.queued(|d| (d.file_id == 1).then_some(5)), (2, 5));
+    assert_eq!(m.view.queued(|_| None), (2, 5));
+    assert_eq!(m.view.queued(|_| Some(7)), (2, 12));
+    assert_eq!(m.view.queued(|_| panic!("both sizes are known")), (2, 12));
+}

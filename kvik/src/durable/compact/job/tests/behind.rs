@@ -1,4 +1,4 @@
-//! Health says `CompactionBehind` only while a listed segment waits (Q-12794).
+//! Health says `CompactionBehind` only while a listed segment waits (Q-13789).
 
 use super::merges::{job_on, side_job, three_runs};
 use super::*;
@@ -153,6 +153,49 @@ fn a_segment_sealed_after_the_settle_began_still_counts_as_waiting() {
     settle(&mut job, &mut target);
     let since = lock(&job.report()).waiting_since;
     assert!(old < sealed_at && since == Some(sealed_at), "{since:?}");
+    assert_eq!(behind(&r, &job), Some(CompactionCause::Share));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_settle_counts_the_lag_of_a_newer_segment_from_this_start_at_the_earliest() {
+    let r = listed_store("behind-started");
+    let w = r.open(Job::ListOnly);
+    let series = define(&w);
+    let (r, w, mut job) = job_on(r, w);
+    job.settle_begin();
+    let mut target = Target::new(job.sealed_now().unwrap());
+    step_until(&mut job, "a run", |j| matches!(j.state, State::Run(..)));
+    seal_listed(&r, &w, series, 6);
+    let started = r.clock.wall().0 + 1;
+    job.settings.started = started;
+    settle(&mut job, &mut target);
+    assert_eq!(lock(&job.report()).waiting_since, Some(started));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_settle_with_the_planner_stalled_at_a_newer_segment_leaves_the_lag() {
+    let r = listed_store("behind-stalled-newer");
+    let w = r.open(Job::ListOnly);
+    let series = define(&w);
+    let (r, w, mut job) = job_on(r, w);
+    job.settle_begin();
+    let target = job.sealed_now().unwrap();
+    step_until(&mut job, "a run", |j| matches!(j.state, State::Run(..)));
+    let since = lock(&job.report()).waiting_since;
+    let old = r.segments();
+    seal_listed(&r, &w, series, 6);
+    let newer = r
+        .segments()
+        .into_keys()
+        .find(|n| !old.contains_key(n) && SegmentName::parse(n).is_some_and(|n| n.sealed));
+    let path = r.dir.join(LOG_DIR).join(newer.unwrap());
+    let len = r.fs.read(&path).unwrap().len();
+    r.fs.poke(&path, len - 40, &[0; 40]);
+    settle(&mut job, &mut Target::new(target));
+    assert!(since.is_some());
+    assert_eq!(lock(&job.report()).waiting_since, since);
     assert_eq!(behind(&r, &job), Some(CompactionCause::Share));
     w.shutdown().unwrap();
 }
