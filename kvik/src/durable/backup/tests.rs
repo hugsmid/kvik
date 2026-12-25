@@ -931,6 +931,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     assert!(s.stuck.is_none());
 }
 
+mod damaged_listing;
 mod drill;
 mod gauge;
 mod quarantine;
