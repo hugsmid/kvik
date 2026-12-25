@@ -96,17 +96,7 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
     let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
         return true;
     };
-    let Ok(entries) = fs.read_dir(&dir.join(kvik_log::store::LOG_DIR)) else {
-        return true;
-    };
-    let present: std::collections::BTreeSet<(u32, u64)> = entries
-        .into_iter()
-        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
-        .map(|n| (n.generation, n.file_id))
-        .collect();
-    kvik_log::manifest::listed_segments(&bytes, &read)
-        .iter()
-        .any(|s| !present.contains(s))
+    kvik_log::manifest::segment_gone(fs, dir, &bytes, &read)
 }
 
 /// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time,

@@ -1359,8 +1359,9 @@ deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
 
 **Released log** (Q-13619). A build from before `complete` wrote zero there and could leave the released facts' state
 out of a directory it wrote after a start over a released prefix; nothing else in the file tells. So a writer's start
-passes over a directory without `complete` where the manifest records a release, was rebuilt or does not read, and in
-a restored generation; the start reads the kept log, and the directory it writes, as every one written since, has the
+passes over a directory without `complete` where the manifest records a release, lists a segment that is not in `log/`
+(its release record may be lost), was rebuilt or does not read, where `log/` cannot be listed, and in a restored
+generation; the start reads the kept log, and the directory it writes, as every one written since, has the
 bit. Where nothing was ever released the start continues it as before. An earlier build does not read the bit: it
 continues the directory and writes zero again, so the next start judges its file again. A reader uses the directory
 either way: with none it would know no more of the released facts. A directory whose `through` is below the last

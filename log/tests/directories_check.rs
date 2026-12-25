@@ -421,6 +421,17 @@ fn a_series_directory_without_the_complete_bit_is_kept_only_where_nothing_can_ha
     assert!(kept(&r, 0, false));
     assert!(kept(&r, 1, true));
     assert!(!kept(&r, 1, false), "a restored generation");
+    let log = dir().join(kvik_log::store::LOG_DIR);
+    for complete in [false, true] {
+        let log = log.to_str().unwrap();
+        r.fs.fail_nth(
+            kvik_log::fs::FaultOp::ReadDir,
+            log,
+            0,
+            std::io::ErrorKind::Other,
+        );
+        assert_eq!(kept(&r, 0, complete), complete, "no listing of the log");
+    }
     rewrite(&r, &manifest, &[0xff; 128]);
     assert!(kept(&r, 0, true));
     assert!(!kept(&r, 0, false), "a manifest that does not read");

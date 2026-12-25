@@ -9,7 +9,7 @@ use crate::directory::logdir::LostEntry;
 use crate::directory::series::SeriesDirectory;
 use crate::directory::{self, DerivedError, Family, Frame, read_latest};
 use crate::fs::Fs;
-use crate::manifest::{RECORD_REBUILD, read_manifest, released_prefix};
+use crate::manifest::{RECORD_REBUILD, read_manifest, released_prefix, segment_gone};
 use crate::store::{MANIFEST, read_all};
 
 /// The positions of `through`'s generation at or below it that lost ranges cover, saturating at `u32::MAX` (A.18
@@ -69,7 +69,8 @@ pub fn kept_series(
     let (lost, released) = match read_all(fs, &dir.join(MANIFEST)) {
         Ok(b) => read_manifest(&b, store_id).map_or((Vec::new(), true), |m| {
             let rebuilt = m.records.iter().any(|r| r.record_type == RECORD_REBUILD);
-            let released = rebuilt || released_prefix(&b, &m).is_some();
+            let released =
+                rebuilt || released_prefix(&b, &m).is_some() || segment_gone(fs, dir, &b, &m);
             (lost_of(&m), released)
         }),
         Err(e) => (Vec::new(), e.kind() != std::io::ErrorKind::NotFound),

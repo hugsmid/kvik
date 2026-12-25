@@ -1,6 +1,11 @@
 //! The released prefix the residence records name (reader cuts 3.4, 3.5).
 
+use std::path::Path;
+
 use super::*;
+use crate::fs::Fs;
+use crate::name::SegmentName;
+use crate::store::LOG_DIR;
 
 /// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1 or 4, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
@@ -106,4 +111,18 @@ fn named_field_ids(list: &[u8]) -> Vec<u16> {
         .map(|(id, _)| id)
         .filter(|id| matches!(id, 1 | 4))
         .collect()
+}
+
+/// Whether a log segment the manifest lists is not in the log directory: released, by a residence record that survived
+/// or not. A directory that cannot be listed may lack one, so it answers `true` (Q-4532).
+pub fn segment_gone(fs: &dyn Fs, dir: &Path, bytes: &[u8], read: &ManifestRead) -> bool {
+    let Ok(entries) = fs.read_dir(&dir.join(LOG_DIR)) else {
+        return true;
+    };
+    let present: BTreeSet<(u32, u64)> = entries
+        .into_iter()
+        .filter_map(|e| SegmentName::parse(&e.name))
+        .map(|n| (n.generation, n.file_id))
+        .collect();
+    !listed_segments(bytes, read).is_subset(&present)
 }

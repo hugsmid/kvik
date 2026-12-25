@@ -14,7 +14,9 @@ use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
 mod released;
-pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
+pub use released::{
+    ReleasedPrefix, extend_released, released_prefix, released_segments, segment_gone,
+};
 
 /// An empty record.
 pub const RECORD_EMPTY: u8 = 0x20;
