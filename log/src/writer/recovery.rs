@@ -25,6 +25,7 @@ use crate::mark::{
     MARK_LEN, MarkSlot, ResetStamp, SLOT_OFFSETS, encode_mark_file, read_mark, read_slots,
 };
 use crate::name::SegmentName;
+use crate::reader::MAX_SEGMENT_FILE;
 use crate::scan::{
     HeaderState, ScanLimit, ScanReport, Tail, nonzero_end, scan, scan_ignoring_seal, scan_to_end,
 };
@@ -222,7 +223,7 @@ fn scan_segment(
     path: PathBuf,
     ignore_seal: bool,
 ) -> Result<Seg, StoreError> {
-    let bytes = store.read_file(&path)?;
+    let bytes = store.read_file(&path, MAX_SEGMENT_FILE)?;
     let id = SegmentIdentity {
         store_id: store.descriptor().store_id,
         file_id: name.file_id,
@@ -797,7 +798,7 @@ pub(super) fn start(
     {
         return Ok(read_only(fault(FaultOp::Sync, &log_dir, &e), report, halt));
     }
-    let manifest_bytes = store.read_file(&store.dir().join(MANIFEST))?;
+    let manifest_bytes = crate::manifest::read_path(&**store.fs(), &store.dir().join(MANIFEST))?;
     let manifest = read_manifest(&manifest_bytes, &store_id).map_err(manifest_error)?;
     // The registry file (A.16) is a derived file: its `through` is a source of F, and every id it names counts toward
     // the id floor (`spec.md` §2.1, §3 Recovery rule 3).
@@ -806,7 +807,7 @@ pub(super) fn start(
         .map(|(_, f)| f)
         .filter(|f| f.generation == g);
     let mark_path = log_dir.join(MARK);
-    let mark_bytes = match store.read_file(&mark_path) {
+    let mark_bytes = match crate::mark::read_file(&*fs, &mark_path) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
@@ -891,7 +892,7 @@ pub(super) fn start(
     let sealed_last = match (own_sealed.last(), trailer) {
         (Some(_), Some((id, t))) => Some((id, t.last_sequence, t.last_commit_time)),
         (Some((name, path)), None) => {
-            let bytes = store.read_file(path)?;
+            let bytes = store.read_file(path, MAX_SEGMENT_FILE)?;
             let id = SegmentIdentity {
                 store_id,
                 file_id: name.file_id,
@@ -1525,7 +1526,7 @@ pub(super) fn start(
                         match create_segment(&*fs, &req, halt) {
                             Ok(a) => a,
                             Err(CreateError::Fault(f)) => return ro(f, report),
-                            Err(CreateError::NoSpace) | Err(CreateError::Halted) => {
+                            Err(CreateError::NoSpace { .. }) | Err(CreateError::Halted) => {
                                 let e = io::Error::new(
                                     io::ErrorKind::StorageFull,
                                     "no space for the recovery entry's segment",

@@ -9,6 +9,8 @@ mod gives_way;
 mod losses;
 mod readable;
 mod reopen;
+mod tail;
+mod torn;
 mod world;
 
 use std::cell::RefCell;
@@ -59,7 +61,7 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
-        // At most 2,000 histories: the deep job's 30-minute limit.
+        // At most 2,000 histories: the deep job's time limit.
         .map_or(32, |n: u32| (n / 4).clamp(8, 2_000))
 }
 

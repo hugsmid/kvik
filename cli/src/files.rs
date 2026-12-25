@@ -137,6 +137,22 @@ pub fn reason_name(id: u16) -> String {
         reason::DISK_CRITICAL => "disk_critical".into(),
         reason::SEAL_BLOCKED => "seal_blocked".into(),
         reason::MANIFEST_REBUILT => "manifest_rebuilt".into(),
+        reason::SEGMENT_DAMAGED => "segment_damaged".into(),
+        reason::SEGMENT_UNREADABLE => "segment_unreadable".into(),
+        reason::STORAGE_SUSPECT => "storage_suspect".into(),
+        reason::LOSSES_UNKNOWN => "losses_unknown".into(),
+        reason::SET_ASIDE => "set_aside".into(),
+        reason::LOCAL_DATA_UNREADABLE => "local_data_unreadable".into(),
+        reason::TREE_BEHIND => "tree_behind".into(),
+        reason::COMPACTION_BEHIND => "compaction_behind".into(),
+        reason::DISK_FILLING => "disk_filling".into(),
+        reason::COMPACTED_FILE_DAMAGED => "compacted_file_damaged".into(),
+        reason::BACKUP_STALLED => "backup_stalled".into(),
+        reason::BACKUP_REFUSED => "backup_refused".into(),
+        reason::LISTING_BLOCKED => "listing_blocked".into(),
+        reason::MANIFEST_HELD => "manifest_held".into(),
+        reason::FILES_REFUSED => "files_refused".into(),
+        reason::MANIFEST_LONG => "manifest_long".into(),
         other => format!("reason_{other}"),
     }
 }
@@ -154,6 +170,18 @@ pub fn health_name(level: u8) -> String {
 /// Lower-case hex.
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The `N` bytes that exactly `2 * N` hexadecimal digits give.
+pub(crate) fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != 2 * N || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 #[cfg(test)]

@@ -220,11 +220,20 @@ pub enum ReaderError {
         /// The sealed bytes the reader would read.
         bytes: u64,
     },
-    /// A segment the reader must read was not found, under either extension.
+    /// A segment the reader must read was not found, under either extension, and no recorded losses hold all of it.
     #[error("segment {file_id} is missing")]
     SegmentMissing {
         /// Its file id.
         file_id: u64,
+    },
+    /// More file ids below the mark have no listed segment than a reader looks for by name in one pass (Q-13159):
+    /// the store is damaged, and every pass over it reports the same.
+    #[error("segments {from} to {to} are not listed, more than a reader looks for by name")]
+    GapTooLong {
+        /// The first file id not listed.
+        from: u64,
+        /// The last file id of the gap that passed the limit.
+        to: u64,
     },
     /// A segment the reader must read is absent and the manifest, read once more, names it released (reader cuts
     /// 3.5, RC-18): removed in order, never lost. The reader's cuts below `record` have ended.
@@ -335,8 +344,13 @@ pub enum ReadEvent {
     Corruption {
         /// The segment.
         file_id: u64,
+        /// The segment's generation, which every position lost in the region is of.
+        generation: u32,
         /// The region.
         region: InvalidRegion,
+        /// In a segment of a generation before the mark's, the last sequence it can hold that is in force: its last
+        /// or, if lower, the restored end's (`spec.md` §8 Restore). `None` where neither is known, and in the mark's.
+        through: Option<u64>,
     },
     /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
     Hole {
@@ -406,6 +420,8 @@ struct View {
     /// Batches whose last position is at or below this are passed over, their recovery entries included: what a
     /// series directory already holds ([`LogReader::start_after`]).
     floor: Position,
+    /// A pass reached its mark or `upto`: what is released above what was taken was written later (Q-13341).
+    caught_up: bool,
 }
 
 /// The bytes of the segment followed up to the mark, kept between refreshes so that a refresh reads and zeroes only
@@ -450,11 +466,13 @@ pub struct LogReader {
     /// What [`LogReader::lookup`] keeps of sealed segments' indexes and of segments' batches.
     caches: lookup::Caches,
     gone: segments::Gone,
+    /// [`segments::MAX_PROBES`]; lower in tests.
+    probe_limit: u64,
     verified: continuity::Verified,
     /// Per generation, the last sequence the caller serves from elsewhere ([`LogReader::serve_through`]).
     served: std::collections::BTreeMap<u32, u64>,
     closed: bool,
-    /// The update counter of the mark the last refresh read.
+    /// The update counter of the mark the last refresh read, under `state.stamp`; 0 when that refresh left some unread.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
     /// The counter of the last mark a read returned; see `files.rs` `not_older`.
@@ -516,6 +534,7 @@ impl LogReader {
             lost_stale: false,
             caches: lookup::Caches::default(),
             gone: segments::Gone::default(),
+            probe_limit: segments::MAX_PROBES,
             verified: continuity::Verified::default(),
             served: std::collections::BTreeMap::new(),
             closed: false,
@@ -605,9 +624,11 @@ impl LogReader {
     }
 
     /// Whether the mark changed since the last refresh read it, reading the mark alone: a refresh that finds it
-    /// unchanged reads no new batch. The manifest is not read, so a change to it alone is not seen.
+    /// unchanged reads no new batch. A power loss can take the counter back, so a mark under another reset stamp has
+    /// moved whatever its counter (Q-12961). The manifest is not read, so a change to it alone is not seen.
     pub fn mark_moved(&self) -> Result<bool, ReaderError> {
-        Ok(self.read_mark_held()?.counter != self.mark_counter)
+        let mark = self.read_mark_held()?;
+        Ok(mark.counter != self.mark_counter || mark.stamp != self.state.stamp)
     }
 
     /// Before the first refresh: starts the reader in the segment of the mark's generation that holds the position
@@ -628,10 +649,10 @@ impl LogReader {
             return Ok(false);
         }
         let next = after.sequence.saturating_add(1);
-        let mut bases = std::collections::HashMap::new();
+        let mut probed = lookup_at::Probed::default();
         let mut holding = None;
         for k in (mark.file_id.saturating_sub(2).max(1)..=mark.file_id).rev() {
-            match self.base_of(mark.generation, k, mark.file_id, &mut bases) {
+            match self.base_of(mark.generation, k, mark.file_id, &mut probed.bases) {
                 Ok(Some(b)) if b <= next => {
                     holding = Some(k);
                     break;
@@ -642,7 +663,7 @@ impl LogReader {
             }
         }
         if holding.is_none() {
-            holding = self.segment_holding(next, mark.generation, mark.file_id, &mut bases)?;
+            holding = self.segment_holding(next, mark.generation, mark.file_id, &mut probed)?;
         }
         if let Some(file_id) = holding {
             self.view = View {
@@ -661,7 +682,8 @@ impl LogReader {
     /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
     /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645), for its
     /// lookups too (Q-11700); returns the last position passed over. `None`, changing nothing, when that is not the
-    /// mark's generation, there is no later segment or its header cannot be read.
+    /// mark's generation, there is no later segment, one the manifest lists is absent before it (an id never used is
+    /// none) or its header cannot be read.
     pub fn start_past(
         &mut self,
         generation: u32,
@@ -671,21 +693,23 @@ impl LogReader {
             return Ok(None);
         }
         let mark = self.read_mark()?;
-        let next = file_id.saturating_add(1);
-        if generation != mark.generation || next > mark.file_id {
+        if generation != mark.generation || file_id >= mark.file_id {
             return Ok(None);
         }
-        let name = SegmentName {
-            generation: mark.generation,
-            file_id: next,
-            sealed: next < mark.file_id,
+        let Some((found, f)) = self.next_present(file_id, &mark)? else {
+            return Ok(None);
         };
+        let next = found.file_id;
+        if next > file_id + 1 {
+            let (bytes, m) = self.manifest_now()?;
+            let listed = crate::manifest::listed_segments(&bytes, &m);
+            let absent = (generation, file_id + 1)..(generation, next);
+            if listed.range(absent).next().is_some() {
+                return Ok(None);
+            }
+        }
         // An invalid header answers `None` here, as documented, not the search's error (Q-10842).
-        let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base(found, &*f)?,
-            None => None,
-        };
-        let Some(base) = base else {
+        let Some(base) = self.segment_base(found, &*f)? else {
             return Ok(None);
         };
         let after = Position {
@@ -856,6 +880,7 @@ impl LogReader {
         self.segment = held;
         self.complete = end == pass::End::Mark;
         self.view = view;
+        self.view.caught_up |= !more;
         // A refresh that stopped short of the mark has not read all it shows.
         self.mark_counter = if more { 0 } else { mark.counter };
         if self.lost_stale {
@@ -933,6 +958,7 @@ mod segments;
     expect(dead_code, reason = "lookups do not choose their segments by it yet")
 )]
 mod spans;
+mod start_at;
 #[cfg(test)]
 mod tests;
 
@@ -942,3 +968,4 @@ pub use lookup::{
 };
 pub use lookup_at::WantedAt;
 pub use manifest::{ManifestWitness, manifest_moved};
+pub(crate) use segments::MAX_PROBES;

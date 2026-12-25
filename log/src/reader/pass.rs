@@ -8,6 +8,7 @@ use super::{
 };
 use crate::batch::SegmentIdentity;
 use crate::content::BatchContent;
+use crate::error::FormatError;
 use crate::header::HEADER_LEN;
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -71,17 +72,22 @@ impl LogReader {
         view.generation = Some(mark.generation);
         // In the writer's process nothing below its durable position is rewritten (Q-704); a last batch in an
         // earlier segment is still checked, once, by name, so a segment removed under it is found missing (Q-951).
-        if !local
+        if (!local
             || view
                 .recent
                 .back()
-                .is_some_and(|fp| fp.file_id != mark.file_id)
+                .is_some_and(|fp| fp.file_id != mark.file_id))
+            && self.check_recent(view, events, held.as_ref(), mark)?
         {
-            self.check_recent(view, events, held.as_ref())?;
+            // The kept file holds zeros before the point the last pass read it from.
+            scratch.whole = None;
         }
         let mut listing = None;
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
+        // Caught up, but past more ids than are looked for by name (Q-13159).
+        let far = first != 0 && first_generation >= mark.generation && self.far(first, mark)?;
+        let last = mark.file_id;
         'pass: loop {
             // Resumed in an earlier generation's segment (a restored store): the ids up to the mark's are not all the
             // mark's generation, so the listing names them.
@@ -92,6 +98,13 @@ impl LogReader {
                             .to_vec()
                             .into_iter()
                             .filter(move |n| n.file_id >= first),
+                    )
+                } else if far {
+                    Box::new(
+                        self.listed(&mut listing, mark)?
+                            .to_vec()
+                            .into_iter()
+                            .filter(move |n| (first..=last).contains(&n.file_id)),
                     )
                 } else {
                     // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
@@ -106,6 +119,7 @@ impl LogReader {
                     }))
                 };
             let mut prev: Option<(u32, u64)> = None;
+            let mut absent: Option<(u64, u64)> = None;
             let mut pending: Option<(u64, u64)> = None;
             for name in names {
                 let file_id = name.file_id;
@@ -143,7 +157,15 @@ impl LogReader {
                     None => match self.probe(file_id, name.generation)? {
                         Some(o) => Some(o),
                         None if file_id == mark.file_id => None,
-                        None => continue,
+                        None => {
+                            // Q-13159, as `fill` counts them.
+                            let (from, n) = absent.map_or((file_id, 1), |(f, n)| (f, n + 1));
+                            if n > self.probe_limit {
+                                return Err(ReaderError::GapTooLong { from, to: file_id });
+                            }
+                            absent = Some((from, n));
+                            continue;
+                        }
                     },
                 };
                 let Some((n, f)) = opened else {
@@ -184,7 +206,11 @@ impl LogReader {
                             continue 'pass;
                         }
                     }
-                    pending = self.judge_gap(gap, n, prev, first != 0)?;
+                    // A first read in parts, its position still in an earlier generation, enters the released start of
+                    // this one as one pass does (Q-13341).
+                    let held = view.taken.max(view.floor).generation;
+                    let placed = first != 0 && (view.caught_up || held == n.generation);
+                    pending = self.judge_gap(gap, n, prev, placed)?;
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
@@ -201,19 +227,41 @@ impl LogReader {
                     path: path.clone(),
                     error,
                 };
-                let mut s = Scanner::resume(bytes, &id, limit, from)
-                    .map_err(refused)?
-                    .keeping_content();
+                let scanner = match Scanner::resume(bytes, &id, limit, from) {
+                    Ok(s) => Some(s.keeping_content()),
+                    // Re-sealed over its losses, the segment may end before the point a pass reached in it: nothing is
+                    // left in it, and the next segment's base judges what it lost.
+                    Err(FormatError::ScanPoint { .. })
+                        if whole && n.sealed && resumed.is_some() =>
+                    {
+                        None
+                    }
+                    Err(e) => return Err(refused(e)),
+                };
                 view.file_id = file_id;
                 view.segment_generation = n.generation;
                 view.resume = Some(from);
+                let Some(mut s) = scanner else {
+                    flush(&mut pending, n, events);
+                    continue;
+                };
                 loop {
                     let before = s.resume_point();
                     let Some(found) = s.next() else { break };
                     match found.map_err(refused)? {
                         Found::Region(region) => {
                             if view.regions.insert((file_id, region.start, region.end)) {
-                                events.push(ReadEvent::Corruption { file_id, region });
+                                let through = if n.generation < mark.generation {
+                                    self.in_force_through(n)?
+                                } else {
+                                    None
+                                };
+                                events.push(ReadEvent::Corruption {
+                                    file_id,
+                                    generation: n.generation,
+                                    region,
+                                    through,
+                                });
                             }
                         }
                         // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.
@@ -329,25 +377,19 @@ impl LogReader {
     /// remembered batch that does, and reads again from there; with none left, from the start of the oldest
     /// remembered batch's segment, where every recovery entry is applied again: the one the truncating start wrote
     /// voids the rest, and an earlier one may void batches that are intact, which are then returned again
-    /// (`spec.md` §3 Recovery).
+    /// (`spec.md` §3 Recovery). Returns whether it reads again.
     fn check_recent(
         &self,
         view: &mut View,
         events: &mut Vec<ReadEvent>,
         held: Option<&HeldSegment>,
-    ) -> Result<(), ReaderError> {
-        let Some(last) = view.recent.back() else {
-            return Ok(());
+        mark: &MarkSlot,
+    ) -> Result<bool, ReaderError> {
+        let Some(&last) = view.recent.back() else {
+            return Ok(false);
         };
-        if self.still_reads(last, held)? {
-            return Ok(());
-        }
-        // The segment of a batch returned below a mark read is gone: no removal is recorded yet (retention and
-        // compaction, roadmap 6.3b), and recovery deletes only segments holding no batch in use (Q-951).
-        if self.open_segment(last.segment)?.is_none() {
-            return Err(ReaderError::SegmentMissing {
-                file_id: last.file_id,
-            });
+        if self.still_reads(&last, held)? {
+            return Ok(false);
         }
         let mut keep = 0;
         for fp in &view.recent {
@@ -364,6 +406,15 @@ impl LogReader {
             },
             k => view.recent[k - 1].last,
         };
+        // Recovery deletes only segments holding no batch in use (Q-951), so one gone below the mark is missing, unless
+        // recorded losses hold all of it (Q-13146).
+        if self.open_segment(last.segment)?.is_none()
+            && !self.lost_up_to_next(view.recent.range(keep..), last.segment, above, mark)?
+        {
+            return Err(ReaderError::SegmentMissing {
+                file_id: last.file_id,
+            });
+        }
         if above < view.taken {
             events.push(ReadEvent::Void {
                 above,
@@ -387,6 +438,6 @@ impl LogReader {
                 view.resume = None;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

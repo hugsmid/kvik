@@ -11,8 +11,7 @@ pub(crate) struct Drill {
     env: Env,
     held: Mutex<Option<StoreDir>>,
     reader: Arc<DurableReader>,
-    generation: u32,
-    end: Position,
+    report: crate::RestoreReport,
     aside: kvik_log::setaside::SetAside,
     reports: Vec<SetAsideReport>,
 }
@@ -28,8 +27,8 @@ impl Drill {
         super::open::restore_before_store(&env.fs, &dir)?;
         let store = StoreDir::open(env.fs.clone(), &dir, None).map_err(|e| store_error(&dir, e))?;
         super::restore::manifest_intact(&*env.fs, &dir, &store.descriptor().store_id)?;
-        let restored = super::restore::opening(&env.fs, &dir)?
-            .filter(|r| r.drill)
+        let (restored, report) = super::restore::opening(&env.fs, &dir)?
+            .filter(|(r, _)| r.drill)
             .ok_or(OpenError::NotAStore)?;
         let aside = restored.start.set_aside.clone();
         let reports = set_aside::reports(&dir, &env, &aside).map_err(|e| OpenError::Io {
@@ -37,7 +36,9 @@ impl Drill {
             source: io::Error::other(e.to_string()),
         })?;
         kvik_log::sealed_check::check_store(&*env.fs, &dir).map_err(|e| store_error(&dir, e))?;
-        let reader = Arc::new(DurableReader::open(&dir, &env, READER_LEASE, READER_LEASE)?);
+        let reader = Arc::new(
+            DurableReader::open(&dir, &env, READER_LEASE, READER_LEASE)?.with_repair(config.repair),
+        );
         reader.refresh().map_err(|e| OpenError::Io {
             path: dir.clone(),
             source: io::Error::other(e.to_string()),
@@ -47,8 +48,7 @@ impl Drill {
             env,
             held: Mutex::new(Some(store)),
             reader,
-            generation: restored.start.generation,
-            end: restored.end,
+            report,
             aside,
             reports,
         }))
@@ -85,9 +85,9 @@ impl Drill {
         Stats {
             restore: RestoreStats {
                 drill: true,
-                generation: self.generation,
-                restored_end: Some(self.end),
-                ..Default::default()
+                generation: self.report.generation,
+                restored_end: Some(self.report.restored_end),
+                report: Some(self.report.clone()),
             },
             ..Default::default()
         }

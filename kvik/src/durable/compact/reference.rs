@@ -16,11 +16,12 @@ use kvik_log::fs::OpenMode;
 use kvik_log::scan::{HeaderState, ScanLimit, SealState, scan};
 
 use super::plan::Candidate;
-use super::run::{DATA_DIR, RunInput, info, rank, read_whole, tmp_path};
+use super::run::{DATA_DIR, RunInput, info, rank, tmp_path};
 use super::verify::{Anchors, Check, Expect, Written};
 use super::{
     Cause, KIND_LOG, Output, RunError, Stall, chunk_fact, entry_digest, fact_digest, period,
 };
+use kvik_log::fs::read_whole;
 
 /// One position of the inputs.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +136,10 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
                 cause,
             })
         };
-        let bytes = read_whole(&*input.fs.open(&c.path, OpenMode::Read)?)?;
+        let bytes = read_whole(
+            &*input.fs.open(&c.path, OpenMode::Read)?,
+            kvik_log::reader::MAX_SEGMENT_FILE,
+        )?;
         c.gaps.check_hash(&bytes).map_err(stall)?;
         let id = SegmentIdentity {
             store_id: input.store_id,

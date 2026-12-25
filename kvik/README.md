@@ -97,6 +97,8 @@ same errors):
   returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
+- **Tiers other than hot**: a `cold` path in `StoreConfig::tiers` is refused at open (`OpenError::Config`), and
+  `eviction_age` and `fill_threshold` are not used (Q-13028, Q-13235).
 - `SystemTz` reports the embedded tzdata as the release `"embedded"`; `StdFs::free_space` returns `Unsupported` on
   Windows; `SystemBootId` is `None` outside Linux (the durable backend then syncs the mark at every commit).
 
@@ -112,11 +114,10 @@ Model backend:
   exactly one series matches.
 - `export_orphaned` (`QueryError::NotAvailable`): the model has no orphaned facts.
 - Never produced: the `Unknown` live and condition states, `approximate_edges`, `displaced`, a trigger's value and
-  coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `loss_identities_rebuilt`, `WriteError::NotFinal`,
+  coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
   `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
-  time waited, `orphaned_facts`, and `evaluations_unknown` and
-  `transitions_not_delivered`, which are not reported at all.
+  time waited, and the counts of `Stats.delivery`, `transitions_not_delivered` among them.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
   the reference model's embedded tzdata rather than through `Env::tz`.
 - `DiskStats.free` and the disk marks (`limits.disk_low`, `limits.disk_critical`) are measured against the reference
@@ -156,7 +157,7 @@ Durable backend:
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller
   waits for it; a reader process, and a writer before its first such commit after opening, measure `now` less the
-  `received_at` of the live-state fact, as the model backend does after a restart (Q-16, Q-140). With the system clock
+  commit time of the live-state fact's batch, as the model backend does after a restart (Q-16, Q-140). With the system clock
   set back across the restart the backends differ: this one starts `now` again from the system clock, so the series
   reads fresh until that clock has passed the receipt by more than S; the model backend keeps its `now`, so its age
   goes on from there (Q-12981).
@@ -164,15 +165,14 @@ Durable backend:
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
 - A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
   the decision lock, so no later outcome depends on an entry that is not yet durable.
-- `acknowledge_losses` writes the acknowledgement to the manifest. `losses()` reads the manifest's
-  lost-range records and every recovery entry of the kept log.
+- `acknowledge_losses` writes one manifest record. `losses()` reads the manifest's lost-range records and every
+  recovery entry of the kept log.
 - Per-series counts of recorded, late and future facts are rebuilt at every open; duplicates,
-  refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps are not
-  counted.
+  refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps
+  are not measured: `ClockStats` stays at its default (Q-13032).
 - Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), `loss_identities_rebuilt`, the `Unknown` condition state,
-  `counter_regressions` and `SeriesStats.orphaned_facts` (orphaned facts are left out of every
-  view and returned by `export_orphaned`, but not counted yet).
+  it), the `Unknown` condition state, `Reason::ClockSkew` and `counter_regressions`. Orphaned
+  facts are left out of every view and returned by `export_orphaned`, but not counted.
 
 Different from `docs/api.md`:
 
@@ -206,7 +206,7 @@ Different from `docs/api.md`:
 - **Added**: `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
   `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
-  `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and
+  `ConsumerStats.cursor_age`, `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and
   `counter_regressions`, `IngestStats.waits`, and `Limits.consumer_queue` and `max_consumers` (keys of later
   sections that the backend needs).
 

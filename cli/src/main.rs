@@ -16,7 +16,8 @@ fn main() -> ExitCode {
     lower_priority();
     let store = std::env::var_os("KVIK_STORE").map(Into::into);
     let mut out = std::io::stdout().lock();
-    match kvik_cli::run(&args, store, kvik::env::Env::system(), &mut out) {
+    let env = kvik_cli::environment(&args, store.clone());
+    match kvik_cli::run(&args, store, env, &mut out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let code = e.exit_code();

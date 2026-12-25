@@ -193,6 +193,7 @@ pub(crate) fn error(e: km::engine::Error) -> Error {
             reason: other.to_string(),
         },
         E::Tree(km::tree::TreeError::UnknownZone(z)) => Error::UnknownZone(z),
+        E::Tree(km::tree::TreeError::Calendar(reason)) => Error::InvalidQuery(reason),
         E::BadConfirm => Error::BadConfirm,
         E::UnknownPoint => Error::UnknownPoint,
         E::Restoring => Error::Restoring,

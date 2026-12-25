@@ -70,6 +70,18 @@ fn advance_to(w: &World, t: i64) {
     ));
 }
 
+/// [`advance_to`] with the session called on the way, within the reader's `cut_max_age`, but not at `t`.
+fn called_to(w: &World, session: &mut LiveSession, held: &mut BTreeMap<LiveId, Held>, t: i64) {
+    const STEP: i64 = 1_200 * S;
+    while t - w.clock.wall().0 > STEP {
+        advance_to(w, w.clock.wall().0 + STEP);
+        if let Some(b) = session.next(Duration::ZERO).unwrap() {
+            apply(held, &b);
+        }
+    }
+    advance_to(w, t);
+}
+
 /// Opens each of `qs` in `session` and brings it to its first batch.
 fn open_all(
     w: &World,
@@ -252,9 +264,11 @@ fn now_passing_a_bucket_edge_and_a_period_end_falls_due_with_no_fact() {
     ));
     all_static(&s, &reads, &held);
     let end = T0 + 86_400 * S;
-    w.clock.advance(Duration::from_nanos(
-        u64::try_from(end - w.clock.wall().0).unwrap(),
-    ));
+    // A reading that still counts up to the period's end, and no fact after it.
+    called_to(&w, &mut session, &mut held, end - 60 * S);
+    put(&w, &s, ids[0], 0, 7.0);
+    drain(&w, &mut session, &mut held);
+    advance_to(&w, end);
     let b = session
         .next(Duration::ZERO)
         .unwrap()
@@ -264,11 +278,13 @@ fn now_passing_a_bucket_edge_and_a_period_end_falls_due_with_no_fact() {
         |(id, e)| *id == reads[1].0 && matches!(e, LiveEvent::Updated(Updated::Window { .. }))
     ));
     all_static(&s, &reads, &held);
-    w.clock.advance(Duration::from_secs(3600));
-    assert!(
-        session.next(Duration::ZERO).unwrap().is_none(),
-        "nothing left to fall due"
-    );
+    for _ in 0..3 {
+        w.clock.advance(Duration::from_secs(1_200));
+        assert!(
+            session.next(Duration::ZERO).unwrap().is_none(),
+            "nothing left to fall due"
+        );
+    }
 }
 
 /// Q-11503: between edges, with no fact for it, a consumer holds the chart judged at the last batch's `now`; the
@@ -436,8 +452,10 @@ fn the_range_end_alone_falls_due_when_no_bucket_starts_after_now() {
     apply(&mut held, &b);
     assert_eq!(events_for(&b, reads[0].0), 1);
     all_static(&s, &reads, &held);
-    w.clock.advance(Duration::from_secs(3600));
-    assert!(session.next(Duration::ZERO).unwrap().is_none());
+    for _ in 0..3 {
+        w.clock.advance(Duration::from_secs(1_200));
+        assert!(session.next(Duration::ZERO).unwrap().is_none());
+    }
 }
 
 /// Spec 6b: an interval reading counts once `t + d` has passed, so a bucket or period still changes up to its end
@@ -488,7 +506,7 @@ fn an_interval_series_falls_due_and_is_read_again_up_to_a_span_end_plus_its_leng
     apply(&mut held, &b);
     all_static(&s, &reads, &held);
     for t in [70, 3599, 3600, 3610, 3700] {
-        advance_to(&w, T0 + t * S);
+        called_to(&w, &mut session, &mut held, T0 + t * S);
         if let Some(b) = session.next(Duration::ZERO).unwrap() {
             apply(&mut held, &b);
         }

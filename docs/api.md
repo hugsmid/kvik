@@ -51,15 +51,15 @@ let store = Store::open(
         .create_if_missing(true)       // creates only in a missing or empty directory (format.md A.12)
         .log(LogConfig::default())     // segment size, seal interval, sync interval bounds, batch size, mark sync
         .limits(Limits::default())     // queue sizes, series ceiling, disk marks
-        .tiers(TierConfig::default())  // cold path, age and fill thresholds
+        .tiers(TierConfig::default())  // not used in this version; a cold path is refused (Configuration)
         .env(Env::system()),           // clock, file system, boot identity, tzdata, entropy
 ).await?;
 let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; may be another process; blocking
 store.shutdown().await?;                               // final sync, checkpoint if small, release the lock
 ```
 `Store::open` runs recovery and returns only when the log is consistent. It fails if another writer holds the
-directory, also in the same process (`OpenError::Locked`), if the store id of a file does not match, or if a file has
-a newer major format version or an unknown critical element. It also resumes a directory part-way through a restore
+directory, also in the same process (`OpenError::Locked`), if a sealed segment or
+the manifest is another store's (`Misnamed`, `Corrupt`), or if a file has a newer major format version or an unknown critical element. It also resumes a directory part-way through a restore
 (roadmap 8.3). A checksum-valid batch in an unsealed segment whose content does not decode does not refuse the start: it
 is handled as any other damage there (spec §3 Recovery rules 1 to 3), so below the durable mark its positions are a
 recorded loss (`data_lost`).
@@ -68,9 +68,9 @@ recorded loss (`data_lost`).
 else `OpenError::SiteZoneMismatch`. The zone is changed by `store.set_site_zone(zone, effective_from).await` (a
 site-zone entry, spec §5.7), and then in the configuration.
 
-**tzdata** (spec §5.7). The writer reads the host's release through `Env::tz` at open, about once a minute and at
-each local midnight. Whenever its release is not the version in force it writes a tzdata entry naming its own, at
-open before it accepts ingest and later without a restart, and rebuilds the affected calendar days. No open is
+**tzdata** (spec §5.7). The writer reads the host's release through `Env::tz` at open only in this version, so a new
+release takes effect at the next open (Q-13031). If it is not the version in force the open writes a tzdata entry
+naming its own, before it accepts ingest, and rebuilds the affected calendar days. No open is
 refused for a tzdata release: a reader, or a restore drill, computes calendar results with its own release from the
 UTC data, using a stored calendar node only where the node's recorded version is its own release. A writer that
 cannot write, and values other than calendar results in a reader of another release, are open (Q-93 in
@@ -113,7 +113,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 | `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). With a backup attached the bucket is checked on the same schedule (The check of the bucket, below); `None` turns that off too. Durable backend only |
-| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
+| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long, or one step of the uploads or of the check of the bucket that has run for this long without an answer, report `Reason::BackupStalled` (Q-13167); a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version, a record in the bucket that does not open, which the error names: Q-13168) reports it at once (Q-10245). Durable backend only |
 | `backup.sample_download` | `bool` | on | Whether each check of the bucket downloads and verifies one object (Q-12785). Off, the check still lists and looks up, and nothing proves that an object's content is whole. Durable backend only |
 | `tiers.cold`, `tiers.eviction_age`, `tiers.fill_threshold` | `Option<PathBuf>`, `Duration`, `f64` | `None`, 90 days, 0.7 | Not used yet, leave unset |
 
@@ -153,6 +153,10 @@ every `emit` and entry call takes: the first read of a segment after a start sca
 `segment_size`, about a second at 60 MB/s), later reads only the batches whose event times may hold the key and those
 appended since (`docs/measurements/store-emit-throughput.md`).
 
+No tier but hot is built: `StoreConfig::tiers` with a `cold` path is refused with
+`OpenError::Config { key: "tiers.cold", reason: "not supported yet" }` (Q-13028); `eviction_age` and `fill_threshold`
+are accepted, whatever their values, and not used in this version (Q-13235).
+
 Keys of later sections (leases, `mirror_path`) are listed by their items. One is
 fixed already but comes later, with no such key yet: `manifest.rebuild_wait` (roadmap 6.3),
 `RebuildWait::After(Duration)` (default 15 minutes) or
@@ -165,7 +169,8 @@ roadmap 8.5) are fixed too:
 | `repair.acknowledge` | `RepairAcknowledge::Automatic` or `Manual` | `Automatic` | `Manual`: a loss whose re-send stage has ended waits for `acknowledge_losses` |
 | `repair.resend_wait` | `Duration` | 24 h | 0: nothing listens for re-send requests, and stage 2 ends at once (Q-242) |
 | `repair.lost_tries`, `repair.lost_over` | `u32`, `Duration` | 3, 10 min | `lost_tries` ≥ 1; the scheduled check's lost-object rule, as `RestoreConfig::lost_tries` and `lost_over` (Q-82) |
-| `repair.suspect_after` | `u32` corruptions in a `Duration` | 2 in 30 days | ≥ 1. Comes later; no such key yet |
+| `repair.suspect_after` | `u32` | 2 | ≥ 1: this many corruptions within `repair.suspect_within`, seen or not, make the storage suspect (Q-247) |
+| `repair.suspect_within` | `Duration` | 30 days | below 292 years: the window of `repair.suspect_after`, back from now; a finding dated ahead of the clock counts within the same distance (Q-13815) |
 
 ## Core types (accepted at gate 3.3)
 ```rust
@@ -197,10 +202,10 @@ pub enum EmitError {               // per call
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
     ReadOnly(Fault), Closed,       // nothing was queued
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
-pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
-    SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
+pub enum OpenError { Locked, NotAStore, UnsupportedFormat { file, found, supported, offset, detail },
+    SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file },
     MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
-pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
+pub enum Fault { Io { op, path, kind }, SyncFailed { path }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -224,7 +229,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Misnamed { file, detail },     // a sealed segment whose header names another, found when the read first needed it (format.md A.12);
                                    // nothing was taken from it; the call fails again until the file is put right
-    Corrupt { file },
+    Corrupt { file },              // damage, more than 65,536 unlisted segments up to a mark whose own segment is gone among it (Q-13159)
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
@@ -247,7 +252,9 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
 - `Store` is `Clone + Send + Sync`; clones share the one writer. `Consumer` is `Send`, not `Clone`, and owns a share
   of the store. `Reader` is `Send + Sync` and owns its files; `store.reader()` gives one in process.
 - `shutdown(&self).await`: new calls on any clone return `Closed`; calls already queued are committed and
-  acknowledged; then the final commit, mark sync and cursor sync; the threads are joined and the lock released.
+  acknowledged; then the final commit and mark sync; the log's threads are joined; the cursor files are written; the
+  lock is released. A second open is refused as `Locked` until the cursor files are written. A confirmation that meets
+  a shutdown already begun returns `Closed` and is not kept, so what it confirmed may be delivered again (Q-13298).
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
 - Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
@@ -438,9 +445,10 @@ enum Live { Value(Fact), None, Unknown }
   and all carrying the same `cause` and `forget_above`. The consumer confirms the delivery id of the `last` part
   (confirming an earlier part does nothing); nothing further is delivered until then. `funnels` carries one
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
-- `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
-  it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
-  When a reset point lies between the cursor and the head, its `forget_above` is the lowest of theirs (Q-10448).
+- `CursorBehindLog`: the consumer's position is in a log segment released after compaction, also when nothing of the
+  position's generation is left (Q-4402); the durable backend sends it at the head with the state now and replays
+  nothing from a later position (chunk track design §6.2 C3e1, X-7). When a reset point lies between the cursor and the
+  head, its `forget_above` is the lowest of theirs (Q-10448).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -604,7 +612,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (roadmap 4.6). Roadmap 5.4 adds `live`, windows, `buckets` and calendar results, evaluated from the facts the
   reader holds (a tree checkpoint plus the log since it serves them from roadmap 7.1). A reader process keeps its
   own window clock, `now`, from its open. It has no instant of the writer's last commit, so it measures the live
-  staleness of an observed series from the receipt of the live-state fact, `now − received_at` (Q-140): it can say
+  staleness of an observed series from the commit time of the batch that holds the live-state fact (Q-140): it can say
   stale while the writer's process, refreshed by a late fact or a revision since, says fresh.
 - `reader.health()` reports what the files hold (loss reports), not the writer's counters.
 - From roadmap 9.0c a reader process holds per series the bounded latest-value state of the series directory
@@ -709,7 +717,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   across the bucket's start.
 - Data is stored in UTC; a zone only defines calendar days and months. `calendar` takes site-zone days as spec §5.7
   defines them, also across a zone change; `calendar_in` and calendar windows that name a zone use that zone
-  throughout, evaluated as a window over the UTC data (spec §5.7).
+  throughout, evaluated as a window over the UTC data (spec §5.7). A period or calendar window with an edge outside the
+  range of `Timestamp` (whole UTC days: 1677-09-22 to 2262-04-10) is `QueryError::Invalid`, in both backends (Q-13043).
 - `interval` is an error for a displaced reading (spec §5.4).
 - Every result type carries the flag `restoring` while a restore is bringing detail back (spec §8 Restore);
   `WindowResult.flags` also carries `approximate_edges`, with `from` and `to` giving the span evaluated (spec §6
@@ -841,7 +850,8 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   `to` the last released position and delivery goes on at `to + 1`; that span can be read by event time only
   (Q-8305). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
-  gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
+  gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013). So does
+  one whose reader passed over facts it had not read, their segments released or removed meanwhile (Q-13296).
 - `Facts` holds the static read of its selection, range and view (`Current` or `History`) at each batch's cut: its
   `Opened` carries no rows and tells the consumer to drop what it held; the rows follow in `Appended` batches of at
   most `max_rows`, in event-time, series, position order, every live read of the session going on meanwhile. Until
@@ -877,10 +887,12 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   (a `Latest`'s whole result; a `Tail`'s says it goes on from `above`); positions found lost, by the session's read,
   by another read of the process or recorded by a start, are `Gap { first, last }` (drop what is held between them;
   a `Latest` is opened again), in the batch that first could carry a fact inside them, a batch the row limit stops
-  included. An error of the shared read, such as `NotAvailable` for a segment that cannot be read (Q-951), is
-  returned by every `next` it lasts (Q-1016).
-- A session whose `next` was not called for `cut_max_age` is closed: its next call returns `Closed(Idle)` for each
-  live read. Dropping
+  included. Facts a reader passed over because their segments were released or removed before it read them are
+  `Lagged` to a `Tail`, and every other live read of the session is read again at that batch's cut: opened again, or a
+  `Latest` judged and an `At` answered again (Q-13296). An error of the shared read, such as `NotAvailable` for a
+  segment that cannot be read (Q-951), is returned by every `next` it lasts (Q-1016).
+- A session whose `next` was not called for `cut_max_age` is closed: its next call, whether or not anything else read
+  meanwhile, returns `Closed(Idle)` for each live read at once. A `next` still waiting counts as being called. Dropping
   the session cancels them all. The model backend computes each batch again from its head; it has no resets or
   losses and no pacing.
 
@@ -935,11 +947,16 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
                   used: Option<f64>, free: u64, days_left: Option<f32> },
         // spec §3 Disk space ladder: a report only; not listed while the low or critical mark holds on that file system
     SealBlocked { file_id: u64 }, SegmentDamaged { file_id: u64 }, SegmentUnreadable { file_id: u64 },
+    ListingBlocked { file_id: u64, waiting: u64 },
+        // a damaged or unreadable sealed segment that no manifest record lists, with `waiting` ≥ 1 sealed segments of
+        // its generation behind it: none of them is listed, so none is backed up, compacted or released (Q-13026).
+        // One per generation; a segment still being described raises nothing (Q-13229)
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
+    ManifestHeld { cause: ManifestHold /* Corrupt, Contradicts { detail: String }, CleanUp { error: String } */ },
+        // until the store opens again nothing is compacted, with compaction on or off (Q-13035)
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
     Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
-    RestoreFailed { file_id: u64, reason: String },
     SetAside(SetAsideReport),      // information, not degraded (Q-90)
     LossesUnknown { error: String },
     LocalDataUnreadable { readings: u64, deliveries: u64, evaluations: u64, regions: u64 },
@@ -948,12 +965,18 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     CompactionBehind { lag: Duration, cause: CompactionCause },
         // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
         // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
+    FilesRefused { free: u64 },    // the disk takes no new log segment though `free` bytes are free, as without inodes or over a quota (Q-13813)
+    ManifestLong { bytes: u64 },   // the manifest has 1 GiB or more, which every open reads; it is refused above 256 GiB (Q-13158)
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
-    StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
+    StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247); losses a restore carried from its source are not counted (Q-13815)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
-pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
+// The writer's status file (`format.md` A.18) carries these reasons as codes, so `kvik health` shows them from another
+// process. The command prints its table, then exits 1 while its reader's health, or a status file no older than twice
+// its interval, needs attention; a file that is stale, absent or partial fails nothing by itself (Q-13227).
+pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing,
+    ForeignClaim { generation: u32 } }   // non-exhaustive
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
 pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost | PossibleLoss */,
@@ -977,27 +1000,30 @@ pub fn repairs(&self) -> Repairs;                           // Store only; an It
                                                             // each new or changed one; None while none is open (Q-11890)
 pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError>;
 pub enum Alert { Corruption(CorruptionReport), StorageSuspect { corruptions: u32, within: Span },
-    Fault(Fault), BackupFailed { since: Timestamp } }
+    Fault(Fault), BackupFailed { since: Timestamp /* when the stall began, or of the first refusal in this process
+    since an attach last passed (Q-12746) */ } }
 pub enum CorruptionId { File { kind: u8, file_id: u64, epoch: Option<u64> /* its quarantine record; None until
     written */ }, Range(Position), ManifestRecord { epoch: u64 } }   // one per finding (`format.md` A.14)
 pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub loss: Option<Position>,
     pub repaired: bool, pub kept: Option<PathBuf> /* the damaged file kept beside its copy, relative to the store
     directory: data/<N>.damaged-<e> (Q-11113) */ }
-pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
+pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look. A Reader
+    // in another process gives Corruption and StorageSuspect only, the latter by its own ReaderConfig::repair; it
+    // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
+    // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
-// Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, LossReport.state (Copying by the writer, once a copy has
-// answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
-// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
-// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
-// after the swap that brings the last file back, Q-249). Not connected in this version: no store has a source of copies
-// yet, so no recorded loss is ever Copying and no swap restores one; ResendRequest (series
-// always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
-// lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
-// Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
-// 8.5c; record_file_lost and
-// lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
+// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
+// (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
+// ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
+// (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing
+// records of outcome 1, also after the swap that brings the last file back (Q-249), then of outcome 2: at a start that
+// can write, then from the maintenance thread, which looks about once a second, and at each tick (Q-12045). The model
+// backend has no thread and takes that step at its open and at each tick only (Q-12748). ResendRequest.series is None
+// until a segment's loss is recorded with its index; the model backend gives no receive times either. A loss whose lost
+// file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). Not connected in
+// this version: no store has a source of copies yet, so no recorded loss is ever Copying in the durable backend and no
+// swap restores one. record_file_lost and
+// lost_check also run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }   // new(file), setters
 pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }
@@ -1049,16 +1075,19 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
 //               start_whole /* the start read the log whole into memory, Q-752 */,
 //               start_seeded /* the start continued from the registry file and the series directory, spec §3 Order of a start */,
-//               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */ }
+//               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */,
+//               positions_above_seed: u64 /* positions between the last start's seed and the end of its log, lost ones
+//               and a recovery entry's own included: an upper bound on what it replayed; 0 with none, Q-12716 */ }
 // LogStats { /* comes later: acknowledged: Position, */ durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
 //            open_file_id, sealed_segments, bytes, sync_interval: Duration, sync_time: Option<Duration>,
-//            manifest_rebuilds, loss_identities_rebuilt, orphaned_label_entries /* spec §2.1 Labels */ }   ClockStats { jumps, last: Option<ClockJump> }
+//            manifest_rebuilds, orphaned_label_entries /* not built, spec §2.1 Labels */ }
+// ClockStats { jumps, last: Option<ClockJump> /* the model backend's only, Q-13032 */ }
 // DeliveryStats { refresh_errors /* reads of the log that failed, tried again */, corruptions /* invalid regions the
 //               delivery reader passed over */, slow_path /* reads of the log for facts outside the deliverer's recent
 //               window */, unchecked /* deliveries flagged `unchecked` */, evaluations_unchecked /* condition
 //               evaluations without every fact they rest on, delivered or not */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
-//               /* gate transitions judged during a catch-up and not delivered */, gates_reseeded /* starts whose gates
+//               /* gate and condition transitions judged during a catch-up and not delivered, below */, gates_reseeded /* starts whose gates
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
@@ -1070,7 +1099,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
 //               repairs_failed, repair_error: Option<String> /* quarantined files whose repair failed in this process,
 //               and why the last did, Q-7639 */, repairs_unavailable /* live quarantined files no repair can be formed
-//               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
+//               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release;
+//               its `step_errors` is `release_errors` */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
 //               (zero on the model backend)
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
@@ -1091,10 +1121,21 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
 //               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
 //               step failed; it never counts as a stalled backup */ }
-// RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
+// RestoreStats { drill, generation, restored_end: Option<Position>,
+//               report: Option<RestoreReport> /* as Store::restore returned it, Q-13038 */ }
+// queued_files and queued_bytes count every file with no copy: those the manifest lists and the sealed log segments it
+// does not list yet, a damaged one included, also while the sink fails (Q-13029, Q-13230). BackupStalled gives the same
+// count. queued_records is as of the last upload step
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
-                                                                   // refused (per Refusal), outranked_on_arrival, late, future, orphaned_facts,
-                                                                   // absent_supplied
+                                                                   // refused (per Refusal), outranked_on_arrival, late, future,
+                                                                   // absent_supplied, latest_t, counter_regressions /* the
+                                                                   // model backend's only */ (Q-13234)
+pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
+// ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels }
+// cursor_age: now less the commit time of the batch at the cursor; zero with nothing committed after it; None when that
+// batch cannot be found in the local log (released, lost, or a cursor before the first batch). A consumer whose funnels
+// match little has an old cursor without being behind: `catching_up` tells the two apart. No health reason names a
+// consumer that is behind (Q-13033, Q-13233)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against
@@ -1149,12 +1190,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
   second acknowledgement writes nothing. With no copy source configured a rebuild at a writer's open is final, and no
   `manifest.rebuild_wait` key exists yet (Q-8272).
-  While deep cannot be reached to tell whether a copy exists, it is the fault `ManifestCorrupt` for
+  Not built: asking deep for a copy before a rebuild, and `manifest.rebuild_wait`. As designed, while deep cannot be reached to tell whether a copy exists, the store is read-only for
   `manifest.rebuild_wait`, counted from each start once deep has been asked and failed. When the wait ends, or deep
   answers first, the store leaves `ReadOnly` by itself, the one fault that ends without a restart (it comes from no
   failed write). After the wait the manifest is rebuilt provisionally (`ManifestRebuilt { provisional: true }`), all
   uploads, evictions and removals are held until deep answers, and `acknowledge_manifest_rebuild` is refused with
-  `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy stays `ManifestCorrupt`.
+  `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy keeps it read-only.
   `settle` runs the summary tree's pending work at full speed, without the pacing that keeps it from the commit path,
   until the tree's checkpoint is at the durable cut read when the call began and its backfill covers every quarter-hour,
   then returns; paced maintenance resumes
@@ -1169,7 +1210,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   this process (Q-3582, Q-4084, Q-4201).
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
-  names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
+  names their identity are counted in the rebuild record.
   `durable` is the last synced position ("durable up to"). `acknowledged`, the last position acknowledged at either
   level, comes later with the `written` level (roadmap 5.5b) and will differ from `durable` only while flagged batches
   wait for their sync (spec §3 Commit); no such field exists yet. A recovery entry written while a series is at
@@ -1197,14 +1238,18 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   meanwhile the thread sleeps through commits, woken by a seal, a fault, a consumer taken, shutdown or once a second, Q-3270),
   or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
-- Clock jumps are statistics, each with its size; they are not a health reason.
-- Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per funnel,
-  `evaluations_unknown`, the evaluations skipped during a restore for lack of local detail (spec §6 Conditions), and
-  per condition funnel `transitions_not_delivered` while its consumer caught up (spec §4 Overflow), the gate counts
-of `DeliveryStats`, and restore
-  progress (files and bytes remaining), which is not a health condition (spec §8 Restore). Health reasons added by
-  their roadmap items (the enums are non-exhaustive): `restore_failed` (naming the file), the set-aside range of each
-  restore record, a tzdata change with both versions and the days rebuilt, per-consumer and backup reasons.
+- Clock jumps are a statistic, not a health reason: their number and the size of the last. The durable backend does not
+  measure them yet and leaves `ClockStats` at its default (Q-13032).
+- Every refusal, drop, repeat and delay the specification says is counted appears here. Statistics include, per
+  store, the gate counts of `DeliveryStats` and `transitions_not_delivered`: the transitions of gates and conditions
+  judged while their consumer was behind or its queue full, and not delivered (spec §4 Overflow), one total and not a
+  count per funnel (Q-13232). A condition's last skipped transition is counted once the consumer has re-attached
+  without being sent its state, so none is counted both delivered and skipped, and one still held back is not counted.
+  Not built, so not in the interface (the structs and enums are non-exhaustive, so each can be added): the count of
+  orphaned facts, per funnel the evaluations skipped during a restore
+  for lack of local detail (spec §6 Conditions), and restore progress (files and bytes remaining), which is not a health
+  condition (spec §8 Restore). Health reasons to come with their roadmap items: a tzdata change with both versions and
+  the days rebuilt, and reasons for a consumer.
 
 ## Backup and restore
 ```rust
@@ -1221,9 +1266,15 @@ pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, Inv
                      TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
-let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
-let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+let report: RestoreReport = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
+let report = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
+// Both take `impl Into<RestoreOptions>`: a mode alone, or with a store id for a bucket that holds several stores
+let report = Store::restore(dir, sink, Encryption::Key(key), RestoreOptions::new(RestoreMode::Drill).store_id(id)).await?;
+pub struct RestoreOptions { pub mode: RestoreMode, pub store_id: Option<[u8; 16]> }   // non-exhaustive; new(mode), From<RestoreMode>
 pub enum RestoreMode { Full /* default */, Drill }   // not Copy
+pub struct RestoreReport { pub store_id: [u8; 16], pub drill: bool, pub generation: u32, pub source_generation: u32, pub restored_end: Position,
+    pub last_commit: Option<Timestamp>, pub claims_passed_over: u32, pub marker_fallback: Option<MarkerFallback>, pub unnamed_files: u64 }   // non-exhaustive
+pub struct MarkerFallback { pub generation: u32, pub used: u64, pub passed_over: u64 }   // non-exhaustive
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
@@ -1271,7 +1322,15 @@ only, boxed `Send` futures):
   sink's queue is full) may be retried; a `put` that failed this way may have stored the object, and repeating it
   is safe. `BackupError::Sink` carries a `SinkError`.
 - **Restore.** A restore finds the store id by listing the bucket (keys start at the store id; there is no key
-  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one. A full restore probes the bucket
+  prefix) and fails with `NoStore` on none and `SeveralStores` on more than one, whose text gives the ids in
+  hexadecimal, at most 8, and the count of the rest. With `RestoreOptions::store_id` it restores that store and does
+  not list the bucket for others; `NoStore` then means that the bucket holds no `STORE` under that id, and an unfinished
+  restore of another store id in the directory is `RestoreFailed`. `attach_backup` refuses such a bucket all the same
+  (Q-13175). An object that does not open or decode fails the restore with its
+  key in the reason (`RestoreError::Envelope { key, source }`, `Record { key, source }`, and
+  `Object { key, source }` for one larger than the sink reads, reported as
+  `RestoreFailed { file_id: 0, reason }`; Q-13039), but for a marker, which is passed over, and a file, which is judged
+  lost. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
   `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
   (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
@@ -1282,6 +1341,16 @@ only, boxed `Send` futures):
   `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store.
+- **What a restore restored** (Q-13038). `Store::restore` returns a `RestoreReport`, and `Stats.restore.report` holds the
+  same for a store opened from the directory, also after a restore cut short and resumed: the store id, whether it was a
+  drill, the generation restored into and the one whose records were read, the restored end, and `last_commit`, the
+  commit time of the last fact restored. That is read from the last sealed log segment up to the restored end which is
+  in the directory, so a segment recorded lost gives way to the one before it, and it is `None` when none is there or that one cannot be read
+  (Q-13171). `claims_passed_over` counts the generations between the two that are taken and hold no
+  records. `marker_fallback` says that the latest last-uploaded markers could not be read, how many, and which one was
+  checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
+  left out (Q-613). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
+  nothing in the bucket to tell, so compare `last_commit` with the time expected (`SECURITY.md`).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
   go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
   `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
@@ -1309,27 +1378,31 @@ only, boxed `Send` futures):
   the bucket holds and names the missing records in `Prepared::earlier_state`; `MarkerMismatch { generation,
   sequence, marked, read }`, records read that end before those it names although both ends are listed;
   `MarkerUnreadable { generation, sequence, reason }`, no marker that opens, decodes and matches its key, or a latest
-  readable one of a later version (a marker that cannot be read is passed over for the one before it, reported in
-  `Prepared::marker_fallback`); `MarkerMissing { generation }`, a generation with records and no marker, unless
+  readable one of a later version (a marker that cannot be read is passed over for the one before it, at one read each
+  wherever its sequence lies (Q-13037), reported in `Prepared::marker_fallback`); `MarkerMissing { generation }`, a
+  generation with records and no marker, unless
   `RestoreConfig::accept_unmarked` (off by default) restores it without the check. A record the marker names that
   the listing does not show and `stat` reports is `ListingIncomplete`, retried; on the tenth consecutive `prepare`
   of one driver that finds it so (`MARKER_LISTING_TRIES`), `MarkerNotListed { generation, epoch, tries }`. The
   bound counts calls, so the caller paces its retries. Each is reported by `Store::restore` as the additive
-  `BackupError::Marker { generation, reason }`, and the switches reach it, with roadmap 8.3d (Q-961). The upload
+  `BackupError::Marker { generation, reason }`; the switches do not reach it yet (Q-961). The upload
   driver starts from the latest marker that can be read, passing over those that cannot as a restore does, and stops
   with `UploadError::MarkerVersion { sequence, version }` on a marker of a version it does not read met on the way.
   A full restore whose `prepare` fails after its claim, retried on the same driver, runs in the generation it claimed
   while no higher one is claimed; a new driver, or a new process, claims the next (Q-266).
-- **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
-  restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
-  the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
+- **Superseded writer.** The upload driver asks for the claim above its generation before each record upload, and
+  reads one that is there; once a restore has claimed one, every step fails with `UploadError::Superseded { by }` and
+  nothing more is uploaded, and the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
   reasons }` with `Reason::Superseded { generation }` among the reasons, `emit`, `define_series`, consumer writes and `shutdown` are refused with that fault,
   the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
   as after a disk fault. The state is not written down: after a restart the store takes ingest until
   `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
   in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
   restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
-  backup with a drill.
+  backup with a drill. Only a claim that opens under the store's key does this (Q-13036). With no such claim above, an
+  object under a claim's key that is none fails each step with `UploadError::ForeignClaim { generation, key }`: health
+  is `BackupStalled` at once with the key in its error, the store goes on taking ingest, and the uploads go on once the
+  object is gone. The engine never removes it; a store restored by an earlier build put its claim unsealed (Q-13172).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1353,8 +1426,10 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
 - **Refused buckets.** `attach_backup` probes the bucket (A.17) before its first upload, and a restore before it
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
-  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
-  bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
+  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing, ForeignClaim
+  { generation } }` (`BackupMissing`: the bucket holds no `STORE` while the manifest records a copy in it or a restore
+  from it; `ForeignClaim`: the object under the claim key of a generation above the store's is not a claim of this
+  store, Q-13173); a bucket holding a claim
   above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
   format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.
@@ -1448,9 +1523,28 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.
+- `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
+  directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
+  the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is
+  itself a link is followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
+- **Modes (Unix).** `StdFs`, and so `Env::system()`, creates a new store's files 0600 and directories 0700, a
+  restore's into a new directory included, so a store is private to its account whatever the umask allows. In a store
+  that exists the new files follow its `STORE` file: where that lets in more than its owner they take its mode, whatever
+  the umask, those the `kvik` command makes included, and otherwise they are private (Q-13157). An existing file or
+  directory keeps its mode. To make an older store private, stop its writer and take the others' access from every file
+  and directory (`chmod -R go= <dir>`): the files made later follow `STORE`. A reader that meets a file it may not read
+  reports `Io` with that file. For a store read under another
+  account, `Env::shared_files(self) -> Env` puts `SharedFs` in `fs`, which leaves the modes to the process's umask. Set
+  on a store that is private already, it reaches only the files made from then on: the older ones, `STORE` and the
+  directories need a `chmod`, as does a store restored without it. Under it a reader must still be able to write its
+  lease in `leases/`, which a umask of 022 does not allow another account. An `Fs` that wraps another forwards
+  `of_store`, or its files take the modes of the `Fs` it wraps. Set `shared_files`
+  on the writer (`StoreConfig::env`, or the `Env` of `Store::restore_in`) **and** on every reader
+  (`ReaderConfig::env`), since the writer reads each reader's lease: one it cannot read holds every file until it
+  expires, and is then removed. Windows gives new files their directory's access rules under either (Q-13041).
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
-  it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
-  long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).
+  it at open only in this version, as a reader does (spec §5.7): a long-lived `Store` or
+  `Reader` sees a host tzdata update only when it is opened again (accepted).
 - `Clock::synchronised` has no portable source without unsafe code: the system clock reports `true` unless the
   application supplies a probe (`SystemClock::with_sync_probe(impl Fn() -> bool)`); an accepted limit, documented.
 - The test implementations inject crashes at every write and sync, failed syncs, a full disk, clock jumps, a

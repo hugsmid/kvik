@@ -13,5 +13,6 @@ committed. Regenerate only after a deliberate format change:
 |---|---|---|
 | `empty.kve` | `<sid>/STORE` | empty: one empty chunk, 80 bytes |
 | `short.kve` | `<sid>/claims/00000001` | bytes 0 to 255, then ASCII `kvik`: one short final chunk |
+| `claim.kve` | `<sid>/claims/00000002` | a claim marker: generation 2, nonce `0x0102030405060708` |
 | `restated.kve` | `<sid>/log/00000001-0000000000000002-00000001.kvl`, a log segment's key at restatement 1 | ASCII `segment 2 of generation 1, restated once` |
 | `fuzz-seed.kve` | the fuzz target's object key | bytes 0 to 99, sealed under the fuzz target's key and store id (`kvik_backup::envelope::fuzz`), so a fuzz corpus starts from an object that opens |

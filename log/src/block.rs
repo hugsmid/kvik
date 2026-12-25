@@ -8,6 +8,10 @@ use crate::error::EncodeError;
 pub const BLOCK_HEADER_LEN: usize = 16;
 /// The largest `body_len`: 16 MiB.
 pub const MAX_BODY_LEN: u32 = 16 << 20;
+/// The longest file of a header and one block: the derived files (A.18), the store descriptor (A.12) with whatever
+/// skippable blocks follow its own, and the tree root (`format-tree.md` T.12).
+pub const MAX_BLOCK_FILE: u64 =
+    (crate::header::HEADER_LEN + BLOCK_HEADER_LEN) as u64 + MAX_BODY_LEN as u64;
 /// Block flag bit 0: a reader that does not know the type may skip the block.
 pub const FLAG_SKIPPABLE: u8 = 1;
 

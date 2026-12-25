@@ -480,7 +480,7 @@ Q-64, Q-70, §11 Health
 **Problem.** A.1's kinds lack: lease (F-5); calendar file (§5.1, F-16); revised-key index and version index (F-9);
 local restore record (F-7, §8 Restore drill); tree checkpoint bundle, which carries the registry, latest recorded `t`
 and lateness reference, revised-key and version indexes (F-7, F-17), possibly the routing table (Q-64), chunk indexes
-(Q-70) and the health counters "persisted with the checkpoint" (§11, `interval_displaced` §5.4); chunk index; the
+(Q-70) and the health counters "persisted with the checkpoint" (§11, displaced readings §5.4); chunk index; the
 deep tier's generation claim marker; the store descriptor (FC-3).
 **Scenario.** Item 4.6 writes a lease file. With no kind for it, the first implementation invents one that every
 later version must keep reading.

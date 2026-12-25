@@ -54,10 +54,12 @@ pub(super) fn compacted(
     if let Some(through) = passed_through
         && !released::covers(&*env.fs, dir, store_id, through)
     {
-        return Err(OpenError::RegistryMissing {
-            file: dir.join(kvik_log::store::LOG_DIR),
-            series: 0,
-        });
+        return Err(
+            unopened(env, dir, skipped).unwrap_or(OpenError::RegistryMissing {
+                file: dir.join(kvik_log::store::LOG_DIR),
+                series: 0,
+            }),
+        );
     }
     if let Some(through) = passed_through {
         super::passed::note_passed(decider, env, dir, store_id, latch, through);
@@ -73,5 +75,22 @@ pub(super) fn compacted(
     Ok(super::super::deliver::Below {
         rows: restored,
         latest,
+    })
+}
+
+/// The error of the first segment passed over that is there but may not be opened: no regular file (Q-13040) or shut to
+/// this account (Q-13157).
+fn unopened(env: &Env, dir: &Path, skipped: &[(u32, u64)]) -> Option<OpenError> {
+    skipped.iter().find_map(|&(generation, file_id)| {
+        let name = kvik_log::name::SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        let path = dir.join(kvik_log::store::LOG_DIR).join(name.to_string());
+        let source = env.fs.open(&path, kvik_log::fs::OpenMode::Read).err()?;
+        use std::io::ErrorKind::{InvalidInput, PermissionDenied};
+        matches!(source.kind(), InvalidInput | PermissionDenied)
+            .then_some(OpenError::Io { path, source })
     })
 }

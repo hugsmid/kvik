@@ -41,7 +41,8 @@ impl Reader {
     /// store must have been opened in this process (else
     /// [`OpenError::NotAStore`]); with the durable backend it reads the
     /// directory on `config.env`'s file system, in this process or another.
-    pub fn open(config: ReaderConfig) -> Result<Reader, OpenError> {
+    pub fn open(mut config: ReaderConfig) -> Result<Reader, OpenError> {
+        config.env = config.env.of_store(&config.dir);
         if config.cut_max_age.is_zero() {
             return Err(OpenError::Config {
                 key: "cut_max_age",
@@ -540,8 +541,13 @@ impl Reader {
         if let Some(error) = error {
             reasons.push(crate::health::Reason::LossesUnknown { error });
         }
-        if let ReaderInner::Process(r) = &self.inner {
-            reasons.extend(r.damage_reasons());
+        match &self.inner {
+            ReaderInner::Process(r) => {
+                reasons.extend(r.suspect());
+                reasons.extend(r.damage_reasons());
+            }
+            ReaderInner::Store(w) => reasons.extend(w.suspect()),
+            ReaderInner::Model(s) => reasons.extend(s.with(|s| s.suspect())),
         }
         if reasons.is_empty() {
             Health::Ok
@@ -550,10 +556,11 @@ impl Reader {
         }
     }
 
-    /// Every corruption nobody has named seen (spec §8 Attention).
+    /// What asks for a person (spec §8 Attention). A reader in another process reports corruptions and
+    /// `StorageSuspect`, by its own `repair` keys; it knows no fault and no backup.
     pub fn attention(&self) -> Vec<crate::health::Alert> {
         match &self.inner {
-            ReaderInner::Model(_) => Vec::new(),
+            ReaderInner::Model(s) => s.with(|s| s.attention()),
             ReaderInner::Store(w) => w.attention(),
             ReaderInner::Process(r) => r.attention(),
         }

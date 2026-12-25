@@ -106,6 +106,11 @@ fn ingest(r: &Rig, s: &Store, n: i64, per: i64) {
     r.seal(s, SRC);
 }
 
+/// For a test that holds one call while its clock runs on, and is about another row of the release rule (Q-13167).
+fn never_stalled() -> crate::BackupConfig {
+    crate::BackupConfig::default().stall_after(Duration::from_secs(10 * 365 * 86_400))
+}
+
 fn backup_reason(s: &Store) -> Option<Reason> {
     let reasons = match s.health() {
         crate::Health::Degraded { reasons } | crate::Health::ReadOnly { reasons, .. } => reasons,
@@ -239,54 +244,17 @@ fn attach_refuses_in_order_a_drill_a_read_only_store_and_a_second_attach() {
         Err(BackupError::AlreadyAttached)
     ));
     assert!(precheck(false, None, &State::Detached).is_ok());
-    assert!(precheck(false, None, &State::Refused(BackupRefusal::WrongKey)).is_ok());
-}
-
-#[test]
-fn stalled_counts_from_the_first_failure_and_at_once_for_a_stuck_one() {
-    let hour = Duration::from_secs(3_600);
-    let mut s = Shared::default();
-    assert_eq!(stalled(&s, hour * 5, hour), None);
-    s.progress.failing_since = Some(hour);
-    s.progress.last_error = Some("down".into());
-    assert_eq!(stalled(&s, hour * 2 - Duration::from_nanos(1), hour), None);
-    assert_eq!(stalled(&s, hour * 2, hour), Some((hour, "down".into())));
-    s.progress.failing_since = None;
-    let nine = Duration::from_secs(9);
-    s.stuck = Some((nine, "bad".into()));
-    assert_eq!(stalled(&s, nine, hour), Some((nine, "bad".into())));
-    let five = Duration::from_secs(5);
-    s.progress.failing_since = Some(five);
-    assert_eq!(stalled(&s, nine, hour), Some((five, "bad".into())));
-}
-
-#[test]
-fn only_a_failure_no_retry_mends_stalls_at_once() {
-    let file = FileRef {
-        kind: kind::LOG_SEGMENT,
-        file_id: 1,
-    };
-    assert!(unmendable(&UploadError::LocalHash { file }));
-    assert!(unmendable(&UploadError::TooLarge { file, size: 1 }));
-    assert!(unmendable(&UploadError::MarkerVersion {
-        sequence: 1,
-        version: 9
-    }));
-    assert!(unmendable(&UploadError::Envelope(
-        EnvelopeError::TooLarge { size: 1 }
-    )));
-    assert!(unmendable(&UploadError::Verify(VerifyError::Reported {
-        key: "k".into(),
-        expected: Stored::new(1, [0; 32]),
-        reported: None,
-    })));
-    assert!(unmendable(&UploadError::Verify(VerifyError::Sink(
-        SinkError::Exists { key: "k".into() }
-    ))));
-    assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
-    assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
-        SinkError::Transient { reason: "x".into() }
-    ))));
+    assert!(
+        precheck(
+            false,
+            None,
+            &State::Refused(Refusal {
+                why: BackupRefusal::WrongKey,
+                since: Timestamp(0)
+            })
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -423,6 +391,7 @@ fn a_refused_bucket_is_reported_until_an_attach_passes() {
         backup_reason(&s),
         Some(Reason::BackupRefused(BackupRefusal::OtherStore))
     );
+    crate::durable::reasons::tests::agree(w(&s));
     assert!(!s.stats().backup.attached);
     assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     sink.remove(&other);
@@ -887,6 +856,40 @@ fn a_wake_does_not_shorten_a_back_off() {
 }
 
 #[test]
+fn a_segment_listed_during_a_retry_wait_is_counted_before_the_next_try() {
+    let r = Rig::new();
+    let s = open(&r);
+    lock(&w(&s).backup.tuning).retry_first = Duration::from_secs(3_600);
+    lock(&w(&s).backup.tuning).retry_max = Duration::from_secs(3_600);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    sink.kill_at(Some(sink.ops()));
+    let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
+    emit(&s, a, 0, 0.0);
+    r.seal(&s, SRC);
+    let shared = w(&s).backup.shared().unwrap();
+    until("uploads never failed", || {
+        lock(&shared).progress.failing_since.is_some()
+    });
+    let (steps, failing) = {
+        let g = lock(&shared);
+        (g.steps, g.progress.failing_since)
+    };
+    let before = s.stats().backup.queued_files;
+    emit(&s, a, 1, 1.0);
+    r.seal(&s, SRC);
+    until("the queue never grew", || {
+        s.stats().backup.queued_files > before
+    });
+    let g = lock(&shared);
+    assert_eq!((g.steps, g.progress.failing_since), (steps, failing));
+    assert!(!g.idle);
+    drop(g);
+    shut(s);
+}
+
+#[test]
 fn a_stop_ends_a_back_off_at_once() {
     let (run, shared, stop, bell) = run_with();
     let mut d = ScriptedDriver::default();
@@ -932,13 +935,16 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     assert!(s.stuck.is_none());
 }
 
+mod alerts;
 mod bucket_check;
+mod bucket_objects;
 mod drill;
 mod gauge;
 mod quarantine;
 mod runs;
 mod stall;
 mod superseded;
+mod wiring;
 
 #[test]
 fn an_attached_backup_with_no_upload_session_yet_reads_as_holding_release() {

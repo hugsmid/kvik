@@ -52,6 +52,8 @@ pub(crate) const POLICY: Policy = Policy {
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
 #[cfg(test)]
+pub(crate) use fill::latest_t;
+#[cfg(test)]
 pub(crate) use settle::PACED_WAIT;
 pub(crate) use settle::Unsettled;
 #[cfg(test)]
@@ -633,6 +635,8 @@ impl Job {
                 Ok(())
             }
             Err(e) => {
+                // Files whose scan or discard failed are not started: the stopping step would checkpoint them (T1).
+                st.files = None;
                 st.failed = Some(e.clone());
                 Err(e)
             }
@@ -658,12 +662,15 @@ impl Job {
         synced: LogPos,
         now: Duration,
     ) -> Result<Option<Scanning>, String> {
+        let released = super::stretch::ever_released(&self.dir, &self.env, &self.id.store_id);
         let at = Opening {
+            released: released.map_err(|e| format!("tree start: {e}"))?,
             mark: synced,
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
             now,
             reset_after: self.reset_after,
+            lost: &self.recorded,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {
@@ -684,6 +691,7 @@ impl Job {
             #[cfg(test)]
             let opened = pace::released_at_scan(opened);
             return match opened {
+                Err(e) if pace::released(&e) && report.discarded => Ok(None),
                 Err(e) if pace::released(&e) => {
                     self.discard_released(st, now)?;
                     Ok(None)

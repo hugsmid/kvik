@@ -2,8 +2,11 @@
 
 `kvik`, the command-line tool for a kvik store directory. Every command but `rebuild`, `record-lost` and `restore`
 opens a reader, never the store: in the store directory it writes only its lease under `leases/`, released when it
-ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). `rebuild` and `record-lost`
-open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory.
+ends, and without write access to `leases/` it refuses with the reason (spec §7 Readers). The lease takes the mode your
+umask gives, so that a writer under another account can read it; it holds no readings. `rebuild` and `record-lost`
+open the store as its writer, so they fail while another writer runs; `restore` writes a new store directory. In an
+existing store the files these write follow the mode of its `STORE` file; what `restore` puts in a new directory is
+private to your account, and needs a `chmod` where another account reads the store (`docs/api.md` Environment seams).
 
 ```text
 kvik series  --store <dir> [pattern...]
@@ -18,7 +21,7 @@ kvik verify  --store <dir> [--quick] [--no-lease]
 kvik rebuild --store <dir>
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
-kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
+kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--store-id <id>] [--drill]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands in
@@ -81,7 +84,7 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
   `flags` (an empty cell where the series' kind has no such figure); a raw fact is a row with `from` and `to` its `t`
   and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
   `coverage_fraction`, `flags`.
-- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
+- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18). `status reason` rows are the store's own health reasons, as the writer last wrote them; `status partial true` means that the file's writer did not give them all.
 
 ## Restore drill
 
@@ -105,10 +108,14 @@ rm -r <new empty dir>
 This has been tested only against a local stand-in for object storage, not a real service; what is said of AWS here
 follows its documentation.
 
-The drill passes when `restore` and `verify` both exit `0` and the rows read are those expected. `restore` alone tells
-of files the bucket no longer holds, or holds damaged: it restores the rest, prints a `lost` line for each range of
-positions and exits `1`, and `verify` then passes, as the loss is recorded. Losses the source had recorded itself are
-in `kvik health`. After a disaster the
+`restore` prints what it restored: the end, the generations and the time of the last fact. Compare that time with the
+one you expect. It also says when claimed generations without records or unreadable last-uploaded markers were passed
+over, and when the bucket holds files that no record names.
+
+The drill passes when `restore` and `verify` both exit `0`, the time is right and the rows read are those expected.
+`restore` alone tells of files the bucket no longer holds, or holds damaged: it restores the rest, prints a `lost`
+line for each range of positions and exits `1`, and `verify` then passes, as the loss is recorded. Losses the source
+had recorded itself are in `kvik health`. After a disaster the
 same commands without `--drill` bring the store back.
 
 | Setting | Read from, first match wins | When absent |
@@ -122,6 +129,8 @@ same commands without `--drill` bring the store back.
 - An empty variable counts as absent. Credentials come from these variables only: no argument, profile or credential
   file is read, and no message shows the secret or the token.
 - `--bucket` is a name or `s3://name`, with no key prefix.
+- `--store-id` is 32 hexadecimal digits, for a bucket that holds more than one store: without it the restore ends with
+  the ids it found. It is the first part of every object's key.
 - An endpoint is `https://host[:port]`, addressed path-style (`https://host/bucket/key`). `http` is accepted only for a
   loopback host. Without an endpoint the bucket is part of the host name, unless its name holds a dot (Q-12986).
 - Proxies named in the environment are not used: the host must be reachable directly.
@@ -138,7 +147,10 @@ same commands without `--drill` bring the store back.
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
-- `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
+- `1`: any other failure; the reason is on stderr. For `health`: the table was written and the store needs attention,
+  by the tool's own read or by a status file no older than twice its interval, whose level is not `ok`; stderr names
+  the reasons. A stale, absent or partial status file fails nothing by itself, so check the age where a stopped writer
+  matters. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
   running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, and
   refused credentials, a wrong region or a missing bucket need the setting the `next:` line names. Also a restore or

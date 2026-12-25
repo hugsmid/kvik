@@ -307,7 +307,7 @@ impl Releaser {
     fn refresh(&mut self, a: &Appender, x: &Inputs) -> io::Result<()> {
         let last = a.catalogue().last_epoch();
         if self.written_at.keys().next_back().is_none_or(|e| *e < last) {
-            let bytes = crate::durable::compact::read_whole(&*x.fs.open(
+            let bytes = kvik_log::manifest::read_open(&*x.fs.open(
                 &x.dir.join(kvik_files::MANIFEST),
                 kvik_log::fs::OpenMode::Read,
             )?)?;

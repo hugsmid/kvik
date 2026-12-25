@@ -12,7 +12,7 @@ use kvik_chunk::file::{
     CanonicalCheck, CanonicalError, Class, CompactedFile, Directory, Fact, FileError, Identity,
     IndexEntry, Input, Layout, Position, ReadAt, SeriesInfo, TimedFact,
 };
-use kvik_log::fs::{FsFile, OpenMode};
+use kvik_log::fs::{FsFile, OpenMode, read_exact};
 use sha2::{Digest, Sha256};
 
 use super::run::{RunInput, rank};
@@ -218,7 +218,9 @@ impl ReadAt for Src {
             .filter(|&e| e <= self.len)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let mut w = self.windows.lock().expect("not poisoned");
-        let mut out = Vec::with_capacity(len);
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
         let mut at = offset;
         while at < end {
             if let Some(i) = w
@@ -237,26 +239,13 @@ impl ReadAt for Src {
             let n = (end - at).max(PIECE as u64).min(self.len);
             self.budget.take(n)?;
             let from = at.min(self.len - n);
-            let buf = read_whole(&*self.file, from, n as usize)?;
+            let buf = read_exact(&*self.file, from, n)?;
             out.extend_from_slice(&buf[(at - from) as usize..(end - from) as usize]);
             at = end;
             w.insert(0, (from, buf));
         }
         Ok(out)
     }
-}
-
-fn read_whole(file: &dyn FsFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-    let mut buf = vec![0u8; len];
-    let mut done = 0;
-    while done < len {
-        let got = file.read_at(&mut buf[done..], offset + done as u64)?;
-        if got == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        done += got;
-    }
-    Ok(buf)
 }
 
 /// The registry is lent to each step (`CanonicalCheck::step_with`), so the check holds no name of a series.

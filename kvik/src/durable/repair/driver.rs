@@ -67,6 +67,11 @@ impl RepairDriver {
         }
     }
 
+    /// Whether the application ended `identity`'s stage 2 and no closing record has been written since.
+    pub(crate) fn noted(&self, identity: Position) -> bool {
+        lock(&self.done).contains(&identity)
+    }
+
     /// Notes that the application ended `identity`'s stage 2.
     pub(crate) fn note_done(&self, identity: Position) {
         lock(&self.done).insert(identity);

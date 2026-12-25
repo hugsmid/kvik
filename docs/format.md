@@ -112,7 +112,7 @@ elsewhere, so a reader passes over it and the writer replaces it.
 |---|---|---|---|
 | A.1 | another `kind` than the file's name gives | not the file looked for: an error of its own or invalid, never a version refusal | a kind is not added inside a file |
 | A.1 | newer `format_major` | refused; a lease is invalid (A.15) | the layout is unknown; a lease only holds files back |
-| A.1 | `format_minor`, `flags`, bytes 56..60 | not read; a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
+| A.1 | `format_minor`, `flags`, bytes 56..60 | not read, a tree root's `format_minor` apart (`format-tree.md` T.12); a tree file that sets `flags` or a reserved byte is rebuilt | a later critical meaning takes a new `format_major` (Q-12978) |
 | A.2 | block type | refused, or skipped with `skippable`; at a place a compacted file names, invalid | the rule above; no block of a compacted file is skippable |
 | A.2 | `flags` bits 1 to 7, bytes 2..4 | not read; in a tree file, rebuilt | a later critical meaning takes a new block type (Q-12978) |
 | A.5, `format-chunk.md` | column id | refused below `0x80`, else skipped | the rule above |
@@ -220,7 +220,8 @@ region, or the torn tail, that holds it.
   versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150) by the log, manifest,
   `STORE`, lease, cursor, derived, file and chunk readers; a tree file (`format-tree.md`) must carry exactly the
   supported version, and 0 is refused there (Q-7900).
-- `format_minor` is the writer's minor version when the file was created. It is diagnostic: compatibility is decided
+- `format_minor` is the writer's minor version when the file was created. It is diagnostic, but for a tree root, whose
+  writer's start rule it gives (`format-tree.md` T.12 Released log): compatibility is decided
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
   new major version.
@@ -292,7 +293,8 @@ of `segment_size` created in its place (Q-3523, Q-3600). A reader does not check
 with the real `base_sequence`; the first batch's sync makes that durable. If creation fails for lack of space, the
 partial file is deleted, health is critical, ingest waits, and creation is retried when a free-space check passes
 (`spec.md` §3 Segments: at least `disk_critical` + `segment_size` free, checked every second; every 30 seconds where
-free space is unknown); nothing is fatal. Any other failure of a creation, a failed sync included, is a write
+free space is unknown; never within a second of the last try); a creation that made no file leaves its `file_id` for
+the next (Q-13813); nothing is fatal. Any other failure of a creation, a failed sync included, is a write
 failure on the log. Lack of space at a batch write or sync stays a write failure (`spec.md` §3). On copy-on-write
 file systems zero-filling reserves nothing; that is accepted and documented, not refused.
 
@@ -806,6 +808,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 | After creation, length change, seal | `sync_all` | `sync_all` | `sync_all` |
 | Mark, manifest, cursor | `sync_data` | `sync_data` | `sync_data` |
 | Directory sync | open the directory, `sync_all` | the same (works on APFS, roadmap 2.2) | no directory handle: the created or renamed file itself is flushed (`sync_all`) after the create or rename |
+| Opening a file | `O_NOFOLLOW`, `O_NONBLOCK`; a regular file only | the same | links are followed; a regular file only |
 | Positional I/O | `FileExt::read_at` / `write_at` | the same | `FileExt::seek_read` / `seek_write` |
 | Lock | `File::try_lock` | the same | the same |
 | Free space (`Fs::space`: free and total) | a dependency (`statvfs`) | the same | none: free space is unknown and neither disk mark applies (Q-115 (e)) |
@@ -820,6 +823,23 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   of space at a batch write on a copy-on-write file system (Q-86 (b)), are checked on Linux
   (`docs/measurements/4.9-fault-trials.md`); they are not checked on macOS or Windows, which have no device that fails
   writes on demand.
+- **Opening.** A file inside a store is a regular file: opening anything else (a link, a pipe, a device, a directory)
+  is an error of its own, never "not found", and waits for nothing (Q-13040). Hard links are regular files (the repair
+  makes them, A.12). Windows follows links and checks only what they lead to. Directories are followed on every
+  platform, so the store directory, or one inside it, may be a link (Q-13156).
+- **Creating.** On Unix a new store's files are 0600 and its directories 0700, or both as the umask leaves them where
+  the application asks for it (`api.md` Environment seams, Q-13041). In a store that exists, a new file takes the mode of
+  `STORE` where that lets in more than its owner, and a new directory the same with the search bit beside each read bit
+  (Q-13157). Nothing changes the mode of a file or directory that exists, and nothing else judges one.
+- **Lengths.** A file longer than its format allows is refused before memory is taken for it: a header and one 16 MiB
+  block for `STORE`, the derived files (A.18) and the tree root; a header and two for a cursor file; 1 GiB and 32 MiB
+  for a log segment. A registry file, whose format sets no length, is read up to 1 GiB, and a manifest up to 256 GiB, the
+  memory for it growing with the bytes read; a compacted file up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
+  block inside a file is checked against the 16 MiB a body may have before it is read, and memory that cannot be had
+  is an error of that read, never the end of the process (Q-13042).
+- **Gaps.** A reader looks by name for the file ids below the mark's that a listing lacks, at most 65,536 names in one
+  pass. A longer gap below a listed segment is judged from the listing taken again; one up to
+  a mark whose own segment is gone is an error, reported without looking (Q-13159).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health
@@ -1041,8 +1061,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
-  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
-  In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
+  18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported. Two
+  ignorable fields say what the restore found, each written only when there is something to say, and nothing rules on
+  them (Q-13170): `0x8001` the files of the source generation in the bucket that no record read names, their count
+  `u64`; `0x8002` an earlier last-uploaded marker checked in place of the latest (A.17): 0 its generation `u32`, 4
+  reserved, 8 the sequence of the marker checked `u64`, 16 the count of later markers passed over `u64`. One that is
+  repeated or of another length is read as absent. In every range
+  first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
@@ -1223,11 +1248,11 @@ hot tier: `registry/<generation>-<file_id>.reg`.
   `through` is below the seed's or its generation differs (Q-1116).
 
 ## A.17 Deep tier: object keys, uploaded forms, claim marker, envelope
-Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with two exceptions: claim
-markers and checksum probes are stored unsealed, in the fixed forms given below, since their meaning lies in their
-key (Q-340). Backups are always encrypted: no other object holds plaintext, and neither exception holds any of the
-store's data. The sink's keys belong to kvik alone; a sink that shares a bucket maps them under
-its own prefix, which the engine never sees.
+Every object kvik puts in the bucket (`spec.md` §8 Deep) is an **envelope** (below), with one exception: a checksum
+probe is stored unsealed, in the fixed form given below, since its meaning lies in its key (Q-340). Backups are always
+encrypted: no other object holds plaintext, and a checksum probe holds none of the store's data. An earlier build put
+claim markers unsealed (Claim marker, below; Q-13036). The sink's keys belong to kvik alone; a sink that shares a
+bucket maps them under its own prefix, which the engine never sees.
 
 - **Keys.** `<sid>` is the store id (A.1) as 32 lower-case hex digits; every key starts with it. Keys are ASCII,
   at most 128 bytes, hex lower-case and zero-padded as in A.12.
@@ -1236,7 +1261,7 @@ its own prefix, which the engine never sees.
 <sid>/log/<generation:8 hex>-<file_id:16 hex>.kvl    a sealed log segment, under its local name
 <sid>/log/<generation:8 hex>-<file_id:16 hex>-<restatement:8 hex>.kvl   the same, with its restatement where that is not zero
 <sid>/manifest/<generation:8 hex>/<epoch:16 hex>     one manifest record
-<sid>/claims/<generation:8 hex>                      a generation claim marker
+<sid>/claims/<generation:8 hex>                      a generation claim marker, sealed like the rest (Q-13036)
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
 <sid>/probe                                          the conditional-write probe
 <sid>/files/<kind:2 hex>/<generation:8 hex>-<file_id:16 hex>   a file of any other kind (A.1)
@@ -1256,7 +1281,8 @@ its own prefix, which the engine never sees.
   `<sid>/uploaded/<generation>/` its last-uploaded markers in sequence order. Generation 0 has no claim marker; it
   counts as claimed (`spec.md` §8 Generations). A reader ignores a key under `<sid>/` that this table does not name,
   and a key that does not start with a store id (32 lower-case hex digits and `/`). A restore finds the store id by
-  listing from the first key: none is `NoStore`, more than one `SeveralStores`; `attach_backup` refuses a bucket
+  listing from the first key: none is `NoStore`, more than one `SeveralStores`; one given a store id asks `stat` for
+  its `STORE` instead. `attach_backup` refuses a bucket
   holding a key under another store id (`OtherStore`).
 - **Uploaded forms (the plaintext).** `STORE` and a sealed log segment: the local file, byte for byte, so its
   plaintext SHA-256 is the one the manifest records. A manifest record: `previous` `u64`, the epoch of the record
@@ -1269,11 +1295,18 @@ its own prefix, which the engine never sees.
   names the record of its generation and manifest uploaded before it, and a restore checks that chain (Q-610 to
   Q-612). A record carried by a rebuild is uploaded under its new epoch with field 100 (A.14).
   The store id is bound by the envelope (key derivation and associated data), not repeated in the plaintext.
-- **Claim marker** (12 bytes, exactly, unsealed): 0 generation `u32`, that of its key; 4 reset nonce `u64`, the
-  claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id and the generation are in the
-  key, and a claim is read by whether its key exists (`stat`, Q-163), so the marker holds no store id or version. The nonce makes
-  each attempt's marker unique (Q-161). A marker is written once; a restore that restarts before its restore record claims the next generation and never puts a
-  marker again.
+- **Claim marker** (an envelope; the plaintext is 12 bytes exactly): 0 generation `u32`, that of its key; 4 reset
+  nonce `u64`, the claiming restore's fresh nonce (`spec.md` §8 Generations), never zero. The store id is bound by the
+  envelope and the version is the envelope's, so the marker holds neither. The nonce makes each attempt's marker unique
+  (Q-161), and the seal is deterministic, so a repeated put sends the same bytes. It is read in two ways, never mixed
+  (Q-13036). **Taken**: a restore or a drill looks for a free generation by whether a claim's key exists (`stat`,
+  Q-163), whatever lies there. **Claimed**: a generation above a store's or a restore's own supersedes it only when the
+  object opens under the store's key, is 12 bytes and names the generation of its key; each key above is asked for by
+  `stat`, in ascending order until one is absent, and each object reported with the size of a sealed claim is read.
+  One of another size is no claim and is not read. An object that is no claim hides none above it. A claim an
+  earlier build put is the 12 bytes unsealed: its generation is taken, it supersedes nothing, and it still counts as
+  the own claim of the store it made, which is asked for by `stat` alone. A marker is written once; a restore that
+  restarts before its restore record claims the next generation and never puts a marker again.
 - **Last-uploaded marker** (Q-614; an envelope; the version 1 plaintext is 60 bytes exactly): 0 magic ASCII `KVKM`; 4
   version `u16` (1); 6 reserved (2); 8 generation `u32`, that of its key; 12 reserved (4); 16 sequence `u64`, that
   of its key, from 1; 24 `epoch` `u64`, the last record of the generation uploaded when it was put; 32 `open` `u64`,
@@ -1285,13 +1318,19 @@ its own prefix, which the engine never sees.
   checksum; reserved bytes zero; sequence at least 1; `1 ≤ open ≤ epoch`; the read range both 0, or
   `1 ≤ read_first ≤ read_last ≤ epoch` with `read_first = open` or `read_last < open`; generation and sequence those
   of its key. Objects are never
-  overwritten, so a generation's markers are a series with no gap in their sequences, and the latest is the one
-  that counts: a reader lists `<sid>/uploaded/<generation>/` and asks `stat` for the sequences after the highest
-  listed, doubling the step and then halving back, so a listing that lags hides no marker. A marker is put after
+  overwritten, so a generation's markers are a series numbered upward, and the latest is the one that counts: the
+  highest that opens, decodes and names its key. A reader lists `<sid>/uploaded/<generation>/` and reads the
+  sequences listed, highest first, until one does; a listing may lag, so it then asks `stat` for the sequence after
+  that one (after 0 with none) and after each listed one passed over, one at a time while it is reported, and reads
+  those found, highest first. Only sequences that exist are read: at most one `get` per object, and one `stat` more
+  than there are unlisted objects and listed ones read (Q-13037, Q-13166); one larger
+  than the sink reads counts as one that does not open. A marker is put after
   each record of its generation has been put and before any later object, never before: by the upload driver at
-  its next step, and by a full restore after its restore record (sequence 1). A put that meets another marker's
-  content under its key takes the next sequence. At its first step the upload driver reads the latest marker, the
-  records listed above it and those `stat` reports within 8 epochs after the highest it knows (as a restore asks,
+  its next step, and by a full restore after its restore record (sequence 1). It takes the first sequence above the
+  latest that is neither listed nor reported, so one that is free below a marker that cannot be read is used. A put
+  that meets another marker's content under its key takes the next sequence. At its first step the upload driver reads
+  the latest marker, the records listed above it and those `stat` reports within 8 epochs after the highest it knows
+  (as a restore asks,
   Q-612), checks that their uploaded forms chain from the marker's epoch (a break whose predecessor `stat` reports
   is a lagging listing: the step is retried), and puts a marker at once if they are ahead of it (a restart between a
   record and its marker, a latest marker that cannot be read where the one before names less, a bucket written
@@ -1303,7 +1342,8 @@ its own prefix, which the engine never sees.
   none when none can be read. A marker of a version it does not read stops its uploads
   (`UploadError::MarkerVersion`): an earlier version is never put after a later one that opens. The version is inside
   the envelope, so a later-version marker damaged so that its envelope does not open cannot be told from a damaged
-  version 1 marker and is passed over. The scan down has no bound: N unreadable markers in a row cost N `get` (Q-1030).
+  version 1 marker and is passed over. N markers that cannot be read cost N `get`, wherever their sequences lie
+  (Q-13037).
 - **Probe** (Q-162). The conditional-write probe at `<sid>/probe` is an envelope whose plaintext is never read. A
   checksum probe at `<sid>/probe/<nonce>` is unsealed: the 19 ASCII bytes `kvik checksum probe` (Q-340).
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to
@@ -1314,8 +1354,9 @@ its own prefix, which the engine never sees.
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no
-  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), and a bucket holding a claim
-  above the store's generation (`BackupError::Superseded`; Q-10592); a restore reports a
+  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), a bucket holding a claim
+  above the store's generation (`BackupError::Superseded`; Q-10592), and one with an object under the claim key of a
+  generation above it that is no claim of this store, when no claim above it is (`ForeignClaim`; Q-13173); a restore reports a
   wrong key as `WrongKey` (`api.md` Backup and restore). A bucket that passes keeps one probe object for ever; the
   engine never deletes. Versioning or object lock cannot be probed through the sink and is the operator's to
   confirm. A drill writes nothing and does not probe. A restore reports a refusal as `RestoreError::Refused`
@@ -1520,40 +1561,66 @@ or a fact ahead that the entry does not name may have fallen due): a reader find
 reader finds the next. Fields whose flag is clear are zero.
 
 **Status file body** (48 bytes, then the arrays): 0 the periodic interval in nanoseconds (0: written on a change of
-health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
-`u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
-roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only the reasons the file carries, set
-until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+health or pressure, or a new reason, only); 8 the last synced mark (12), diagnostic: a reader reads the mark from
+`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8`
+(0 or 1; set by roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the
+store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
 and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
-2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, `0xffff` other (codes 1 and 6 are
-not written before roadmap 9.0e). Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
+unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
+behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
+manifest held, 21 files refused, 22 manifest long, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
 its interval (or with no interval) says nothing about the writer: it may have stopped, crashed or turned read-only,
 after which it writes no file; a reader ignores its pressure flag and its level.
 
+**Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
+is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set
+aside, and disk filling below its warning, are codes that leave the level at 0 (Q-13226). Losses are as of the last
+change the writer saw or the last 60 s, since finding them can read the log (Q-13228).
+
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
-each seal, once the mark is synced past it. The series directory: once the sealed bytes it does not cover, plus the
-largest of the last 16 seals, would pass 32 MiB, and otherwise at least every 15 minutes, and at a clean shutdown,
-after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the last one's
-`through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is near the
-head, `spec.md` §3 Order of a start); so between writes they stay
-at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take the batches) at most 32
-MiB plus the seals since. Segments that seal by size (the default 64 MiB) are covered at every seal; small timed
+each seal, once the mark is synced past it, and when the writer is told that a sealed segment changed under its name
+or left (Crash and rebuild, below). The series directory: once the sealed bytes it does not cover, plus the
+largest of the last 16 seals, would pass 32 MiB, once 262,144 positions, or 16 for each entry of the last one if that is
+more, follow the last one's `through`, sealed or not (Q-12706, Q-12896), and otherwise at least every 15 minutes, and at
+a clean shutdown, after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the
+last one's `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is
+near the head, `spec.md` §3 Order of a start); so between writes they stay at most 32 MiB, and while a due write waits
+for the mark sync (or for the deliverer to take the batches) at most 32 MiB plus the seals since. A start whose reset
+gave the mark a new stamp copies the series directory it kept under that stamp before the open returns, the write time
+(`created_at`) and the entries unchanged (Q-12707): a reader takes only a directory of the mark's stamp. None is copied
+without a hook, once the directories are void, or in a start that ended read-only on a log fault. The position rule
+forces a mark sync once that many positions are durable, as a listing does, and writes only once what the deliverer took
+reaches the position the rule fell due at: until then it writes nothing and asks again after 100 ms, doubling up to 60
+s. So the log a start reads above its seed stays under that bound plus what commits while `kvik-maint` finishes the step
+it is on, syncs the mark and writes the file, plus what the deliverer trails by and what commits until the next ask.
+With no consumer the deliverer reads once a second, and the rule does not make it read sooner (Q-12897); while it stands
+still the tail has no bound. Segments that seal by size (the default 64 MiB) are covered at every seal; small timed
 seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 MiB allowance fails its call with
-`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173).
-The allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C
-and SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of
-health or pressure (looked at once a second).
+`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173). The
+allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C and
+SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of health or
+pressure, or when a reason holds that the last file does not name (looked at once a second); a reason that ended while
+the level and the pressure stay leaves it at the next 60 s.
 
 **Crash and rebuild.** The files are unsynced, so after a power cut the newest may be invalid or absent. The writer
 keeps the previous generation and rebuilds forward from it: a group's records are reused wherever they still match
 the catalogue and only segments no valid group lists are read again; the series directory is continued from the
 newest one that is still a function of the kept log (`spec.md` §7 Derived files), with the facts above its `through`.
 A full rebuild from the log is the last resort.
+
+The writer takes the start's own steps again in a run when it is told that a sealed segment changed under its name (it
+was sealed again over a recorded loss) or left: the segment's group record and the root's lost list and `epoch` are
+then as a new start would write them, and a record that still matches its file is not described again. A root written
+before the steps end never goes below the one there is. Seals handed over meanwhile are listed after them (Q-13150), and the series directory, the
+status file and the hook's own files go on (Q-13149). If `MANIFEST` or a listing cannot be read, the steps are tried
+again after the wait of a failed write. At a start and in a run alike, once the new root is written, every group file
+that holds a record of a sealed segment there is which no longer matches it is removed (Q-13148).
 
 ## A.19 Label part (`kind = 18`)
 Not in the 1.0 freeze: this section may change until label parts are built, after 1.0 (`roadmap.md`). A label part is

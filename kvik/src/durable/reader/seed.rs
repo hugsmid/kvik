@@ -8,11 +8,12 @@ use crate::durable::read::chunks::{Chunks, ChunksError};
 use crate::durable::reader::catalogue::SETTLE_TRIES;
 
 /// A version refusal is passed over as before: the kept log alone suffices (A.16, A.18).
-fn checked<T>(r: Result<Option<T>, CheckedRead>) -> Result<Option<T>, ReaderError> {
+fn checked<T: Default>(r: Result<T, CheckedRead>) -> Result<T, ReaderError> {
     match r {
         Ok(v) => Ok(v),
         Err(CheckedRead::Unsettled) => Err(ReaderError::Unsettled),
-        Err(CheckedRead::Format(_)) => Ok(None),
+        Err(CheckedRead::Denied { path, source }) => Err(ReaderError::Io { path, source }),
+        Err(CheckedRead::Format(_)) => Ok(T::default()),
     }
 }
 
@@ -79,8 +80,7 @@ impl DurableReader {
         let id = self.store_id;
         // Q-2900: the marker voids every directory for a reader as for the start. Each file is a checked read,
         // the marker read before and after the directory (reader-cuts design 3.6).
-        let voided = kvik_log::directory::series_voided_checked(fs, &self.dir)
-            .ok_or(ReaderError::Unsettled)?;
+        let voided = checked(kvik_log::directory::series_voided_checked(fs, &self.dir))?;
         // The conditions are applied per generation, so a newest file that fails them falls back to the one kept.
         let dir = checked(kvik_log::directory::read_latest_checked(
             fs,
@@ -101,7 +101,7 @@ impl DurableReader {
                 }
             },
         ))?;
-        if kvik_log::directory::series_voided_checked(fs, &self.dir) != Some(voided) {
+        if checked(kvik_log::directory::series_voided_checked(fs, &self.dir))? != voided {
             return Err(ReaderError::Unsettled);
         }
         let dir = dir.filter(|(_, d)| {

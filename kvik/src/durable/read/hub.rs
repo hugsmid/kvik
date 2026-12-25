@@ -219,15 +219,19 @@ impl Collector {
     }
 
     /// The collector of a round that failed (Q-1203): the log reader never returns what it took again, so one that
-    /// took events ends as not whole and every session is told `Lagged`; one that took none is dropped.
-    pub(crate) fn failed(mut self) -> Option<Collector> {
-        if !self.taken {
-            return None;
-        }
+    /// took events ends as [`Collector::skipped`]; one that took none is dropped, as the next round reads on from the
+    /// same position.
+    pub(crate) fn failed(self) -> Option<Collector> {
+        self.taken.then(|| self.skipped())
+    }
+
+    /// The collector of a round whose reader seeds again, and so never reads the facts up to where the seed ends: not
+    /// whole even if it took nothing, so that every session is told `Lagged` (Q-1203).
+    pub(crate) fn skipped(mut self) -> Collector {
         self.whole = false;
         self.pieces.retain(Piece::kept_when_trimmed);
         (self.rows, self.bytes) = (0, 0);
-        Some(self)
+        self
     }
 
     /// Positions found lost by another read of the process (Q-938).
@@ -473,6 +477,26 @@ impl Hub {
         for b in bells {
             b.ring();
         }
+    }
+
+    /// Whether `sub` is idle at a call of its own at `now`: not polled for longer than `idle_after`, or marked so by
+    /// a refresh. If not, it is polled now; one found idle here holds rounds no more (Q-1013).
+    pub(crate) fn polled(&self, sub: u64, now: Duration, idle_after: Duration) -> bool {
+        let mut s = self.lock();
+        let Some(x) = s.subs.get_mut(&sub) else {
+            return false;
+        };
+        if x.idle {
+            return true;
+        }
+        if now.saturating_sub(x.polled) <= idle_after {
+            x.polled = now;
+            return false;
+        }
+        x.idle = true;
+        trim(&mut s);
+        debug_assert_eq!(s.holders, holders(&s));
+        true
     }
 
     /// Notes that `sub` was polled at `now`, whatever its call found.

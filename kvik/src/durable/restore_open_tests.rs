@@ -14,6 +14,9 @@ use kvik_files::appender::{Appender, Opened};
 use kvik_log::fs::MemFs;
 use kvik_log::store::read_descriptor;
 
+#[path = "restore_carried_tests.rs"]
+mod carried;
+
 use super::*;
 use crate::env::ManualClock;
 use crate::series::{Kind, SeriesSpec, ValueType};
@@ -82,7 +85,7 @@ impl Rig {
                     &dir.join(kvik_log::store::MANIFEST),
                     kvik_log::fs::OpenMode::Read,
                 )
-                .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+                .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT))
                 .unwrap();
             let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
             kvik_log::manifest::listed_segments(&b, &m)
@@ -112,8 +115,11 @@ impl Rig {
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
-            let n = sealed();
-            if covered(&n) && n.is_subset(&listed()) {
+            let mut n = sealed();
+            let all = covered(&n);
+            // A restore lists the older generations' segments, but for those it set aside, which stay unlisted.
+            n.retain(|(g, _)| *g == target.generation);
+            if all && n.is_subset(&listed()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -160,13 +166,22 @@ impl Rig {
     }
 
     pub fn restore(&self, dir: &str, sink: Arc<MemSink>) -> Result<Position, BackupError> {
-        let env = self.env();
+        self.restore_report(dir, sink, RestoreMode::Full)
+            .map(|r| r.restored_end)
+    }
+
+    pub fn restore_report(
+        &self,
+        dir: &str,
+        sink: Arc<MemSink>,
+        mode: RestoreMode,
+    ) -> Result<RestoreReport, BackupError> {
         block_on(restore(
             dir.into(),
             sink,
             &Encryption::Key(KEY),
-            &RestoreMode::Full,
-            &env,
+            &mode.into(),
+            &self.env(),
             &ThreadPause,
         ))
     }
@@ -236,7 +251,7 @@ fn a_restored_store_opens_in_its_generation_and_serves_the_restored_log() {
         assert_eq!(history(&dst, id), want);
     }
     let st = dst.stats().restore;
-    assert!(st.generation >= 1 && !st.restoring && !st.drill, "{st:?}");
+    assert!(st.generation >= 1 && !st.drill, "{st:?}");
     assert_eq!(st.restored_end, Some(end));
     let id = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
     emit(&dst, id, 100, 1.0);
@@ -444,7 +459,7 @@ fn a_full_restores_generation_starts_above_every_segment_its_catalogue_lists() {
             &dir.join(kvik_log::store::MANIFEST),
             kvik_log::fs::OpenMode::Read,
         )
-        .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+        .and_then(|f| kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT))
         .unwrap();
     let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
     let top = kvik_log::manifest::listed_segments(&b, &m)
@@ -694,11 +709,12 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &mode,
+        &mode.into(),
         &r.env(),
         &ThreadPause,
     ))
-    .unwrap();
+    .unwrap()
+    .restored_end;
     let s = r.open(SRC).unwrap();
     for i in 4..8 {
         emit(&s, a, i, i as f64);
@@ -717,9 +733,11 @@ fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
         };
         let to = Path::new(DST).join("log").join(name);
         if p.extension().is_some_and(|e| e == "kvl") && !r.fs.paths().contains(&to) {
-            let b =
-                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).unwrap())
-                    .unwrap();
+            let b = kvik_log::fs::read_whole(
+                &*fs.open(&p, OpenMode::Read).unwrap(),
+                kvik_log::fs::NO_LIMIT,
+            )
+            .unwrap();
             let f = fs.open(&to, OpenMode::CreateNew).unwrap();
             f.write_at(&b, 0).unwrap();
             f.sync_all().unwrap();
@@ -758,6 +776,8 @@ fn reads_of_a_restored_store_serve_no_set_aside_fact_before_or_after_a_reopen() 
     assert!(!past.is_empty());
     for _ in 0..2 {
         let dst = r.open(DST).unwrap();
+        crate::durable::reasons::tests::agree(dst.writer().unwrap());
+        assert!(!set_aside_reports(&dst).is_empty() && !dst.health().needs_attention());
         let served: Vec<Position> = history(&dst, a).iter().map(|f| f.position).collect();
         assert!(!served.is_empty());
         assert!(served.iter().all(|p| *p <= end), "{served:?}");
@@ -894,5 +914,11 @@ mod compact_tests;
 #[path = "restore_loss_tests.rs"]
 mod loss_tests;
 
+#[path = "restore_damage_tests.rs"]
+mod damage_tests;
+
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;
+
+#[path = "restore_report_tests.rs"]
+mod report_tests;

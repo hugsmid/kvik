@@ -181,8 +181,8 @@ pub fn pass_rereads() -> u64 {
 #[cfg(feature = "unstable")]
 pub use backup::RestoreScope;
 pub use backup::{
-    BackupSink, Encryption, ListPage, Rebuild, RestoreMode, SinkError, SinkFuture, Stored,
-    Verified, VerifyError,
+    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreMode, RestoreOptions,
+    RestoreReport, SinkError, SinkFuture, Stored, Verified, VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
@@ -208,8 +208,8 @@ pub use health::{
     Alert, BackupRefusal, BackupStats, BucketCheckStats, ClockJump, ClockStats, Closed,
     CompactionCause, ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats,
     FillLevel, Health, IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState,
-    MaintenanceStats, MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest,
-    RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
+    MaintenanceStats, ManifestHold, MarkState, MarkSyncMode, PathKind, PathStats, Reason,
+    ResendRequest, RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{

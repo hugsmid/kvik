@@ -10,3 +10,4 @@ cli/tests/kept/** binary
 cli/tests/kept/README.md -binary text
 kvik/tests/kept/** binary
 kvik/tests/kept/README.md -binary text
+kvik/tests/golden/*.objects binary

@@ -307,7 +307,10 @@ fn a_record_of_another_generation_under_this_generations_key_is_invalid() {
     )
     .unwrap();
     both(&sink, |r| {
-        assert!(matches!(r, Err(RestoreError::Record(_))), "{r:?}");
+        assert!(
+            matches!(&r, Err(RestoreError::Record { key: k, .. }) if *k == key(4)),
+            "{r:?}"
+        );
     });
 }
 

@@ -62,6 +62,7 @@ fn batch(first: u64, n: u64) -> ReadEvent {
 fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
+        generation: 0,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -69,6 +70,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
             first_sequence_after: after,
             cause: ScanCause::Corruption,
         },
+        through: None,
     }
 }
 
@@ -356,6 +358,7 @@ fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_close
     assert_eq!(found[0].report.last, Some(Position::new(0, 7)));
     let tail = ReadEvent::Corruption {
         file_id: 2,
+        generation: 0,
         region: InvalidRegion {
             start: 300,
             end: 364,
@@ -363,6 +366,7 @@ fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_close
             first_sequence_after: None,
             cause: ScanCause::Corruption,
         },
+        through: None,
     };
     let void = ReadEvent::Void {
         above: at(5),

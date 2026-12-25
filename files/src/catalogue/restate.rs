@@ -56,14 +56,15 @@ impl Catalogue {
         Ok(())
     }
 
-    /// Replaces the entry's description and restatement; no tier but hot stays verified and no deep copy stays
-    /// recorded (IG-10, Q-10753).
+    /// Replaces the entry's description and restatement; no tier but hot stays verified, and neither a deep copy nor
+    /// its epoch stays recorded, so the next copy sets its own (IG-10, Q-11452).
     pub(super) fn apply_restated(&mut self, r: &Restated) {
         if let Some(e) = self.files.get_mut(&r.description.file_ref()) {
             e.description = r.description.clone();
             e.restatement = r.restatement;
             e.verified.retain(|t| *t == Tier::Hot);
             e.deep = None;
+            e.deep_verified_at = None;
         }
     }
 }

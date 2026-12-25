@@ -46,6 +46,11 @@ pub enum Error {
     Output(std::io::Error),
     /// The answer was written, but the reader knows of lost data it may lack (the query design's section 6).
     Losses(Vec<String>),
+    /// `health` wrote its table, and the store needs attention.
+    Unhealthy {
+        /// The level the reader or the status file gives, then its reasons.
+        reasons: Vec<String>,
+    },
     /// A live read was closed; its row was written.
     Closed(String),
     /// `rebuild` could not open the store as its writer, or the rebuild failed.
@@ -119,6 +124,9 @@ impl std::fmt::Display for Error {
                 if l.len() == 1 { "" } else { "es" },
                 l.join(", ")
             ),
+            Error::Unhealthy { reasons } => {
+                write!(f, "the store needs attention: {}", reasons.join(", "))
+            }
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
@@ -253,6 +261,17 @@ pub fn run(
 }
 
 /// `kvik rebuild`: one of the commands that open the store as its writer, so it fails while another writer runs.
+/// The environment the binary runs `args` in. A reading command's only new file is its lease, which the writer must
+/// read even under another account, so it is created as the umask allows (Q-13041); what a writing command creates
+/// follows the store's descriptor, and is private in a new store (Q-13157).
+pub fn environment(args: &[String], store: Option<PathBuf>) -> kvik::env::Env {
+    let env = kvik::env::Env::system();
+    match Args::parse(args, store).map(|a| a.command) {
+        Ok(Command::Rebuild | Command::RecordLost(_) | Command::Restore { .. }) => env,
+        _ => env.shared_files(),
+    }
+}
+
 fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
     let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
     let store = open_writer(a, env).map_err(Error::Rebuild)?;

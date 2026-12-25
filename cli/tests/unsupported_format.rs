@@ -40,7 +40,7 @@ fn health_names_a_status_file_of_a_newer_version() {
     let store_id = f.store_id();
     let h = FileHeader::new(kind::STATUS, 0, 1 << 40, 0, store_id).encode();
     directory::write_file(&f.fs, &f.dir, Family::Status, 1 << 40, &newer(&h)).unwrap();
-    let out = f.run("health").unwrap();
+    let out = f.health();
     let lines: Vec<&str> = out.lines().filter(|l| l.contains("unsupported")).collect();
     insta::assert_snapshot!(lines.join("\n"));
 }

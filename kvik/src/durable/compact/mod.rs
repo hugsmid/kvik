@@ -26,6 +26,7 @@ use kvik_log::entries::{Definition, IntervalLength, Kind};
 use kvik_log::facts::{FactRow, Value};
 use sha2::{Digest, Sha256};
 
+pub(crate) use kvik_log::fs::read_whole;
 #[cfg(test)]
 pub(crate) use publish::record;
 pub(crate) use publish::{
@@ -33,7 +34,6 @@ pub(crate) use publish::{
 };
 #[cfg(test)]
 pub(crate) use publish::{Recompaction, description};
-pub(crate) use run::read_whole;
 pub(crate) use verify::VerifyError;
 #[cfg(test)]
 pub(crate) use {

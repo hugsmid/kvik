@@ -74,9 +74,11 @@ fn an_attached_store_releases_only_segments_copied_at_or_below_the_marked_epoch(
 fn residences(r: &Rig) -> Vec<u8> {
     use kvik_log::block::FLAG_SKIPPABLE;
     let path = Path::new(SRC).join(kvik_log::store::MANIFEST);
-    let bytes =
-        crate::durable::compact::run::read_whole(&*r.fs.open(&path, OpenMode::Read).unwrap())
-            .unwrap();
+    let bytes = kvik_log::fs::read_whole(
+        &*r.fs.open(&path, OpenMode::Read).unwrap(),
+        kvik_log::fs::NO_LIMIT,
+    )
+    .unwrap();
     let id = kvik_log::store::read_descriptor(&r.fs, Path::new(SRC))
         .unwrap()
         .store_id;
@@ -105,7 +107,9 @@ fn an_attach_after_the_job_started_holds_the_release_with_no_copy_recorded() {
     let s = open(&r);
     ingest(&r, &s, 8, 4);
     shut(s);
-    let s = open_release(&r);
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = open_with(&r, |c| release_config(c).backup(never_stalled()));
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let sink = Arc::new(HoldSink {
         spare: Some("/probe"),
         ..HoldSink::default()
@@ -141,7 +145,7 @@ fn copy_dir(fs: &kvik_log::fs::MemFs, from: &str, to: &str) {
         let Ok(f) = fs.open(&p, OpenMode::Read) else {
             continue;
         };
-        let bytes = crate::durable::compact::run::read_whole(&*f).unwrap();
+        let bytes = kvik_log::fs::read_whole(&*f, kvik_log::fs::NO_LIMIT).unwrap();
         let dst = Path::new(to).join(rel);
         fs.create_dir_all(dst.parent().unwrap()).unwrap();
         let g = fs.open(&dst, OpenMode::CreateNew).unwrap();
@@ -363,7 +367,10 @@ fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
     let sink = Arc::new(MemSink::new());
     attach(&s, sink.clone()).unwrap();
     wait_idle(&s);
-    sink.set(&Keys::new(w(&s).store_id).claim(1), b"claim");
+    sink.set(
+        &Keys::new(w(&s).store_id).claim(1),
+        &superseded::sealed_claim(&s, 1),
+    );
     // 3.4: the claims read runs with the next upload, so writes succeed until a sealed file sends one.
     until("writes went on after the claim", || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2))).is_err()

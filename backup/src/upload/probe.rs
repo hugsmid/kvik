@@ -36,6 +36,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         match self.check_claims(g).await {
             Ok(()) => Ok(()),
             Err(Stop::Fail(UploadError::Superseded { by })) => Err(Refused::Superseded { by }),
+            Err(Stop::Fail(UploadError::ForeignClaim { generation, .. })) => {
+                Err(Refused::ForeignClaim { generation })
+            }
             Err(Stop::Retry(e)) => Err(Refused::Sink(e)),
             Err(Stop::Fail(e)) => Err(Refused::Sink(SinkError::Failed {
                 reason: e.to_string(),

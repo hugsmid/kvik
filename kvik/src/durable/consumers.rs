@@ -170,9 +170,12 @@ impl Writer {
             self.commit_routing(&mut d, change)?;
         }
         drop(d);
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
         let r = hub.run(|dl, c| {
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
+            self.hub()?;
             dl.pump(c);
             dl.take(name, start, c)
         })?;
@@ -286,7 +289,14 @@ impl Writer {
 
     /// Confirms a delivery and those handed out before it.
     pub(crate) fn confirm(&self, name: &str, id: DeliveryId) -> Result<(), Error> {
-        let r = self.hub()?.run(|dl, c| dl.confirm(name, id, c))?;
+        let hub = self.hub()?;
+        #[cfg(test)]
+        super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
+        let r = hub.run(|dl, c| {
+            // Checked again once the deliverer is held: a shutdown may have written the last cursor files (Q-13298).
+            self.hub()?;
+            dl.confirm(name, id, c)
+        })?;
         self.flush(r)
     }
 
@@ -299,7 +309,7 @@ impl Writer {
 
     /// Per-consumer statistics.
     pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
-        self.hub.as_ref()?.run(|dl, _| dl.stats(name))
+        self.hub.as_ref()?.run(|dl, c| dl.stats(name, c))
     }
 
     /// Readings a consumer emits through its own handle (`spec.md` §4 Routing): a reading on a series outside its

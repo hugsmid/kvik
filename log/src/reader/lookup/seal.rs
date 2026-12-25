@@ -107,7 +107,8 @@ pub(in crate::reader) fn trailer_of(f: &dyn crate::fs::FsFile) -> Option<(Traile
     Some((Trailer::decode(block.body).ok()?, trailer_offset))
 }
 
-/// The block header at `at`, if a block of that length ends by `limit`.
+/// The block header at `at`, if its body is within [`MAX_BODY_LEN`](crate::block::MAX_BODY_LEN) and the block ends by
+/// `limit`.
 fn read_header_at(
     f: &dyn crate::fs::FsFile,
     at: u64,
@@ -120,5 +121,31 @@ fn read_header_at(
         return None;
     }
     let header = crate::block::BlockHeader::decode(&h)?;
-    (at.checked_add(header.block_len())? <= limit).then_some(header)
+    let fits = header.body_len <= crate::block::MAX_BODY_LEN
+        && at.checked_add(header.block_len())? <= limit;
+    fits.then_some(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::{BlockHeader, MAX_BODY_LEN};
+    use crate::fs::{Fs, MemFs, OpenMode};
+
+    #[test]
+    fn a_header_whose_body_is_longer_than_a_block_holds_is_none_wherever_the_limit_is() {
+        let fs = MemFs::new();
+        let f = fs.open("f".as_ref(), OpenMode::CreateNew).unwrap();
+        for (body_len, fits) in [(MAX_BODY_LEN, true), (MAX_BODY_LEN + 1, false)] {
+            let h = BlockHeader {
+                block_type: block_type::SEGMENT_INDEX,
+                flags: 0,
+                body_len,
+                body_crc32c: 0,
+            };
+            f.write_at(&h.encode(), 0).unwrap();
+            assert_eq!(read_header_at(&*f, 0, u64::MAX), fits.then_some(h));
+            assert_eq!(read_header_at(&*f, 0, h.block_len() - 1), None);
+        }
+    }
 }

@@ -9,7 +9,11 @@ use crate::error::{Fault, Refusal, Wait};
 use crate::time::{Span, Timestamp};
 use crate::types::{Position, SeriesId};
 
+mod attention;
+mod hold;
 mod scrub;
+pub use attention::{Alert, CorruptionId, CorruptionReport};
+pub use hold::ManifestHold;
 pub use scrub::ScrubStats;
 
 /// Health (spec §11).
@@ -41,6 +45,14 @@ pub enum Health {
 pub enum Reason {
     /// A lost range, held until acknowledged.
     DataLost(LossReport),
+    /// At least `repair.suspect_after` corruptions, seen or not, within `repair.suspect_within` of now (`spec.md` §8
+    /// Attention).
+    StorageSuspect {
+        /// How many.
+        corruptions: u32,
+        /// The window.
+        within: Span,
+    },
     /// An emit is waiting, for this reason.
     IngestWaiting(Wait),
     /// Free space below the low mark.
@@ -52,6 +64,18 @@ pub enum Reason {
     DiskCritical {
         /// Free bytes.
         free: u64,
+    },
+    /// The disk refuses new files for lack of space that its free bytes do not show, such as free inodes or a quota:
+    /// ingest waits, and the creation is tried again every second (`spec.md` §3 Segments).
+    FilesRefused {
+        /// Free bytes.
+        free: u64,
+    },
+    /// The manifest, which every open reads whole and keeps every record of, has grown past 1 GiB: a longer
+    /// `log.seal_interval` slows its growth. Nothing is wrong yet.
+    ManifestLong {
+        /// Its length.
+        bytes: u64,
     },
     /// A file system is filling: a notice is information, a warning needs attention; neither changes behaviour
     /// (design retention-local-cold §3).
@@ -86,6 +110,14 @@ pub enum Reason {
         /// The segment.
         file_id: u64,
     },
+    /// A damaged or unreadable sealed segment that no manifest record lists stops the listing of every later one of
+    /// its generation: none of those is backed up, compacted or released (Q-13026). One per generation.
+    ListingBlocked {
+        /// The segment.
+        file_id: u64,
+        /// How many sealed segments wait behind it.
+        waiting: u64,
+    },
     /// A reason from the log that this version does not name, in its debug form; degraded (Q-221 (d)).
     Other {
         /// The log's reason.
@@ -102,14 +134,19 @@ pub enum Reason {
         /// rebuild cannot be acknowledged until it is final.
         provisional: bool,
     },
-    /// A series' source clock appears skewed (spec §9 row 5; an addition of
-    /// the model backend).
+    /// The manifest is held until the store opens again, so nothing is compacted, whether compaction is on
+    /// or not (Q-13035).
+    ManifestHeld {
+        /// Why.
+        cause: ManifestHold,
+    },
+    /// A series' source clock appears skewed (spec §9 row 5). Raised by the model backend only.
     ClockSkew(SeriesId),
-    /// Uploads have failed for longer than the stall limit.
+    /// Uploads have failed, or one step has gone without an answer, for the stall limit.
     BackupStalled {
-        /// When the failures began.
+        /// When the failures, or the step, began.
         since: Timestamp,
-        /// Files queued.
+        /// Files queued, as [`BackupStats::queued_files`].
         queued_files: u64,
         /// The last error.
         error: String,
@@ -121,13 +158,6 @@ pub enum Reason {
     Superseded {
         /// The highest generation claimed.
         generation: u32,
-    },
-    /// A restore cannot continue past a file.
-    RestoreFailed {
-        /// The file.
-        file_id: u64,
-        /// Why.
-        reason: String,
     },
     /// A restore set positions aside; information, not degraded (Q-90).
     SetAside(SetAsideReport),
@@ -265,6 +295,11 @@ impl fmt::Display for Reason {
             Reason::IngestWaiting(w) => write!(f, "ingest waiting: {w}"),
             Reason::DiskLow { free } => write!(f, "free space low: {free} bytes"),
             Reason::DiskCritical { free } => write!(f, "free space critical: {free} bytes"),
+            Reason::FilesRefused { free } => write!(
+                f,
+                "the disk refuses new files, out of inodes or over a quota: {free} bytes free"
+            ),
+            Reason::ManifestLong { bytes } => write!(f, "manifest long: {bytes} bytes"),
             Reason::DiskFilling {
                 level,
                 used,
@@ -286,11 +321,17 @@ impl fmt::Display for Reason {
             Reason::SegmentUnreadable { file_id } => {
                 write!(f, "sealed segment {file_id} cannot be read")
             }
+            Reason::ListingBlocked { file_id, waiting } => write!(
+                f,
+                "segment {file_id} stops the listing; {waiting} sealed segments behind it are not backed up, compacted \
+                 or released"
+            ),
             Reason::Other { reason } => write!(f, "log reason {reason}"),
             Reason::ManifestRebuilt { epoch, provisional } => {
                 let how = if *provisional { " provisionally" } else { "" };
                 write!(f, "manifest record of epoch {epoch} rebuilt{how}")
             }
+            Reason::ManifestHeld { cause } => write!(f, "manifest held: {cause}"),
             Reason::ClockSkew(s) => write!(f, "the source clock of {s} appears skewed"),
             Reason::BackupStalled {
                 queued_files,
@@ -307,9 +348,14 @@ impl fmt::Display for Reason {
                     "superseded by the restore that claimed generation {generation}"
                 )
             }
-            Reason::RestoreFailed { file_id, reason } => {
-                write!(f, "restore of file {file_id} failed: {reason}")
-            }
+            Reason::StorageSuspect {
+                corruptions,
+                within,
+            } => write!(
+                f,
+                "storage suspect: {corruptions} corruptions within {} s",
+                within.unsigned_abs().as_secs()
+            ),
             Reason::SetAside(r) => write!(f, "positions {} to {} set aside", r.first, r.last),
             Reason::LossesUnknown { error } => write!(f, "loss reports unreadable: {error}"),
             Reason::LocalDataUnreadable {
@@ -361,6 +407,14 @@ pub enum BackupRefusal {
     /// The bucket holds no store while the manifest records a backup in it or a restore from it.
     #[error("the bucket holds no store, but the manifest records a backup in it")]
     BackupMissing,
+    /// The object under the claim key of a generation above the store's is not a claim of this store (Q-13173).
+    #[error(
+        "the object under the claim key of generation {generation} is not a claim of this store"
+    )]
+    ForeignClaim {
+        /// The generation.
+        generation: u32,
+    },
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).
@@ -387,11 +441,12 @@ pub struct BackupStats {
     pub attached: bool,
     /// The last position whose files and records are all uploaded.
     pub backed_up_through: Option<Position>,
-    /// Files queued.
+    /// Files queued: every file with no copy, sealed log segments no manifest record lists yet included, counted while
+    /// the sink fails too.
     pub queued_files: u64,
-    /// Bytes queued.
+    /// Bytes of those files.
     pub queued_bytes: u64,
-    /// Records queued.
+    /// Manifest records queued, as of the last upload step.
     pub queued_records: u64,
     /// Files uploaded.
     pub uploaded_files: u64,
@@ -436,18 +491,15 @@ pub struct BucketCheckStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RestoreStats {
-    /// A restore is installing files.
-    pub restoring: bool,
     /// The store is a drill's.
     pub drill: bool,
     /// The generation of the latest restore record.
     pub generation: u32,
     /// The end it restored.
     pub restored_end: Option<Position>,
-    /// Files left.
-    pub files_left: u64,
-    /// Bytes left.
-    pub bytes_left: u64,
+    /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
+    /// of the directory at the open.
+    pub report: Option<crate::RestoreReport>,
 }
 
 /// Whether a loss is certain.
@@ -586,53 +638,6 @@ pub enum Closed {
     Operator,
 }
 
-/// Something a person should look at (`spec.md` §8 Attention); only corruptions are reported so far.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Alert {
-    /// A corruption no manifest record names as seen.
-    Corruption(CorruptionReport),
-}
-
-/// One corruption, as `acknowledge_corruptions` names it (`format.md` A.14).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum CorruptionId {
-    /// A finding of a file, by its quarantine record.
-    File {
-        /// The file kind.
-        kind: u8,
-        /// The file id.
-        file_id: u64,
-        /// The quarantine record's epoch.
-        epoch: Option<u64>,
-    },
-    /// A lost range, by its loss's identity.
-    Range(Position),
-    /// A corrupt manifest record.
-    ManifestRecord {
-        /// Its epoch.
-        epoch: u64,
-    },
-}
-
-/// A corruption and what became of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CorruptionReport {
-    /// The corruption.
-    pub id: CorruptionId,
-    /// When the record naming it was written.
-    pub found_at: Timestamp,
-    /// The loss it caused, if one is recorded.
-    pub loss: Option<Position>,
-    /// Whether its file was replaced or read back clean.
-    pub repaired: bool,
-    /// The damaged file kept beside its replacement from a copy until the corruption is seen, relative to the store
-    /// directory, e.g. `data/<N>.damaged-<e>` (restore-83 2.4, Q-11113).
-    pub kept: Option<std::path::PathBuf>,
-}
-
 /// A jump of the wall clock measured against the monotonic clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -691,6 +696,9 @@ pub struct IngestStats {
     /// A seeded start's scan of the log below its seed for damage is still running: a loss there may still be
     /// reported (Q-1115; false with the model backend).
     pub start_scanning: bool,
+    /// The positions between the last start's seed and the end of its log, those recorded as lost and a recovery
+    /// entry's own included: an upper bound on what it replayed (Q-12716; 0 with no seed or nothing above it).
+    pub positions_above_seed: u64,
 }
 
 /// How the mark is synced.
@@ -730,10 +738,6 @@ pub struct LogStats {
     pub sync_time: Option<Duration>,
     /// Manifest records rebuilt from local files.
     pub manifest_rebuilds: u64,
-    /// Losses a manifest rebuild listed under their first missing position,
-    /// because no valid record named their identity (spec §7 Manifest,
-    /// invariant 27).
-    pub loss_identities_rebuilt: u64,
 }
 
 /// Disk statistics.
@@ -774,7 +778,7 @@ pub struct PathStats {
 // Never NaN, as for `Reason`.
 impl Eq for PathStats {}
 
-/// Clock statistics.
+/// Clock statistics. Measured by the model backend only: the durable backend leaves them at their default (Q-13032).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClockStats {
@@ -857,6 +861,8 @@ pub struct MaintenanceStats {
     /// Device read-backs whose cache drop the file system could not do: the holder is held for the process run, and a
     /// platform that cannot drop cached pages releases nothing (spec §7 Release, Q-4331, Q-4531).
     pub read_back_cache_kept: u64,
+    /// Release steps that failed with an I/O error; each is tried again.
+    pub release_errors: u64,
 }
 
 /// Waits of one kind, over the process.
@@ -898,7 +904,9 @@ pub struct DeliveryStats {
     pub evaluations_unchecked: u64,
     /// Damaged regions a consumer's read of the log passed over that the store's start had not (Q-750).
     pub regions_unread: u64,
-    /// Gate transitions judged while their consumer caught up and not delivered (spec §4 Overflow; Q-1396).
+    /// Transitions of gates and conditions judged while their consumer was behind or its queue full, and not
+    /// delivered (spec §4 Overflow; Q-1396, Q-13232): one total over every consumer and funnel. The last one of a
+    /// condition funnel is counted once the consumer has re-attached without being sent its state.
     pub transitions_not_delivered: u64,
     /// Starts whose gates were rebuilt from history rather than replayed (spec §6 Gates, Resume; Q-1392).
     pub gates_reseeded: u64,
@@ -942,27 +950,13 @@ pub struct SeriesStats {
     pub late: u64,
     /// Facts flagged future.
     pub future: u64,
-    /// Orphaned facts (spec §2.1).
-    pub orphaned_facts: u64,
-    /// Decimal values rounded.
-    #[doc(hidden)]
-    pub rounded: u64,
-    /// Scale raises.
-    #[doc(hidden)]
-    pub scale_raises: u64,
     /// Readings submitted as `Value::Absent`, recorded with quality bad
     /// whatever quality was supplied (spec §2.5).
     pub absent_supplied: u64,
-    /// Decimal values out of range, recorded with quality bad (spec §2.5).
-    #[doc(hidden)]
-    pub out_of_range: u64,
     /// The greatest `t` over its recorded facts (an addition).
     pub latest_t: Option<Timestamp>,
-    /// Counter regressions (spec §5.5; an addition).
+    /// Counter regressions (spec §5.5; an addition). Counted by the model backend only; 0 on the durable backend.
     pub counter_regressions: u64,
-    /// Calendar-length interval readings found displaced (spec §5.4).
-    #[doc(hidden)]
-    pub interval_displaced: u64,
 }
 
 /// Per-consumer statistics (a key of roadmap 5.x; an addition of the model
@@ -972,6 +966,10 @@ pub struct SeriesStats {
 pub struct ConsumerStats {
     /// The durable cursor (in memory with the model backend).
     pub cursor: Position,
+    /// Now less the commit time of the batch at the cursor; zero with nothing committed after it, `None` when that
+    /// batch cannot be found in the local log (Q-13233). A consumer whose funnels match little has an old cursor
+    /// without being behind; `catching_up` tells the two apart.
+    pub cursor_age: Option<Duration>,
     /// Whether it is catching up from the log.
     pub catching_up: bool,
     /// Funnels in force.

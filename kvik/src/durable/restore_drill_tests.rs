@@ -14,14 +14,7 @@ impl Rig {
         sink: Arc<MemSink>,
         mode: RestoreMode,
     ) -> Result<Position, BackupError> {
-        block_on(restore(
-            dir.into(),
-            sink,
-            &Encryption::Key(KEY),
-            &mode,
-            &self.env(),
-            &ThreadPause,
-        ))
+        self.restore_report(dir, sink, mode).map(|r| r.restored_end)
     }
 
     /// Opens `dir` without creating a store there.
@@ -107,7 +100,7 @@ fn a_drill_opens_and_serves_the_restored_log_up_to_its_restored_end() {
         assert_eq!(d.series(*id).unwrap().id, *id);
     }
     let st = d.stats().restore;
-    assert!(st.drill && !st.restoring && st.generation >= 1, "{st:?}");
+    assert!(st.drill && st.generation >= 1, "{st:?}");
     assert_eq!(st.restored_end, Some(end));
     assert!(matches!(d.health(), Health::Ok), "{:?}", d.health());
     assert!(d.losses().is_empty() && d.attention().is_empty());
@@ -542,7 +535,7 @@ fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
         DST.into(),
         sink,
         &Encryption::Key(KEY),
-        &RestoreMode::Drill,
+        &RestoreMode::Drill.into(),
         &r.env(),
         &ClockPause(r.clock.clone()),
     ))

@@ -30,9 +30,9 @@ use crate::crc::crc32c;
 use crate::directory::CheckedRead;
 use crate::entries::{EntriesBlock, Entry, entry_len};
 use crate::error::{Element, EncodeError, FormatError};
+use crate::fs::read_file;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
-use crate::store::read_all;
 
 /// The directory registry files live in (`format.md` A.12).
 pub const REGISTRY_DIR: &str = "registry";
@@ -40,6 +40,8 @@ pub const REGISTRY_DIR: &str = "registry";
 pub const EXTENSION: &str = "reg";
 /// The block type of the summary that ends a registry file (A.16).
 pub const SUMMARY: u8 = 0x40;
+/// The longest registry file read; its format sets no length (Q-13158).
+pub const MAX_REGISTRY_FILE: u64 = 1 << 30;
 /// The summary body's length.
 pub const SUMMARY_LEN: usize = 24;
 
@@ -326,7 +328,7 @@ pub fn read_latest_where(
     let found = names(fs, &store_dir.join(REGISTRY_DIR)).unwrap_or_default();
     latest_of(fs, found, store_id, accept, false).map_err(|e| match e {
         Latest::Refused(r) => r,
-        Latest::Unsettled => unreachable!("only a checked read is unsettled"),
+        Latest::Failed(_) => unreachable!("only a checked read fails"),
     })
 }
 
@@ -338,15 +340,16 @@ pub fn read_latest_checked(
     store_id: &[u8; 16],
     accept: impl Fn(&RegistryFile) -> bool,
 ) -> Result<Option<(u64, RegistryFile)>, CheckedRead> {
-    let found = names(fs, &store_dir.join(REGISTRY_DIR)).map_err(|_| CheckedRead::Unsettled)?;
+    let dir = store_dir.join(REGISTRY_DIR);
+    let found = names(fs, &dir).map_err(|e| CheckedRead::failed(&dir, e))?;
     latest_of(fs, found, store_id, accept, true).map_err(|e| match e {
         Latest::Refused(r) => CheckedRead::Format(r.error),
-        Latest::Unsettled => CheckedRead::Unsettled,
+        Latest::Failed(e) => e,
     })
 }
 
 enum Latest {
-    Unsettled,
+    Failed(CheckedRead),
     Refused(crate::Refusal),
 }
 
@@ -359,9 +362,9 @@ fn latest_of(
 ) -> Result<Option<(u64, RegistryFile)>, Latest> {
     found.sort_by_key(|(_, id, _)| std::cmp::Reverse(*id));
     for (generation, id, path) in found {
-        let bytes = match read_all(fs, &path) {
+        let bytes = match read_file(fs, &path, MAX_REGISTRY_FILE) {
             Ok(b) => b,
-            Err(_) if checked => return Err(Latest::Unsettled),
+            Err(e) if checked => return Err(Latest::Failed(CheckedRead::failed(&path, e))),
             Err(_) => continue,
         };
         match decode(&bytes, store_id) {

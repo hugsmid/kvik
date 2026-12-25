@@ -56,9 +56,11 @@ fn compacted_in(fs: &MemFs, dir: &str, g: u32, series: u32) -> Vec<i64> {
             let name = p.file_name()?.to_str()?.to_owned();
             let id = name.strip_prefix(&prefix)?.strip_suffix(".kvc")?;
             let file_id = u64::from_str_radix(id, 16).ok()?;
-            let bytes =
-                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).ok()?)
-                    .ok()?;
+            let bytes = kvik_log::fs::read_whole(
+                &*fs.open(&p, OpenMode::Read).ok()?,
+                kvik_log::fs::NO_LIMIT,
+            )
+            .ok()?;
             let identity = Identity {
                 store_id,
                 generation: g,
@@ -473,4 +475,26 @@ fn a_store_leaves_label_parts_untouched_through_its_whole_life() {
             assert!(!objects.keys().any(|k| k.contains("/labels/")));
         }
     }
+}
+
+/// Spec §8 Restore step 1: what a restore set aside stays unserved once it is compacted.
+#[test]
+fn a_restored_store_serves_no_set_aside_fact_after_compaction() {
+    let (r, a, end, past) = restored_with_set_aside();
+    let want = {
+        let s = r.open(DST).unwrap();
+        let h = history(&s, a);
+        shut(s);
+        h
+    };
+    assert!(!past.is_empty() && want.iter().all(|f| f.position <= end));
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let dst = block_on(Store::open(config)).unwrap();
+    until("the facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= (want.len() + past.len()) as u64
+    });
+    assert_eq!(history(&dst, a), want);
+    shut(dst);
 }

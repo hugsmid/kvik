@@ -175,6 +175,9 @@ impl StoreConfig {
                 reason: reason.into(),
             })
         };
+        if self.tiers.cold.is_some() {
+            return bad("tiers.cold", "not supported yet");
+        }
         let l = &self.log;
         if !(16 << 20..=1 << 30).contains(&l.segment_size) || !l.segment_size.is_multiple_of(4_096)
         {
@@ -228,6 +231,12 @@ impl StoreConfig {
         }
         if self.repair.lost_tries == 0 {
             return bad("repair.lost_tries", "at least 1");
+        }
+        if self.repair.suspect_after == 0 {
+            return bad("repair.suspect_after", "at least 1");
+        }
+        if i64::try_from(self.repair.suspect_within.as_nanos()).is_err() {
+            return bad("repair.suspect_within", "below 292 years");
         }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
@@ -366,6 +375,11 @@ pub struct RepairConfig {
     pub lost_tries: u32,
     /// `repair.lost_over`: how long those lookups must span (default 10 minutes, Q-82).
     pub lost_over: Duration,
+    /// `repair.suspect_after`: this many corruptions within `suspect_within` make the storage suspect (default 2; at
+    /// least 1, and 0 counts as 1 in a reader).
+    pub suspect_after: u32,
+    /// The window of `suspect_after`, either side of now (default 30 days).
+    pub suspect_within: Duration,
 }
 
 impl Default for RepairConfig {
@@ -375,6 +389,8 @@ impl Default for RepairConfig {
             resend_wait: Duration::from_secs(24 * 60 * 60),
             lost_tries: 3,
             lost_over: Duration::from_secs(10 * 60),
+            suspect_after: 2,
+            suspect_within: Duration::from_secs(30 * 24 * 60 * 60),
         }
     }
 }
@@ -401,6 +417,18 @@ impl RepairConfig {
     /// Sets `lost_over`.
     pub fn lost_over(mut self, lost_over: Duration) -> Self {
         self.lost_over = lost_over;
+        self
+    }
+
+    /// Sets `suspect_after`.
+    pub fn suspect_after(mut self, suspect_after: u32) -> Self {
+        self.suspect_after = suspect_after;
+        self
+    }
+
+    /// Sets `suspect_within`.
+    pub fn suspect_within(mut self, suspect_within: Duration) -> Self {
+        self.suspect_within = suspect_within;
         self
     }
 }
@@ -466,7 +494,7 @@ impl Default for ScrubConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackupConfig {
-    /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
+    /// Uploads failing, or one step without an answer, for this long report `Reason::BackupStalled` (default 1 hour).
     pub stall_after: Duration,
     /// Whether each scheduled check of the bucket downloads and verifies one object (default on, Q-12785).
     pub sample_download: bool,
@@ -698,17 +726,18 @@ impl Default for Limits {
     }
 }
 
-/// Tier configuration (spec §8). Not used by the model backend.
+/// Tier configuration (spec §8). Nothing leaves the hot tier in this version: a `cold` path is refused at open, and
+/// the other two are accepted and not used (Q-13028, Q-13235).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TierConfig {
-    /// The cold tier's path, if any.
+    /// The cold tier's path, if any. Not supported yet: `Some` refuses the open with [`OpenError::Config`].
     pub cold: Option<PathBuf>,
     /// Age after which revision chunks and sealed log segments leave the hot
-    /// tier once verified elsewhere (default 90 days).
+    /// tier once verified elsewhere (default 90 days). Not used in this version.
     pub eviction_age: Duration,
     /// Fill ratio above which verified files leave the hot tier (default
-    /// 0.7).
+    /// 0.7). Not used in this version.
     pub fill_threshold: f64,
 }
 
@@ -900,6 +929,37 @@ mod tests {
         assert!(c.validate().is_err());
         c.limits.delivery_memory = 64 << 10;
         assert!(c.validate().is_ok());
+    }
+
+    fn refused_key(repair: RepairConfig) -> Option<&'static str> {
+        match StoreConfig::new("d", "Etc/UTC").repair(repair).validate() {
+            Err(OpenError::Config { key, .. }) => Some(key),
+            r => {
+                r.unwrap();
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_suspect_after_of_0_is_refused_and_1_is_accepted() {
+        let c = RepairConfig::default();
+        assert_eq!(
+            refused_key(c.suspect_after(0)),
+            Some("repair.suspect_after")
+        );
+        assert_eq!(refused_key(c.suspect_after(1)), None);
+    }
+
+    #[test]
+    fn a_suspect_within_past_292_years_is_refused_and_the_longest_below_it_accepted() {
+        let c = RepairConfig::default();
+        let longest = Duration::from_nanos(i64::MAX as u64);
+        assert_eq!(
+            refused_key(c.suspect_within(longest + Duration::from_nanos(1))),
+            Some("repair.suspect_within")
+        );
+        assert_eq!(refused_key(c.suspect_within(longest)), None);
     }
 
     #[test]

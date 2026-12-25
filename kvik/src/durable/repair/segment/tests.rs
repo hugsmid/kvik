@@ -215,7 +215,9 @@ impl Rig {
         let found = Finder::default().apply(
             &[ReadEvent::Corruption {
                 file_id: SEG,
+                generation: 1,
                 region,
+                through: None,
             }],
             LogPos {
                 generation: 1,
@@ -579,6 +581,7 @@ fn a_finder_takes_the_latchs_withdrawal_once_and_forgets_only_that_segment() {
     let mut finder = Finder::default();
     let region = |file_id| ReadEvent::Corruption {
         file_id,
+        generation: 1,
         region: InvalidRegion {
             start: 64,
             end: 128,
@@ -586,6 +589,7 @@ fn a_finder_takes_the_latchs_withdrawal_once_and_forgets_only_that_segment() {
             first_sequence_after: Some(file_id * 10 + 5),
             cause: ScanCause::Corruption,
         },
+        through: None,
     };
     let at = LogPos {
         generation: 1,

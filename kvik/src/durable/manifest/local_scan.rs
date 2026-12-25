@@ -82,7 +82,10 @@ fn compacted(
     let Some((generation, file_id)) = parse_compacted(name) else {
         return Ok(None);
     };
-    let bytes = read_whole(&*fs.open(&d.join(name), OpenMode::Read)?)?;
+    let bytes = read_whole(
+        &*fs.open(&d.join(name), OpenMode::Read)?,
+        kvik_log::fs::NO_LIMIT,
+    )?;
     let sha256 = <[u8; 32]>::from(Sha256::digest(&bytes));
     let id = Identity {
         store_id,

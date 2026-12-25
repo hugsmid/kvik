@@ -16,6 +16,7 @@ files    MANIFEST               1 files, 104 bytes
 files    SCRUB                  1 files, 60 bytes
 files    STORE                  1 files, 120 bytes
 files    derived/*.root         1 files, 184 bytes
+files    derived/disk-samples   1 files, 32 bytes
 files    leases/*.lease         1 files, 128 bytes
 files    leases/*.slot          4 files, 0 bytes
 files    log/*.open             2 files, 134217728 bytes

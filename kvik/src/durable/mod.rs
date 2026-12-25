@@ -65,6 +65,7 @@ pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
 mod reader_refresh_tests;
+mod reasons;
 mod rebuild;
 #[cfg(test)]
 mod registering;
@@ -308,6 +309,8 @@ struct Counters {
     start_whole: bool,
     /// The start was seeded (`spec.md` §3 Order of a start).
     start_seeded: bool,
+    /// The positions between the start's seed and the end of its log, lost ones included (Q-12716).
+    positions_above_seed: u64,
     /// Damaged regions the start passed over that no lost range records (Q-755).
     start_regions: u64,
     /// Sealed segments the start could not read and passed over as a torn prefix (Q-7645).
@@ -329,7 +332,7 @@ pub(crate) struct Writer {
     limits: Limits,
     /// Self-repair, read at open (repair-85c 2.4).
     repair: crate::config::RepairConfig,
-    pub(crate) driver: repair::driver::RepairDriver,
+    pub(crate) driver: Arc<repair::driver::RepairDriver>,
     log: RwLock<Option<Log>>,
     /// A fault of the start, or of a registry file write (`spec.md` §3 Write or sync failure).
     own_fault: Arc<Mutex<Option<LogFault>>>,
@@ -355,9 +358,10 @@ pub(crate) struct Writer {
     /// The losses the scanning readers of this process find (Q-200).
     latch: Arc<Latch>,
     /// The reader `losses` and `health` move (Q-927).
-    watch: Mutex<loss::Watch>,
-    /// The losses the start found and could not record (`spec.md` §3 Order of a start, step 3).
-    start_losses: Vec<LossReport>,
+    watch: Arc<Mutex<loss::Watch>>,
+    /// The loss reports and the closing step over parts the writer holds too, shared with the maintenance thread
+    /// (Q-12045).
+    reports: Arc<loss::Reports>,
     /// The registry file's `through` as last written, and the lock of every write of the file (Q-1001).
     registry_written: derived::RegistryWritten,
     /// A seeded start's damage scan of the log below its seed, while it runs (Q-1115).
@@ -384,23 +388,22 @@ pub(crate) struct Writer {
     scrub: Option<Arc<scrub::Handle>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
-    /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
-    disk: Mutex<crate::disk::Watch>,
+    /// What health is built from, shared with the seal hook, which writes it to the status file.
+    sources: Arc<reasons::Sources>,
     /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
     restore: Option<Restore>,
     /// The attached backup (backup-81d 3.1).
-    pub(crate) backup: backup::Backup,
+    pub(crate) backup: Arc<backup::Backup>,
     /// Sealed segments are listed in the manifest in this run, so a backup has files to upload (Q-10520).
     lists_segments: bool,
     /// The repair from a verified copy's state in this run (restore-83 2.4).
     copy: Arc<repair_copy::Shared>,
 }
 
-/// What a restored store reports: its generation and end, and what the restores set aside.
+/// What a restored store reports: the latest restore, and what the restores set aside.
 #[derive(Debug)]
 pub(crate) struct Restore {
-    generation: u32,
-    end: Position,
+    report: crate::RestoreReport,
     aside: kvik_log::setaside::SetAside,
     reports: Vec<crate::health::SetAsideReport>,
 }

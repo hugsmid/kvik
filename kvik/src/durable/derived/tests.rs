@@ -494,26 +494,12 @@ fn a_continued_pending_fact_of_a_versioned_series_has_no_rank_to_keep_it() {
     assert!(e.pending_more || e.pending.is_some_and(|p| p.position.sequence == 4));
 }
 
-#[test]
-fn a_segment_damaged_or_unreadable_is_reason_other_and_degrades_the_status_file() {
-    use kvik_log::writer::Reason as LogReason;
-    for r in [
-        LogReason::SegmentDamaged { file_id: 7 },
-        LogReason::SegmentUnreadable { file_id: 7 },
-    ] {
-        assert_eq!(
-            status_health(vec![r]),
-            (health::DEGRADED, vec![reason::OTHER])
-        );
-    }
-    assert_eq!(status_health(Vec::new()), (health::OK, Vec::new()));
-}
-
 /// The latch's find of batch `lost`, met between the batches before and after it, at byte `start` of segment 1.
 fn found(h: &[ReadBatch], lost: usize, start: u64) -> Vec<crate::durable::loss::Find> {
     use kvik_log::scan::{InvalidRegion, LossCause as ScanCause};
     let region = ReadEvent::Corruption {
         file_id: 1,
+        generation: h[lost].first.generation,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -521,6 +507,7 @@ fn found(h: &[ReadBatch], lost: usize, start: u64) -> Vec<crate::durable::loss::
             first_sequence_after: Some(h[lost + 1].first.sequence),
             cause: ScanCause::Corruption,
         },
+        through: None,
     };
     let events = [
         ReadEvent::Batch(h[lost - 1].clone()),
@@ -662,5 +649,95 @@ fn a_batch_that_reaches_into_a_recorded_range_stops_the_fold() {
             assert_eq!(fold.broken(), !whole, "{range:?}");
             assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
         }
+    }
+}
+
+/// The latch's find of [`over_a_restore`]'s second batch, the last of its segment in generation 0.
+fn found_before_the_restore(h: &[ReadBatch]) -> Vec<crate::durable::loss::Find> {
+    use kvik_log::scan::{InvalidRegion, LossCause as ScanCause};
+    let region = ReadEvent::Corruption {
+        file_id: 1,
+        generation: 0,
+        region: InvalidRegion {
+            start: 200,
+            end: 264,
+            last_sequence_before: Some(h[0].last.sequence),
+            first_sequence_after: None,
+            cause: ScanCause::Corruption,
+        },
+        through: Some(h[1].last.sequence),
+    };
+    crate::durable::loss::Finder::default().apply(
+        &[
+            ReadEvent::Batch(h[0].clone()),
+            region,
+            ReadEvent::Batch(h[2].clone()),
+        ],
+        h[2].last,
+    )
+}
+
+/// Three batches of two facts, the last in generation 1 from its first position.
+fn over_a_restore() -> Vec<ReadBatch> {
+    let one = Gen {
+        series: 1,
+        dt: 0,
+        quality: 3,
+        absent: false,
+        future: false,
+        changed_at: 0,
+        unsynced: false,
+        kind: 0,
+    };
+    let mut h = history(&vec![vec![one.clone(), one]; 3]);
+    let first = |sequence| LogPos {
+        generation: 1,
+        sequence,
+    };
+    (h[2].first, h[2].last) = (first(1), first(2));
+    h[2].content.first_sequence = 1;
+    h
+}
+
+#[test]
+fn a_loss_in_an_older_generation_behind_the_fold_stops_it() {
+    use crate::durable::loss::Latch;
+    let h = over_a_restore();
+    let head = h[2].last;
+    let fold = SeriesFold::new(head);
+    let latch = Arc::new(Latch::default());
+    fold.watch_losses(latch.clone(), &[]);
+    h.iter().for_each(|b| fold.batch(b));
+    assert!(fold.entries(head, T0).is_some());
+    latch.note(&found_before_the_restore(&h));
+    assert!(fold.broken());
+    assert!(fold.entries(head, T0).is_none());
+}
+
+/// Q-12631 across a restore.
+#[test]
+fn a_recorded_range_of_an_older_generation_found_again_is_passed_over() {
+    use crate::durable::loss::Latch;
+    let h = over_a_restore();
+    let head = h[2].last;
+    let (first, last) = (h[1].first, h[1].last);
+    let new = |p: LogPos| LogPos { generation: 1, ..p };
+    assert!(
+        new(first) > head,
+        "no batch in the other generation's range"
+    );
+    for (range, whole) in [
+        (recorded(first, last), true),
+        (recorded(first, first), false),
+        (recorded(new(first), new(last)), false),
+    ] {
+        let fold = SeriesFold::new(head);
+        let latch = Arc::new(Latch::default());
+        fold.watch_losses(latch.clone(), std::slice::from_ref(&range));
+        fold.batch(&h[0]);
+        fold.batch(&h[2]);
+        latch.note(&found_before_the_restore(&h));
+        assert_eq!(fold.broken(), !whole, "{range:?}");
+        assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
     }
 }

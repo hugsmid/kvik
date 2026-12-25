@@ -81,16 +81,7 @@ impl ReadAt for At {
     }
 
     fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let mut b = vec![0u8; len];
-        let mut done = 0;
-        while done < len {
-            let n = self.0.read_at(&mut b[done..], offset + done as u64)?;
-            if n == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            done += n;
-        }
-        Ok(b)
+        kvik_log::fs::read_exact(&*self.0, offset, len as u64)
     }
 }
 
@@ -512,20 +503,21 @@ pub(crate) fn entry_rows(
     Ok((out, skipped))
 }
 
-/// The greatest `t` of each series over the readable live files of `chunks`, from their indexes; a damaged file is
-/// passed over.
+/// The greatest `t` of each series over the live files of `chunks`, from their indexes; `unread` decides over each file
+/// that cannot be read.
 pub(crate) fn latest_by_series(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
+    mut unread: impl FnMut(&LiveFile, &FileError) -> bool,
 ) -> Result<std::collections::BTreeMap<u32, i64>, (PathBuf, FileError)> {
     let mut out = std::collections::BTreeMap::new();
     for f in chunks.files() {
-        let (path, cf) = open_live(fs, dir, store_id, f)?;
+        let (path, cf) = open_live(fs, dir, store_id, f).unwrap_or_else(|(path, e)| (path, Err(e)));
         let index = match cf.and_then(|cf| cf.index()) {
             Ok(i) => i,
-            Err(e) if damaged(&e) => continue,
+            Err(e) if unread(f, &e) => continue,
             Err(e) => return Err((path, e)),
         };
         for e in index {
@@ -569,7 +561,7 @@ pub(crate) fn undefined_series(
 }
 
 /// Damage, not an io error or a version refusal: a start skips such a file and its health names it (Q-7750).
-fn damaged(e: &FileError) -> bool {
+pub(crate) fn damaged(e: &FileError) -> bool {
     match e {
         FileError::Invalid { .. } | FileError::Layout(_) => true,
         FileError::Io(e) => e.kind() == io::ErrorKind::UnexpectedEof,

@@ -38,6 +38,7 @@ fn tail() -> Tail {
 fn region(before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
+        generation: 0,
         region: InvalidRegion {
             start: 64,
             end: 128,
@@ -45,6 +46,7 @@ fn region(before: Option<u64>, after: Option<u64>) -> ReadEvent {
             first_sequence_after: after,
             cause: LossCause::Corruption,
         },
+        through: None,
     }
 }
 

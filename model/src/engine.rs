@@ -657,8 +657,22 @@ pub struct Bucket {
     /// this set stands in for what they say, so that a restore does not
     /// restore a file and the file that replaced it.
     pub retired: BTreeSet<FileId>,
+    /// Files added by a record that retires files and that the bucket cannot
+    /// hold yet: a file it adds is missing, or it retires a file no record in
+    /// the bucket names. A restore leaves them out and takes the files they
+    /// were to replace.
+    pub unnamed: BTreeSet<FileId>,
     /// The store header, written when the store is created.
     pub header: Option<StoreHeader>,
+}
+
+impl Bucket {
+    fn named_objects(&self) -> impl Iterator<Item = (FileId, &StoredFile)> {
+        self.objects
+            .iter()
+            .filter(|(f, _)| !self.unnamed.contains(f))
+            .map(|(f, (_, file))| (*f, file))
+    }
 }
 
 /// What a store records when it is created, before its first log entry: the
@@ -5433,9 +5447,19 @@ impl Model {
         for r in &self.disk.manifest {
             if let ManifestOp::Publish { added, retired, .. } = &r.op
                 && !retired.is_empty()
-                && added.iter().all(|a| self.disk.in_bucket(a.file))
             {
-                self.disk.bucket.retired.extend(retired.iter().copied());
+                let whole = added.iter().all(|a| self.disk.in_bucket(a.file));
+                let bucket = &mut self.disk.bucket;
+                let named = !retired.iter().any(|f| bucket.unnamed.contains(f));
+                let added = added.iter().map(|a| a.file);
+                if whole && named {
+                    bucket.retired.extend(retired.iter().copied());
+                    for f in added {
+                        bucket.unnamed.remove(&f);
+                    }
+                } else {
+                    bucket.unnamed.extend(added);
+                }
             }
         }
         n
@@ -5935,8 +5959,7 @@ impl Model {
         stop: Stop,
     ) -> Result<Model, Error> {
         let mut restored: Vec<Position> = bucket
-            .objects
-            .values()
+            .named_objects()
             .flat_map(|(_, f)| f.entries().map(|e| e.position))
             .collect();
         if restored.is_empty() {
@@ -6025,10 +6048,9 @@ impl Model {
             restored_end: end,
             checkpoint,
             sources: bucket
-                .objects
-                .keys()
+                .named_objects()
+                .map(|(f, _)| f)
                 .filter(|f| !bucket.retired.contains(f))
-                .copied()
                 .collect(),
             latest_t,
             verified: BTreeSet::new(),

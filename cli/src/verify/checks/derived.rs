@@ -9,7 +9,7 @@ pub(super) fn verify_manifest(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match kvik_log::manifest::read_path(fs, &store.join(rel)) {
         Ok(b) => b,
         Err(e) => {
             row.fail(
@@ -120,8 +120,12 @@ pub(super) fn verify_derived(
     row: &mut VerifyRow,
     summary: &mut StoreSummary,
 ) {
-    let bytes = match read_file_bytes(fs, &store.join(rel)) {
+    let bytes = match read_file(fs, &store.join(rel), MAX_BLOCK_FILE) {
         Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            row.gone = true;
+            return;
+        }
         Err(e) => {
             row.fail(ResultKind::Error, "A.18", format!("cannot read {rel}: {e}"));
             return;

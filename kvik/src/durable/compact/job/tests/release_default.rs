@@ -354,3 +354,36 @@ fn release_progresses_while_the_chunk_job_stays_due() {
     w.shutdown().unwrap();
     r.check(&id);
 }
+
+#[test]
+fn a_release_step_that_fails_shows_in_the_maintenance_statistics() {
+    let r = listed_store("release-errors");
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.open(Job::Release);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let id = w.store_id;
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    assert_eq!(w.stats().maintenance.release_errors, 0);
+    r.fs.fail_nth(
+        kvik_log::fs::FaultOp::Read,
+        DATA_DIR,
+        0,
+        std::io::ErrorKind::Other,
+    );
+    r.clock.advance(2 * DAY);
+    let mut task = Shared(w.job_task.clone().unwrap());
+    let own = w.reader().unwrap();
+    r.until("a release step failed", || {
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
+        own.refresh().unwrap();
+        w.stats().maintenance.release_errors > 0
+    });
+    assert_eq!(w.stats().maintenance.release_errors, 1);
+    w.shutdown().unwrap();
+}

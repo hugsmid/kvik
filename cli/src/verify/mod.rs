@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 
 use kvik::env::{Env, Fs, OpenMode};
 use kvik_files::catalogue::Catalogue;
+use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::cursor::CursorFile;
 use kvik_log::directory::{Family, Frame, logdir, series::SeriesDirectory, status::StatusFile};
 use kvik_log::entries::Entry;
+use kvik_log::fs::read_file;
 use kvik_log::lease::{LeaseSlot, lease_name, parse_lease_name, parse_slot_name};
 use kvik_log::mark::MarkSlot;
 use kvik_log::name::SegmentName;
@@ -52,6 +54,8 @@ pub(crate) struct VerifyRow {
     pub result: ResultKind,
     pub clause: String,
     pub detail: String,
+    /// The file was removed between the listing and its read, as a running store may (Q-12958): no row.
+    pub gone: bool,
 }
 
 impl VerifyRow {
@@ -62,6 +66,7 @@ impl VerifyRow {
             result: ResultKind::Ok,
             clause: String::new(),
             detail: String::new(),
+            gone: false,
         }
     }
 
@@ -347,7 +352,9 @@ pub(crate) fn run(
             ),
             other => checks::verify_file(&*env.fs, &args.store, rel, other, quick, &mut summary),
         };
-        rows.insert(rel.clone(), row);
+        if !row.gone {
+            rows.insert(rel.clone(), row);
+        }
     }
 
     for mandatory in [("MANIFEST", "manifest"), ("log/MARK", "mark")] {
@@ -434,7 +441,7 @@ fn acquire_lease_if_store_readable<'a>(
     env: &Env,
 ) -> Result<Option<LeaseGuard<'a>>, Error> {
     let store_path = store.join("STORE");
-    let store_bytes = match read_file_bytes(fs, &store_path) {
+    let store_bytes = match read_file(fs, &store_path, MAX_BLOCK_FILE) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Output(e)),
@@ -476,24 +483,6 @@ fn acquire_lease_if_store_readable<'a>(
         io::ErrorKind::AlreadyExists,
         "could not allocate a temporary verify lease",
     )))
-}
-
-pub(crate) fn read_file_bytes(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = f.len()?;
-    let size =
-        usize::try_from(len).map_err(|_| io::Error::other("file length exceeds address space"))?;
-    let mut buf = vec![0u8; size];
-    let mut at = 0;
-    while at < size {
-        let n = f.read_at(&mut buf[at..], at as u64)?;
-        if n == 0 {
-            buf.truncate(at);
-            break;
-        }
-        at += n;
-    }
-    Ok(buf)
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {

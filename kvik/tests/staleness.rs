@@ -1,5 +1,6 @@
 //! Live staleness of an observed series with no refreshing commit in this process (`docs/spec.md` §5.4, Q-16 (d),
-//! Q-140): `now` less the live-state fact's `received_at`, after a restart on both backends and in a reader process.
+//! Q-140): `now` less the commit time of the live-state fact's batch, after a restart on both backends and in a reader
+//! process.
 
 mod common;
 
@@ -113,7 +114,7 @@ fn after_a_restart_a_late_stamped_feed_is_fresh_for_s_from_its_receipt() {
 }
 
 #[test]
-fn a_reader_process_measures_staleness_from_received_at() {
+fn a_reader_process_measures_staleness_from_the_commit_time() {
     let w = World::new(Backend::Durable, "process");
     let s = w.open();
     let id = feed(&s);
@@ -184,6 +185,30 @@ fn a_future_fact_that_falls_due_after_a_restart_is_aged_from_its_receipt() {
         if backend == Backend::Durable {
             assert_eq!(live(&w.process(), id), (Some(2.0), true));
         }
+        block_on(s.shutdown()).unwrap();
+    }
+}
+
+/// The commit time of a batch is never below that of the batch before it, so a step back of the wall clock is no part
+/// of the age of a fact stamped ahead of that clock.
+#[test]
+fn a_wall_clock_step_back_before_a_commit_adds_nothing_to_the_age_of_its_fact() {
+    for backend in [Backend::Model, Backend::Durable] {
+        let w = World::new(backend, "step-before-commit");
+        let s = w.open();
+        let id = feed(&s);
+        w.clock.jump_wall(Span::from_secs(-600));
+        w.emit(&s, id, -600, 1.0);
+        let r = s.reader();
+        let Live::Value(v) = r.live(id).unwrap() else {
+            panic!("no live state");
+        };
+        assert!(v.fact.flags.future, "{backend:?}");
+        assert_eq!(live(&r, id), (Some(1.0), false), "{backend:?}");
+        w.clock.advance(LIMIT);
+        assert_eq!(live(&r, id), (Some(1.0), false), "{backend:?}");
+        w.clock.advance(NANO);
+        assert_eq!(live(&r, id), (Some(1.0), true), "{backend:?}");
         block_on(s.shutdown()).unwrap();
     }
 }

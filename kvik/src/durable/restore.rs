@@ -1,5 +1,6 @@
 //! Full restore and drill into a store directory (restore-83 §2.1 and Amendment 1).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,19 +13,22 @@ use kvik_backup::LocalStore;
 use kvik_backup::envelope::ChunkedXChaCha;
 use kvik_backup::plan::{self, PlanError, PlanMode};
 use kvik_backup::restore::{
-    RestoreConfig, RestoreDriver, RestoreError, RestoreStep, Restorer, local_restore,
+    LocalRestore, RestoreConfig, RestoreDriver, RestoreError, RestoreStep, Restorer, local_restore,
 };
 use kvik_backup::upload::Refused;
 use kvik_files::desc::FileRef;
+use kvik_log::directory::catalogue::read_trailer;
 use kvik_log::mark::read_mark;
+use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MARK, StoreError, lock_dir};
 use kvik_log::writer::{GenerationStart, init_generation_in};
 use kvik_sink_api::BackupSink;
 
 use crate::BackupRefusal;
-use crate::backup::{Encryption, RestoreMode};
-use crate::env::{Env, Fs, OpenMode};
+use crate::backup::{Encryption, MarkerFallback, RestoreMode, RestoreOptions, RestoreReport};
+use crate::env::{Env, Fs};
 use crate::error::{BackupError, OpenError};
+use crate::time::Timestamp;
 use crate::types::Position;
 
 /// Waits between a restore's retries.
@@ -77,11 +81,11 @@ pub(crate) fn restorer<S: BackupSink + 'static>(
     dir: PathBuf,
     sink: S,
     key: &Encryption,
-    mode: &RestoreMode,
+    options: &RestoreOptions,
     env: &Env,
 ) -> Result<Box<dyn RestoreDriver>, BackupError> {
     let Encryption::Key(key) = key.clone();
-    let mode = match mode {
+    let mode = match options.mode {
         RestoreMode::Full => PlanMode::Full,
         RestoreMode::Drill => PlanMode::Drill,
         #[cfg(feature = "unstable")]
@@ -105,14 +109,15 @@ pub(crate) fn restorer<S: BackupSink + 'static>(
             entropy.fill(&mut b);
             u64::from_le_bytes(b)
         }),
-        config(mode),
+        config(mode, options.store_id),
     )))
 }
 
 /// Q-82's thresholds and the retry delays; not configurable yet (Q-8275).
-fn config(mode: PlanMode) -> RestoreConfig {
+fn config(mode: PlanMode, store_id: Option<[u8; 16]>) -> RestoreConfig {
     RestoreConfig {
         mode,
+        store_id,
         lost_tries: 3,
         lost_over: Duration::from_secs(600),
         retry_first: Duration::from_secs(1),
@@ -122,13 +127,13 @@ fn config(mode: PlanMode) -> RestoreConfig {
     }
 }
 
-/// Runs `driver` to `Done`, then writes the generation's first mark in every mode (A.1); returns the restored end.
+/// Runs `driver` to `Done`, then writes the generation's first mark in every mode (A.1); returns what it restored.
 pub(crate) async fn run(
     mut driver: Box<dyn RestoreDriver>,
     local: &LocalStore,
     env: &Env,
     pause: &dyn Pause,
-) -> Result<Position, BackupError> {
+) -> Result<RestoreReport, BackupError> {
     let wall = env.clock.wall().as_nanos();
     let p = driver
         .prepare(wall)
@@ -152,10 +157,59 @@ pub(crate) async fn run(
         wall,
     )
     .map_err(|e| stored(e, &local.dir))?;
-    let (generation, sequence) = p.record.restored_end;
-    Ok(Position {
-        generation,
-        sequence,
+    let found = local_restore(local)
+        .map_err(|e| mapped(e, &local.dir))?
+        .ok_or_else(|| failed("the directory holds no restore record"))?;
+    report(&*local.fs, &local.dir, &found).map_err(|e| io_error("restore", &local.dir, &e))
+}
+
+/// What the restore in `dir` restored: its record, and the last of its log segments still in the directory.
+fn report(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> io::Result<RestoreReport> {
+    let r = &found.record;
+    let log = dir.join(LOG_DIR);
+    let present: BTreeSet<String> = kvik_log::fs::read_dir_or_absent(fs, &log)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    let aside = r.set_aside();
+    let last_commit = r
+        .files
+        .iter()
+        .map(|f| &f.description)
+        .filter(|d| d.kind == kvik_files::desc::kind::LOG_SEGMENT)
+        .filter_map(|d| {
+            let (_, last) = d.range.filter(|(_, last)| !aside.holds(*last))?;
+            let name = SegmentName {
+                generation: d.generation,
+                file_id: d.file_id,
+                sealed: true,
+            }
+            .to_string();
+            Some((last, name))
+        })
+        .filter(|(_, name)| present.contains(name))
+        .max()
+        .and_then(|(_, name)| read_trailer(fs, &log.join(name)))
+        .map(|(_, t)| Timestamp(t.last_commit_time));
+    Ok(RestoreReport {
+        store_id: found.store_id,
+        drill: r.drill,
+        generation: r.generation,
+        source_generation: r.source_generation,
+        restored_end: Position {
+            generation: r.restored_end.0,
+            sequence: r.restored_end.1,
+        },
+        last_commit,
+        // `RestoreRecord::check`: the source generation lies below the restore's.
+        claims_passed_over: r.generation - r.source_generation - 1,
+        marker_fallback: found.findings.marker_fallback.map(|m| MarkerFallback {
+            generation: m.generation,
+            used: m.used,
+            passed_over: m.passed_over,
+        }),
+        unnamed_files: found.findings.unnamed,
     })
 }
 
@@ -164,11 +218,11 @@ pub(crate) async fn restore<S: BackupSink + 'static>(
     dir: PathBuf,
     sink: S,
     key: &Encryption,
-    mode: &RestoreMode,
+    options: &RestoreOptions,
     env: &Env,
     pause: &dyn Pause,
-) -> Result<Position, BackupError> {
-    let driver = restorer(dir.clone(), sink, key, mode, env)?;
+) -> Result<RestoreReport, BackupError> {
+    let driver = restorer(dir.clone(), sink, key, options, env)?;
     restore_with(driver, dir, env, pause).await
 }
 
@@ -178,7 +232,7 @@ pub(crate) async fn restore_with(
     dir: PathBuf,
     env: &Env,
     pause: &dyn Pause,
-) -> Result<Position, BackupError> {
+) -> Result<RestoreReport, BackupError> {
     env.fs
         .create_dir_all(&dir)
         .map_err(|e| io_error("create", &dir, &e))?;
@@ -203,15 +257,17 @@ pub(crate) struct Restored {
     pub mark: bool,
     /// The generation of the records the restore read.
     pub source: u32,
-    /// The last position it restored.
-    pub end: Position,
 }
 
-/// What a full restore's directory starts with, or the open's refusal (restore-83 §2.1, A.1; Q-8170).
-pub(crate) fn opening(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
-    let Some(r) = state(fs, dir)? else {
+/// What a restore's directory starts with and what it restored, or the open's refusal (Q-8170).
+pub(crate) fn opening(
+    fs: &Arc<dyn Fs>,
+    dir: &Path,
+) -> Result<Option<(Restored, RestoreReport)>, OpenError> {
+    let Some(found) = found(fs, dir)? else {
         return Ok(None);
     };
+    let r = restored(&**fs, dir, &found)?;
     // Q-9180: a segment of the restore's generation means the writer has run, so a lost mark is the log's own
     // mark recovery, not an unfinished restore.
     if !r.unfinished.is_empty() || !(r.mark || used(&**fs, dir, r.start.generation)?) {
@@ -219,7 +275,11 @@ pub(crate) fn opening(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, 
             files_left: r.unfinished.len() as u64,
         });
     }
-    Ok(Some(r))
+    let report = report(&**fs, dir, &found).map_err(|source| OpenError::Io {
+        path: dir.join(LOG_DIR),
+        source,
+    })?;
+    Ok(Some((r, report)))
 }
 
 fn used(fs: &dyn Fs, dir: &Path, generation: u32) -> Result<bool, OpenError> {
@@ -227,9 +287,9 @@ fn used(fs: &dyn Fs, dir: &Path, generation: u32) -> Result<bool, OpenError> {
     let names = kvik_log::fs::read_dir_or_absent(fs, &log)
         .map_err(|source| OpenError::Io { path: log, source })?
         .unwrap_or_default();
-    Ok(names.iter().any(|e| {
-        kvik_log::name::SegmentName::parse(&e.name).is_some_and(|n| n.generation >= generation)
-    }))
+    Ok(names
+        .iter()
+        .any(|e| SegmentName::parse(&e.name).is_some_and(|n| n.generation >= generation)))
 }
 
 /// Whether `dir` holds a drill's restore; a directory that cannot be read is left to the writer's open to report.
@@ -244,7 +304,7 @@ pub(crate) fn manifest_intact(
     store_id: &[u8; 16],
 ) -> Result<(), OpenError> {
     let path = dir.join(kvik_files::MANIFEST);
-    let bytes = read_all(fs, &path).map_err(|source| OpenError::Io {
+    let bytes = kvik_log::manifest::read_path(fs, &path).map_err(|source| OpenError::Io {
         path: path.clone(),
         source,
     })?;
@@ -258,11 +318,17 @@ pub(crate) fn manifest_intact(
 
 /// The restore in `dir`, if it holds one.
 pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
+    found(fs, dir)?
+        .map(|f| restored(&**fs, dir, &f))
+        .transpose()
+}
+
+fn found(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<LocalRestore>, OpenError> {
     let local = LocalStore {
         fs: fs.clone(),
         dir: dir.to_path_buf(),
     };
-    let found = local_restore(&local).map_err(|e| match e {
+    local_restore(&local).map_err(|e| match e {
         RestoreError::Io(source) => OpenError::Io {
             path: dir.to_path_buf(),
             source,
@@ -270,31 +336,27 @@ pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, Op
         _ => OpenError::Corrupt {
             file: dir.join(kvik_files::MANIFEST),
         },
-    })?;
-    let Some(found) = found else {
-        return Ok(None);
-    };
+    })
+}
+
+fn restored(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> Result<Restored, OpenError> {
     let mark =
-        mark_generation(&**fs, dir, &found.store_id)?.is_some_and(|g| g >= found.record.generation);
-    Ok(Some(Restored {
+        mark_generation(fs, dir, &found.store_id)?.is_some_and(|g| g >= found.record.generation);
+    Ok(Restored {
         start: GenerationStart {
             first_file_id: found.next_file_id,
             ..found.record.generation_start()
         },
         drill: found.record.drill,
-        unfinished: found.unfinished,
+        unfinished: found.unfinished.clone(),
         mark,
         source: found.record.source_generation,
-        end: Position {
-            generation: found.record.restored_end.0,
-            sequence: found.record.restored_end.1,
-        },
-    }))
+    })
 }
 
 fn mark_generation(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Result<Option<u32>, OpenError> {
     let path = dir.join(LOG_DIR).join(MARK);
-    let bytes = match read_all(fs, &path) {
+    let bytes = match kvik_log::mark::read_file(fs, &path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(OpenError::Io { path, source }),
@@ -303,19 +365,6 @@ fn mark_generation(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Result<Optio
         Ok(m) => Ok(m.map(|(_, m)| m.generation)),
         Err(e) => Err(OpenError::unsupported(path, &e)),
     }
-}
-
-fn read_all(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        match f.read_at(&mut b[at..], at as u64)? {
-            0 => b.truncate(at),
-            n => at += n,
-        }
-    }
-    Ok(b)
 }
 
 fn failed(reason: impl Into<String>) -> BackupError {

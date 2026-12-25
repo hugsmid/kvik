@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Fixture, block_on};
+use common::{Fixture, Refusing, block_on, listed};
 use kvik::env::{Fs, OpenMode};
 use kvik::{BackupError, SinkError};
 use kvik_backup::LocalStore;
@@ -19,45 +19,33 @@ use kvik_files::appender::{Appender, Opened};
 const KEY: [u8; 32] = [7; 32];
 const DST: &str = "restored";
 
-/// A shut fixture store with its log sealed, and a bucket holding its sealed segments and records.
+/// A shut fixture store with a log of two sealed segments, and a bucket holding them and every record but the last.
 fn bucket() -> (Fixture, Arc<MemSink>) {
-    (0..50)
-        .find_map(|_| try_bucket())
-        .expect("every attempt compacted before the store shut")
-}
-
-/// `None` when the chunk job compacted a segment first.
-fn try_bucket() -> Option<(Fixture, Arc<MemSink>)> {
     let mut f = Fixture::new();
     f.shut();
-    let id = f.store_id();
-    // The chunk job's manifest writer lists sealed segments, which is what a backup uploads; it may compact a listed
-    // segment before the store shuts whatever `run_bytes` is, and a compacted file is not uploaded yet.
+    // With compaction on the store lists its sealed segments, which is what a backup uploads.
+    let mut env = f.env.clone();
+    env.fs = Refusing::compacted_files(env.fs);
     let mut config = kvik::StoreConfig::new(&f.dir, "Etc/UTC")
-        .compaction(
-            kvik::CompactionConfig::default()
-                .enabled(true)
-                .run_bytes(u64::MAX),
-        )
-        .env(f.env.clone());
+        .compaction(kvik::CompactionConfig::default().enabled(true))
+        .env(env);
     config.log.seal_interval = Duration::from_millis(20);
     f.store = Some(block_on(kvik::Store::open(config)).unwrap());
-    let listed = |f: &Fixture| {
-        let b = f.fs.read(&f.dir.join("MANIFEST")).unwrap();
-        let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
-        kvik_log::manifest::listed_segments(&b, &m).len()
+    let await_listed = |f: &Fixture, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while listed(&f.fs, &f.dir) < n {
+            assert!(Instant::now() < deadline, "segment {n} was not listed");
+            f.clock.advance(Duration::from_secs(1));
+            f.store.as_ref().unwrap().tick().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while listed(&f) == 0 {
-        assert!(Instant::now() < deadline, "no segment was listed");
-        f.clock.advance(Duration::from_secs(1));
-        let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
-        f.emit(&[r]);
-        let s = f.store.as_ref().unwrap();
-        s.tick().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    await_listed(&f, 1);
+    let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
+    f.emit(&[r]);
+    await_listed(&f, 2);
     f.shut();
+    let id = f.store_id();
     let sink = Arc::new(MemSink::new());
     let fs: Arc<dyn Fs> = Arc::new(f.fs.clone());
     let Opened::Ready(app) = Appender::open(&*fs, &f.dir, id, 0).unwrap() else {
@@ -91,12 +79,7 @@ fn try_bucket() -> Option<(Fixture, Arc<MemSink>)> {
             Step::Progress => {}
             Step::Idle => {
                 write(&f, "key", &KEY);
-                return Some((f, sink));
-            }
-            Step::Failed(kvik_backup::upload::UploadError::Io(e))
-                if e.kind() == std::io::ErrorKind::Unsupported =>
-            {
-                return None;
+                return (f, sink);
             }
             s => panic!("{s:?}"),
         }
@@ -157,6 +140,100 @@ fn a_full_restore_exits_0_and_opens_as_a_writer() {
     assert!(!s.stats().restore.drill && s.stats().restore.generation >= 1);
 }
 
+/// The lines `args` prints before `next:`, and the report of the store it leaves in `dir`.
+fn said(
+    f: &Fixture,
+    dir: &str,
+    mode: &str,
+    sink: Arc<MemSink>,
+) -> (Vec<String>, kvik::RestoreReport) {
+    let args = format!("restore --store {dir} --bucket mem --key-file key {mode}");
+    let out = restore(f, &args, sink).unwrap();
+    let config = kvik::StoreConfig::new(dir, "Etc/UTC").env(f.env.clone());
+    let s = block_on(kvik::Store::open(config)).unwrap();
+    let report = s.stats().restore.report.unwrap();
+    let mut lines: Vec<String> = out.lines().map(String::from).collect();
+    assert_eq!(
+        lines.pop().unwrap(),
+        format!("next: kvik verify --store {dir}")
+    );
+    (lines, report)
+}
+
+fn the_last(sink: &MemSink, prefix: &str) -> String {
+    let all = sink.objects();
+    all.keys().rfind(|k| k.starts_with(prefix)).unwrap().clone()
+}
+
+/// Q-13038.
+#[test]
+fn a_restore_prints_its_end_its_generations_and_the_time_of_the_last_fact() {
+    let (f, sink) = bucket();
+    for (dir, mode, what) in [("drilled", "--drill", "drill"), ("full", "", "restore")] {
+        let (lines, r) = said(&f, dir, mode, sink.clone());
+        let time = jiff::Timestamp::from_nanosecond(r.last_commit.unwrap().0.into()).unwrap();
+        let end = r.restored_end;
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{what} of {dir} done: restored end {}:{}",
+                    end.generation, end.sequence
+                ),
+                "read generation 0, restored into generation 1".into(),
+                format!("last fact committed at {time}: check that this is the time you expect"),
+            ]
+        );
+    }
+}
+
+/// Q-13038.
+#[test]
+fn a_restore_prints_what_it_passed_over_and_left_out() {
+    let (f, sink) = bucket();
+    let keys = Keys::new(f.store_id());
+    let mut n = 0;
+    let mut extra = || {
+        n += 1;
+        let (lines, _) = said(&f, &format!("drill-{n}"), "--drill", sink.clone());
+        lines[3..].to_vec()
+    };
+    assert_eq!(extra(), Vec::<String>::new());
+    let marker = the_last(&sink, &keys.markers_prefix(0));
+    let sequence = u64::from_str_radix(marker.rsplit('/').next().unwrap(), 16).unwrap();
+    sink.set(&marker, b"x");
+    let passed = format!(
+        "generation 0: the latest 1 last-uploaded markers could not be read, marker {} was checked: facts after it \
+         may be missing",
+        sequence - 1
+    );
+    assert_eq!(extra(), [passed.as_str()]);
+    let segment = sink.objects()[&the_last(&sink, &keys.log_prefix(0))].clone();
+    let other = format!("{}{:016x}.kvl", keys.log_prefix(0), 0xffff);
+    sink.set(&other, &segment);
+    let unnamed = "files in the bucket that no record names, left out: 1";
+    assert_eq!(extra(), [passed.as_str(), unnamed]);
+    said(&f, "full", "", sink.clone());
+    // The record holds both findings; every reader of the manifest takes it, before and after a
+    // writer opened the store.
+    f.run("verify --store full").unwrap();
+    let open = || {
+        let config = kvik::StoreConfig::new("full", "Etc/UTC").env(f.env.clone());
+        block_on(kvik::Store::open(config)).unwrap()
+    };
+    block_on(open().shutdown()).unwrap();
+    f.run("verify --store full").unwrap();
+    let r = open().stats().restore.report.unwrap();
+    assert_eq!((r.unnamed_files, r.marker_fallback.is_some()), (1, true));
+    for k in sink.objects().keys() {
+        if k.starts_with(&keys.records_prefix(1)) || k.starts_with(&keys.markers_prefix(1)) {
+            sink.remove(k);
+        }
+    }
+    let claimed = "claimed generations without records passed over: 1";
+    assert_eq!(extra(), [claimed, passed.as_str(), unnamed]);
+}
+
 #[test]
 fn an_empty_bucket_exits_1_with_no_store() {
     let (f, _) = bucket();
@@ -171,6 +248,20 @@ fn an_empty_bucket_exits_1_with_no_store() {
         "{e}"
     );
     assert_eq!(e.exit_code(), 1);
+}
+
+#[test]
+fn a_bucket_of_two_stores_restores_the_one_store_id_names() {
+    let (f, sink) = bucket();
+    sink.set(&Keys::new([0; 16]).store(), b"x");
+    let args = format!("restore --store {DST} --bucket mem --key-file key --drill");
+    let e = restore(&f, &args, sink.clone()).unwrap_err();
+    let id: String = f.store_id().iter().map(|b| format!("{b:02x}")).collect();
+    let text = e.to_string();
+    assert!(text.contains(&id) && text.contains("--store-id"), "{text}");
+    let out = restore(&f, &format!("{args} --store-id {id}"), sink).unwrap();
+    assert!(out.starts_with("drill of restored done"), "{out}");
+    assert!(series_in(&f, DST).contains("site/meter/power"));
 }
 
 #[test]
@@ -320,6 +411,50 @@ fn restore_on_system_fs(
     (f, env, dir)
 }
 
+#[cfg(unix)]
+#[test]
+fn a_key_file_that_is_a_link_is_read() {
+    let (f, sink) = bucket();
+    let (env, dir) = on_system_fs(&f, "linked-key");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("key"), KEY).unwrap();
+    std::os::unix::fs::symlink("key", dir.join("link")).unwrap();
+    let args = [
+        "restore",
+        "--store",
+        dir.join("store").to_str().unwrap(),
+        "--bucket",
+        "mem",
+        "--key-file",
+        dir.join("link").to_str().unwrap(),
+    ]
+    .map(String::from);
+    let args = kvik_cli::Args::parse(&args, None).unwrap();
+    kvik_cli::restore::run(&args, sink, &env, &mut Vec::new()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn every_file_of_a_restored_store_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    fn check(p: &Path) {
+        let m = std::fs::metadata(p).unwrap();
+        let want = if m.is_dir() { 0o700 } else { 0o600 };
+        let mode = m.permissions().mode() & 0o777;
+        assert_eq!(mode, want, "{} is {mode:o}", p.display());
+        if m.is_dir() {
+            for e in std::fs::read_dir(p).unwrap() {
+                check(&e.unwrap().path());
+            }
+        }
+    }
+    let (_, _, dir) = restore_on_system_fs("private", kvik::RestoreMode::Full);
+    assert!(std::fs::read_dir(dir.join("log")).unwrap().count() > 0);
+    check(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Q-11530: a drill's directory on a file system with real directories opens and serves reads.
 #[test]
 fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
@@ -358,40 +493,6 @@ fn a_full_restore_on_the_system_file_system_opens_and_serves_readers() {
     assert!(got.contains("site/meter/power"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A file system that refuses to create any file `refuse` matches, as a restore stopped at that write leaves it.
-#[derive(Debug)]
-struct Refusing {
-    inner: Arc<dyn Fs>,
-    refuse: fn(&Path) -> bool,
-}
-
-impl Fs for Refusing {
-    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn kvik::env::FsFile>> {
-        if mode != OpenMode::Read && (self.refuse)(path) {
-            return Err(std::io::Error::other("refused"));
-        }
-        self.inner.open(path, mode)
-    }
-    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.create_dir_all(path)
-    }
-    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<kvik::env::DirEntry>> {
-        self.inner.read_dir(path)
-    }
-    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        self.inner.rename(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.remove_file(path)
-    }
-    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
-        self.inner.sync_dir(path)
-    }
-    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
-        self.inner.space(path)
-    }
 }
 
 /// Q-11532: a full restore stopped before its `STORE` opens as `RestoreUnfinished` with or without

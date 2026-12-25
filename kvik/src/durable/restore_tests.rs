@@ -73,6 +73,7 @@ fn go(
         &r.env,
         &ClockPause(r.clock.clone()),
     ))
+    .map(|r| r.restored_end)
 }
 
 fn st(r: &Rig) -> Option<Restored> {
@@ -265,8 +266,11 @@ fn leftovers_beside_the_lock_are_cleared() {
     r.fs.create_dir_all(Path::new(DIR)).unwrap();
     drop(lock_dir(&r.fs, Path::new(DIR)).unwrap());
     let f =
-        r.fs.open(&Path::new(DIR).join(MANIFEST_NEW), OpenMode::CreateNew)
-            .unwrap();
+        r.fs.open(
+            &Path::new(DIR).join(MANIFEST_NEW),
+            kvik_log::fs::OpenMode::CreateNew,
+        )
+        .unwrap();
     f.write_at(b"half", 0).unwrap();
     drop(f);
     assert_eq!(
@@ -399,6 +403,21 @@ fn a_log_reader_on_a_drill_directory_reads_to_its_restored_end() {
         .collect();
     assert_eq!(read, (1..=5).map(|s| (0, s)).collect());
     reader.close().unwrap();
+}
+
+/// Q-13039.
+#[test]
+fn several_stores_are_told_by_id_up_to_eight_of_them() {
+    let text = |n: u8| {
+        let store_ids = (1..=n).map(|b| [b; 16]).collect();
+        BackupError::SeveralStores { store_ids }.to_string()
+    };
+    let [a, b, h] = ["01", "02", "08"].map(|x| x.repeat(16));
+    assert_eq!(text(2), format!("the bucket holds 2 stores: {a}, {b}"));
+    assert!(text(8).ends_with(&h), "{}", text(8));
+    let ten = text(10);
+    assert!(ten.starts_with(&format!("the bucket holds 10 stores: {a}, ")));
+    assert!(ten.ends_with(&format!("{h}, and 2 more")), "{ten}");
 }
 
 #[test]

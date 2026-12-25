@@ -34,6 +34,15 @@ impl SetAside {
     pub fn holds(&self, p: RecordPosition) -> bool {
         self.ends.iter().any(|e| p.0 < e.generation && p > e.end)
     }
+
+    /// The last sequence of `generation` not set aside: 0 where all of it is, `None` where no end bounds it.
+    pub fn through_of(&self, generation: u32) -> Option<u64> {
+        self.ends
+            .iter()
+            .filter(|e| generation < e.generation && e.end.0 <= generation)
+            .map(|e| if e.end.0 == generation { e.end.1 } else { 0 })
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -78,5 +87,26 @@ mod tests {
         assert!(s.holds((1, 6)));
         assert!(!s.holds((2, 6)));
         assert_eq!(s.ends().len(), 2);
+    }
+
+    #[test]
+    fn a_generation_is_in_force_up_to_the_lowest_end_that_bounds_it() {
+        assert_eq!(SetAside::default().through_of(0), None);
+        let s = SetAside::new(vec![end(2, (1, 5)), end(1, (0, 10))]);
+        assert_eq!(s.through_of(0), Some(10));
+        assert_eq!(s.through_of(1), Some(5));
+        assert_eq!(s.through_of(2), None);
+        // The second restore was made from generation 0 again, below the first one's end.
+        let s = SetAside::new(vec![end(2, (0, 7)), end(1, (0, 10))]);
+        assert_eq!(s.through_of(0), Some(7));
+        assert_eq!(s.through_of(1), Some(0));
+        for s in [s, SetAside::new(vec![end(3, (1, 4)), end(1, (0, 2))])] {
+            for g in 0..4 {
+                for q in 1..12 {
+                    let kept = s.through_of(g).is_none_or(|last| q <= last);
+                    assert_eq!(s.holds((g, q)), !kept, "{s:?} {g}:{q}");
+                }
+            }
+        }
     }
 }

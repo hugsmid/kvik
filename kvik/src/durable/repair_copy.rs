@@ -262,7 +262,7 @@ impl Writer {
             let step = self.swap_in(p);
             self.note(&step);
             if matches!(step, CopyStep::Swapped { .. }) {
-                self.close_restored_losses();
+                let _ = self.close_restored_losses();
             }
             return step;
         }

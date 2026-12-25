@@ -112,7 +112,7 @@ impl Job {
                 let walk = match fill.take() {
                     Some(f) => Some(f),
                     None => backfill_next(files.root(), wall)
-                        .map(|range| Fill::plan(files, v, range, wall))
+                        .map(|range| Fill::plan(files, r, v, range, wall))
                         .transpose()?,
                 };
                 match walk {

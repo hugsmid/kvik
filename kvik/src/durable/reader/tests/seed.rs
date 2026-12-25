@@ -151,3 +151,28 @@ fn a_void_marker_that_cannot_be_told_is_unsettled_not_absent() {
     fs.fail_opens(None);
     assert_eq!(every_series(&r), want);
 }
+
+/// Read again, it answers the same: no `CutExpired`, which says to.
+#[test]
+fn a_file_the_account_may_not_read_is_reported_as_itself() {
+    let dir = Path::new("seed-denied");
+    let (env, fs) = store(dir);
+    let denied = std::io::ErrorKind::PermissionDenied;
+    let range = TimeRange::new(Timestamp(T0), Timestamp(T0 + 4_000 * S));
+    for (op, at) in [
+        (FaultOp::Read, REGISTRY_DIR),
+        (FaultOp::ReadDir, REGISTRY_DIR),
+        (FaultOp::Read, "derived/series"),
+        (FaultOp::ReadDir, DERIVED_DIR),
+    ] {
+        fs.fail_nth(op, at, 0, denied);
+        let r = reader(dir, &env);
+        match r.with(|i, _| i.facts(SeriesId(1), range, Shown::History)) {
+            Err(QueryError::Io { path, source }) => {
+                assert_eq!(source.kind(), denied);
+                assert!(path.starts_with(dir), "{}", path.display());
+            }
+            got => panic!("{op:?} {at}: {:?}", got.map(|f| f.len())),
+        }
+    }
+}

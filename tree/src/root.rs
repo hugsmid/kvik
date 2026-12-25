@@ -2,10 +2,11 @@
 //! floors and the retired files. An A.1 header and one block that ends the file, as the derived files of A.18.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
 use kvik_log::block::encode_block;
 use kvik_log::header::FileHeader;
+use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
@@ -18,6 +19,8 @@ use crate::part::Class;
 
 /// File kind of a tree root (`format.md` A.1).
 pub const KIND: u8 = 19;
+/// The header's `format_minor` from which a root was started from under the rule of T.12 Released log.
+pub const CHECKED_MINOR: u16 = 1;
 /// The root's one block type (T.12).
 pub const ROOT_BLOCK: u8 = 0x64;
 
@@ -91,6 +94,8 @@ pub struct Root {
     pub seq: u64,
     /// The checkpoint K: visible nodes are those of the current view at K.
     pub checkpoint: Position,
+    /// The lost ranges at or below K that the nodes leave out, as [`lost_at`] counts them (`spec.md` §5.6).
+    pub lost: u32,
     /// The mark's reset stamp when written.
     pub reset: ResetStamp,
     /// The next tree part `file_id`.
@@ -110,6 +115,11 @@ pub struct Root {
 }
 
 impl Root {
+    /// Whether its writer's start met a release of the log above the root it continued (T.12 Released log).
+    pub fn checked(&self) -> bool {
+        self.header.format_minor >= CHECKED_MINOR
+    }
+
     /// The canonical bytes of this root (T.12); refuses whatever a reader would refuse.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         check_header_fields(&self.header, KIND)?;
@@ -124,7 +134,7 @@ impl Root {
             Vec::with_capacity(HEAD + counts.iter().zip(SIZES).map(|(c, s)| c * s).sum::<usize>());
         b.extend_from_slice(&self.seq.to_le_bytes());
         put_position(&mut b, self.checkpoint);
-        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&self.lost.to_le_bytes());
         b.extend_from_slice(&self.reset.encode());
         b.extend_from_slice(&self.next_file_id.to_le_bytes());
         b.extend_from_slice(&self.floor.to_le_bytes());
@@ -195,7 +205,7 @@ impl Root {
             return fail(16, Refusal::RootSeq);
         }
         let checkpoint = c.position()?;
-        c.reserved(4)?;
+        let lost = c.u32()?;
         let reset = ResetStamp {
             sequence: c.u64()?,
             nonce: c.u64()?,
@@ -331,6 +341,7 @@ impl Root {
             header: h,
             seq,
             checkpoint,
+            lost,
             reset,
             next_file_id,
             floor,
@@ -341,6 +352,16 @@ impl Root {
             retired,
         })
     }
+}
+
+/// The distinct records of `lost` whose first position is at or below `k`, in any generation (T.12, Q-13286);
+/// saturating.
+pub fn lost_at(lost: &[LostRange], k: Position) -> u32 {
+    let below: HashSet<&LostRange> = lost
+        .iter()
+        .filter(|l| l.first <= (k.generation, k.sequence))
+        .collect();
+    u32::try_from(below.len()).unwrap_or(u32::MAX)
 }
 
 /// The later, in file order, of two parts of one `seq` whose periods and series ranges both overlap (T.12, Q-1540).

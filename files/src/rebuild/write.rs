@@ -8,7 +8,7 @@ use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::header::{FileHeader, kind as file_kind};
 
 use super::{FoundLoss, LocalFile, RebuildError, RebuildInput, RebuildPlan, Verifier, plan};
-use crate::appender::{Appender, Gap, OpenError, Opened, RebuildState, read_file, remove_leftover};
+use crate::appender::{Appender, Gap, OpenError, Opened, RebuildState, remove_leftover};
 use crate::image::{ReadError, read};
 use crate::record::{EncodeError, Record};
 use crate::{MANIFEST, MANIFEST_NEW};
@@ -125,7 +125,7 @@ pub fn rebuild_manifest(
     written_at: i64,
 ) -> Result<(Appender, RebuildPlan), RebuildManifestError> {
     remove_leftover(fs, dir)?;
-    let bytes = read_file(fs, &dir.join(MANIFEST))?;
+    let bytes = kvik_log::manifest::read_path(fs, &dir.join(MANIFEST))?;
     let image = read(&bytes, &store_id)?;
     let p = plan(
         &RebuildInput {

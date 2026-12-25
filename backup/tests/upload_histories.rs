@@ -185,9 +185,7 @@ fn step(h: &Harness, d: &mut Driver, now: &mut Duration) {
                 .is_some_and(|e| e.is_live() && !e.verified.contains(&Tier::Deep))
         })
         .count() as u64;
-    if p.failing_since.is_none() {
-        assert_eq!(p.queued_files, unverified);
-    }
+    assert_eq!(p.queued_files, unverified);
 }
 
 fn play(ops: &[Op]) {

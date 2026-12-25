@@ -7,9 +7,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::block::{encode_block, read_block};
+use crate::block::{MAX_BLOCK_FILE, encode_block, read_block};
 use crate::error::{Element, FormatError};
-use crate::fs::{Fs, FsFile, OpenMode};
+use crate::fs::{Fs, FsFile, OpenMode, read_file};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 
 /// The store descriptor's name.
@@ -279,22 +279,6 @@ fn names(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<String>> {
     }
 }
 
-pub(crate) fn read_all(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = usize::try_from(f.len()?).map_err(io::Error::other)?;
-    let mut buf = vec![0u8; len];
-    let mut at = 0;
-    while at < len {
-        let n = f.read_at(&mut buf[at..], at as u64)?;
-        if n == 0 {
-            buf.truncate(at);
-            break;
-        }
-        at += n;
-    }
-    Ok(buf)
-}
-
 /// Makes a store directory's entry in its parent durable, after the directory is created by any path (`format.md`
 /// A.12, Q-871); a directory of one component has `.` as its parent. The error names the parent.
 pub fn sync_parent(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
@@ -335,7 +319,7 @@ fn take_lock(fs: &dyn Fs, dir: &Path) -> Result<Box<dyn FsFile>, StoreError> {
 /// Reads the store descriptor of the store in `dir` without taking the lock, as a reader process does (A.12:
 /// readers never take it). No descriptor is [`StoreError::NotAStore`].
 pub fn read_descriptor(fs: &dyn Fs, dir: &Path) -> Result<StoreDescriptor, StoreError> {
-    match read_all(fs, &dir.join(STORE)) {
+    match read_file(fs, &dir.join(STORE), MAX_BLOCK_FILE) {
         Ok(b) => StoreDescriptor::decode(&b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(StoreError::NotAStore),
         Err(e) => Err(e.into()),
@@ -359,7 +343,8 @@ impl StoreDir {
             // A creation or a rebuild cut short between its rename and the directory sync may have left `STORE` or
             // `MANIFEST` in the page cache only (`format.md` A.12 Open, Q-871).
             fs.sync_dir(dir)?;
-            let descriptor = StoreDescriptor::decode(&read_all(&*fs, &dir.join(STORE))?)?;
+            let descriptor =
+                StoreDescriptor::decode(&read_file(&*fs, &dir.join(STORE), MAX_BLOCK_FILE)?)?;
             if top.iter().any(|n| n == MANIFEST_NEW) {
                 fs.remove_file(&dir.join(MANIFEST_NEW))?;
             }
@@ -479,8 +464,8 @@ impl StoreDir {
         &self.fs
     }
 
-    /// Reads a whole file through the seam.
-    pub fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        read_all(&*self.fs, path)
+    /// Reads a file of at most `max` bytes through the seam.
+    pub fn read_file(&self, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+        read_file(&*self.fs, path, max)
     }
 }

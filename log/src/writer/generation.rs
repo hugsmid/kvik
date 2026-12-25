@@ -14,6 +14,7 @@ use crate::fs::{Fs, OpenMode};
 use crate::manifest::{LostRange, RecordPosition};
 use crate::mark::{MarkSlot, ResetStamp, encode_mark_file, read_mark};
 use crate::name::SegmentName;
+use crate::reader::MAX_SEGMENT_FILE;
 use crate::scan::{ScanLimit, scan, set_aside};
 use crate::setaside::SetAside;
 use crate::store::{LOG_DIR, MARK, StoreDir, StoreError};
@@ -130,7 +131,7 @@ pub(super) fn scan_sealed(
         .collect();
     by_id.sort_by_key(|(n, _)| n.file_id);
     for (name, path) in by_id.into_iter().rev() {
-        let Ok(bytes) = store.read_file(path) else {
+        let Ok(bytes) = store.read_file(path, MAX_SEGMENT_FILE) else {
             continue;
         };
         let id = SegmentIdentity {
@@ -212,7 +213,7 @@ pub fn init_generation_in(
     let fs = fs.clone();
     let log_dir = dir.join(LOG_DIR);
     let path = log_dir.join(MARK);
-    let existing = match crate::store::read_all(&*fs, &path) {
+    let existing = match crate::mark::read_file(&*fs, &path) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),

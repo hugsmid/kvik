@@ -43,8 +43,10 @@ pub(crate) fn sealed_losses(
             file_id: d.file_id,
             sealed: true,
         };
-        let bytes =
-            read_whole(&*fs.open(&dir.join(LOG_DIR).join(name.to_string()), OpenMode::Read)?)?;
+        let bytes = read_whole(
+            &*fs.open(&dir.join(LOG_DIR).join(name.to_string()), OpenMode::Read)?,
+            kvik_log::reader::MAX_SEGMENT_FILE,
+        )?;
         let id = SegmentIdentity {
             store_id,
             file_id: d.file_id,

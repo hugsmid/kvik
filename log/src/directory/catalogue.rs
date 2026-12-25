@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::joins::Joins;
 use super::logdir::{GROUP_SEGMENTS, Group, Root, SegmentRecord};
 use super::{DerivedError, Family, Frame, read_latest};
+use crate::block::MAX_BLOCK_FILE;
 use crate::crc::crc32c;
 use crate::error::FormatError;
-use crate::fs::Fs;
+use crate::fs::{Fs, read_file};
 use crate::manifest::ManifestRead;
-use crate::store::read_all;
 
 /// A sealed segment as the catalogue describes it, for the check of a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,11 +115,12 @@ pub fn load(
     let Some((frame, root)) = read_latest(fs, store_dir, Family::Root, decode)? else {
         return Ok(None);
     };
+    let joins = Joins::new(&root.lost, &root.restored);
     let mut groups = Vec::with_capacity(root.groups.len());
     for e in &root.groups {
         let mut found = None;
         for (id, path) in super::generations(fs, store_dir, Family::Group(e.number)) {
-            let Ok(bytes) = read_all(fs, &path) else {
+            let Ok(bytes) = read_file(fs, &path, MAX_BLOCK_FILE) else {
                 continue;
             };
             match Group::decode(&bytes, store_id) {
@@ -126,7 +128,7 @@ pub fn load(
                     if f.file_id == id
                         && crc == e.body_crc32c
                         && g.entry() == *e
-                        && super::logdir::contiguous(&g, &root.lost, &root.restored)
+                        && joins.contiguous(&g)
                         && cat.group_matches(f.generation, &g) =>
                 {
                     found = Some(g);
@@ -201,6 +203,7 @@ fn read_index_block(
     let h = BlockHeader::decode(&head)?;
     let body_len = u64::from(h.body_len);
     if h.block_type != block_type::SEGMENT_INDEX
+        || h.body_len > crate::block::MAX_BODY_LEN
         || t.index_offset
             .checked_add(BLOCK_HEADER_LEN as u64 + body_len)?
             > len
@@ -277,7 +280,7 @@ pub fn known_records(
         if !matches!(family, Family::Group(_)) {
             continue;
         }
-        let Ok(bytes) = read_all(fs, &path) else {
+        let Ok(bytes) = read_file(fs, &path, MAX_BLOCK_FILE) else {
             continue;
         };
         let Ok((f, (g, _))) = Group::decode(&bytes, store_id) else {

@@ -116,6 +116,7 @@ fn tree(fs: &MemFs, but: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 }
 
 fn rebuilt_reason(w: &Writer) -> Option<(u64, bool)> {
+    crate::durable::reasons::tests::agree(w);
     match w.health() {
         Health::Degraded { reasons } => reasons.into_iter().find_map(|r| match r {
             Reason::ManifestRebuilt { epoch, provisional } => Some((epoch, provisional)),
@@ -156,6 +157,19 @@ fn a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts
     assert!(r.fs.read(&r.dir.join("data").join("x.tmp")).is_none());
     assert!(r.fs.read(&final_path(&r.dir, 0, 0xff)).is_some());
     w.shutdown().unwrap();
+}
+
+/// The records of a release may be among those the rebuild lost (Q-13814).
+#[test]
+fn a_store_whose_manifest_was_rebuilt_counts_as_one_that_may_have_released_log() {
+    use crate::durable::tree::stretch::ever_released;
+    let (r, store_id) = corrupt_store("rebuilt-released");
+    let w = Writer::open(&r.config).unwrap();
+    w.shutdown().unwrap();
+    let bytes = manifest_bytes(&r.fs, &r.dir);
+    let m = read_manifest(&bytes, &store_id).unwrap();
+    assert!(kvik_log::manifest::released_prefix(&bytes, &m).is_none());
+    assert!(ever_released(&r.dir, &r.config.env, &store_id).unwrap());
 }
 
 #[test]

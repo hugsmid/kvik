@@ -12,7 +12,7 @@ use kvik_tree::write::{DIR, folded_levels, part_name, read_file, root_name};
 use kvik_tree::{LEVELS, Node, Value as TreeValue, fold};
 
 use super::shape_tests::assert_t1_t2_covered;
-use crate::config::{LogConfig, StoreConfig, TreeConfig};
+use crate::config::{LogConfig, MarkSync, StoreConfig, TreeConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, lock, windows};
 use crate::env::{Env, ManualClock, MemFs};
@@ -37,6 +37,16 @@ pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
 }
 
 pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool) -> Arc<Writer> {
+    open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync)
+}
+
+fn open_marked(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    tree: bool,
+    mark_sync: MarkSync,
+) -> Arc<Writer> {
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(fs.clone());
     env.background_timers = false;
@@ -46,6 +56,7 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
         .log(LogConfig {
             // The least segment: the memory filesystem zero-fills and copies a whole segment at each open and sync.
             segment_size: 16 << 20,
+            mark_sync,
             ..LogConfig::default()
         })
         .env(env);
@@ -58,10 +69,26 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
 /// [`open_with`] with a tree job that only the test steps before its stop, started here at once as `kvik-maint` starts
 /// it on an idle machine (Q-2880).
 pub(super) fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+    open_hand_marked(fs, clock, dir, LogConfig::default().mark_sync)
+}
+
+/// [`open_hand`] with `log.mark_sync`: its default syncs the mark a second of real time after a batch.
+pub(super) fn open_hand_marked(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    mark_sync: MarkSync,
+) -> Arc<Writer> {
     super::job::HAND_STEPPED_AT_OPEN.set(true);
-    let w = open_with(fs, clock, dir, true);
+    let w = open_marked(fs, clock, dir, true, mark_sync);
     super::job::HAND_STEPPED_AT_OPEN.set(false);
-    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    let log = w.log().as_ref().unwrap().stats();
+    let synced = if log.mark_synced < log.durable {
+        w.log().as_ref().unwrap().sync_mark().unwrap()
+    } else {
+        // Asked for a mark that is synced, the writer would sync it later, with whatever is committed by then.
+        log.mark_synced
+    };
     w.tree.as_ref().unwrap().step(synced, Duration::ZERO, false);
     w
 }
@@ -266,13 +293,14 @@ pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) 
         .map(|e| e.name)
         .max()
         .expect("a root");
-    let root = Root::decode(&read_file(fs, &tree.join(newest)).unwrap()).unwrap();
+    let root =
+        Root::decode(&read_file(fs, &tree.join(newest), kvik_log::fs::NO_LIMIT).unwrap()).unwrap();
     let parts: Vec<Part> = root
         .parts
         .iter()
         .map(|r| {
             let path = tree.join(part_name(root.header.generation, r.file_id));
-            Part::decode(&read_file(fs, &path).unwrap()).unwrap()
+            Part::decode(&read_file(fs, &path, kvik_log::fs::NO_LIMIT).unwrap()).unwrap()
         })
         .collect();
     let vis = visible(&root, &parts).unwrap();
@@ -458,7 +486,8 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
     let tree = st.dir.join(DIR);
     for r in root.parts.iter().filter(|r| r.seq == root.seq) {
         let path = tree.join(part_name(root.header.generation, r.file_id));
-        let part = Part::decode(&read_file(&st.fs, &path).unwrap()).unwrap();
+        let part =
+            Part::decode(&read_file(&st.fs, &path, kvik_log::fs::NO_LIMIT).unwrap()).unwrap();
         assert!(
             part.runs.iter().all(|x| x.series != u64::from(id.0)),
             "no node of a series being rebuilt is written"
@@ -566,6 +595,7 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
         }
         assert!(Instant::now() < deadline, "no tree_behind");
     };
+    crate::durable::reasons::tests::agree(&st.w);
     assert!(
         behind.to_string().starts_with("summary tree behind: "),
         "{behind}"

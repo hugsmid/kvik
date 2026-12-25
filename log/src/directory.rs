@@ -11,6 +11,7 @@
 
 pub mod cadence;
 pub mod catalogue;
+mod joins;
 pub mod logdir;
 pub mod series;
 pub mod status;
@@ -18,13 +19,13 @@ pub mod status;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::block::{BLOCK_HEADER_LEN, BlockHeader, encode_block};
+use crate::block::{BLOCK_HEADER_LEN, BlockHeader, MAX_BLOCK_FILE, encode_block};
 use crate::crc::crc32c;
 use crate::error::{Element, EncodeError, FormatError};
+use crate::fs::read_file;
 use crate::fs::{Fs, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::mark::ResetStamp;
-use crate::store::read_all;
 use crate::writer::Position;
 
 /// The directory derived files live in (`format.md` A.12).
@@ -297,7 +298,7 @@ pub fn read_latest<T>(
     let found = generations(fs, store_dir, family);
     latest_of(fs, found, decode, false).map_err(|e| match e {
         CheckedRead::Format(e) => e,
-        CheckedRead::Unsettled => unreachable!("only a checked read is unsettled"),
+        _ => unreachable!("only a checked read fails"),
     })
 }
 
@@ -306,8 +307,25 @@ pub fn read_latest<T>(
 pub enum CheckedRead {
     /// A listing failed, or a listed file could not be read: read again.
     Unsettled,
+    /// This account may not read the file: read again, it answers the same.
+    Denied {
+        /// The file or directory.
+        path: PathBuf,
+        /// The error.
+        source: io::Error,
+    },
     /// A version refusal.
     Format(FormatError),
+}
+
+impl CheckedRead {
+    pub(crate) fn failed(path: &Path, source: io::Error) -> Self {
+        if source.kind() == io::ErrorKind::PermissionDenied {
+            let path = path.to_path_buf();
+            return CheckedRead::Denied { path, source };
+        }
+        CheckedRead::Unsettled
+    }
 }
 
 /// [`read_latest`] that tells an absent family from a failed listing or a listed file that vanished or failed to
@@ -319,7 +337,7 @@ pub fn read_latest_checked<T>(
     decode: impl Fn(&[u8]) -> Result<(Frame, T), DerivedError>,
 ) -> Result<Option<(Frame, T)>, CheckedRead> {
     let found = list(fs, store_dir)
-        .map_err(|_| CheckedRead::Unsettled)?
+        .map_err(|e| CheckedRead::failed(&store_dir.join(DERIVED_DIR), e))?
         .into_iter()
         .filter(|(f, _, _)| *f == family)
         .map(|(_, id, p)| (id, p))
@@ -334,9 +352,9 @@ fn latest_of<T>(
     checked: bool,
 ) -> Result<Option<(Frame, T)>, CheckedRead> {
     for (id, path) in found {
-        let bytes = match read_all(fs, &path) {
+        let bytes = match read_file(fs, &path, MAX_BLOCK_FILE) {
             Ok(b) => b,
-            Err(_) if checked => return Err(CheckedRead::Unsettled),
+            Err(e) if checked => return Err(CheckedRead::failed(&path, e)),
             Err(_) => continue,
         };
         match decode(&bytes) {
@@ -366,14 +384,12 @@ pub fn newer_version(fs: &dyn Fs, store_dir: &Path, family: Family) -> Option<u8
 }
 
 /// Whether the series void marker exists; `None` when that cannot be told (reader-cuts design 3.6).
-pub fn series_voided_checked(fs: &dyn Fs, store_dir: &Path) -> Option<bool> {
-    match fs.open(
-        &store_dir.join(DERIVED_DIR).join(SERIES_VOID),
-        OpenMode::Read,
-    ) {
-        Ok(_) => Some(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
+pub fn series_voided_checked(fs: &dyn Fs, store_dir: &Path) -> Result<bool, CheckedRead> {
+    let path = store_dir.join(DERIVED_DIR).join(SERIES_VOID);
+    match fs.open(&path, OpenMode::Read) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CheckedRead::failed(&path, e)),
     }
 }
 
@@ -576,7 +592,7 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
         assert_eq!(generations(&fs, dir, family), before);
         assert_eq!(
-            read_all(&fs, &before[0].1).unwrap(),
+            read_file(&fs, &before[0].1, MAX_BLOCK_FILE).unwrap(),
             newer(2),
             "not replaced"
         );

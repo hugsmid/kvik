@@ -48,19 +48,6 @@ pub(crate) enum Found {
     NotEmpty,
 }
 
-fn read(local: &LocalStore, name: &str) -> io::Result<Vec<u8>> {
-    let f = local.fs.open(&local.dir.join(name), OpenMode::Read)?;
-    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(io::Error::other)?];
-    let mut at = 0;
-    while at < b.len() {
-        match f.read_at(&mut b[at..], at as u64)? {
-            0 => b.truncate(at),
-            n => at += n,
-        }
-    }
-    Ok(b)
-}
-
 fn names(local: &LocalStore, dir: &Path) -> io::Result<BTreeSet<String>> {
     match local.fs.read_dir(dir) {
         Ok(es) => Ok(es.into_iter().map(|e| e.name).collect()),
@@ -82,7 +69,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
     if !present.contains(MANIFEST) {
         return Ok(Found::NotEmpty);
     }
-    let bytes = read(local, MANIFEST)?;
+    let bytes = kvik_log::manifest::read_path(&*local.fs, &local.dir.join(MANIFEST))?;
     let Some(h) = FileHeader::decode(&bytes).filter(|h| h.kind == kind::MANIFEST) else {
         return Ok(Found::NotEmpty);
     };
@@ -97,7 +84,11 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
         let _ = listed.apply(r);
         if let Some(rec) = RestoreRecord::from_body(&r.body) {
             if found.is_none() {
-                found = Some((Box::new(r.clone()), Box::new(rec?)));
+                let rec = rec.map_err(|source| RestoreError::Record {
+                    key: MANIFEST.to_owned(),
+                    source,
+                })?;
+                found = Some((Box::new(r.clone()), Box::new(rec)));
             }
         } else if let Body::LostRange(l) = &r.body {
             lost.push(l.clone());

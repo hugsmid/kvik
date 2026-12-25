@@ -75,6 +75,7 @@ fn root_of(parts: &[(Part, Vec<u8>)], from: i64, to: i64) -> Root {
         header: FileHeader::new(root::KIND, 3, 50, to, STORE),
         seq: 50,
         checkpoint: pos(3, 9_000_000),
+        lost: 0,
         reset: ResetStamp {
             sequence: 1,
             nonce: 1,
@@ -132,6 +133,8 @@ fn streamed_week_peak(week: &[(Part, Vec<u8>)]) -> (usize, usize) {
         wall: W + WEEK,
         now: Duration::ZERO,
         reset_after: None,
+        lost: &[],
+        released: false,
     };
     let (mut files, _) = TreeFiles::start(Arc::new(StdFs), &dir, id, opening, |_| false).unwrap();
     let parts: Vec<Part> = week

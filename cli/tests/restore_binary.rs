@@ -11,9 +11,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::block_on;
+use common::{Refusing, block_on, listed};
+use kvik::env::Env;
 use kvik::{
-    BackupError, BackupSink, Encryption, Kind, Outcome, Reading, SeriesSpec, Store, StoreConfig,
+    BackupSink, Encryption, Kind, OpenError, Outcome, Reading, SeriesSpec, Store, StoreConfig,
     Timestamp, Value, ValueType,
 };
 use kvik_sink::S3Sink;
@@ -154,22 +155,38 @@ fn rows(store: &Path) -> String {
     rows.join("\n")
 }
 
-/// Writes 200 readings to a store in `dir` that backs up to `bucket` over HTTP, and deletes it once they are
-/// uploaded; returns the server's port and the store's rows.
+/// Writes 200 readings to a store in `dir`, backs it up to `bucket` over HTTP and deletes it; returns the server's
+/// port and the store's rows. Two segments hold 100 readings each, the first with the definitions too, and a third a
+/// reading of another series. The bucket's records name all three, and it holds no compacted file.
 fn backed_up(dir: &Dir, bucket: &FakeBucket) -> (u16, String) {
     let port = serve(bucket.clone(), Mode::Serve);
     let source = dir.join("source");
-    let mut config = StoreConfig::new(&source, "Etc/UTC")
-        .create_if_missing(true)
-        .compaction(kvik::CompactionConfig::default().enabled(true));
-    config.log.segment_size = 16 << 20;
-    config.log.seal_interval = Duration::from_millis(100);
-    let store = block_on(Store::open(config)).unwrap();
-    let kind = Kind::Gauge {
-        value: ValueType::F64,
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let wait = |what: &str| {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
     };
-    let id = block_on(store.define_series(SeriesSpec::new(SERIES, kind, "W"))).unwrap();
-    let emit = |range: std::ops::Range<i64>| {
+    let open = |seal: Option<Duration>| {
+        let mut env = Env::system();
+        env.fs = Refusing::compacted_files(env.fs);
+        let mut config = StoreConfig::new(&source, "Etc/UTC")
+            .create_if_missing(true)
+            .compaction(kvik::CompactionConfig::default().enabled(true))
+            .env(env);
+        config.log.segment_size = 16 << 20;
+        if let Some(d) = seal {
+            config.log.seal_interval = d;
+        }
+        loop {
+            match block_on(Store::open(config.clone())) {
+                Ok(store) => return store,
+                // A process another test starts holds a copy of the lock file's descriptor from its fork to its exec.
+                Err(OpenError::Locked) => wait("the store stayed locked"),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    };
+    let emit = |store: &Store, id, range: std::ops::Range<i64>| {
         let batch: Vec<Reading> = range
             .map(|i| {
                 let t = Timestamp(common::T0 + i * common::S);
@@ -182,24 +199,37 @@ fn backed_up(dir: &Dir, bucket: &FakeBucket) -> (u16, String) {
             other => panic!("{other:?}"),
         }
     };
-    emit(0..100);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let wait = |what: &str| {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(20));
+    // The default seal interval is minutes: the definitions and the first readings stay in one segment.
+    let store = open(None);
+    let define = |name: &str| {
+        let kind = Kind::Gauge {
+            value: ValueType::F64,
+        };
+        block_on(store.define_series(SeriesSpec::new(name, kind, "W"))).unwrap()
     };
-    loop {
-        let mut config = bucket.config().with_plain_http(false);
-        config.endpoint = format!("http://127.0.0.1:{port}");
-        let sink = S3Sink::new(config).unwrap();
-        match block_on(store.attach_backup(sink, Encryption::Key(KEY))) {
-            Ok(()) => break,
-            // Until the manifest lists a sealed segment (Q-10520).
-            Err(BackupError::NotSupportedYet { .. }) => wait("no segment was listed"),
-            Err(e) => panic!("{e}"),
+    let (id, after) = (define(SERIES), define("site/meter/after"));
+    emit(&store, id, 0..100);
+    block_on(store.shutdown()).unwrap();
+    drop(store);
+    let store = open(Some(Duration::from_millis(100)));
+    let fs = Env::system().fs;
+    let await_listed = |n: usize| {
+        while listed(&*fs, &source) < n {
+            wait("a segment was not listed");
         }
-    }
-    let last = emit(100..200);
+    };
+    await_listed(1);
+    let last = emit(&store, id, 100..200);
+    await_listed(2);
+    // The last record goes up only once a later one is written (Q-10521), and a segment is restored only with its
+    // copy record: this segment's records follow those of the readings.
+    emit(&store, after, 0..1);
+    // Before the attach, so that every listing goes up before the first copy record.
+    await_listed(3);
+    let mut config = bucket.config().with_plain_http(false);
+    config.endpoint = format!("http://127.0.0.1:{port}");
+    let sink = S3Sink::new(config).unwrap();
+    block_on(store.attach_backup(sink, Encryption::Key(KEY))).unwrap();
     while store.stats().backup.backed_up_through < Some(last) {
         wait("the readings were not uploaded");
     }
@@ -217,7 +247,13 @@ fn check(dir: &Dir, ran: &Ran, what: &str, source: &str) {
     let next = format!("next: kvik verify --store {}", store.display());
     let lines: Vec<&str> = ran.out.lines().collect();
     assert!(lines[0].starts_with(what), "{}", ran.out);
-    assert_eq!(lines[1..], [next]);
+    assert_eq!(lines[1], "read generation 0, restored into generation 1");
+    assert!(
+        lines[2].starts_with("last fact committed at 2"),
+        "{}",
+        ran.out
+    );
+    assert_eq!(lines[3..], [next]);
     let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);
     assert_eq!(v.code, 0, "{}{}", v.out, v.err);
     assert_eq!(rows(&store), source);
@@ -328,9 +364,15 @@ fn a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when
             let lines: Vec<&str> = ran.out.lines().collect();
             let head = format!("{what} of {} done with 1 range lost: ", store.display());
             assert!(lines[0].starts_with(&head), "{}", ran.out);
-            assert!(lines[1].starts_with("lost 0:1..0:"), "{}", ran.out);
-            assert!(lines[2].starts_with("next: kvik verify"), "{}", ran.out);
-            assert_eq!(lines.len(), 3, "{}", ran.out);
+            assert!(lines[1].starts_with("read generation 0, "), "{}", ran.out);
+            assert!(
+                lines[2].starts_with("last fact committed at 2"),
+                "{}",
+                ran.out
+            );
+            assert_eq!(lines[3], "lost 0:1..0:102", "{}", ran.out);
+            assert!(lines[4].starts_with("next: kvik verify"), "{}", ran.out);
+            assert_eq!(lines.len(), 5, "{}", ran.out);
             assert!(ran.err.contains("not a whole restore"), "{}", ran.err);
         }
         let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);

@@ -17,6 +17,7 @@ use kvik_backup::restore::{
 };
 use kvik_backup::uploaded::UploadedRecord;
 use kvik_files::record::{Body, Rebuild, Record};
+use kvik_files::restore::RestoreFindings;
 use kvik_log::fs::MemFs;
 use support::*;
 
@@ -358,6 +359,30 @@ fn q614_an_unreadable_latest_marker_falls_back_to_the_one_before_and_reports_it(
 }
 
 #[test]
+fn a_marker_above_the_sinks_limit_is_passed_over_and_reported() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.set(&marker_key(4), Some(Fault::Oversize));
+    both(&sink, |r| {
+        let f = r.unwrap().marker_fallback.unwrap();
+        assert_eq!((f.unreadable, f.used), (vec![4], 3));
+    });
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    for s in 1..=4 {
+        sink.set(&marker_key(s), Some(Fault::Oversize));
+    }
+    both(&sink, |r| {
+        let e = r.unwrap_err();
+        assert!(
+            matches!(e, RestoreError::MarkerUnreadable { sequence: 4, .. }),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("above the limit"), "{e}");
+    });
+}
+
+#[test]
 fn q614_a_fallback_marker_is_checked_as_the_latest_would_be_and_fails_where_it_is_not_reached() {
     let (src, s1, s2) = segments();
     let sink = bucket(src, &plain(&s1, &s2, 0));
@@ -667,4 +692,78 @@ fn q962_accepting_an_earlier_state_still_refuses_a_mismatch() {
         );
     }
     nothing_recorded(&sink);
+}
+
+/// Q-13037: within a bounded number of requests.
+#[test]
+fn a_marker_key_far_above_the_series_costs_one_read_and_is_reported_as_passed_over() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.inner.set(&marker_key(u64::MAX), b"x");
+    sink.inner.kill_at(Some(sink.inner.ops() + 10_000));
+    both(&sink, |r| {
+        assert_eq!(
+            r.unwrap().marker_fallback,
+            Some(MarkerFallback {
+                generation: 0,
+                unreadable: vec![u64::MAX],
+                used: 4
+            })
+        );
+    });
+    let gets = |k: &str| {
+        sink.log()
+            .iter()
+            .filter(|(o, x)| *o == "get" && x == k)
+            .count()
+    };
+    assert_eq!((gets(&marker_key(u64::MAX)), gets(&marker_key(4))), (2, 2));
+}
+
+/// Q-13037: `stat` is asked above the listed marker that opens, not only above the key passed over.
+#[test]
+fn a_marker_hidden_by_the_listing_is_found_beside_one_far_above_it() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.inner.set(&marker_key(u64::MAX - 1), b"x");
+    sink.inner.kill_at(Some(sink.inner.ops() + 10_000));
+    sink.set(&key(4), Some(Fault::Lose));
+    for s in 3..=4 {
+        sink.set(&marker_key(s), Some(Fault::Unlisted));
+    }
+    both(&sink, unreached(4, 4));
+}
+
+/// Q-13170: what the record keeps of the findings is what `prepare` lists, and a resume still has it.
+#[test]
+fn a_restores_findings_agree_with_its_lists_and_outlive_a_resume() {
+    let (src, s1, s2) = segments();
+    let named = src.segments[0].0.clone();
+    let mut other = named.clone();
+    other.file_id = 0xffff;
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    let key = |d| Keys::new(ID).file(d, 0);
+    sink.inner
+        .set(&key(&other), &sink.inner.objects()[&key(&named)]);
+    damage_marker(&sink, 4);
+    damage_marker(&sink, 3);
+    for mode in [PlanMode::Drill, PlanMode::Full] {
+        let fs = MemFs::new();
+        let first = block_on(restorer(sink.clone(), &fs, mode.clone(), KEY).prepare(100)).unwrap();
+        let fallback = first.marker_fallback.as_ref().unwrap();
+        let want = RestoreFindings {
+            unnamed: 1,
+            marker_fallback: Some(kvik_files::restore::MarkerFallback {
+                generation: 0,
+                used: 2,
+                passed_over: 2,
+            }),
+        };
+        assert_eq!(first.findings, want);
+        assert_eq!(first.unnamed.len(), 1);
+        assert_eq!((fallback.used, fallback.unreadable.len()), (2, 2));
+        let again = block_on(restorer(sink.clone(), &fs, mode, KEY).prepare(200)).unwrap();
+        assert!(again.resumed && again.unnamed.is_empty() && again.marker_fallback.is_none());
+        assert_eq!(again.findings, want);
+    }
 }

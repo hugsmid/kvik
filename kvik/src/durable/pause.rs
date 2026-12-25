@@ -25,12 +25,22 @@ pub(crate) enum Point {
     DeliverRead,
     /// In the tree job's call for the store's reader, on `kvik-maint`.
     TreeReaders,
+    /// In the repair turn's step, on `kvik-maint`.
+    RepairTurn,
     /// In the open, before the chunk job's manifest writer opens.
     ManifestOpen,
     /// In the open, once the chunk job's manifest writer has opened or failed.
     ManifestOpened,
     /// In a settle's batch, under the tree job's state lock.
     SettleBatch,
+    /// In a confirmation and in the take of a consumer, past the closed check, before the deliverer is held.
+    BeforeDeliverer,
+    /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
+    ShutdownCursors,
+    /// In a shutdown, once the store's lock is free, before the deliverer is closed.
+    ShutdownStopped,
+    /// In a live session's `next`, with nothing to hand out, before it waits to be rung.
+    NextWaits,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;

@@ -4,6 +4,7 @@
 
 mod finder;
 mod regions;
+mod reports;
 mod served;
 pub(crate) mod stage;
 mod watch;
@@ -16,6 +17,7 @@ use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
 pub(crate) use regions::{Regions, recorded_holds};
+pub(crate) use reports::{Reported, Reports, StepError};
 pub(crate) use served::unserved;
 pub(crate) use watch::Watch;
 
@@ -123,6 +125,12 @@ impl Latch {
     /// How many closed ranges were taken.
     pub(crate) fn closed_count(&self) -> usize {
         self.lock().closed.len()
+    }
+
+    /// How many losses are held, and how many closed ranges and withdrawals were ever taken: equal marks, equal state.
+    pub(crate) fn marks(&self) -> (usize, usize, usize) {
+        let s = self.lock();
+        (s.found.len(), s.closed.len(), s.withdrawn.len())
     }
 
     /// Whether the regions found hold the whole span `start..end` of segment `file_id` (Q-922).
@@ -412,5 +420,7 @@ pub(crate) fn merge(
     into.sort_by_key(|l| (l.identity, l.kind == LossKind::PossibleLoss));
 }
 
+#[cfg(test)]
+mod generation_tests;
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,8 @@
 //! the caller's; this module keeps invariants T5, T6 and T8.
 
 mod backfill;
+#[cfg(test)]
+mod loss_tests;
 mod merge_task;
 #[cfg(test)]
 mod merge_tests;
@@ -31,8 +33,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::fs::{Fs, OpenMode, is_sharing_error};
 use kvik_log::header::FileHeader;
+use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
@@ -46,7 +50,7 @@ pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, SeriesAt, WORK_MEMO
 use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level, day_of};
 use crate::part::{self, Class, Entry, Part, Run};
-use crate::root::{self, Covered, PartRef, Root};
+use crate::root::{self, Covered, PartRef, Root, lost_at};
 use crate::set::DAY;
 
 /// The tree's directory under the store directory (section 3).
@@ -139,10 +143,10 @@ pub enum WriteError {
     Encode(#[from] EncodeError),
 }
 
-/// What a start is given besides the files: the log's synced mark, whether the store holds no fact yet, and the
-/// clocks.
+/// What a start is given besides the files: the log's synced mark, whether the store holds no fact yet, the clocks and
+/// the losses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Opening {
+pub struct Opening<'a> {
     /// The synced mark after the log's start; a root above it is not continued.
     pub mark: Position,
     /// The store holds no fact: with no root, the tree covers everything.
@@ -153,6 +157,10 @@ pub struct Opening {
     pub now: Duration,
     /// This start's reset, if the log's start wrote or adopted a recovery entry.
     pub reset_after: Option<PriorReset>,
+    /// The manifest's lost ranges, those this start recorded among them.
+    pub lost: &'a [LostRange],
+    /// The log may have released a segment, ever: a root that is not [`Root::checked`] is then discarded (T.12).
+    pub released: bool,
 }
 
 /// A start's reset as the tree keeps a root across it: a root of `prior` with K at or below `after` is still a
@@ -175,7 +183,8 @@ pub struct StartReport {
     pub refused: usize,
     /// Temporary files, unlisted parts and old roots removed.
     pub removed: usize,
-    /// The tree was discarded: a loss below the root's K (Q-1429).
+    /// The tree was discarded: a loss below the root's K that its nodes may not leave out (Q-1429, Q-13286), or a root
+    /// of an earlier build over a log that has released (T.12).
     pub discarded: bool,
 }
 
@@ -186,6 +195,9 @@ pub struct TreeFiles {
     dir: PathBuf,
     id: Identity,
     root: Root,
+    /// The manifest's lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
+    /// that has these.
+    lost: Vec<LostRange>,
     /// The root before `root`, on disk; its live parts are kept with the current root's (T6).
     prev: Option<Root>,
     /// The next root `seq` and part `file_id`: past every name renamed, even by a failed job (T6).
@@ -223,8 +235,10 @@ impl TreeFiles {
     /// root that decodes, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
     /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
-    /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root with a loss below its K
-    /// (`lost_below`) is replaced at once by a root that raises the global floor and covers nothing (Q-1429).
+    /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose count of lost ranges is
+    /// not that of `at.lost` (Q-13286), with another loss below its K (`lost_below`), or not checked over a log that
+    /// has released (`at.released`), is replaced at once by a root that raises the global floor and covers nothing
+    /// (Q-1429).
     pub fn start(
         fs: Arc<dyn Fs>,
         store_dir: &Path,
@@ -238,6 +252,8 @@ impl TreeFiles {
             wall,
             now,
             reset_after,
+            lost,
+            released,
         } = at;
         let dir = store_dir.join(DIR);
         fs.create_dir_all(&dir).map_err(io_err("create", &dir))?;
@@ -277,7 +293,7 @@ impl TreeFiles {
             if kept.len() == 2 {
                 break;
             }
-            let r = read_file(&*fs, &dir.join(name))
+            let r = read_file(&*fs, &dir.join(name), MAX_BLOCK_FILE)
                 .ok()
                 .and_then(|b| Root::decode(&b).ok());
             match r {
@@ -334,6 +350,7 @@ impl TreeFiles {
             header: FileHeader::new(root::KIND, id.generation, max_seq, wall, id.store_id),
             seq: max_seq,
             checkpoint: Position::default(),
+            lost: lost_at(lost, Position::default()),
             reset: id.reset,
             next_file_id: max_file + 1,
             floor: 0,
@@ -355,11 +372,16 @@ impl TreeFiles {
             dir,
             id,
             root,
+            lost: lost.to_vec(),
             prev,
             unlinked: BTreeSet::new(),
             grace: GRACE,
         };
-        if report.continued.is_some() && lost_below(files.root.checkpoint) {
+        let k = files.root.checkpoint;
+        let unchecked = released && !files.root.checked();
+        if report.continued.is_some()
+            && (unchecked || files.root.lost != lost_at(lost, k) || lost_below(k))
+        {
             files.discard(wall, now)?;
             report.discarded = true;
         } else if files.root.reset != id.reset {
@@ -476,6 +498,7 @@ impl TreeFiles {
     ) -> Root {
         let mut next = self.root.clone();
         next.checkpoint = k;
+        next.lost = lost_at(&self.lost, k);
         for &series in rebuilding {
             let open = root::Floor {
                 series,
@@ -508,6 +531,7 @@ impl TreeFiles {
             next.seq = seq;
             next.header =
                 FileHeader::new(root::KIND, self.id.generation, seq, wall, self.id.store_id);
+            next.header.format_minor = root::CHECKED_MINOR;
             next.reset = self.id.reset;
             next.next_file_id = self.next_file;
             next.parts.extend(parts.iter().map(Written::part_ref));
@@ -548,10 +572,39 @@ impl TreeFiles {
         f
     }
 
+    /// Takes `lost`, the manifest's lost ranges at the cut the next root's facts are read at, before any is read. The
+    /// tree is discarded when its root was folded without other losses at or below K (Q-13286), or when `also`; true
+    /// then, and when an empty tree's count changed: nothing read before this call may enter the next root. On an
+    /// error before the discarding root is on disk the old ranges are kept, so the next call discards.
+    pub fn meet_losses(
+        &mut self,
+        lost: &[LostRange],
+        also: bool,
+        wall: i64,
+        now: Duration,
+    ) -> Result<bool, WriteError> {
+        let count = lost_at(lost, self.root.checkpoint);
+        let changed = count != self.root.lost;
+        if self.root.parts.is_empty() && self.root.covered.is_empty() {
+            self.root.lost = count;
+        } else if changed || also {
+            self.discard_at(count, wall, now)?;
+            self.lost = lost.to_vec();
+            return Ok(true);
+        }
+        self.lost = lost.to_vec();
+        Ok(changed)
+    }
+
     /// Raises the global floor to the next root's `seq`, retires every live part and covers nothing: the tree is
     /// rebuilt and reads take facts meanwhile (section 5 Start, Q-1429).
     pub fn discard(&mut self, wall: i64, now: Duration) -> Result<(), WriteError> {
+        self.discard_at(lost_at(&self.lost, self.root.checkpoint), wall, now)
+    }
+
+    fn discard_at(&mut self, lost: u32, wall: i64, now: Duration) -> Result<(), WriteError> {
         let mut next = self.root.clone();
+        next.lost = lost;
         next.floor = self.next_seq;
         next.retired
             .extend(next.parts.drain(..).map(|p| root::Retired {
@@ -634,6 +687,7 @@ impl TreeFiles {
                 let p = read_file(
                     &*self.fs,
                     &self.dir.join(part_name(self.id.generation, r.file_id)),
+                    r.byte_len,
                 )
                 .ok()
                 .and_then(|b| Part::decode(&b).ok());
@@ -643,18 +697,7 @@ impl TreeFiles {
     }
 }
 
-/// A whole file's bytes.
-pub fn read_file(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
-    let f = fs.open(path, OpenMode::Read)?;
-    let len = usize::try_from(f.len()?).map_err(|_| io::Error::other("file too long"))?;
-    let mut buf = vec![0; len];
-    let mut at = 0;
-    while at < len {
-        let n = f.read_at(&mut buf[at..], at as u64)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        at += n;
-    }
-    Ok(buf)
+/// A whole file's bytes, at most `max`.
+pub fn read_file(fs: &dyn Fs, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    kvik_log::fs::read_whole(&*fs.open(path, OpenMode::Read)?, max)
 }

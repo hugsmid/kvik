@@ -35,7 +35,10 @@ impl StoreImage {
             .expect("a store")
             .store_id;
         let f = fs.open(&dir.join(MANIFEST), OpenMode::Read).unwrap();
-        Self::of_manifest(&crate::durable::compact::read_whole(&*f).unwrap(), &id)
+        Self::of_manifest(
+            &crate::durable::compact::read_whole(&*f, kvik_log::fs::NO_LIMIT).unwrap(),
+            &id,
+        )
     }
 
     /// The same image with `r` appended.

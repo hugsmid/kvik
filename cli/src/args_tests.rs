@@ -281,3 +281,26 @@ fn a_store_directory_that_starts_with_dashes_is_given_as_a_path() {
     let a = parse("info --store ./--drill").unwrap();
     assert_eq!(a.store, PathBuf::from("./--drill"));
 }
+
+#[test]
+fn store_id_is_an_option_of_restore_alone_and_takes_32_hexadecimal_digits() {
+    let restore = "restore --store s --bucket b --key-file k";
+    let given = |args: &str| match parse(args).unwrap().command {
+        Command::Restore { store_id, .. } => store_id,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(given(restore), None);
+    let mut id = [0xab; 16];
+    id[0] = 0x01;
+    let digits = format!("01{}", "aB".repeat(15));
+    assert_eq!(given(&format!("{restore} --store-id {digits}")), Some(id));
+    let long = format!("{digits}00");
+    let odd = format!("+1{}", "ab".repeat(15));
+    for bad in ["x", &digits[..30], &long, &odd] {
+        let e = parse(&format!("{restore} --store-id {bad}")).unwrap_err();
+        assert_eq!(e.to_string(), "--store-id takes 32 hexadecimal digits");
+        assert_eq!(e.exit_code(), 2);
+    }
+    let e = parse(&format!("health --store s --store-id {digits}")).unwrap_err();
+    assert_eq!(e.to_string(), "--store-id is an option of restore");
+}

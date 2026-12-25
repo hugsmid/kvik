@@ -33,7 +33,18 @@ A series argument is an id or any of its names; a time is a timestamp or integer
   the square of its depth (1,024 terms plan in about a second). Each statement runs on a thread of its own with a stack
   sized to that limit, so the caller's stack does not matter (Q-11282, Q-11350). Tables and queries are held to the
   same limit after parsing and before planning: the planner's memory grows with the square of a join list, and 5,000
-  tables joined by commas exhausted it (Q-11421).
+  tables joined by commas exhausted it (Q-11421). So are its grouping sets, to `SqlOptions::max_grouping_sets` (4,096,
+  a `CUBE` of 12 columns): `CUBE`, `ROLLUP` and `GROUPING SETS` multiply within a `GROUP BY` and add up across the
+  statement, and more are `SqlError::TooManyGroupingSets` (Q-13044).
+- **Deadline and cancel.** `SqlOptions::deadline` ends a statement with `SqlError::DeadlinePassed`; the time counts
+  from the call, the wait for a slot included. `Sql::run_with` takes a `Cancel`, a handle that any thread may cancel,
+  and ends with `SqlError::Cancelled`. **The default sets no deadline**: an application that runs its users' SQL sets
+  one (Q-13160). Both are checked before each batch of every operator and before each native call, not inside them: a
+  statement stops once the operator at work has made its batch (Q-13161). A join with a condition beyond equality
+  compares a whole batch with every row of its other side first: at the default 8,192 rows a batch, about 13 s against
+  a million rows and up to about two minutes against as many as the pool holds; a smaller `SqlOptions::batch_rows`
+  stops sooner. Batches handed over before it stopped stay handed over, and its slot is given up before the call
+  returns.
 - **Refused on site.** A `facts` read with no series predicate and no time range is `SqlError::FullScan`, before
   anything is read (Q-11165); heavy analytics belong on the exported copy.
 - **What layering loses.** An aggregate over `facts` scans raw rows in floating point; the exact, coverage-carrying
@@ -42,7 +53,9 @@ A series argument is an id or any of its names; a time is a timestamp or integer
 - **One thread.** `Sql` runs each statement on one thread and current-thread runtime of its own, both gone when it
   returns, one partition, with reads on the polling thread (Q-11167); the calling thread blocks and is handed each
   batch. The operator pool of `SqlOptions::memory_pool` (64 MiB) sits beside the reader's cap and bounds the engine's
-  operators, not the answer: `Sql::run` hands batches over as they come, `Sql::query` gathers them all (Q-11168).
+  operators, not the answer: `Sql::run` hands batches over as they come, `Sql::query` gathers them all (Q-11168). A
+  sort, grouping or join above the pool fails the statement (`SqlError::Engine`); no temporary file is ever written
+  (Q-13045).
   `register(&ctx, statement.snapshot().clone())` adds the tables to a caller's own `SessionContext` instead; the
   caller keeps the guard, and a scan holds a worker of that runtime while it reads.
 

@@ -22,7 +22,7 @@ mod relist;
 mod restate;
 use cold::check_gone;
 
-pub use loss::{Closing, Loss, LostFile};
+pub use loss::{Closing, LogRecord, Loss, LostFile};
 pub use relist::RestoredLoss;
 
 use crate::corruption::Corruption;
@@ -159,6 +159,8 @@ pub struct Catalogue {
     rebuild_acks: BTreeSet<u64>,
     floors: BTreeMap<u8, u64>,
     restores: Vec<RestoreRecord>,
+    /// The identities of losses only a restore record names.
+    carried_losses: BTreeSet<RecordPosition>,
     /// Publish record field 3 of each compacted file that has one (Q-1850).
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
@@ -323,7 +325,7 @@ impl Catalogue {
 
     fn apply_as(&mut self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
         self.check_as(r, unlisted_ok)?;
-        if matches!(r.body, Body::LostRange(_))
+        if matches!(r.body, Body::LostRange(_) | Body::Rebuild(_))
             || matches!(
                 &r.body,
                 Body::Other {
@@ -398,7 +400,7 @@ impl Catalogue {
                         .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
             }
-            Body::LostRange(l) => self.record_loss(r.epoch, r.written_at, l),
+            Body::LostRange(l) => self.record_loss(r.epoch, r.identity_epoch(), r.written_at, l),
             Body::Acknowledgement(a) => {
                 self.apply_ack(r.epoch, a);
                 if let Some(rs) = &a.restated {
@@ -478,7 +480,8 @@ impl Catalogue {
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
-            self.record_loss(epoch, written_at, l);
+            self.record_loss(epoch, epoch, written_at, l);
+            self.carried_losses.insert(l.identity);
         }
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);
@@ -667,7 +670,7 @@ impl Catalogue {
         self.left_out.get(&(g, file_id)).copied()
     }
 
-    /// The wall time of the quarantine or lost-range record of `epoch`.
+    /// The wall time of the quarantine, lost-range or rebuild record of identity epoch `epoch`.
     pub fn found_at(&self, epoch: u64) -> Option<i64> {
         self.found_at.get(&epoch).copied()
     }

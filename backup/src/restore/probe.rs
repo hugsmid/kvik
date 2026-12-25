@@ -4,6 +4,7 @@ use kvik_sink_api::{BackupSink, SinkError};
 use sha2::{Digest, Sha256};
 
 use super::RestoreError;
+use super::store::object;
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::Keys;
 use crate::upload::Refused;
@@ -38,7 +39,7 @@ where
     F: Fn(&mut (dyn FnMut() -> u64 + Send), &str) -> Result<Vec<u8>, EnvelopeError>,
 {
     for _ in 0..PROBE_DRAWS {
-        let v = fresh(random, key)?;
+        let v = fresh(random, key).map_err(object(key))?;
         if Some(sha256(&v)) != than {
             return Ok(v);
         }

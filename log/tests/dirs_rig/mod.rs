@@ -3,14 +3,20 @@
 
 #![allow(dead_code, unused_imports)]
 
+mod change;
+
+pub use change::*;
 pub use std::collections::BTreeMap;
 pub use std::path::PathBuf;
+pub use std::sync::atomic::{AtomicBool, Ordering};
 pub use std::sync::{Arc, Mutex};
 pub use std::time::Duration;
 
 pub use kvik_log::batch::SegmentIdentity;
 pub use kvik_log::content::{BatchContent, Item};
-pub use kvik_log::directory::cadence::{READER_ALLOWANCE, SERIES_BYTES, SERIES_INTERVAL};
+pub use kvik_log::directory::cadence::{
+    READER_ALLOWANCE, SERIES_BYTES, SERIES_INTERVAL, SERIES_POSITIONS,
+};
 pub use kvik_log::directory::logdir::{
     self, Catalogue, Group, Listed, LogDirectory, Root, SegmentRecord,
 };
@@ -164,8 +170,12 @@ pub struct Hook {
     pub health: Mutex<u8>,
     /// Ingest back-pressure as the hook reports it.
     pub pressure: Mutex<bool>,
+    /// The reason codes as the hook reports them.
+    pub reasons: Mutex<Vec<u16>>,
     /// Added to the position the entries are as of: a hook that oversteps the limit it is given.
     pub overshoot: Mutex<u64>,
+    /// A sealed segment changed or left: taken when asked.
+    pub reread: AtomicBool,
 }
 
 impl SealHook for Hook {
@@ -181,11 +191,15 @@ impl SealHook for Hook {
     fn status(&self) -> Option<StatusContent> {
         Some(StatusContent {
             health: *self.health.lock().unwrap(),
+            partial: false,
             pressure: *self.pressure.lock().unwrap(),
-            reasons: Vec::new(),
+            reasons: self.reasons.lock().unwrap().clone(),
             counters: vec![(counter::BATCHES, 1)],
             slot_count: 0,
         })
+    }
+    fn reread(&self) -> bool {
+        self.reread.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -217,13 +231,19 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(cfg: WriterConfig) -> Self {
-        let fs = MemFs::new();
+        Self::on(MemFs::new(), cfg, 1)
+    }
+
+    /// A start on the store in `fs`, if it holds one; `series_bytes` as [`Rig::series_bytes`].
+    pub fn on(fs: MemFs, cfg: WriterConfig, series_bytes: u64) -> Self {
         let mut r = Rig {
             hook: Arc::new(Hook {
                 fs: fs.clone(),
                 health: Mutex::new(health::OK),
                 pressure: Mutex::new(false),
+                reasons: Mutex::new(Vec::new()),
                 overshoot: Mutex::new(0),
+                reread: AtomicBool::new(false),
             }),
             fs,
             clock: Arc::new(ManualClock::default()),
@@ -231,7 +251,7 @@ impl Rig {
             cfg,
             w: None,
             dirs: None,
-            series_bytes: 1,
+            series_bytes,
             sealed_records: Vec::new(),
         };
         r.open();

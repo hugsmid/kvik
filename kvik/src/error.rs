@@ -9,6 +9,17 @@ use std::path::PathBuf;
 use crate::time::Timestamp;
 use crate::types::Position;
 
+/// Store ids in hexadecimal, at most 8, then how many more there are.
+fn hex_ids(ids: &[[u8; 16]]) -> String {
+    const SHOWN: usize = 8;
+    let hex = |id: &[u8; 16]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut v: Vec<String> = ids.iter().take(SHOWN).map(hex).collect();
+    if ids.len() > SHOWN {
+        v.push(format!("and {} more", ids.len() - SHOWN));
+    }
+    v.join(", ")
+}
+
 /// Why one reading was refused; reported per index in
 /// [`Ack`](crate::Ack) and counted per series.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
@@ -77,7 +88,7 @@ pub enum Wait {
 }
 
 /// A fault: a failed write or sync. The store is read-only after one.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
     /// An I/O operation failed.
@@ -95,12 +106,6 @@ pub enum Fault {
     SyncFailed {
         /// The file.
         path: PathBuf,
-    },
-    /// A manifest record is corrupt and no copy can be checked for.
-    #[error("manifest record of epoch {epoch} is corrupt")]
-    ManifestCorrupt {
-        /// Its epoch.
-        epoch: u64,
     },
     /// No space left.
     #[error("no space for {path:?}")]
@@ -165,12 +170,6 @@ pub enum OpenError {
         /// The field that disagrees and both values.
         detail: String,
     },
-    /// A file's store id does not match.
-    #[error("store id of {file:?} does not match")]
-    StoreIdMismatch {
-        /// The file.
-        file: PathBuf,
-    },
     /// A file has a newer major format version or an unknown critical
     /// element.
     #[error("{file:?}: {detail}")]
@@ -214,12 +213,6 @@ pub enum OpenError {
     Corrupt {
         /// The file.
         file: PathBuf,
-    },
-    /// The platform lacks what the engine needs.
-    #[error("unsupported platform: {reason}")]
-    UnsupportedPlatform {
-        /// Why.
-        reason: String,
     },
     /// A reader could not read the mark.
     #[error("mark unreadable")]
@@ -632,7 +625,7 @@ pub enum BackupError {
     #[error("refused in a drill")]
     Drill,
     /// The bucket holds more than one store.
-    #[error("the bucket holds {} stores", store_ids.len())]
+    #[error("the bucket holds {} stores: {}", store_ids.len(), hex_ids(store_ids))]
     SeveralStores {
         /// Their ids.
         store_ids: Vec<[u8; 16]>,

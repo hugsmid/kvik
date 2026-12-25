@@ -8,7 +8,7 @@ use common::{Fixture, S, SEGMENT, T0, block_on};
 use kvik::env::{Fs, OpenMode};
 use kvik::{Kind, Reading, SeriesSpec, Timestamp, Value, ValueType};
 use kvik_log::directory::series::SeriesDirectory;
-use kvik_log::directory::status::{StatusFile, counter, health, reason};
+use kvik_log::directory::status::{StatusFile, counter, flag, health, reason};
 use kvik_log::directory::{self, Family, Frame};
 
 #[test]
@@ -139,9 +139,9 @@ fn health_reports_position_losses_segments_leases_and_derived_files() {
     f.await_status();
     f.await_leases(3);
     f.await_segments();
-    insta::assert_snapshot!("health_open", steady(&f.run("health").unwrap()));
+    insta::assert_snapshot!("health_open", steady(&f.health()));
     f.shut();
-    insta::assert_snapshot!("health_shut", steady(&f.run("health").unwrap()));
+    insta::assert_snapshot!("health_shut", steady(&f.health()));
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_loss_found_then_recorded_degrades_health_and_fails_static_answers_after_wri
     f.damage(1_204.25);
     f.await_status();
     f.await_segments();
-    insta::assert_snapshot!("health_found_loss", steady(&f.run("health").unwrap()));
+    insta::assert_snapshot!("health_found_loss", steady(&unhealthy(&f, "data_lost")));
     for cmd in ["latest", "series"] {
         let (out, done) = f.run_both(cmd, f.env.clone());
         let e = done.unwrap_err();
@@ -206,7 +206,17 @@ fn a_loss_found_then_recorded_degrades_health_and_fails_static_answers_after_wri
     f.reopen();
     f.await_segments();
     f.shut();
-    insta::assert_snapshot!("health_recorded_loss", steady(&f.run("health").unwrap()));
+    insta::assert_snapshot!("health_recorded_loss", steady(&unhealthy(&f, "data_lost")));
+}
+
+/// The table of a `health` that then fails with exit status 1, naming `why`.
+fn unhealthy(f: &Fixture, why: &str) -> String {
+    let (out, done) = f.run_both("health", f.env.clone());
+    let e = done.unwrap_err();
+    assert!(matches!(e, kvik_cli::Error::Unhealthy { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains(why), "{e}");
+    out
 }
 
 /// The `log bytes` figure of a `health` answer.
@@ -224,10 +234,10 @@ fn health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_fille
     // No wait for the status file: `kvik-maint` creates the segment ahead before it writes derived files, so with the
     // fill held a status file may never come (Q-3402).
     f.await_fill_held();
-    let during = log_bytes(&f.run("health").unwrap());
+    let during = log_bytes(&f.health());
     f.release_fill();
     f.await_segments();
-    let after = log_bytes(&f.run("health").unwrap());
+    let after = log_bytes(&f.health());
     assert!(during < after, "{during} {after}");
     assert!(
         (2 * SEGMENT..2 * SEGMENT + 65_536).contains(&after),
@@ -276,7 +286,10 @@ fn health_shows_the_series_directory_and_every_status_field_at_a_fixed_clock() {
     };
     let bytes = st.encode(frame, id).unwrap();
     directory::write_file(&f.fs, &f.dir, Family::Status, 40, &bytes).unwrap();
-    insta::assert_snapshot!(without_bytes(&f.run("health").unwrap()));
+    insta::assert_snapshot!(without_bytes(&unhealthy(
+        &f,
+        "status degraded, disk_low, seal_blocked"
+    )));
 }
 
 #[test]
@@ -350,13 +363,13 @@ fn health_shows_the_series_void_marker_beside_a_directory_left_on_disk() {
         out.lines()
             .any(|l| l.contains("series_directory") && l.contains("voided"))
     };
-    assert!(!voided(&f.run("health").unwrap()));
+    assert!(!voided(&f.health()));
     let marker = f
         .dir
         .join(directory::DERIVED_DIR)
         .join(directory::SERIES_VOID);
     f.fs.open(&marker, OpenMode::CreateNew).unwrap();
-    let out = f.run("health").unwrap();
+    let out = f.health();
     assert!(voided(&out), "{out}");
     assert!(
         out.lines()
@@ -366,6 +379,19 @@ fn health_shows_the_series_void_marker_beside_a_directory_left_on_disk() {
 
 /// The `status` rows of a `health` answer after replacing the status file with one of the given shape.
 fn status_rows_with(interval_ns: Option<u64>, health: u8, age_ns: i64) -> String {
+    let (rows, done) = status_with(interval_ns, health, age_ns, 0);
+    let fresh = interval_ns.is_some_and(|i| i128::from(age_ns) <= 2 * i128::from(i));
+    // A file that says nothing about the writer fails nothing (Q-13227).
+    assert_eq!(done.is_err(), fresh && health != health::OK, "{done:?}");
+    rows
+}
+
+fn status_with(
+    interval_ns: Option<u64>,
+    health: u8,
+    age_ns: i64,
+    flags: u8,
+) -> (String, Result<(), kvik_cli::Error>) {
     let mut f = Fixture::new();
     let id = f.store_id();
     f.shut();
@@ -373,6 +399,7 @@ fn status_rows_with(interval_ns: Option<u64>, health: u8, age_ns: i64) -> String
     let st = StatusFile {
         interval_ns,
         health,
+        flags,
         pressure: true,
         pressure_since: Some(T0 - age_ns),
         ..StatusFile::default()
@@ -384,11 +411,22 @@ fn status_rows_with(interval_ns: Option<u64>, health: u8, age_ns: i64) -> String
     };
     let bytes = st.encode(frame, id).unwrap();
     directory::write_file(&f.fs, &f.dir, Family::Status, 40, &bytes).unwrap();
-    let out = f.run("health").unwrap();
-    out.lines()
-        .filter(|l| l.starts_with("status "))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let (out, done) = f.run_both("health", f.env.clone());
+    let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("status ")).collect();
+    (rows.join("\n"), done)
+}
+
+#[test]
+fn a_partial_status_file_says_so_and_fails_nothing_by_itself() {
+    let (rows, done) = status_with(Some(60 * S as u64), health::OK, 5 * S, flag::PARTIAL);
+    assert!(done.is_ok(), "{done:?}");
+    let partial = |rows: &str| {
+        rows.lines()
+            .any(|l| l.split_whitespace().eq(["status", "partial", "true"]))
+    };
+    assert!(partial(&rows), "{rows}");
+    let (rows, _) = status_with(Some(60 * S as u64), health::OK, 5 * S, 0);
+    assert!(!partial(&rows), "{rows}");
 }
 
 #[test]

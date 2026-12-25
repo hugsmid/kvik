@@ -1,7 +1,9 @@
 //! The last-uploaded marker (`format.md` A.17 Last-uploaded marker; Q-614): put after each record a generation's
 //! uploads put, it names the last record uploaded and the records a restore of the uploaded records reads, so a
 //! restore that cannot reach them fails instead of reading an earlier state. Objects are never overwritten, so the
-//! markers of a generation take dense sequence numbers from 1 and the latest is found by `stat` past the listing.
+//! markers of a generation take sequence numbers upward from 1.
+
+use std::collections::BTreeSet;
 
 use kvik_files::record::{Body, Record};
 use kvik_log::crc::crc32c;
@@ -209,64 +211,128 @@ pub enum PutError {
     Envelope(EnvelopeError),
 }
 
-/// Whether `stat` reports marker `sequence` of `g`.
-async fn exists<S: BackupSink + ?Sized>(
-    sink: &S,
-    keys: &Keys,
-    g: u32,
-    sequence: u64,
-) -> Result<bool, SinkError> {
-    Ok(sink.stat(&keys.marker(g, sequence)).await?.is_some())
+/// Why the latest marker could not be found.
+#[derive(Debug)]
+pub enum LatestError {
+    /// The sink failed.
+    Sink(SinkError),
+    /// A marker of a version this build does not read, which nothing may pass over (Q-960).
+    Version {
+        /// Its sequence.
+        sequence: u64,
+        /// Its version.
+        version: u16,
+    },
 }
 
-/// The highest sequence of `g`'s markers in the bucket, 0 for none: the highest listed, then `stat` past it, doubling
-/// the step and halving back, since a listing can lag and the sequence has no gaps.
-pub async fn latest<S: BackupSink + ?Sized>(
+/// The markers of one generation, as far as a reader needs them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Latest {
+    /// The latest marker that opens, decodes and matches its key.
+    pub readable: Option<Marker>,
+    /// The sequences passed over above it, latest first, each with why it was not read.
+    pub passed_over: Vec<(u64, String)>,
+    /// The first free sequence above `readable`, which the next marker tries first.
+    pub next: u64,
+}
+
+/// The sequences of `g`'s markers that the listing shows.
+async fn listed<S: BackupSink + ?Sized>(
     sink: &S,
     keys: &Keys,
     g: u32,
-) -> Result<u64, SinkError> {
+) -> Result<BTreeSet<u64>, SinkError> {
     let prefix = keys.markers_prefix(g);
-    let mut lo = 0u64;
+    let mut found = BTreeSet::new();
     let mut after: Option<String> = None;
     loop {
         let page = sink.list(&prefix, after.as_deref()).await?;
-        for k in &page.keys {
-            if let Some(ObjectName::Marker {
+        found.extend(page.keys.iter().filter_map(|k| match keys.parse(k) {
+            Some(ObjectName::Marker {
                 generation,
                 sequence,
-            }) = keys.parse(k)
-                && generation == g
-            {
-                lo = lo.max(sequence);
-            }
-        }
+            }) if generation == g && sequence > 0 => Some(sequence),
+            _ => None,
+        }));
         match page.keys.last() {
             Some(last) if page.more => after = Some(last.clone()),
-            _ => break,
+            _ => return Ok(found),
         }
     }
-    let mut step = 1u64;
-    let hi = loop {
-        let Some(probe) = lo.checked_add(step) else {
-            break u64::MAX;
+}
+
+/// Reads `sequences` in order until one opens; those passed over go to `over`.
+async fn first_readable<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
+    sink: &S,
+    env: &E,
+    keys: &Keys,
+    g: u32,
+    sequences: impl Iterator<Item = u64>,
+    over: &mut Vec<(u64, String)>,
+) -> Result<Option<Marker>, LatestError> {
+    for sequence in sequences {
+        let reason = match read(sink, env, keys, g, sequence).await {
+            Ok(m) => return Ok(Some(m)),
+            Err(ReadError::Version(version)) => {
+                return Err(LatestError::Version { sequence, version });
+            }
+            Err(ReadError::Sink(SinkError::NotFound { .. })) => {
+                "the bucket no longer holds it".to_owned()
+            }
+            Err(ReadError::Sink(e @ SinkError::TooLarge { .. })) => e.to_string(),
+            Err(ReadError::Sink(e)) => return Err(LatestError::Sink(e)),
+            Err(ReadError::Unreadable(reason)) => reason,
         };
-        if !exists(sink, keys, g, probe).await? {
-            break probe;
-        }
-        lo = probe;
-        step = step.saturating_mul(2);
-    };
-    let mut hi = hi;
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if exists(sink, keys, g, mid).await? {
-            lo = mid;
-        } else {
-            hi = mid;
+        over.push((sequence, reason));
+    }
+    Ok(None)
+}
+
+/// The latest readable marker of `g` (format A.17; Q-13037, Q-13166). Only sequences that exist are read: those
+/// listed, and, since a listing can lag, those `stat` reports one by one above the latest listed one that opens and
+/// above each listed one passed over. At most one `get` per object, and one `stat` per unlisted object and per listed
+/// object read.
+pub async fn latest<S: BackupSink + ?Sized, E: Envelope + ?Sized>(
+    sink: &S,
+    env: &E,
+    keys: &Keys,
+    g: u32,
+) -> Result<Latest, LatestError> {
+    let listed = listed(sink, keys, g).await.map_err(LatestError::Sink)?;
+    let mut over = Vec::new();
+    let newest_first = listed.iter().rev().copied();
+    let base = first_readable(sink, env, keys, g, newest_first, &mut over).await?;
+    let mut known = listed;
+    let mut unlisted = BTreeSet::new();
+    let from = base.map_or(0, |m| m.sequence);
+    let above: Vec<u64> = over.iter().map(|(s, _)| *s).chain([from]).collect();
+    for start in above {
+        let mut at = start;
+        while let Some(next) = at.checked_add(1).filter(|s| !known.contains(s)) {
+            let there = sink.stat(&keys.marker(g, next)).await;
+            if there.map_err(LatestError::Sink)?.is_none() {
+                break;
+            }
+            known.insert(next);
+            unlisted.insert(next);
+            at = next;
         }
     }
-    Ok(lo)
+    let newest_first = unlisted.into_iter().rev();
+    let hidden = first_readable(sink, env, keys, g, newest_first, &mut over).await?;
+    let readable = hidden.or(base);
+    let from = readable.map_or(0, |m| m.sequence);
+    over.retain(|(s, _)| *s > from);
+    over.sort_unstable_by(|a, b| b.cmp(a));
+    let mut next = from.saturating_add(1);
+    while known.contains(&next) && next < u64::MAX {
+        next += 1;
+    }
+    Ok(Latest {
+        readable,
+        passed_over: over,
+        next,
+    })
 }
 
 /// Marker `sequence` of `g`, opened, decoded and checked against its key.
