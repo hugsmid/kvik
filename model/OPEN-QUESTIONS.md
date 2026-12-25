@@ -15134,7 +15134,7 @@ A store that met Q-13618 under a build from before its fix has a directory that 
 start trusted it: an alarm on such a series stays silent, and nothing in the file tells.
 **Decision (lead).** It heals by itself. A directory written from now on carries `complete` (`format.md` A.18 body
 flags, bit 0). A writer's start passes over one without it, once, where the log may ever have released a segment (a
-release record, a rebuilt or unreadable manifest, a restored generation), and reads the kept log; elsewhere such a
+release record, a listed segment that is gone, a rebuilt or unreadable manifest, a restored generation), and reads the kept log; elsewhere such a
 directory is continued as before. The bit lies in bytes every build writes as zero and none reads, so no version is
 refused; an earlier build run after this one writes zero again and its directory is judged again. The cost is one
 start from the log (Q-13618), again at each start until one has written a directory.
@@ -15183,7 +15183,12 @@ counted its silence from the start (spec §6 Restart and resume): the alarm came
 often than its limit.
 **Decision (applied).** The arrival is looked for in the compacted files when the log gives none, once a series and only
 when a stale-for condition resumes on it: the series' parts from the highest position down, until none left can hold a
-later fact than the one found. A file that cannot be read leaves the arrival unknown, as before.
+later fact than the one found. A part is read back from its last position, so one row is held unless the last facts
+are outranked; no budget bounds it, since an arrival left unknown for its size would bring the late alarm back. A
+file that cannot be read leaves the arrival unknown, as before.
+**Cost.** Each series looked for opens the live files and reads their indexes again. Measured in memory with 10,000 such
+series in the first of six runs: 0.75 ms a series, so 7.5 s once in the deliverer after a start if all have such a
+condition; it grows with the files. One pass over the indexes for all series asked for would remove it.
 **Settle by.** Roadmap 8.4.
 
 ## Q-13824 — a series marked unsure for good after a start from the log over a released prefix (lead)
