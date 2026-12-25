@@ -1668,7 +1668,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   until a new copy is recorded. A damaged local file with no recorded copy is asked for by its key at once, not at the
   next pass: until the bucket has answered, a loss of it waits for `acknowledge_losses`. It is asked for
   beside the uploads, and with `scrub.period` `None` too. A local file that fails its hash at an upload is read next
-  by the local check (Q-10247).
+  by the local check (Q-10247). The check runs on while the uploads are stopped at one file: one that fails its hash,
+  is too large or cannot be read, or whose key holds other content.
 - **Repair from a copy** (spec §8 Self-repair, stage 1). The same thread brings back a compacted file found damaged,
   with `scrub.period` `None` too: one lookup at a time, backed off to one every 5 minutes, then one download and the
   swap. A store opened again repairs nothing from the bucket until the application attaches the

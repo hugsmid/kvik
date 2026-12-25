@@ -332,6 +332,56 @@ fn a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row() {
     }
 }
 
+/// Of four temporary files of one listing, one is gone at the next look, one is renamed and one grows while verify
+/// watches it, as a running writer's do; the last stays.
+#[test]
+fn a_temporary_file_that_moves_on_has_no_row_and_one_that_stays_is_a_warning() {
+    let mut f = common::Fixture::new();
+    f.shut();
+    let [gone, renamed, grows, stays] = [
+        "derived/disk-samples.tmp",
+        "SCRUB.tmp",
+        "derived/status-00000000000000ff.stat.tmp",
+        "BUCKET-CHECK.tmp",
+    ]
+    .map(|n| f.dir.join(n));
+    for p in [&gone, &renamed, &grows, &stays] {
+        if f.fs.read(p).is_none() {
+            let file = Fs::open(&f.fs, p, kvik::env::OpenMode::CreateNew).unwrap();
+            file.write_at(b"half", 0).unwrap();
+        }
+    }
+    let inner: Arc<dyn Fs> = Arc::new(common::Recording::swapping(
+        f.env.fs.clone(),
+        vec![Swap {
+            gone: gone.clone(),
+            put: None,
+        }],
+    ));
+    f.env.fs = Arc::new(common::Recording::at_third_open(
+        inner,
+        vec![
+            (renamed.clone(), |fs, p| {
+                fs.rename(p, &p.with_extension("")).unwrap();
+            }),
+            (grows.clone(), |fs, p| {
+                let file = fs.open(p, kvik::env::OpenMode::ReadWrite).unwrap();
+                file.write_at(b"more", 4).unwrap();
+            }),
+        ],
+    ));
+    let (rows, ok) = verify_rows(&f);
+    assert_eq!(
+        rows,
+        ["BUCKET-CHECK.tmp,temp,warning,A.12,leftover temporary file in store directory"]
+    );
+    assert!(!ok);
+    for p in [&gone, &renamed] {
+        assert!(f.fs.read(p).is_none(), "{p:?}");
+    }
+    assert_eq!(f.fs.read(&grows).unwrap(), b"halfmore");
+}
+
 #[test]
 fn a_log_segment_removed_between_the_listing_and_its_read_is_an_error() {
     let (out, own, ok) = rows_after_a_vanished_file("01.open");

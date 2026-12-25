@@ -73,6 +73,8 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         SinkError::Exists { key: "k".into() }
     ))));
     assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
+    let source = std::io::Error::other("x");
+    assert!(!unmendable(&UploadError::Unreadable { file, source }));
     assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
         SinkError::Transient { reason: "x".into() }
     ))));

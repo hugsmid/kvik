@@ -1027,7 +1027,8 @@ fn a_reread_is_asked_for_once_and_only_a_loss_the_run_did_not_start_with_ends_th
             &Arc::default(),
             std::slice::from_ref(&known),
         );
-        for b in &h[..6] {
+        // The lost one is not read: one that reads whole ends the directory (Q-13774).
+        for b in h[..2].iter().chain(&h[3..6]) {
             hook.fold.batch(b);
         }
         hook

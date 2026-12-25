@@ -8,6 +8,7 @@ mod relist;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kvik::env::{Env, Fs, OpenMode};
 use kvik_files::catalogue::Catalogue;
@@ -376,6 +377,8 @@ pub(crate) fn run(
     }
     relist::forget_gone_temporaries(&*env.fs, &args.store, &mut rows);
 
+    drop_moving_temps(&*env.fs, &args.store, &walked, &mut rows);
+
     for mandatory in [("MANIFEST", "manifest"), ("log/MARK", "mark")] {
         if !rows.contains_key(mandatory.0) {
             let mut r = VerifyRow::ok(mandatory.0, mandatory.1);
@@ -587,6 +590,44 @@ fn walk_dir(
         } else {
             out.push((rel, entry.len));
         }
+    }
+}
+
+/// How long a temporary file must stay as it is to be a leftover one.
+const TEMP_STAYS: Duration = Duration::from_secs(2);
+
+/// Drops the row of each temporary file that goes, or changes its length, while it is watched: a running writer writes
+/// one and renames it.
+fn drop_moving_temps(
+    fs: &dyn Fs,
+    root: &Path,
+    walked: &[(String, u64)],
+    rows: &mut BTreeMap<String, VerifyRow>,
+) {
+    let until = Instant::now() + TEMP_STAYS;
+    let mut left: Vec<_> = walked
+        .iter()
+        .filter(|(rel, _)| classify_path(rel) == FileKind::Temp)
+        .map(|(rel, _)| (rel, None))
+        .collect();
+    loop {
+        left.retain_mut(|(rel, len)| {
+            let now = fs
+                .open(&root.join(rel.as_str()), OpenMode::Read)
+                .and_then(|f| f.len());
+            let stays = match now {
+                Ok(n) => *len.get_or_insert(n) == n,
+                Err(e) => e.kind() != io::ErrorKind::NotFound,
+            };
+            if !stays {
+                rows.remove(rel.as_str());
+            }
+            stays
+        });
+        if left.is_empty() || Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

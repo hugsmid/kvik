@@ -133,9 +133,14 @@ pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
 }
 
-/// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
+/// A file too large for one object, or that cannot be read, is reported by name, so the stall says which
+/// (backup-81d 3.6).
 fn named(e: Stop, d: &FileDescription) -> Stop {
     match e {
+        Stop::Fail(UploadError::Io(source)) => Stop::Fail(UploadError::Unreadable {
+            file: d.file_ref(),
+            source,
+        }),
         Stop::Fail(UploadError::Envelope(EnvelopeError::TooLarge { size })) => {
             Stop::Fail(UploadError::TooLarge {
                 file: d.file_ref(),

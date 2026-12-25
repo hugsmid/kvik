@@ -819,6 +819,11 @@ fn a_stall_keeps_its_first_failure() {
         vec![
             Step::Failed(UploadError::LocalHash { file }),
             Step::Failed(later),
+            // Past its script the driver is idle, which ends a stall.
+            Step::Retry {
+                after: Duration::from_secs(3_600),
+                error: SinkError::Transient { reason: "x".into() },
+            },
         ],
         |s| s.steps >= 2,
     );
