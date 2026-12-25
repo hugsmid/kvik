@@ -854,10 +854,22 @@ pub(super) fn start(
     // A.12: a misnamed or newer-format segment is refused before any generation mismatch it would also raise.
     let listed = listed_segments(&manifest_bytes, &manifest);
     let released = released_segments(&manifest_bytes, &manifest);
-    let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
+    let mut check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
         let key = (n.generation, n.file_id);
         !listed.contains(&key) || released.contains(&key)
     })?;
+    for (n, path) in &sealed {
+        let key = (n.generation, n.file_id);
+        if released.contains(&key)
+            && check.keeps(n)
+            && matches!(
+                crate::sealed_check::is_released_segment(&*fs, &store_id, n, path, None),
+                Ok(false)
+            )
+        {
+            check.duplicates.push(key);
+        }
+    }
     report.strays = sealed
         .iter()
         .map(|(n, _)| *n)

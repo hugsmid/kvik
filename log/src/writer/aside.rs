@@ -23,7 +23,7 @@ pub(super) fn is_gone(fs: &dyn Fs, path: &Path) -> bool {
 /// Moves the file at `sealed` to its first free [`aside_name`] and syncs the directory, so that no power loss keeps
 /// the seal's rename and undoes this one. A file that cannot be moved blocks the seal; one gone by itself does not.
 /// The name it has now.
-pub(super) fn keep_aside(
+pub fn keep_aside(
     fs: &dyn Fs,
     log_dir: &Path,
     sealed: &Path,

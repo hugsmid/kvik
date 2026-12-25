@@ -796,9 +796,13 @@ while it exists; a new file is created only when none exists.
   2^64 − 1 − 2^32 fails and names it. A name recorded released is free for a copy, and nothing else under it is refused by name.
   Health names each such file, one kept aside included, as a stray file, and `kvik verify` warns of it, of a copy with
   its original and whether that was released. The writer never deletes or replaces it: the seal of the segment whose
-  name it has moves it aside, and a released segment is unlinked only while the header under the name is that segment's.
-  A released segment put back under its own name is that segment and no stray: the writer unlinks it again at a next
-  release, which there is only while `log.release_after` is set, and otherwise it stays (Q-13690). Files of the other kinds are found by record or by a header that agrees with the name,
+  name it has moves it aside, and a released segment is unlinked only while the file under the name is that segment: the
+  header agrees with the name and the store, and the SHA-256 of its bytes is one a manifest record gives for the segment.
+  Any other file there is a stray and holds no release; one whose header names no other segment, which a reader would
+  take for the released one, is moved aside by the next release (Q-13690). A released segment put back under its own
+  name is that segment and no stray: the writer unlinks it again at a next release, which there is only while
+  `log.release_after` is set, and otherwise it stays (Q-13690). Files of the other kinds are found by record or by a
+  header that agrees with the name,
   so a copy of one refuses no open and is cleaned up as any file of its kind that nothing names (Q-13695).
   A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
   sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed

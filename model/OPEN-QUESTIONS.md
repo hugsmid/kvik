@@ -16099,8 +16099,23 @@ beginning takes it for the lowest segment, with a gap above it where the other r
 **Ruling.** Unchanged, the unlink included, while `log.release_after` is set: it passes the same release check of the
 files that hold the segment's facts as the first one did. The refresh answers `Released`, never a silent gap or a hole. Taking the
 gap for a released prefix would hide a release that overtakes a reader between two segments.
+That holds for the segment itself: the file whose header agrees with the name and the store and whose SHA-256 is one a
+manifest record gives for the segment. Another store's segment of the same name, the segment with a byte changed or a
+file with no valid header is a stray: it is no local segment, health names it, it is never unlinked and holds no
+release. A reader would take it for the lowest segment, and a later release would leave a gap above it at which a
+start fails. So the next release first moves it aside, as a seal does (Q-13691); until it can, `awaiting_release` is
+`Stray` and nothing is released. A file whose header names another segment of its store is passed over by readers and
+stays where it is. With no release (`log.release_after` unset, or compaction off) every such file stays where it is,
+and is read as before. A segment damaged in place matches no record either. The release takes the file it records for
+the segment, so it reads it at the record too, and the unlink accepts the same bytes; after a restart between the two
+a damaged one goes aside. Each release so reads the segment twice, whole, on `kvik-maint`, each time as much as its
+seal read. The listings read a file under a released name once for its length and remember what they found.
 Test: `log/src/reader/tests/copies.rs`
-`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `kvik/tests/stray_copies.rs`
+`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `log/src/sealed_check/tests.rs`
+`only_the_bytes_a_record_gives_are_the_released_segment`; `kvik/src/durable/manifest/tests/released_start/strays.rs`;
+`kvik/tests/stray_copies.rs` `a_changed_released_segment_under_its_own_name_is_kept_aside_and_holds_no_release`,
+`another_stores_segment_under_a_released_name_is_kept_aside_and_holds_no_release`,
+`a_file_with_no_valid_header_under_a_released_name_is_kept_aside_and_holds_no_release`,
 `a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`,
 `a_released_segment_put_back_stays_while_release_after_is_unset`.
 **Settle by.** The next change to release holds.

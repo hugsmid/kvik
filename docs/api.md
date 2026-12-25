@@ -123,7 +123,8 @@ segment, ended by its closing record (under `repair.acknowledge = Automatic` wri
 after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its
 corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592,
 Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep
-retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
+retired compacted files; `Stray`: a file under a released segment's name that is not that segment cannot be moved aside
+(Q-13690); `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -1185,7 +1186,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
   `StrayFile` names a file under `log/` that is no part of the log (`format.md` A.12), one reason a file: an identical
   copy of a segment under a further name, a file under the name of a segment not sealed yet, or, as
-  `log/<name>.kvl.aside-<n>`, a file a seal found under its segment's name and moved out of the way (Q-13836). The
+  `log/<name>.kvl.aside-<n>`, a file a seal found under its segment's name, or a release under a released segment's,
+  and moved out of the way (Q-13836, Q-13690). A file under a released segment's name that is not that segment is one
+  too. The
   store passes over it and never deletes it: remove the file by hand. A start and each later look at the whole log
   directory (a seal's listing, a settle, the scheduled check's hourly count) set the reasons, so a copy put or removed
   while the store runs shows at the next of them; a `Reader`'s health does not name strays (Q-13694). `Other` degrades

@@ -68,29 +68,139 @@ impl Fs for PutsDuringListing<'_> {
     }
 }
 
+/// `b` with a byte in its middle changed.
+fn changed(mut b: Vec<u8>) -> Vec<u8> {
+    let middle = b.len() / 2;
+    b[middle] ^= 1;
+    b
+}
+
+fn aside(r: &Rig, d: &FileDescription) -> Option<Vec<u8>> {
+    let path = segment_path(&r.dir, d.generation, d.file_id);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    r.fs.read(&path.with_file_name(kvik_log::fs::aside_name(&name, 0)))
+}
+
 #[test]
-fn a_copy_put_under_a_segments_name_after_its_check_is_not_unlinked() {
-    let (r, _, descs, _) = compacted("stray-at-unlink");
-    let fs = PutsDuringListing {
-        fs: &r.fs,
-        at: segment_path(&r.dir, descs[0].generation, descs[0].file_id),
-        bytes: bytes(&r, &descs[2]),
-    };
-    let (mut a, mut rel, at) = (appender(&r), releaser(), later(&r));
-    let mut refused = None;
-    for _ in 0..10_000 {
-        match step_on(&mut rel, &mut a, &r, &fs, &at, &BTreeSet::new()) {
-            Ok(Did::Read | Did::Recorded(_)) => {}
-            other => {
-                refused = Some(other);
-                break;
+fn a_file_put_under_a_segments_name_after_its_check_is_not_unlinked() {
+    for own_header in [false, true] {
+        let (r, _, descs, _) = compacted(&format!("stray-at-unlink-{own_header}"));
+        let fs = PutsDuringListing {
+            fs: &r.fs,
+            at: segment_path(&r.dir, descs[0].generation, descs[0].file_id),
+            bytes: match own_header {
+                true => changed(bytes(&r, &descs[0])),
+                false => bytes(&r, &descs[2]),
+            },
+        };
+        let (mut a, mut rel, at) = (appender(&r), releaser(), later(&r));
+        let mut refused = None;
+        for _ in 0..10_000 {
+            match step_on(&mut rel, &mut a, &r, &fs, &at, &BTreeSet::new()) {
+                Ok(Did::Read | Did::Recorded(_)) => {}
+                other => {
+                    refused = Some(other);
+                    break;
+                }
             }
         }
+        let e = refused.unwrap().unwrap_err();
+        assert!(e.to_string().contains("not the segment released"), "{e}");
+        assert_eq!(r.fs.read(&fs.at).unwrap(), fs.bytes);
+        assert_eq!(rel.stats().released_segments, 0);
+        // The next steps know it: one a reader takes for the segment goes aside, and the next segment is released.
+        let did = drive(&mut rel, &mut a, &r, &at);
+        assert_eq!(did.contains(&Did::KeptAside), own_header, "{did:?}");
+        assert!(did.contains(&Did::Unlinked(key(&descs[1]))), "{did:?}");
+        assert!(!did.contains(&Did::Unlinked(key(&descs[0]))), "{did:?}");
+        let lies = match own_header {
+            true => aside(&r, &descs[0]),
+            false => r.fs.read(&fs.at),
+        };
+        assert_eq!(lies.as_ref(), Some(&fs.bytes));
     }
-    let e = refused.unwrap().unwrap_err();
-    assert!(e.to_string().contains("holds another segment"), "{e}");
-    assert_eq!(r.fs.read(&fs.at).unwrap(), fs.bytes);
-    assert_eq!(rel.stats().released_segments, 0);
+}
+
+/// Releases the first segment of `r` and puts a changed one under its name; its bytes.
+fn first_changed(r: &Rig, d: &FileDescription) -> Vec<u8> {
+    let bytes = changed(bytes(r, d));
+    let (mut a, mut rel, at) = (appender(r), releaser(), later(r));
+    while present(r, d) {
+        step(&mut rel, &mut a, r, &at, &BTreeSet::new()).unwrap();
+    }
+    put(
+        &r.fs,
+        &segment_path(&r.dir, d.generation, d.file_id),
+        &bytes,
+    );
+    bytes
+}
+
+#[test]
+fn a_file_taken_for_a_released_segment_that_cannot_be_moved_holds_the_next_release_and_stays() {
+    let (r, _, descs, _) = compacted("stray-cannot-move");
+    let bytes = first_changed(&r, &descs[0]);
+    let (mut a, mut rel, at) = (appender(&r), releaser(), later(&r));
+    r.fs.fail_nth(
+        FaultOp::Rename,
+        ".aside-",
+        0,
+        io::ErrorKind::PermissionDenied,
+    );
+    let e = step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(rel.stats().awaiting_why.as_deref(), Some("Stray"));
+    assert!(!rel.stats().step_errors.eq(&0) && present(&r, &descs[1]));
+    let first = segment_path(&r.dir, descs[0].generation, descs[0].file_id);
+    assert_eq!(r.fs.read(&first).as_ref(), Some(&bytes));
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(did.first(), Some(&Did::KeptAside));
+    assert_eq!(aside(&r, &descs[0]), Some(bytes));
+    assert!(!present(&r, &descs[1]));
+}
+
+#[test]
+fn a_failed_directory_sync_after_a_move_aside_latches_the_executor() {
+    let (r, _, descs, _) = compacted("stray-move-sync");
+    let bytes = first_changed(&r, &descs[0]);
+    let (mut a, mut rel, at) = (appender(&r), releaser(), later(&r));
+    let log = r.dir.join(LOG_DIR).to_string_lossy().into_owned();
+    r.fs.fail_nth(FaultOp::SyncDir, &log, 0, io::ErrorKind::Other);
+    step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap_err();
+    assert_eq!(rel.stats().awaiting_why.as_deref(), Some("Fault"));
+    let next = step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap();
+    assert_eq!(next, Did::Faulted);
+    assert_eq!(aside(&r, &descs[0]), Some(bytes));
+    assert!(present(&r, &descs[1]));
+}
+
+/// Q-13690: a file under a released name is read once for its length, but never unlinked unread.
+#[test]
+fn a_changed_file_under_a_released_name_is_named_by_both_listings() {
+    let (r, _, descs, _) = compacted("stray-own-name");
+    let original = bytes(&r, &descs[0]);
+    let changed = first_changed(&r, &descs[0]);
+    let a = appender(&r);
+    let first = segment_path(&r.dir, descs[0].generation, descs[0].file_id);
+    let look = || {
+        let entries = r.fs.read_dir(&r.dir.join(LOG_DIR)).unwrap();
+        let sealed = sealed_in_log(&r.fs, &r.dir, store_id(&r)).unwrap();
+        let by_catalogue = sealed_by_catalogue(&r.fs, &r.dir, store_id(&r), a.catalogue(), entries);
+        assert_eq!(sealed.kept, by_catalogue);
+        sealed
+    };
+    for file in [changed, vec![0xEE; 900]] {
+        put(&r.fs, &first, &file);
+        let sealed = look();
+        assert_eq!(sealed.strays.named, BTreeSet::from([key(&descs[0])]));
+        assert_eq!(sealed.kept, descs[1..].iter().map(key).collect());
+        r.fs.remove_file(&first).unwrap();
+        assert_eq!(look().strays, Strays::default());
+    }
+    put(&r.fs, &first, &original);
+    let sealed = look();
+    assert_eq!(sealed.strays, Strays::default());
+    assert_eq!(sealed.kept, descs.iter().map(key).collect());
 }
 
 #[test]
@@ -177,6 +287,8 @@ fn a_released_prefix_is_seen_past_a_copy_under_the_released_name() {
     let seen = || released_prefix(&r.fs, &r.dir, &store_id(&r));
     assert!(seen());
     put(&r.fs, &first, &copy);
+    assert!(seen());
+    put(&r.fs, &first, &changed(original.clone()));
     assert!(seen());
     put(&r.fs, &first, &original);
     assert!(!seen(), "control: the segment itself is back");

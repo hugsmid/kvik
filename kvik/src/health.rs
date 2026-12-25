@@ -87,8 +87,8 @@ pub enum Reason {
         file_id: u64,
     },
     /// A file in the log directory that is no part of the log: an identical copy of a segment under a further name, a
-    /// file under the name of a segment not sealed yet, or one a seal moved aside from there. The store passes over it
-    /// and never deletes it. Named until the file is found gone (`format.md` A.12; Q-4162, Q-13694, Q-13836).
+    /// file under the name of a segment not sealed yet or released, or one moved aside from there. The store passes over
+    /// it and never deletes it. Named until the file is found gone (`format.md` A.12; Q-4162, Q-13694, Q-13836).
     StrayFile {
         /// Its path in the store directory, with `/` between the parts.
         file: String,

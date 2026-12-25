@@ -2,7 +2,7 @@
 //! C(g), up to `run_bytes`, never skipping one. A listed segment absent from `log/` is a candidate without a seal, so
 //! it stalls the planner rather than being passed (Q-1522).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,7 @@ use kvik_log::manifest::{listed_segments, read_manifest};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MANIFEST};
 
+use super::super::manifest::listing::{Recorded, sealed_in_log_listed};
 use super::gap::Gaps;
 use super::{Cause, MAX_RUN_INPUTS, Stall};
 
@@ -77,10 +78,9 @@ pub(crate) fn candidates(
     dir: &Path,
     store_id: &[u8; 16],
 ) -> io::Result<Vec<Candidate>> {
-    let (listed, unreleased) = listed(fs, dir, store_id)?;
+    let (listed, recorded) = listed(fs, dir, store_id)?;
     let log = dir.join(LOG_DIR);
-    let sealed =
-        super::super::manifest::listing::sealed_in_log_listed(fs, dir, *store_id, &unreleased)?;
+    let sealed = sealed_in_log_listed(fs, dir, *store_id, &recorded)?;
     let mut names = sealed.kept;
     names.extend(listed.keys());
     Ok(names
@@ -111,13 +111,9 @@ pub(crate) fn candidates(
 /// Each listed segment's generation and `file_id`, with its first and last sequence where its description gives them.
 type Listed = BTreeMap<(u32, u64), Option<(u64, u64)>>;
 
-/// The segments the manifest lists, each with the sequence range its `0x22` description gives, and those of them no
-/// record releases.
-fn listed(
-    fs: &dyn Fs,
-    dir: &Path,
-    store_id: &[u8; 16],
-) -> io::Result<(Listed, BTreeSet<(u32, u64)>)> {
+/// The segments the manifest lists, each with the sequence range its `0x22` description gives, and what it says of
+/// their release.
+fn listed(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> io::Result<(Listed, Recorded)> {
     let f = match fs.open(&dir.join(MANIFEST), OpenMode::Read) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
@@ -132,11 +128,11 @@ fn listed(
         .into_iter()
         .map(|k| (k, None))
         .collect();
-    let unreleased = read
-        .map(|read| super::super::manifest::listing::listed_unreleased(&bytes, &read))
+    let recorded = read
+        .map(|read| Recorded::of(&bytes, &read))
         .unwrap_or_default();
     let Ok(image) = kvik_files::image::read(&bytes, store_id) else {
-        return Ok((out, unreleased));
+        return Ok((out, recorded));
     };
     for r in image.records() {
         let Body::Sealed(descs) = &r.body else {
@@ -151,7 +147,7 @@ fn listed(
             }
         }
     }
-    Ok((out, unreleased))
+    Ok((out, recorded))
 }
 
 /// The next run: `done` holds C(g) per generation; a run takes at least one segment and stops once its inputs reach

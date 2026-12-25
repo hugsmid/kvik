@@ -107,18 +107,18 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
     let released = kvik_log::manifest::released_segments(&bytes, &read);
     kvik_log::manifest::listed_segments(&bytes, &read)
         .iter()
-        .any(|s| !present.contains(s) || released.contains(s) && !is_own(fs, dir, *s))
+        .any(|s| !present.contains(s) || released.contains(s) && !is_own(fs, dir, store_id, *s))
 }
 
-/// Whether what lies under a released segment's name may still be that segment, and no stray (format.md A.12).
-fn is_own(fs: &dyn Fs, dir: &Path, (generation, file_id): (u32, u64)) -> bool {
+/// Whether what lies under a released segment's name is that segment, and no stray (format.md A.12).
+fn is_own(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16], (generation, file_id): (u32, u64)) -> bool {
     let n = kvik_log::name::SegmentName {
         generation,
         file_id,
         sealed: true,
     };
     let path = dir.join(kvik_log::store::LOG_DIR).join(n.to_string());
-    !kvik_log::sealed_check::names_another(fs, &path, &n)
+    kvik_log::sealed_check::is_released_segment(fs, store_id, &n, &path, None).unwrap_or(false)
 }
 
 /// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time,

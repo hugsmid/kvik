@@ -21,7 +21,9 @@ use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR};
+use kvik_log::writer::{Halt, SealError, keep_aside};
 
+use super::manifest::listing;
 use super::release::{DeviceReadBack, Started, leases_clear};
 use crate::env::Monotonic;
 
@@ -76,6 +78,8 @@ pub(crate) enum Did {
     Recorded((u32, u64)),
     /// The segment was unlinked.
     Unlinked((u32, u64)),
+    /// A file taken for a released segment, and not it, was moved aside.
+    KeptAside,
     /// The segment waits.
     Held(Held),
     /// A removal's durability is unknown: nothing more in this process run (Q-7101, H-7).
@@ -119,6 +123,9 @@ pub(crate) struct Releaser {
     stats: ReleaseStats,
     faulted: bool,
     mismatched: Vec<(FileRef, [u8; 32])>,
+    /// The segment whose release this process recorded last, with the hash its file had then: not the manifest's when
+    /// it is damaged.
+    recorded: Option<((u32, u64), [u8; 32])>,
 }
 
 impl Releaser {
@@ -132,6 +139,7 @@ impl Releaser {
             stats: ReleaseStats::default(),
             faulted: false,
             mismatched: Vec::new(),
+            recorded: None,
         }
     }
 
@@ -193,6 +201,9 @@ impl Releaser {
             self.reading = None;
             return Ok(Did::Read);
         }
+        if self.keep_aside(m, x)? {
+            return Ok(Did::KeptAside);
+        }
         let a = m.appender();
         let local = local_sealed(
             x.fs,
@@ -237,6 +248,16 @@ impl Releaser {
                 .file(seg)
                 .map(|f| f.description.clone())
                 .ok_or_else(|| io::Error::other("a checked segment left the catalogue"))?;
+            let (g, file_id) = release.segment();
+            let path = segment_path(x.dir, g, file_id);
+            let name = SegmentName {
+                generation: g,
+                file_id,
+                sealed: true,
+            };
+            let hash =
+                kvik_log::sealed_check::hash_unless_another(x.fs, &x.store_id, &name, &path)?;
+            let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
             m.append(
                 Residence {
                     segments: vec![desc],
@@ -250,6 +271,8 @@ impl Releaser {
                 .to_body(),
                 x.now,
             )?;
+            listing::take_for_released(path, x.store_id, len);
+            self.recorded = hash.map(|h| (release.segment(), h));
             return Ok(Did::Recorded(release.segment()));
         };
         // 6.4 row 3: the record unlinks nothing by itself; it must be irreversible and no reader may predate it.
@@ -352,6 +375,31 @@ impl Releaser {
         Ok(Did::Read)
     }
 
+    /// Moves aside a file that readers take for a released segment and that is not it, if one is there, before another
+    /// release leaves a gap above it (Q-13690). One that cannot be moved holds every release.
+    fn keep_aside(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<bool> {
+        let log = x.dir.join(LOG_DIR);
+        let entries = x.fs.read_dir(&log)?;
+        let c = m.appender().catalogue();
+        let strays = listing::taken_for_released(x.fs, x.dir, x.store_id, c, entries);
+        let Some(path) = strays.first() else {
+            return Ok(false);
+        };
+        self.stats.awaiting_why = Some("Stray".into());
+        match keep_aside(x.fs, &log, path, &Halt::default()) {
+            Ok(_) => Ok(true),
+            Err(SealError::Fault(f)) => {
+                let e = io::Error::new(f.kind, f.message);
+                m.fault(&log, &e);
+                self.faulted = true;
+                self.stats.awaiting_why = Some("Fault".into());
+                Err(e)
+            }
+            Err(SealError::Blocked(kind)) => Err(kind.into()),
+            Err(SealError::Halted) => Err(io::ErrorKind::Interrupted.into()),
+        }
+    }
+
     fn unlink(&mut self, m: &mut impl Records, x: &Inputs, r: Release) -> io::Result<Did> {
         let under_file_loss = r.under_file_loss();
         let (generation, file_id) = r.segment();
@@ -363,11 +411,15 @@ impl Releaser {
             sealed: true,
         };
         // A.12: what lies under a released name may be a stray put there since the listing, never deleted.
-        if kvik_log::sealed_check::names_another(x.fs, &path, &name) {
-            return Err(io::Error::other(format!("{name} holds another segment")));
+        let known = self.recorded.filter(|(s, _)| *s == r.segment());
+        if !listing::is_released_now(x.fs, x.dir, x.store_id, &name, known.map(|k| k.1))? {
+            return Err(io::Error::other(format!(
+                "{name} is not the segment released"
+            )));
         }
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
+        listing::forget_released(path, x.store_id);
         // A segment back after a crash is checked and unlinked again (Q-7102), but a failed sync is never retried
         // (spec §3 Sync primitive): the removal's durability is unknown, so it is the store's fault (Q-7101).
         if let Err(e) = x.fs.sync_dir(&log) {
@@ -392,13 +444,11 @@ pub(crate) fn local_sealed(
     g: u32,
 ) -> io::Result<BTreeSet<u64>> {
     let entries = fs.read_dir(&dir.join(LOG_DIR))?;
-    Ok(
-        super::manifest::listing::sealed_by_catalogue(fs, dir, store_id, c, entries)
-            .into_iter()
-            .filter(|s| s.0 == g)
-            .map(|s| s.1)
-            .collect(),
-    )
+    Ok(listing::sealed_by_catalogue(fs, dir, store_id, c, entries)
+        .into_iter()
+        .filter(|s| s.0 == g)
+        .map(|s| s.1)
+        .collect())
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).

@@ -88,34 +88,54 @@ pub(crate) fn sealed_in_log(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> io::
             kvik_log::fs::OpenMode::Read,
         )
         .and_then(|f| crate::durable::compact::run::read_whole(&*f));
-    let listed = match manifest {
+    let recorded = match manifest {
         Ok(b) => kvik_log::manifest::read_manifest(&b, &store_id)
-            .map(|m| listed_unreleased(&b, &m))
+            .map(|m| Recorded::of(&b, &m))
             .unwrap_or_default(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Recorded::default(),
         Err(e) => return Err(e),
     };
-    sealed_in_log_listed(fs, dir, store_id, &listed)
+    sealed_in_log_listed(fs, dir, store_id, &recorded)
 }
 
-/// The segments `m` lists and no record releases: a copy may lie under a released segment's name (format.md A.12).
-pub(crate) fn listed_unreleased(
-    bytes: &[u8],
-    m: &kvik_log::manifest::ManifestRead,
-) -> BTreeSet<(u32, u64)> {
-    let mut listed = kvik_log::manifest::listed_segments(bytes, m);
-    for released in kvik_log::manifest::released_segments(bytes, m) {
-        listed.remove(&released);
+/// What a manifest says of the log's segments: a stray may lie under a released one's name (format.md A.12).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Recorded {
+    /// Listed, and released by no record.
+    listed: BTreeSet<(u32, u64)>,
+    released: BTreeSet<(u32, u64)>,
+}
+
+impl Recorded {
+    pub(crate) fn of(bytes: &[u8], m: &kvik_log::manifest::ManifestRead) -> Self {
+        let released = kvik_log::manifest::released_segments(bytes, m);
+        let mut listed = kvik_log::manifest::listed_segments(bytes, m);
+        listed.retain(|s| !released.contains(s));
+        Self { listed, released }
     }
-    listed
+
+    fn in_catalogue(c: &Catalogue) -> Self {
+        let (released, listed) = c
+            .files()
+            .map(|e| &e.description)
+            .filter(|d| d.kind == kind::LOG_SEGMENT)
+            .map(|d| (d.generation, d.file_id))
+            .partition(|&(_, file_id)| {
+                c.released().contains_key(&FileRef {
+                    kind: kind::LOG_SEGMENT,
+                    file_id,
+                })
+            });
+        Self { listed, released }
+    }
 }
 
-/// [`sealed_in_log`] for a caller that has read the listed, unreleased segments itself.
+/// [`sealed_in_log`] for a caller that has read the manifest itself.
 pub(crate) fn sealed_in_log_listed(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-    listed: &BTreeSet<(u32, u64)>,
+    recorded: &Recorded,
 ) -> io::Result<Sealed> {
     let entries = fs.read_dir(&dir.join(kvik_log::store::LOG_DIR))?;
     let aside = entries
@@ -124,7 +144,7 @@ pub(crate) fn sealed_in_log_listed(
         .map(|e| e.name.clone())
         .collect();
     let mut sealed =
-        split(fs, dir, store_id, listed, &Names::of(dir, entries)).map_err(io::Error::other)?;
+        split(fs, dir, store_id, recorded, &Names::of(dir, entries)).map_err(io::Error::other)?;
     sealed.strays.aside = aside;
     Ok(sealed)
 }
@@ -139,23 +159,13 @@ pub(crate) fn sealed_by_catalogue(
     c: &Catalogue,
     entries: Vec<DirEntry>,
 ) -> BTreeSet<(u32, u64)> {
-    let released = |g: u32, file_id: u64| {
-        let f = FileRef {
-            kind: kind::LOG_SEGMENT,
-            file_id,
-        };
-        c.released().contains_key(&f) && c.file(f).is_some_and(|e| e.description.generation == g)
-    };
-    let listed = c
-        .files()
-        .map(|e| &e.description)
-        .filter(|d| d.kind == kind::LOG_SEGMENT && !released(d.generation, d.file_id))
-        .map(|d| (d.generation, d.file_id))
-        .collect();
+    let recorded = Recorded::in_catalogue(c);
     let named = Names::of(dir, entries);
-    let kept = split(fs, dir, store_id, &listed, &named).map(|s| s.kept);
-    let refused = kept.is_err();
-    let mut kept = kept.unwrap_or_else(|_| named.keys());
+    if let Ok(sealed) = split(fs, dir, store_id, &recorded, &named) {
+        return sealed.kept;
+    }
+    let astray = not_the_released(fs, dir, store_id, &recorded, &named);
+    let mut kept = named.keys();
     kept.retain(|&(generation, file_id)| {
         let n = SegmentName {
             generation,
@@ -163,13 +173,97 @@ pub(crate) fn sealed_by_catalogue(
             sealed: true,
         };
         let log = dir.join(kvik_log::store::LOG_DIR);
-        !(released(generation, file_id)
-            && kvik_log::sealed_check::names_another(fs, &log.join(n.to_string()), &n))
-            && !(refused
-                && !listed.contains(&(generation, file_id))
-                && kvik_log::sealed_check::stray_of(fs, &log, &store_id, &n).is_some())
+        !astray.contains(&(generation, file_id))
+            && (recorded.listed.contains(&(generation, file_id))
+                || kvik_log::sealed_check::stray_of(fs, &log, &store_id, &n).is_none())
     });
     kept
+}
+
+/// What lies under a released segment's name and is not that segment (Q-13690). A file is read once for its name and
+/// length; one that cannot be read counts as the segment.
+fn not_the_released(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    recorded: &Recorded,
+    names: &Names,
+) -> BTreeSet<(u32, u64)> {
+    let log = dir.join(kvik_log::store::LOG_DIR);
+    released_memo().retain(|(path, _), _| {
+        path.parent() != Some(&*log) || names.sealed.iter().any(|(_, p, _)| p == path)
+    });
+    let is_it = |n: &SegmentName, path: &PathBuf, len: u64| {
+        let remembered = released_memo().get(&(path.clone(), store_id)).copied();
+        match remembered {
+            Some((l, is_it)) if l == len => is_it,
+            _ => is_released_now(fs, dir, store_id, n, None).unwrap_or(true),
+        }
+    };
+    names
+        .sealed
+        .iter()
+        .filter(|(n, _, _)| recorded.released.contains(&(n.generation, n.file_id)))
+        .filter(|(n, path, len)| !is_it(n, path, *len))
+        .map(|(n, _, _)| (n.generation, n.file_id))
+        .collect()
+}
+
+/// The files among `entries` of the log directory that a reader takes for a released segment and that are not it: one
+/// whose header names another segment is passed over where it lies (format.md A.12, Q-13690).
+pub(crate) fn taken_for_released(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    c: &Catalogue,
+    entries: Vec<DirEntry>,
+) -> Vec<PathBuf> {
+    let named = Names::of(dir, entries);
+    let astray = not_the_released(fs, dir, store_id, &Recorded::in_catalogue(c), &named);
+    named
+        .sealed
+        .into_iter()
+        .filter(|(n, path, _)| {
+            astray.contains(&(n.generation, n.file_id))
+                && !kvik_log::sealed_check::names_another(fs, path, n)
+        })
+        .map(|(_, path, _)| path)
+        .collect()
+}
+
+/// Whether the file under the name of the released segment `n` is that segment, by its bytes now; `known` as
+/// [`kvik_log::sealed_check::is_released_segment`] takes it.
+pub(crate) fn is_released_now(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    n: &SegmentName,
+    known: Option<[u8; 32]>,
+) -> io::Result<bool> {
+    let path = dir.join(kvik_log::store::LOG_DIR).join(n.to_string());
+    let len = fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
+    let is_it = kvik_log::sealed_check::is_released_segment(fs, &store_id, n, &path, known)?;
+    released_memo().insert((path, store_id), (len, is_it));
+    Ok(is_it)
+}
+
+/// Takes the file of `len` bytes at `path` for the released segment of its name, unread, until the unlink reads it.
+pub(crate) fn take_for_released(path: PathBuf, store_id: [u8; 16], len: u64) {
+    released_memo().insert((path, store_id), (len, true));
+}
+
+/// Forgets the file at `path`, unlinked: another may be put there.
+pub(crate) fn forget_released(path: PathBuf, store_id: [u8; 16]) {
+    released_memo().remove(&(path, store_id));
+}
+
+/// By path and store: the length of a file under a released segment's name, and whether it is that segment.
+type ReleasedMemo = BTreeMap<(PathBuf, [u8; 16]), (u64, bool)>;
+
+fn released_memo() -> std::sync::MutexGuard<'static, ReleasedMemo> {
+    static MEMO: std::sync::Mutex<ReleasedMemo> = std::sync::Mutex::new(BTreeMap::new());
+    MEMO.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The segments the entries of a log directory name.
@@ -207,9 +301,10 @@ fn split(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-    listed: &BTreeSet<(u32, u64)>,
+    recorded: &Recorded,
     names: &Names,
 ) -> Result<Sealed, kvik_log::store::StoreError> {
+    let listed = &recorded.listed;
     // With its length and whether its unsealed segment is there: a file beside that is a stray, whatever it holds.
     let unlisted: Vec<(SegmentName, u64, bool)> = names
         .sealed
@@ -219,12 +314,15 @@ fn split(
         .map(|(n, len, key)| (n, len, names.unsealed.contains(&key)))
         .collect();
     let all = names.keys();
-    let less = |strays: &BTreeSet<(u32, u64)>| Sealed {
-        kept: all.difference(strays).copied().collect(),
-        strays: Strays {
-            named: strays.clone(),
-            aside: BTreeSet::new(),
-        },
+    let less = |strays: &BTreeSet<(u32, u64)>| {
+        let named = strays | &not_the_released(fs, dir, store_id, recorded, names);
+        Sealed {
+            kept: &all - &named,
+            strays: Strays {
+                named,
+                aside: BTreeSet::new(),
+            },
+        }
     };
     let log = dir.join(kvik_log::store::LOG_DIR);
     // Sealed files never change, so the same names and lengths give the same strays, but where a seal has moved the

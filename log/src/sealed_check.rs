@@ -17,7 +17,7 @@ use crate::store::StoreError;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SealedCheck {
     /// (generation, file id) of files to be left out of the log: identical copies of another sealed segment, and what
-    /// lies beside the unsealed segment of its name.
+    /// lies beside the unsealed segment of its name or, for a writer's start, is not the released one of its name.
     pub duplicates: Vec<(u32, u64)>,
 }
 
@@ -186,7 +186,7 @@ fn is_copy(fs: &dyn Fs, path: &Path, h: &FileHeader, manifest: &OnDisk<'_>) -> b
         if recorded.is_empty() {
             continue;
         }
-        let Some(hash) = *hash.get_or_insert_with(|| sha256_of(fs, path)) else {
+        let Some(hash) = *hash.get_or_insert_with(|| sha256_of(fs, path).ok()) else {
             return false;
         };
         if recorded.contains(&hash) {
@@ -241,6 +241,45 @@ fn check(
 pub fn names_another(fs: &dyn Fs, path: &Path, name: &SegmentName) -> bool {
     header_of(fs, path)
         .is_some_and(|h| (h.generation, h.file_id) != (name.generation, name.file_id))
+}
+
+/// Whether the file at `path`, under the name `name` of a segment a manifest record releases, is that segment (A.12,
+/// Q-13690): the SHA-256 of its bytes, all of them read, is one a record gives for it, or `known`. An error where that
+/// cannot be told.
+pub fn is_released_segment(
+    fs: &dyn Fs,
+    store_id: &[u8; 16],
+    name: &SegmentName,
+    path: &Path,
+    known: Option<[u8; 32]>,
+) -> io::Result<bool> {
+    let Some(hash) = hash_unless_another(fs, store_id, name, path)? else {
+        return Ok(false);
+    };
+    if known == Some(hash) {
+        return Ok(true);
+    }
+    let log_dir = path.parent().unwrap_or(Path::new(""));
+    let recorded = OnDisk::beside(fs, log_dir, store_id).ask(|m| m.hashes_of(name));
+    if recorded.is_empty() {
+        return Err(io::Error::other(format!(
+            "no record gives a hash of {name}"
+        )));
+    }
+    Ok(recorded.contains(&hash))
+}
+
+/// The SHA-256 of the file at `path`; `None` where its header decodes and is not `name`'s.
+pub fn hash_unless_another(
+    fs: &dyn Fs,
+    store_id: &[u8; 16],
+    name: &SegmentName,
+    path: &Path,
+) -> io::Result<Option<[u8; 32]>> {
+    if header_of(fs, path).is_some_and(|h| !is_own(store_id, name, &h)) {
+        return Ok(None);
+    }
+    sha256_of(fs, path).map(Some)
 }
 
 /// Why a file under a sealed name is no part of the log (A.12).
@@ -320,17 +359,17 @@ fn identical(fs: &dyn Fs, a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The SHA-256 of the file at `path`, read a part at a time; `None` if a read fails.
-fn sha256_of(fs: &dyn Fs, path: &Path) -> Option<[u8; 32]> {
+/// The SHA-256 of the file at `path`, read a part at a time.
+fn sha256_of(fs: &dyn Fs, path: &Path) -> io::Result<[u8; 32]> {
     use sha2::Digest;
-    let f = fs.open(path, OpenMode::Read).ok()?;
+    let f = fs.open(path, OpenMode::Read)?;
     let mut sha = sha2::Sha256::new();
     let mut part = vec![0u8; HASH_PART];
     let mut at = 0u64;
     loop {
-        let n = f.read_at(&mut part, at).ok()?;
+        let n = f.read_at(&mut part, at)?;
         if n == 0 {
-            return Some(sha.finalize().into());
+            return Ok(sha.finalize().into());
         }
         sha.update(&part[..n]);
         at += n as u64;

@@ -414,6 +414,35 @@ fn a_copy_under_a_released_segments_name_is_a_copy_and_anything_else_there_is_no
 }
 
 #[test]
+fn only_the_bytes_a_record_gives_are_the_released_segment() {
+    let fs = log_dir();
+    let bytes = released(&fs, (1, 3));
+    let is_it = |b: &[u8], id: u64| {
+        let (n, p) = copied(&fs, 1, id, b);
+        let r = is_released_segment(&fs, &STORE, &n, &p, None);
+        fs.remove_file(&p).unwrap();
+        r.map_err(|e| e.to_string())
+    };
+    assert_eq!(is_it(&bytes, 3), Ok(true));
+    for i in [0, HEADER_LEN, bytes.len() - 1] {
+        let mut changed = bytes.clone();
+        changed[i] ^= 1;
+        assert_eq!(is_it(&changed, 3), Ok(false), "byte {i}");
+    }
+    assert_eq!(is_it(&[], 3), Ok(false));
+    let mut other = FileHeader::decode(&bytes).unwrap();
+    other.store_id[0] ^= 1;
+    assert_eq!(is_it(&other.encode(), 3), Ok(false));
+    let unrecorded = segment(&fs, 1, 9, (1, 9));
+    let own = fs.read(&unrecorded.1).unwrap();
+    fs.remove_file(&unrecorded.1).unwrap();
+    assert!(is_it(&own, 9).unwrap_err().contains("no record gives"));
+    let (n, p) = copied(&fs, 1, 3, &bytes);
+    fs.fail_reads(Some(".kvl"));
+    assert!(is_released_segment(&fs, &STORE, &n, &p, None).is_err());
+}
+
+#[test]
 fn a_copy_under_a_live_listed_name_is_left_to_its_own_checks() {
     let fs = log_dir();
     let original = segment(&fs, 1, 3, (1, 3));

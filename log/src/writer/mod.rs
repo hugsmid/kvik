@@ -65,6 +65,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+pub use aside::keep_aside;
 pub use commit_clock::CommitClock;
 pub use directories::{
     Directories, DirectoryOptions, DirectoryStart, DirectoryStats, GROUPS_PER_STEP,
