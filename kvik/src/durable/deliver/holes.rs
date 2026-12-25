@@ -134,7 +134,7 @@ impl Deliverer {
             return false;
         };
         let chunks = chunks_now(ctx.dir, ctx.env, &reader);
-        let run = match pass_missing(&mut reader, file_id, &chunks, &self.latch) {
+        let run = match pass_missing(&mut reader, file_id, &chunks, &self.latch, None) {
             Ok(Some(p)) => {
                 let (first, last) = (p.run.first, p.run.last);
                 let on = p.served
@@ -274,6 +274,19 @@ impl Deliverer {
                 self.notify.insert(name.clone());
             }
         }
+    }
+
+    /// Of `ranges`, recorded lost, the first that no reset point stands for yet.
+    pub(super) fn untold(&self, ranges: Vec<(LogPos, LogPos)>) -> Option<(LogPos, LogPos)> {
+        self.latch.untold(ranges, self.holes.seen)
+    }
+
+    /// Takes the ranges `lost`, whose reset points a start has built, as told.
+    pub(super) fn told_at_start(&mut self, lost: &[(LogPos, LogPos)]) {
+        self.latch.seed_recorded(lost.iter().copied());
+        let new = self.latch.recorded_since(&mut self.holes.seen);
+        let held = |r: &(LogPos, LogPos)| lost.iter().any(|l| l.0 <= r.0 && r.1 <= l.1);
+        self.holes.recorded = new.into_iter().filter(|r| !held(r)).collect();
     }
 
     /// Forgets the holes above `above`.

@@ -42,7 +42,7 @@ fn two(w: &World) -> (Store, SeriesId, SeriesId) {
     (s, a, b)
 }
 
-fn from0() -> Query {
+pub(super) fn from0() -> Query {
     Query::Tail {
         sel: Selection::all(),
         start: Start::Time(Timestamp(0)),

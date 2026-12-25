@@ -113,6 +113,7 @@ pub(crate) fn scan_below(
     let recorded = reader.lost_ranges().to_vec();
     let mut finder = Finder::default();
     let mut out = Scanned::default();
+    let mut taken = LogPos::default();
     let at = crate::types::Position::new(through.generation, through.sequence);
     let read = loop {
         if stop.load(Ordering::SeqCst) {
@@ -124,8 +125,17 @@ pub(crate) fn scan_below(
             Err(ReaderError::SegmentMissing { file_id }) => {
                 let chunks = chunks_now(dir, env, &reader);
                 reader.restart();
-                match pass_missing(&mut reader, file_id, &chunks, latch) {
-                    Ok(Some(p)) if p.run.last < through => continue,
+                match pass_missing(&mut reader, file_id, &chunks, latch, Some(taken)) {
+                    Ok(Some(p)) if p.run.last < through => {
+                        // A region open at the end of the segment before ends where the gone one begins.
+                        let mut end = p.run.first;
+                        end.sequence = end.sequence.saturating_sub(1);
+                        finder.close_at(&mut Vec::new(), end);
+                        latch.narrow(&finder.take_ended());
+                        // What it held is the hole's, no part of damage found above it.
+                        finder.seed_floor(p.run.last);
+                        continue;
+                    }
                     Ok(Some(_)) => break Ok(Some(())),
                     Ok(None) => break Err(ReaderError::SegmentMissing { file_id }),
                     Err(e) => break Err(e),
@@ -133,6 +143,7 @@ pub(crate) fn scan_below(
             }
             Err(e) => break Err(e),
         };
+        taken = u.state.durable;
         let mut found = finder.apply(&u.events, u.state.durable);
         latch.note_holes(&u.events);
         if !more {

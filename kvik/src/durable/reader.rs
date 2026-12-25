@@ -582,7 +582,7 @@ impl DurableReader {
             return false;
         };
         let chunks = chunks_now(&self.dir, &self.env, &probe);
-        let passed = pass_missing(&mut probe, file_id, &chunks, &self.latch);
+        let passed = pass_missing(&mut probe, file_id, &chunks, &self.latch, None);
         let _ = probe.close();
         let Ok(Some(Passed { run, served: true })) = passed else {
             return false;

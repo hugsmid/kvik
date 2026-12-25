@@ -762,6 +762,8 @@ mod froms;
 #[cfg(test)]
 mod froms_model;
 #[cfg(test)]
+mod holes;
+#[cfg(test)]
 mod lags;
 #[cfg(test)]
 mod lost_cases;

@@ -19,6 +19,7 @@ use crate::durable::history::{Key, WINDOW_FACTS};
 use crate::durable::index::Stored;
 use crate::durable::keys::{Found, LocalFacts, OnLog};
 use crate::durable::loss::Latch;
+use crate::durable::manifest::log_pos;
 use crate::durable::pass_missing::{file_of, pass_missing};
 use crate::durable::read::chunks::Chunks;
 
@@ -459,7 +460,25 @@ impl Deliverer {
             },
         );
         let _ = reader.close();
-        let (out, after, until) = read?;
+        let Read {
+            facts: mut out,
+            after,
+            mut until,
+            jumped,
+        } = read?;
+        // A loss recorded since the reset points were last brought up is waited for, not passed. The pass judged it by
+        // the manifest of that moment, so the list is read after it.
+        if jumped
+            && let Some((first, last)) = self.untold(lost_from(at, ctx)?)
+            && first < until.unwrap_or(to)
+        {
+            if first <= at {
+                let found_at = chunks.found_at(first, last);
+                return Err(Unread::Owed { last, found_at });
+            }
+            out.retain(|s| s.position < first);
+            until = Some(first);
+        }
         let mut keys: Vec<Key> = out
             .iter()
             .filter(|s| s.row.changed_at.is_some())
@@ -528,6 +547,29 @@ pub(super) struct Span {
     pub(super) until: Option<LogPos>,
 }
 
+/// The positions from `at` on that the manifest records lost now.
+fn lost_from(at: LogPos, ctx: &Ctx<'_>) -> Result<Vec<(LogPos, LogPos)>, Unread> {
+    let reader = crate::durable::start::log_reader(ctx.dir, ctx.env)
+        .map_err(|e| Unread::Failed(file_of(&e)))?;
+    let of = |l: &kvik_log::manifest::LostRange| (log_pos(l.first), log_pos(l.last));
+    let all = reader.lost_ranges().iter().map(of);
+    let from = all
+        .filter(|r| at <= r.1)
+        .map(|r| (r.0.max(at), r.1))
+        .collect();
+    let _ = reader.close();
+    Ok(from)
+}
+
+/// What [`read_positions`] read, with a [`Span`]'s `after` and `until`.
+struct Read {
+    facts: Vec<Stored>,
+    after: Option<u32>,
+    until: Option<LogPos>,
+    /// Positions from `at` on were passed that no batch held and no hole named.
+    jumped: bool,
+}
+
 /// What the log holds of `first..=last`, a hole met on the way from `at` to `to`: `None` when it lies below, and the
 /// read goes on; else where the read ends, `None` for at `to`.
 fn hole_ends(
@@ -559,24 +601,32 @@ fn read_positions(
     to: LogPos,
     (chunks, latch): (&Chunks, &Latch),
     region: &mut dyn FnMut(u64, u64, u64),
-) -> ReadSpan<Vec<Stored>> {
+) -> Result<Read, Unread> {
     let mut out: Vec<Stored> = Vec::new();
     let mut after: Option<u32> = None;
     let mut generation: Option<u32> = None;
     let mut read = LogPos::default();
+    let mut jumped = false;
     loop {
         let (u, more) = match reader.refresh_some(PART) {
             Ok(r) => r,
             Err(ReaderError::SegmentMissing { file_id }) => {
                 reader.restart();
-                let run = match pass_missing(reader, file_id, chunks, latch) {
+                let run = match pass_missing(reader, file_id, chunks, latch, Some(read)) {
                     Ok(Some(p)) => p.run,
                     _ => return Err(Unread::Failed(Some(file_id))),
                 };
                 let first = run.first.max(next(read));
                 match hole_ends((first, run.last), (at, to), chunks) {
                     None => continue,
-                    Some(end) => return end.map(|until| (out, after, until)),
+                    Some(end) => {
+                        return end.map(|until| Read {
+                            facts: out,
+                            after,
+                            until,
+                            jumped,
+                        });
+                    }
                 }
             }
             Err(e) => return Err(Unread::Failed(file_of(&e))),
@@ -587,6 +637,8 @@ fn read_positions(
                 ReadEvent::Batch(b) => {
                     // X-7: a position in a released segment is never replayed from a later one.
                     let opens = generation.replace(b.first.generation) != Some(b.first.generation);
+                    let due = if opens { 1 } else { next(read).sequence };
+                    jumped |= b.first > at && b.first.sequence > due;
                     read = b.last;
                     if opens && starts_above(b.first, at) && chunks.compacted(at) {
                         return Err(Unread::Below);
@@ -595,7 +647,12 @@ fn read_positions(
                         after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok((out, after, None));
+                        return Ok(Read {
+                            facts: out,
+                            after,
+                            until: None,
+                            jumped,
+                        });
                     }
                     if b.last < at {
                         continue;
@@ -625,14 +682,24 @@ fn read_positions(
                 }
                 ReadEvent::Hole { first, last, .. } => {
                     if let Some(end) = hole_ends((first, last), (at, to), chunks) {
-                        return end.map(|until| (out, after, until));
+                        return end.map(|until| Read {
+                            facts: out,
+                            after,
+                            until,
+                            jumped,
+                        });
                     }
                 }
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
             }
         }
         if !more {
-            return Ok((out, after, None));
+            return Ok(Read {
+                facts: out,
+                after,
+                until: None,
+                jumped,
+            });
         }
     }
 }

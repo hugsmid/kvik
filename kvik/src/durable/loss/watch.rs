@@ -89,7 +89,7 @@ impl Watch {
         latch: &Latch,
     ) -> Result<bool, ReaderError> {
         let passed = match self.reader {
-            Some(_) => pass_missing(&mut reader, file_id, chunks, latch),
+            Some(_) => pass_missing(&mut reader, file_id, chunks, latch, None),
             None => Ok(None),
         };
         if !matches!(passed, Ok(Some(Passed { served: true, .. }))) {

@@ -62,6 +62,7 @@ use super::LogClock;
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
 use super::loss::{Finder, Latch as LossLatch, Regions};
+use super::manifest::log_pos;
 use super::routing::{View, funnel_out};
 use crate::backend::Error;
 use crate::consume::{Delivery, Funnel, FunnelId, ResyncCause, TriggerCause};
@@ -669,15 +670,10 @@ impl Deliverer {
                 }
             }
         }
+        let ranges = lost.iter().map(|l| (log_pos(l.first), log_pos(l.last)));
+        d.told_at_start(&ranges.collect::<Vec<_>>());
         for l in lost {
-            let first = LogPos {
-                generation: l.first.0,
-                sequence: l.first.1,
-            };
-            let last = LogPos {
-                generation: l.last.0,
-                sequence: l.last.1,
-            };
+            let (first, last) = (log_pos(l.first), log_pos(l.last));
             let described = d
                 .resets
                 .get(&next(last))

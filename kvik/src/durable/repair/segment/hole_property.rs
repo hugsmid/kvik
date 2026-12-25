@@ -9,7 +9,7 @@ use super::tests::{Base, Direct, Kept, base};
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
-enum Harm {
+pub(super) enum Harm {
     Zero,
     /// Cut at this share, in 256ths, of the file.
     Cut(u8),
@@ -25,7 +25,7 @@ fn harm() -> impl Strategy<Value = Harm> {
 }
 
 /// One or two harmed segments, by index among those that may be harmed; the lowest is one case in three.
-fn harms() -> impl Strategy<Value = Vec<(usize, Harm)>> {
+pub(super) fn harms() -> impl Strategy<Value = Vec<(usize, Harm)>> {
     let at = prop_oneof![1 => Just(0usize), 2 => 1..5usize];
     prop::collection::vec((at, harm()), 1..=2)
 }
@@ -35,6 +35,18 @@ fn of(kept: Kept) -> Base {
     BASES[kept as usize]
         .get_or_init(|| base("property", kept))
         .fork()
+}
+
+pub(super) fn apply(b: &Base, harms: &[(usize, Harm)]) {
+    for &(i, h) in harms {
+        let f = b.segments[i].0;
+        let Some(bytes) = b.bytes(f) else { continue };
+        match h {
+            Harm::Zero => b.zero(f),
+            Harm::Cut(share) => b.cut(f, bytes.len() as u64 * u64::from(share) / 256),
+            Harm::Remove => drop(b.remove(f)),
+        }
+    }
 }
 
 /// Reads, examines and waits as long as a harmed neighbour may take after the other.
@@ -57,15 +69,7 @@ proptest! {
         crash in prop::option::of(0..8usize),
     ) {
         let b = of(kept);
-        for &(i, h) in &harms {
-            let f = b.segments[i].0;
-            let Some(bytes) = b.bytes(f) else { continue };
-            match h {
-                Harm::Zero => b.zero(f),
-                Harm::Cut(share) => b.cut(f, bytes.len() as u64 * u64::from(share) / 256),
-                Harm::Remove => drop(b.remove(f)),
-            }
-        }
+        apply(&b, &harms);
         let mut kept_too = b.held();
         if kept == Kept::Compacted {
             kept_too.push((1, b.segments[2].1.1));

@@ -86,7 +86,7 @@ fn a_manifest_damaged_after_the_open_fails_a_position_read_from_a_released_posit
     r.fs.poke(&r.dir.join(MANIFEST), 0, b"XXXXXXXX");
     assert_eq!(
         d.facts_from(low, &r.dir, &r.config.env).map(|f| f.len()),
-        Err("Failed".to_string())
+        Err("Failed(None)".to_string())
     );
 }
 
@@ -103,7 +103,7 @@ fn a_manifest_read_failing_after_the_log_reader_opens_fails_a_position_read_neve
     r.fs.fail_nth(FaultOp::Read, MANIFEST, 1, std::io::ErrorKind::Other);
     assert_eq!(
         d.facts_from(low, &r.dir, &r.config.env).map(|f| f.len()),
-        Err("Failed".to_string())
+        Err("Failed(None)".to_string())
     );
     r.fs.restart();
     assert_eq!(

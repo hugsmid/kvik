@@ -62,7 +62,7 @@ pub(crate) enum Hold {
     CleanUp(io::Error),
 }
 
-fn log_pos((generation, sequence): RecordPosition) -> LogPos {
+pub(crate) fn log_pos((generation, sequence): RecordPosition) -> LogPos {
     LogPos {
         generation,
         sequence,

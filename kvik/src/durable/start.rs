@@ -127,7 +127,7 @@ pub(crate) fn read_origin(
         };
         if let Some(&(generation, file_id)) = past.last() {
             let chunks = chunks_now(dir, env, &reader);
-            let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch)? else {
+            let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch, None)? else {
                 return Err(ReaderError::SegmentMissing {
                     file_id: file_id + 1,
                 });

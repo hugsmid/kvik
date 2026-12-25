@@ -12,7 +12,7 @@ use kvik_log::fs::{FaultOp, OpenMode};
 use kvik_log::header::HEADER_LEN;
 use kvik_log::manifest::LostRange;
 use kvik_log::name::SegmentName;
-use kvik_log::reader::{ReaderError, Wanted};
+use kvik_log::reader::Wanted;
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::store::{LOG_DIR, MANIFEST};
 use kvik_log::writer::Position as LogPos;
@@ -20,15 +20,20 @@ use kvik_log::writer::Position as LogPos;
 use super::super::Parts;
 use super::super::loss::Recorder;
 use super::*;
-use crate::durable::loss::Finder;
 use crate::durable::manifest::{self, Slot};
 use crate::durable::read::chunk_rig::ChunkRig;
 use crate::durable::repair::driver::RepairDriver;
 use crate::durable::scan::scan_below;
 use crate::durable::scrub::SlotSource;
-use crate::durable::start::log_reader;
+use crate::durable::start::{log_reader, read_origin};
 use crate::env::{Env, ManualClock, MemFs};
 
+#[path = "hole/consumer_property.rs"]
+mod consumer_property;
+#[path = "hole/consumers.rs"]
+mod consumers;
+#[path = "hole/scan.rs"]
+mod scan_below_seed;
 #[path = "hole/store.rs"]
 mod store;
 
@@ -59,9 +64,15 @@ pub(super) struct Base {
 }
 
 pub(super) fn base(name: &str, kept: Kept) -> Base {
+    base_with(name, kept, |_| {})
+}
+
+/// As [`base`], `set_up` run before the first reading.
+fn base_with(name: &str, kept: Kept, set_up: impl FnOnce(&ChunkRig)) -> Base {
     let mut rig = ChunkRig::with_config(&format!("hole-{name}-{kept:?}"), 2, |c| {
         c.tree.enabled = false;
     });
+    set_up(&rig);
     for k in 0..7 {
         rig.seal_then(&[(0, k * 10, k as f64), (1, k * 10 + 1, 0.5)]);
         if k == 2 && kept == Kept::Compacted {
@@ -238,7 +249,7 @@ impl Base {
         }
     }
 
-    fn sealed_ids(&self) -> Vec<u64> {
+    fn sealed_names(&self) -> Vec<u64> {
         let of = |p: PathBuf| Some(SegmentName::parse(p.file_name()?.to_str()?)?.file_id);
         self.fs.paths().into_iter().filter_map(of).collect()
     }
@@ -258,6 +269,18 @@ impl Base {
         bodies.filter_map(of).collect()
     }
 
+    fn quarantines(&self) -> usize {
+        let image = read_image(
+            &self.fs.read(&self.dir.join(MANIFEST)).unwrap(),
+            &self.store_id,
+        );
+        let image = image.unwrap();
+        let bodies = image.records.iter().map(|p| &p.record.body);
+        bodies
+            .filter(|b| kvik_files::quarantine::Quarantine::from_body(b).is_some())
+            .count()
+    }
+
     /// The positions recorded lost.
     pub(super) fn lost(&self) -> Vec<(u64, u64)> {
         self.records()
@@ -269,7 +292,7 @@ impl Base {
     /// The positions that verified batches hold.
     pub(super) fn held(&self) -> Ranges {
         let mut out = Vec::new();
-        for f in self.sealed_ids() {
+        for f in self.sealed_names() {
             let Some(bytes) = self.fs.read(&self.path(f)) else {
                 continue;
             };
@@ -291,29 +314,18 @@ pub(super) struct Direct {
 }
 
 impl Direct {
-    /// Reads the whole log as a start does: with a seed, by the scan below it. A listed segment that is gone fails the
-    /// pass, and a read of history names the hole.
+    /// Reads the whole log as a start does: with a seed, by the scan below it.
     pub(super) fn read(&self, seeded: bool) {
-        let read = if seeded {
+        if seeded {
             let through = LogPos {
                 generation: 0,
                 sequence: self.b.segments.last().unwrap().1.1,
             };
             let stop = AtomicBool::new(false);
-            scan_below(&self.b.dir, &self.b.env, through, &self.latch, &stop).map(|_| ())
+            scan_below(&self.b.dir, &self.b.env, through, &self.latch, &stop).unwrap();
         } else {
-            log_reader(&self.b.dir, &self.b.env)
-                .and_then(|mut r| r.refresh())
-                .map(|u| {
-                    let mut finder = Finder::default();
-                    self.latch.note_holes(&u.events);
-                    self.latch.note(&finder.apply(&u.events, u.state.durable));
-                })
-        };
-        match read {
-            Ok(()) => {}
-            Err(ReaderError::SegmentMissing { .. }) => assert!(!self.lookup()),
-            Err(e) => panic!("{e}"),
+            let first = log_reader(&self.b.dir, &self.b.env).unwrap();
+            read_origin(first, &self.b.dir, &self.b.env, usize::MAX, &self.latch).unwrap();
         }
     }
 
@@ -353,15 +365,7 @@ impl Direct {
     }
 
     fn quarantines(&self) -> usize {
-        let image = read_image(
-            &self.b.fs.read(&self.b.dir.join(MANIFEST)).unwrap(),
-            &self.b.store_id,
-        );
-        let image = image.unwrap();
-        let bodies = image.records.iter().map(|p| &p.record.body);
-        bodies
-            .filter(|b| kvik_files::quarantine::Quarantine::from_body(b).is_some())
-            .count()
+        self.b.quarantines()
     }
 
     /// No position is lost, by the records and by what the process shows.

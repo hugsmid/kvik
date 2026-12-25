@@ -252,7 +252,7 @@ impl Session {
                 Err(ReaderError::SegmentMissing { file_id }) => {
                     let mut probe = r.second_reader().map_err(|e| r.log_error(e))?;
                     let chunks = r.chunks_now(&probe);
-                    let passed = pass_missing(&mut probe, file_id, &chunks, r.latch());
+                    let passed = pass_missing(&mut probe, file_id, &chunks, r.latch(), None);
                     match passed.map_err(|e| r.log_error(e))? {
                         Some(p) if p.served && p.run.last > c.low => c.lag_to(r, p.run.last)?,
                         _ => return Err(r.log_error(ReaderError::SegmentMissing { file_id })),

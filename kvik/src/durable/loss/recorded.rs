@@ -9,15 +9,15 @@ type Range = (LogPos, LogPos);
 
 #[derive(Debug, Default)]
 pub(super) struct Recorded {
-    /// Every range the manifest records.
-    known: Vec<Range>,
+    /// Those the manifest recorded at the open.
+    opened: Vec<Range>,
     /// Those recorded since the open, in the order recorded.
     fresh: Vec<Range>,
 }
 
 /// The parts of `range` that none of `known` holds.
-fn beyond(range: Range, known: &[Range]) -> Vec<Range> {
-    let mut known = known.to_vec();
+fn beyond(range: Range, known: [&[Range]; 2]) -> Vec<Range> {
+    let mut known = known.concat();
     known.sort_unstable();
     let (mut from, last) = range;
     let mut out = Vec::new();
@@ -47,14 +47,13 @@ fn beyond(range: Range, known: &[Range]) -> Vec<Range> {
 impl Latch {
     /// Takes the ranges the manifest records at the open: every consumer meets those in its resume.
     pub(crate) fn seed_recorded(&self, ranges: impl IntoIterator<Item = Range>) {
-        self.lock().recorded.known.extend(ranges);
+        self.lock().recorded.opened.extend(ranges);
     }
 
     /// Notes that `first..=last` was recorded lost.
     pub(crate) fn note_recorded(&self, first: LogPos, last: LogPos) {
         let r = &mut self.lock().recorded;
-        let new = beyond((first, last), &r.known);
-        r.known.extend_from_slice(&new);
+        let new = beyond((first, last), [&r.opened, &r.fresh]);
         r.fresh.extend(new);
     }
 
@@ -64,6 +63,19 @@ impl Latch {
         let new = s.recorded.fresh.get(*seen..).unwrap_or_default().to_vec();
         *seen = s.recorded.fresh.len();
         new
+    }
+
+    /// The first of `ranges` that holds a position neither recorded at the open nor among the first `seen` ranges of
+    /// this run: a reader of the manifest may meet a record before the latch is told of it.
+    pub(crate) fn untold(
+        &self,
+        ranges: impl IntoIterator<Item = Range>,
+        seen: usize,
+    ) -> Option<Range> {
+        let r = &self.lock().recorded;
+        let told = [&r.opened[..], r.fresh.get(..seen).unwrap_or(&r.fresh)];
+        let new = ranges.into_iter().flat_map(|g| beyond(g, told));
+        new.min()
     }
 }
 
@@ -92,5 +104,8 @@ mod tests {
         assert_eq!(note(5, 7), []);
         assert_eq!(note(4, 9), [at(4, 4), at(8, 9)]);
         assert_eq!(note(1, 3), [at(3, 3)]);
+        assert_eq!(l.untold([at(1, 3), at(4, 9)], seen), None);
+        assert_eq!(l.untold([at(4, 9), at(1, 3)], seen - 1), Some(at(3, 3)));
+        assert_eq!(l.untold([at(9, 12)], seen), Some(at(10, 12)));
     }
 }
