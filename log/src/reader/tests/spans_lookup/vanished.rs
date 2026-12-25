@@ -266,6 +266,28 @@ fn position_at_past_a_segment_gone_is_never_an_earlier_one() {
     }
 }
 
+/// Q-13864.
+#[test]
+fn a_segment_that_is_back_is_read_by_the_lookup_after_one_whose_listing_failed() {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    look(&mut r, &[all_of(9)]);
+    let bytes = w.fs.read(&w.path(all[0])).unwrap();
+    let needs = times_of(&w, all[0]);
+    remove(&w, &all[..1]);
+    assert!(look(&mut r, &needs).facts.is_empty());
+    put_back(&w, all[0], &bytes);
+    seen.failing.store(1, Ordering::SeqCst);
+    assert!(matches!(
+        r.lookup(&needs, &NONE),
+        Err(ReaderError::Io { .. })
+    ));
+    let got = look(&mut r, &needs);
+    assert!(whole(&got) && !got.facts.is_empty());
+}
+
 /// Q-13864: 128 names a lookup are tried, each in its turn.
 #[test]
 fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back()

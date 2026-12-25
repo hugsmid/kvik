@@ -321,6 +321,8 @@ impl LogReader {
         };
         // A copy has no slot, or the original's: one put right since is a segment the summary lacks.
         if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back() {
+            // Neither is found twice, so where building it again fails the next lookup is to build it.
+            self.caches.drop_slots();
             return Ok(Step::Again);
         }
         seen.fresh = slots;

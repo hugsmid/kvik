@@ -221,6 +221,8 @@ pub(super) struct Seen {
     listings: AtomicU64,
     /// Names the next so many listings lack.
     hidden: Mutex<(usize, Vec<String>)>,
+    /// The next so many listings fail.
+    failing: AtomicU64,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
 }
@@ -307,6 +309,14 @@ impl Fs for Watching {
         let mut all = self.inner.read_dir(path)?;
         if path.ends_with(LOG_DIR) {
             self.seen.listings.fetch_add(1, Ordering::SeqCst);
+            let left = |n: u64| n.checked_sub(1);
+            let failing = &self.seen.failing;
+            if failing
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, left)
+                .is_ok()
+            {
+                return Err(io::Error::other("a failed listing"));
+            }
             let mut hidden = self.seen.hidden.lock().unwrap();
             if hidden.0 > 0 {
                 hidden.0 -= 1;
