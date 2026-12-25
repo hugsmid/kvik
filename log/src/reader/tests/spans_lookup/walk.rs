@@ -19,6 +19,8 @@ enum Op {
     ReleaseOwn(u8),
     /// Removes a sealed segment with no record.
     Remove(u16),
+    /// Puts a removed segment back as it was.
+    Return(u16),
     /// Damages a byte of a sealed segment, in the part of it given.
     Damage(u16, Part, u16),
     Restore,
@@ -59,6 +61,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (1u8..4).prop_map(Op::Release),
         1 => (1u8..4).prop_map(Op::ReleaseOwn),
         2 => any::<u16>().prop_map(Op::Remove),
+        2 => any::<u16>().prop_map(Op::Return),
         2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
         1 => Just(Op::Restore),
     ]
@@ -97,6 +100,9 @@ struct History {
     facts: Vec<Written>,
     released: BTreeSet<u64>,
     removed: BTreeSet<u64>,
+    /// The removed ones' files, and those put back since.
+    away: BTreeMap<u64, (SegmentName, Vec<u8>)>,
+    returned: BTreeSet<u64>,
     damaged: BTreeSet<u64>,
     /// The segments in use when a restore took them away.
     dropped: BTreeSet<u64>,
@@ -110,6 +116,8 @@ impl History {
             facts: Vec::new(),
             released: BTreeSet::new(),
             removed: BTreeSet::new(),
+            away: BTreeMap::new(),
+            returned: BTreeSet::new(),
             damaged: BTreeSet::new(),
             dropped: BTreeSet::new(),
         };
@@ -204,13 +212,29 @@ impl History {
                     record_released_through(&self.w.fs, &lasts);
                     remove(&self.w, gone);
                     self.released.extend(gone.iter().map(|n| n.file_id));
+                    // What is below a release is not put back.
+                    let last = gone.last().map_or(0, |n| n.file_id);
+                    self.away.retain(|id, _| *id > last);
                 }
             }
             Op::Remove(k) => {
                 if !sealed.is_empty() {
                     let n = *pick(k, &sealed);
+                    let bytes = self.w.fs.read(&self.w.path(n)).unwrap();
+                    self.away.insert(n.file_id, (n, bytes));
                     remove(&self.w, &[n]);
                     self.removed.insert(n.file_id);
+                    self.returned.remove(&n.file_id);
+                }
+            }
+            Op::Return(k) => {
+                let away: Vec<u64> = self.away.keys().copied().collect();
+                if !away.is_empty() {
+                    let id = *pick(k, &away);
+                    let (n, bytes) = self.away.remove(&id).unwrap();
+                    put_back(&self.w, n, &bytes);
+                    self.removed.remove(&id);
+                    self.returned.insert(id);
                 }
             }
             Op::Damage(k, part, at) => {
@@ -227,6 +251,7 @@ impl History {
             Op::Restore => {
                 self.dropped.extend([self.w.mark().file_id]);
                 self.generation += 1;
+                self.away.clear();
                 let kept: BTreeSet<u64> = sealed.iter().map(|n| n.file_id).collect();
                 (self.w, _) = restore(self.w, self.generation);
                 self.facts.retain(|f| {
@@ -251,6 +276,13 @@ impl History {
         self.w.fs.poke(&path, at, &[!bytes[at]]);
     }
 
+    /// Whether a reader that took a fact from `file_id` may have found it gone.
+    fn gone(&self, file_id: &u64) -> bool {
+        [&self.removed, &self.dropped, &self.returned]
+            .iter()
+            .any(|of| of.contains(file_id))
+    }
+
     /// Whether nothing could tell that `file_id` is missing: no segment lies below it, or its neighbours' positions do
     /// not say that there was one between them.
     fn untold(&self, file_id: u64) -> bool {
@@ -270,6 +302,10 @@ impl History {
 struct Lives {
     r: LogReader,
     took: BTreeSet<u64>,
+    /// The segments its summary held after a lookup, and whether it keeps a summary from one to the next.
+    knew: BTreeSet<u64>,
+    kept: bool,
+    under: u32,
 }
 
 impl Lives {
@@ -277,12 +313,26 @@ impl Lives {
         Lives {
             r,
             took: BTreeSet::new(),
+            knew: BTreeSet::new(),
+            kept: true,
+            under: 0,
         }
     }
 
     fn walks(mut r: LogReader) -> Lives {
         r.caches.spans_off();
-        Lives::new(r)
+        Lives {
+            kept: false,
+            ..Lives::new(r)
+        }
+    }
+}
+
+impl Lives {
+    /// Whether a segment is back that its summary, built while that was away, may never have met, with no gap to say
+    /// so (Q-13864).
+    fn unmet(&self, h: &History) -> bool {
+        self.kept && !h.returned.is_subset(&self.knew)
     }
 }
 
@@ -331,7 +381,13 @@ fn look(
             f
         );
     }
+    if l.under != h.generation {
+        // It takes the segments up anew.
+        (l.under, l.knew) = (h.generation, BTreeSet::new());
+    }
     let took = |id: &u64| l.took.contains(id);
+    let never = l.unmet(h);
+    let unmet = |id: &u64| never && !(h.returned.contains(id) && l.knew.contains(id));
     for (i, w) in wanted.iter().enumerate().filter(|(i, _)| got.complete[*i]) {
         for f in &h.facts {
             let asked = f.series_id == w.series_id
@@ -343,16 +399,27 @@ fn look(
             }
             let id = f.file_id;
             if h.released.contains(&id) {
-                prop_assert!(got.released.is_some(), "{:?} released, not said", f);
+                prop_assert!(
+                    got.released.is_some() || unmet(&id),
+                    "{:?} released, not said",
+                    f
+                );
                 continue;
             }
             let passed = walked.is_some_and(|c| c.complete[i]);
             let missed = h.removed.contains(&id) && !took(&id) && (h.untold(id) || passed);
-            prop_assert!(missed, "{f:?} is missing from the complete range {w:?}");
+            prop_assert!(
+                missed || unmet(&id),
+                "{f:?} is missing from the complete range {w:?}"
+            );
         }
     }
     let files: BTreeMap<Position, u64> = h.facts.iter().map(|f| (f.at, f.file_id)).collect();
     l.took.extend(got.facts.iter().map(|f| files[&f.position]));
+    if let Some(spans) = l.r.caches.spans() {
+        let names = spans.present().filter_map(|k| spans.name(k));
+        l.knew.extend(names.map(|n| n.file_id));
+    }
     l.took.retain(|id| !h.released.contains(id));
     Ok(Some(got))
 }
@@ -383,7 +450,10 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
         ..Within::default()
     };
     let mut walks = Lives::walks(h.w.reader());
-    let mut fresh = Lives::new(h.w.reader());
+    let mut fresh = Lives {
+        kept: false,
+        ..Lives::new(h.w.reader())
+    };
     let walked = look(h, &mut walks, &wanted, within, None)?.unwrap();
     let built = look(h, &mut fresh, &wanted, within, Some(&walked))?.unwrap();
     // Damage at positions the bounds leave out is met by the walk alone.
@@ -401,7 +471,7 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
             continue;
         };
         for (i, w) in wanted.iter().enumerate() {
-            if walked.complete[i] && got.complete[i] {
+            if walked.complete[i] && got.complete[i] && !l.unmet(h) {
                 let of = |l: &Lookup| -> BTreeSet<Row> {
                     let all = l.facts.iter().map(row);
                     all.filter(|f| f.1 == w.series_id).collect()
@@ -409,7 +479,7 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
                 prop_assert_eq!(of(&got), of(&walked));
             }
             if walked.complete[i] && !got.complete[i] {
-                let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
+                let gone = |id| h.gone(id);
                 let stood = l.took.iter().any(gone);
                 let hurt = !h.damaged.is_empty() && !h.removed.is_empty();
                 prop_assert!(
@@ -436,14 +506,14 @@ fn find(l: &mut Lives, at: i64) -> Result<CommitFind, ReaderError> {
 fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), TestCaseError> {
     let want = h.w.reader().position_at(at, &NONE).unwrap();
     for l in lives {
-        let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
+        let gone = |id| h.gone(id);
         let stood = l.took.iter().any(gone);
         let got = match find(l, at) {
             Ok(got) => got,
             Err(ReaderError::Released { .. }) if stood => continue,
             Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
         };
-        if got.complete && want.complete {
+        if got.complete && want.complete && !l.unmet(h) {
             prop_assert_eq!(got.position, want.position, "at {}", at);
             // A release below the answer may be the later record, which only the new reader has read.
             prop_assert_eq!(got.released.is_some(), want.released.is_some(), "at {}", at);

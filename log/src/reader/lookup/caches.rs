@@ -67,6 +67,9 @@ pub(in crate::reader) struct Caches {
     /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
     /// this reader incomplete (Q-951, Q-1066).
     pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
+    /// Segments, by generation and file id, whose slot was forgotten with no record of why: one that is back is a segment
+    /// the summary lacks (Q-13864). The highest [`TRIED`], as far as they are too many.
+    pub(super) away: std::collections::BTreeSet<(u32, u64)>,
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
@@ -110,6 +113,7 @@ impl Default for Caches {
             index: HashMap::new(),
             maps: HashMap::new(),
             stood: std::collections::BTreeSet::new(),
+            away: std::collections::BTreeSet::new(),
             listed: None,
             slots: None,
             by_slots: false,

@@ -93,6 +93,41 @@ fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
     }
 }
 
+/// Q-13864: put back, it is read again, also where no gap was held of it: it was the lowest, those below it were released
+/// since, or recorded losses covered its positions.
+#[test]
+fn a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it() {
+    let lost = |_, _, _| true;
+    for (k, released, covered) in [(0, false, false), (3, true, false), (3, false, true)] {
+        let mut w = Timed::new();
+        w.seal(6);
+        let all = w.sealed();
+        let mut r = w.reader();
+        look(&mut r, &[all_of(9)]);
+        let bytes = w.fs.read(&w.path(all[k])).unwrap();
+        let needs = times_of(&w, all[k]);
+        remove(&w, &all[k..=k]);
+        let got = if covered {
+            r.lookup(&needs, &lost).unwrap()
+        } else {
+            look(&mut r, &needs)
+        };
+        assert_eq!((whole(&got), got.vanished), (k == 0 || covered, 1));
+        assert!(got.facts.is_empty());
+        if released {
+            record_released(&w.fs, &all[..k]);
+            remove(&w, &all[..k]);
+            let _ = r.lookup(&[all_of(1)], &NONE);
+            assert!(look(&mut r, &needs).facts.is_empty());
+        }
+        put_back(&w, all[k], &bytes);
+        let got = look(&mut r, &needs);
+        assert!(whole(&got) && !got.facts.is_empty(), "{k} {released}");
+        let fresh = look(&mut w.reader(), &needs);
+        assert_eq!((fresh.complete, fresh.facts), (got.complete, got.facts));
+    }
+}
+
 /// Q-12942: a caller that asks only above its positions is answered, and one that does not still learns that it is gone.
 #[test]
 fn a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted() {

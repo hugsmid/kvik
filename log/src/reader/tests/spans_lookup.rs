@@ -348,6 +348,11 @@ fn remove(w: &World, names: &[SegmentName]) {
     }
 }
 
+fn put_back(w: &World, n: SegmentName, bytes: &[u8]) {
+    let f = w.fs.open(&w.path(n), OpenMode::CreateNew).unwrap();
+    f.write_at(bytes, 0).unwrap();
+}
+
 fn index_of(w: &World, n: SegmentName) -> (PathBuf, usize, SegmentIndex, u32) {
     let bytes = w.fs.read(&w.path(n)).unwrap();
     let at = decode_end_marker(&bytes[bytes.len() - END_MARKER_LEN..]).unwrap();

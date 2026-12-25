@@ -317,7 +317,7 @@ impl LogReader {
             return Ok(Step::Again);
         };
         // A copy has no slot, or the original's: one put right since is a segment the summary lacks.
-        if self.copies_put_right(last.file_id, mark.file_id) {
+        if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back() {
             return Ok(Step::Again);
         }
         seen.fresh = slots;
@@ -377,6 +377,24 @@ impl LogReader {
             return Ok(Step::Again);
         }
         Ok(Step::Stands)
+    }
+
+    /// Whether a segment whose slot was forgotten is there again, by name (Q-13864): each is found once. One released
+    /// since is not looked for, and the manifest, as held then, says so.
+    fn one_is_back(&mut self) -> bool {
+        let mut away = std::mem::take(&mut self.caches.away);
+        if away.is_empty() {
+            return false;
+        }
+        let _ = self.take_manifest();
+        let released = self.manifest.released.as_ref();
+        let slot = |id| self.caches.spans().and_then(|s| s.slot_of(id));
+        away.retain(|n| slot(n.1).is_none() && released.is_none_or(|r| !r.segments.contains(n)));
+        let before = away.len();
+        away.retain(|&(generation, id)| !matches!(self.probe(id, generation), Ok(Some(_))));
+        let back = away.len() < before;
+        self.caches.away = away;
+        back
     }
 
     /// [`LogReader::probe_once`] under generation `below`, the mark's, then any between, as [`LogReader::fill`] tries

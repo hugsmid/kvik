@@ -18209,3 +18209,16 @@ of the log, so a store restored from a restored one alerted again of losses the 
 earlier build passes over it and alerts again, as it does today, where a critical field would make it refuse the store.
 Pinned by `a_restore_of_a_restored_store_alerts_of_the_losses_not_seen_in_its_source_alone`.
 **Settle by.** The format freeze.
+
+## Q-13864 — A vanished segment that is back under a kept reader (lead)
+Lead, reads. A reader's summary forgets a segment that vanished with no record of it. Where no gap is held of it (it was the
+lowest, those below it were released since, or recorded losses covered its positions), nothing looked for it again: once it was
+back, the reader answered `complete` without its facts until it was opened again, while a new reader had them.
+**Provisional default (recommended).** The reader keeps the names of the segments it forgot, the highest 4,096 of them, and tries
+each by name whenever it brings the summary up to the mark: one that is there has the summary built again. A reader that has
+forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+`a_lookup_through_the_spans_equals_the_walk`).
+**Left.** A summary built while the segment was away never held it. With no gap to say so, that reader still answers without it
+until its summary is built again. Nothing in the engine puts a segment back yet; what first does must have running readers
+build their summaries again, or name the segment to them.
+**Settle by.** The repair of a segment from its copy.

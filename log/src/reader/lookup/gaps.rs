@@ -190,6 +190,11 @@ impl LogReader {
             self.caches.drop_segment(n.file_id);
         }
         self.caches.vanished += u64::from(!vanished.is_empty());
+        let away = &mut self.caches.away;
+        away.extend(vanished.iter().map(|n| (n.generation, n.file_id)));
+        while away.len() > TRIED {
+            away.pop_first();
+        }
         Left::Forgotten
     }
 
