@@ -107,7 +107,7 @@ pub struct RebuildEntry {
 /// Why a record cannot be applied.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CatalogueError {
-    /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow (self-repair A2.4).
+    /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow.
     #[error("rebuild in place of {file:?}: {why}")]
     Restated {
         /// The file.

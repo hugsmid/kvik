@@ -12,6 +12,7 @@ use kvik_files::compaction::{Judgement, compacted_through, judge};
 use kvik_files::desc::{FileClass, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_log::fs::{FileIdentity, Fs, FsFile, OpenMode};
+use kvik_log::manifest::RecordPosition;
 use kvik_log::reader::ManifestWitness;
 use kvik_log::store::MANIFEST;
 use kvik_log::writer::Position as LogPos;
@@ -69,6 +70,25 @@ fn unlinear(n: u128) -> LogPos {
         generation: u32::try_from(n >> 64).expect("from a position"),
         sequence: n as u64,
     }
+}
+
+/// The recorded losses a rebuild in place cut off the ends of a segment's described range: a file that took the
+/// segments on both sides spans them and holds none of their positions (Q-13071).
+fn cut_off(c: &Catalogue) -> impl Iterator<Item = (RecordPosition, RecordPosition)> + '_ {
+    c.losses().flat_map(move |l| {
+        let ends = l.log_spans.iter().filter_map(move |s| {
+            let r = l.log.as_ref()?;
+            let f = c.file(FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: s.0,
+            })?;
+            let (a, b) = f.description.range.filter(|_| f.restatement > 0)?;
+            let below = a.1.checked_sub(1).map(|s| (r.first, r.last.min((a.0, s))));
+            let above = b.1.checked_add(1).map(|s| (r.first.max((b.0, s)), r.last));
+            Some([below, above].into_iter().flatten())
+        });
+        ends.flatten().filter(|(a, z)| a <= z)
+    })
 }
 
 impl Chunks {
@@ -420,6 +440,7 @@ fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
         .into_iter()
         .map(|(_, range)| range)
         .chain(lost)
+        .chain(cut_off(c))
         .map(|(a, b)| (pos(a), pos(b)))
         .collect()
 }

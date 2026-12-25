@@ -785,5 +785,6 @@ mod copy_answers;
 mod holder_copy;
 mod local_files;
 mod long_step;
+mod segment_rebuild;
 mod steps;
 mod turns;

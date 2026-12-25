@@ -11,6 +11,9 @@ use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
 mod loss;
 mod matrix;
+mod rebuild;
+mod rebuild_crash;
+mod rebuild_directory;
 mod withdrawn;
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
@@ -78,6 +81,7 @@ fn examine_with(r: &Rig, w: &Writer, d: &FileDescription, latch: Arc<Latch>) -> 
         }),
         latch,
         check: Some(check),
+        rebuild: None,
     })
 }
 
@@ -144,11 +148,15 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
         r.fs.crash_after(n);
-        for _ in 0..50 {
-            if e.next() == Next::Idle {
+        for _ in 0..5_000 {
+            if e.next() != Next::Idle {
+                e.step();
+            } else if r.fs.crashed() || e.examined(d.file_id).is_some() && e.next() == Next::Idle {
                 break;
+            } else {
+                // The writer drives the slot.
+                std::thread::sleep(Duration::from_millis(1));
             }
-            e.step();
         }
         let crashed = r.fs.crashed();
         last_done.extend(crashed_after(&r.fs));

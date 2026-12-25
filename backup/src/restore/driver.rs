@@ -148,7 +148,7 @@ async fn unnamed<S: BackupSink>(
     Ok(out)
 }
 
-/// Rule W (self-repair A2.11, Q-10990): what the bucket holds under the key of each restated live log segment with no
+/// Rule W (Q-10990): what the bucket holds under the key of each restated live log segment with no
 /// copy record. The fetch checks the plaintext against the description's hash, so a wrong object is only lost.
 async fn reported<S: BackupSink>(
     sink: &S,

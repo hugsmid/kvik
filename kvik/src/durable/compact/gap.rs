@@ -19,7 +19,7 @@ const NOT_DESCRIBED: Cause = Cause::Unreadable("not the file the catalogue descr
 pub(crate) struct Gaps {
     bytes: Regions,
     positions: Vec<(u64, u64)>,
-    /// J-1 (self-repair A2.4, Q-10913): an uncleared finding says the hot file itself is damaged.
+    /// J-1 (Q-10913): an uncleared finding says the hot file itself is damaged.
     damaged: bool,
     /// J-2 (Q-10938): the catalogue's hash for it, where a recorded loss names it by file or any finding names it,
     /// cleared or not; between a rebuild's rename and its record the file is not the one described.
@@ -72,6 +72,19 @@ impl Gaps {
     pub(crate) fn holds(&self, file_id: u64, start: u64, end: u64, lo: u64, hi: u64) -> bool {
         self.bytes.covers(file_id, start, end)
             && self.positions.iter().any(|&(a, z)| a <= lo && hi <= z)
+    }
+
+    /// Whether the recorded bytes hold `start..end` of `file_id`.
+    pub(crate) fn holds_bytes(&self, file_id: u64, start: u64, end: u64) -> bool {
+        self.bytes.covers(file_id, start, end)
+    }
+
+    /// The same losses over a file of `hash`, not described yet.
+    pub(crate) fn of_file(self, hash: [u8; 32]) -> Gaps {
+        Gaps {
+            hash: Some(hash),
+            ..self
+        }
     }
 
     #[cfg(test)]

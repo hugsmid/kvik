@@ -523,7 +523,7 @@ impl Appender {
     }
 
     /// Appends `0x24` outcome 6 for the listed log segment `description` names: its new description at the entry's
-    /// restatement plus one, clearing the finding of epoch `finding` where there is one (self-repair A2.4 R6).
+    /// restatement plus one, clearing the finding of epoch `finding` where there is one.
     /// Returns the restatement written.
     pub fn restate(
         &mut self,

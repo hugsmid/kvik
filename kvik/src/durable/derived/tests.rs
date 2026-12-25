@@ -985,3 +985,64 @@ fn a_state_with_unread_facts_is_unsure_until_a_later_good_fact() {
         assert_eq!(apply(8, fact(clears, Quality::Good)), (later, false));
     }
 }
+
+#[test]
+fn a_reread_is_asked_for_once_and_only_a_loss_the_run_did_not_start_with_ends_the_series_directory()
+{
+    let one = Gen {
+        series: 1,
+        dt: 0,
+        quality: 3,
+        absent: false,
+        future: false,
+        changed_at: 0,
+        unsynced: false,
+        kind: 0,
+    };
+    let h = history(&vec![vec![one]; 10]);
+    let end = h.last().unwrap().last;
+    let range = |b: &ReadBatch| {
+        let p = |p: LogPos| (p.generation, p.sequence);
+        (p(b.first), p(b.last))
+    };
+    let known = LostRange {
+        identity: range(&h[2]).0,
+        first: range(&h[2]).0,
+        last: range(&h[2]).1,
+        file_id: 1,
+        offset: 0,
+        length: 0,
+        cause: kvik_log::manifest::LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    let of = || {
+        let hook = of_fold(
+            SeriesFold::new(end),
+            &Arc::default(),
+            std::slice::from_ref(&known),
+        );
+        for b in &h[..6] {
+            hook.fold.batch(b);
+        }
+        hook
+    };
+    let hook = of();
+    assert!(!hook.reread());
+    let ahead = (range(&h[8]).0, range(&h[8]).1);
+    hook.ask_reread(&[range(&h[2]), ahead]);
+    assert!(hook.reread(), "asked");
+    assert!(!hook.reread(), "taken");
+    assert!(!hook.series_void());
+    assert!(hook.fold.entries(end, T0).is_some());
+    let hook = of();
+    // A loss that reaches past the one known is another.
+    hook.ask_reread(&[(range(&h[2]).0, range(&h[3]).1)]);
+    assert!(hook.reread() && hook.series_void());
+    assert!(hook.fold.entries(end, T0).is_none());
+}

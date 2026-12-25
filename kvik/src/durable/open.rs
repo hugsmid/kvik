@@ -471,6 +471,7 @@ impl Writer {
             .as_ref()
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
+        let cover = super::repair::rebuild::Cover::default();
         // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
         let examine = job.as_ref().and(opening.as_ref()).map(|_| {
             super::repair::segment::Examine::new(super::repair::segment::Parts {
@@ -492,6 +493,17 @@ impl Writer {
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
+                rebuild: Some(super::repair::rebuild::Parts::new(
+                    (env.fs.clone(), dir.clone()),
+                    descriptor.store_id,
+                    writer.generation(),
+                    cover.clone(),
+                    job.clone(),
+                    {
+                        let hook = hook.clone();
+                        Box::new(move |lost| hook.ask_reread(lost))
+                    },
+                )),
             })
         });
         let turn_reports: super::repair::turn::ReportsCell = Arc::default();
@@ -584,7 +596,7 @@ impl Writer {
             )
         });
         if let Some(h) = &hub {
-            hook.registry(cover_registry(
+            let c = Arc::new(cover_registry(
                 h.clone(),
                 log.watch(),
                 env.clone(),
@@ -592,6 +604,11 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
+            let _ = cover.set(Box::new({
+                let c = c.clone();
+                move |p| c(p)
+            }));
+            hook.registry(move |p| c(p));
             h.start(log.watch(), own_fault.clone())
                 .map_err(|source| OpenError::Io {
                     path: dir.clone(),

@@ -38,7 +38,7 @@ pub(crate) struct Candidate {
 
 impl Candidate {
     /// Takes what the catalogue's fold says of it: its recorded losses, J-1 and J-2, and its range, which a rebuild
-    /// in place restates where the raw `0x22` does not (self-repair A2.4).
+    /// in place restates where the raw `0x22` does not.
     pub(crate) fn fold(&mut self, catalogue: &kvik_files::catalogue::Catalogue) {
         self.gaps = Gaps::of(catalogue, self.generation, self.file_id);
         let f = kvik_files::desc::FileRef {

@@ -40,7 +40,7 @@ pub struct PlanInput<'a> {
     pub mode: PlanMode,
     /// Positions a recovery entry names as `after`; empty for a log with no gap.
     pub recovery_after: &'a [RecordPosition],
-    /// Rule W (self-repair A2.11): the object `stat` reported under the key of a live log segment whose restatement
+    /// Rule W: the object `stat` reported under the key of a live log segment whose restatement
     /// is 1 or more and which has no copy record; the planner takes it as that segment's copy.
     pub reported: &'a BTreeMap<FileRef, DeepCopy>,
 }
@@ -353,7 +353,7 @@ fn backed_up<'a>(
     })
 }
 
-/// A segment rule W asks the bucket about: restated, with no copy record (self-repair A2.11, Q-10990).
+/// A segment rule W asks the bucket about: restated, with no copy record (Q-10990).
 pub(crate) fn rule_w(e: &FileEntry) -> bool {
     e.description.kind == kind::LOG_SEGMENT && e.restatement > 0 && e.deep.is_none()
 }

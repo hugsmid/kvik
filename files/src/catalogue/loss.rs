@@ -251,7 +251,7 @@ impl Catalogue {
         if a.seen.is_empty() {
             return;
         }
-        // Outcomes 5 and 6 clear their finding without seeing it (restore-83 2.4 S6; self-repair A2.4): it stays for an
+        // Outcomes 5 and 6 clear their finding without seeing it: it stays for an
         // operator to see.
         if !matches!(
             a.outcome,

@@ -276,7 +276,7 @@ impl Job {
         if stopping && !r.current().is_some_and(|v| near(v.cut().durable, synced)) {
             return Ok(None);
         }
-        // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
+        // The series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.

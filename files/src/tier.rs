@@ -15,7 +15,7 @@ pub struct DeepCopy {
     pub size: u64,
     /// The object's SHA-256, as reported.
     pub sha256: [u8; 32],
-    /// The restatement of the file the object holds (self-repair A2.11); 0 until a rebuild in place.
+    /// The restatement of the file the object holds; 0 until a rebuild in place.
     pub restatement: u32,
 }
 

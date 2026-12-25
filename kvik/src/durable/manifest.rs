@@ -166,8 +166,8 @@ impl StoreManifest {
     }
 
     /// Appends a `0x26` reason 1 naming log segment `file_id`, built from the catalogue's entry at the append: only
-    /// while it is listed, live and on hot with `hash` and no uncleared reason 1 record names it (repair design A1.3,
-    /// 2.5 step 3; amendment 2 A2.3 item 6). `Ok(None)` when there is nothing to write.
+    /// while it is listed, live and on hot with `hash` and no uncleared reason 1 record names it.
+    /// `Ok(None)` when there is nothing to write.
     pub(crate) fn quarantine_segment(
         &mut self,
         file_id: u64,
@@ -647,7 +647,7 @@ mod corrupt_start;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
-mod segment_loss;
+pub(crate) mod segment_loss;
 pub(crate) mod unlisted;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 pub(crate) use segment_loss::{DamagedSegments, findings};

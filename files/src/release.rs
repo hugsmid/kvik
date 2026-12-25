@@ -461,7 +461,7 @@ pub fn open_log_loss(
 }
 
 /// A loss holds the segment a log-scoped record of it names by file, as well as any whose range it meets: a
-/// rebuild in place may cut the lost head or tail off the described range (self-repair A2.4, Q-10933).
+/// rebuild in place may cut the lost head or tail off the described range (Q-10933).
 fn log_losses_holding(c: &Catalogue, file_id: u64, range: ((u32, u64), (u32, u64))) -> Vec<&Loss> {
     let (a, b) = range;
     c.losses()

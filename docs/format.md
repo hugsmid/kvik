@@ -351,9 +351,10 @@ although nothing acknowledged was lost.
 
 **Gaps.** A reader accepts a complete batch whose first sequence is above the previous batch's last by any amount;
 only the writer's recovery classifies the gap. A position at or below C(g) is never a gap, whatever became of its
-segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
-block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
-surviving entries.
+segment (A.14 `0x29`). A segment rebuilt in place over its recorded losses (`spec.md` §8 Corrupt block) keeps its
+name, its `file_id` and, at their offsets, its surviving batches byte for byte; every other byte before the end of the
+last of them is zero, valid under the next paragraph, and its new seal blocks count the surviving entries. Where its
+first or last batches are lost, its trailer and description start or end at the batches kept.
 
 **Lost ranges inside a sealed segment.** A start that seals a segment over a recorded loss (`spec.md` §3 Recovery)
 leaves the damaged bytes in place: an invalid region, and for a range between batches an interior sequence gap. Such a
@@ -594,8 +595,8 @@ bytes `KVIKEND` followed by a zero byte. A file is sealed only if these are pres
 
 `file_crc32c` is verified by the sealer when it is written, before a segment is uploaded or used as compaction
 input, and by the scrub; not at open and not on reads. A mismatch while every batch is complete means damage in
-padding or seal blocks: the segment is copied to a new segment (A.4) and swapped in by one manifest record, with no
-loss report.
+padding or seal blocks: the segment is rebuilt in place (A.4 Gaps, `spec.md` §8 Corrupt block) and one manifest
+record gives it its new hash, with no loss report.
 
 The trailer and index of a segment sealed over a recorded loss describe its kept batches only; `file_crc32c` covers
 the invalid regions left between them, which are valid under A.4 Lost ranges inside a sealed segment.
@@ -756,7 +757,12 @@ while it exists; a new file is created only when none exists.
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
   outcome 4; otherwise both stay. Where `N` is retired and named by a file-scoped lost-range record, the first case
   lists it again by a publish record before the outcome 5, only while its loss is open, and the second changes nothing:
-  outcome 4 would name the finding seen and so close the loss (Q-12876). `N.damaged-<e>` is removed once an
+  outcome 4 would name the finding seen and so close the loss (Q-12876).
+  Under `log/`, where a rebuild in place (`spec.md` §8 Corrupt) leaves the same two
+  names, neither outcome is written: a name with a finding stays; `<e>` is otherwise the least epoch of the lost
+  ranges naming the segment, or 0 where none does, and the name is removed once `N` is the file the manifest lists,
+  or, for 0, renamed back over an `N` that is not (Q-13066, Q-13067).
+  `N.damaged-<e>` is removed once an
   acknowledgement names finding `e` seen and an hour has passed since the start, whatever became of `N` (Q-11301);
   `kvik verify` warns of it and does not judge `N.copy.tmp` (Q-11304).
   A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
@@ -866,7 +872,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   platform, 'resource busy'. Lack of space at the rename is retried the same way. While 8 seals are blocked, ingest waits (`Wait::SealBlocked`,
   Q-115 (n)). Any other failure of the rename or
   length change is a write failure on the log. If the rename fails but the `.open` name is gone and the `.kvl` name
-  exists, the rename happened and its flush failed: a failed sync, never retried. A reader that does not find
+  exists, the rename happened and its flush failed: a failed sync, never retried. The rebuild of a segment in place
+  (`spec.md` §8 Corrupt block) first gives the old file its second name `N.damaged-<e>` in `log/` (a hard link; a file
+  system without them rebuilds nothing), then renames the new file over `N`: a reader that holds `N` open keeps the old
+  bytes. The rename is tried again after a sharing error, and the record waits until `log/` is synced, which a crash may
+  leave undone; the start's rules for the second name are in A.12. A reader that does not find
   a name lists the directory and tries the other extension once.
 
 ## A.14 Manifest framing
@@ -1154,7 +1164,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   parts after the rebuild record, in order, each with its own field 100. A writer leaves 64 bytes of the longest body free,
   in a whole record too, so that a rebuild has room for that field (Q-13744).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
-  `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
+  `u64`; 6 byte length `u64` (fields 4 to 6 describe the file as it was when the record was written: a rebuild in place
+  zero-fills those bytes or cuts them off, so they may lie past the end of the file as now described); 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id
   (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (10 absent when no batch was kept before
   the range in the segments scanned; 11 absent at the tail); 12 present when the
@@ -1738,12 +1749,15 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 The writer takes the start's own steps again in a run when it is told that a sealed segment changed under its name (it
-was sealed again over a recorded loss) or left: the segment's group record and the root's lost list and `epoch` are
+was sealed again over a recorded loss: a rebuild in place says so once its `0x24` outcome 6 is synced, and a crash
+before the steps leaves them to the start) or left: the segment's group record and the root's lost list and `epoch` are
 then as a new start would write them, and a record that still matches its file is not described again. A root written
 before the steps end never goes below the one there is. Seals handed over meanwhile are listed after them (Q-13150), and the series directory, the
 status file and the hook's own files go on (Q-13149). If `MANIFEST` or a listing cannot be read, the steps are tried
 again after the wait of a failed write. At a start and in a run alike, once the new root is written, every group file
 that holds a record of a sealed segment there is which no longer matches it is removed (Q-13148).
+The root then names the segment's losses. Where the run did not start with one of them, and its series directory had
+folded facts at or past it, the run writes no further series directory and removes those there are (Q-13072).
 
 ## A.19 Label part (`kind = 18`)
 Not in the 1.0 freeze: this section may change until label parts are built, after 1.0 (`roadmap.md`). A label part is
