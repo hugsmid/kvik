@@ -15305,6 +15305,11 @@ newest replaces the last, so a timer due by the replaced run fires at the newest
 held only between the two is missed. That takes 1,024 emits with no turn of the deliverer between them, as while a
 disk hangs. Likewise at most 65,536 acknowledgement instants are kept; a batch without one is taken as of the turn that
 takes it.
+**Cost, measured.** 16 threads emitting two readings a call to a store with one consumer, on a virtual machine of four
+cores: CPU per reading falls by 15 %, but readings per second fall by 5 % too (16 pairs of runs, all lower). With the
+idle cores kept from sleeping by loops of idle priority the two are level (8 runs each, within 0.1 %), so the loss is
+inferred to be the time a sleeping core takes to wake, which lengthens the measured sync and with it the interval
+between syncs, not work added. With no consumer nothing is lost.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 
 ## Q-13318 — Which thread makes the timed cursor writes (lead)
