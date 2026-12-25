@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::at;
-use common::durable::history;
+use common::durable::{history, num};
 use common::strays::Rig;
 use kvik::env::{Fs, OpenMode};
 use kvik::{Fact, FactRow, Health, Live, OpenError, Reader, View};
@@ -131,27 +131,69 @@ fn a_changed_copy_is_refused_before_and_after_the_release() {
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     r.close();
-    let name = SegmentName {
-        file_id: r.top() + 1,
-        ..original
-    };
-    let path = r.path(name);
-    let refused = |e: Option<OpenError>| {
+    let refused = |e: Option<OpenError>, n: SegmentName| {
         assert!(
-            matches!(&e, Some(OpenError::Misnamed { file, .. }) if file.ends_with(name.to_string())),
+            matches!(&e, Some(OpenError::Misnamed { file, .. }) if file.ends_with(n.to_string())),
             "{e:?}"
         );
     };
     for released in [false, true] {
         if released {
-            r.w.fs.remove_file(&path).unwrap();
             r.reopen();
             r.release(original);
             r.close();
         }
+        // Above every segment, unsealed ones included.
+        let name = SegmentName {
+            file_id: r.top() + 1,
+            ..original
+        };
         r.put(name, &bytes);
-        refused(r.try_open().err());
-        refused(r.try_reader().err());
+        refused(r.try_open().err(), name);
+        refused(r.try_reader().err(), name);
+        r.w.fs.remove_file(&r.path(name)).unwrap();
+        r.copies.remove(&name);
+    }
+}
+
+/// Q-13691.
+#[test]
+fn a_changed_copy_at_the_ids_of_the_unsealed_segments_refuses_nothing_and_is_kept_aside() {
+    let mut r = Rig::with_sealed("stray-changed-in-use", 3);
+    let original = r.segments()[0];
+    let mut bytes = r.sealed[&original].clone();
+    *bytes.last_mut().unwrap() ^= 1;
+    past_the_readings(&r);
+    let before = answers_everywhere(&mut r);
+    r.close();
+    let unsealed: Vec<_> = r.names().into_iter().filter(|n| !n.sealed).collect();
+    assert!(!unsealed.is_empty());
+    let names = unsealed.iter().map(|&n| SegmentName { sealed: true, ..n });
+    let names: Vec<_> = names.collect();
+    for &n in &names {
+        r.put(n, &bytes);
+    }
+    r.reopen();
+    assert_eq!(answers_everywhere(&mut r), before);
+    let held = r.try_reader().unwrap();
+    let kept = |n: &SegmentName| {
+        let name = kvik_log::fs::aside_name(&n.to_string(), 0);
+        r.w.fs.read(&r.path(*n).with_file_name(name))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut emitted = 0;
+    while names.iter().any(|n| kept(n).is_none()) {
+        assert!(Instant::now() < deadline, "a file is still in place");
+        let fact = num(r.series[0], 100 + emitted, 1.0);
+        common::block_on(r.store().emit(&[fact])).unwrap();
+        emitted += 1;
+        held.refresh().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    held.refresh().unwrap();
+    assert_eq!(facts(&r, &held).len(), 30 + emitted as usize);
+    for n in &names {
+        assert!(kept(n).as_ref() == Some(&bytes), "{n}");
     }
 }
 
