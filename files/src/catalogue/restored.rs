@@ -3,7 +3,7 @@
 use super::{Catalogue, CatalogueError, Tier, entry};
 use crate::desc::FileDescription;
 use crate::record::{Body, Record, RecordError, record_type};
-use crate::restore::{Joined, PartRecord, RestoreRecord, UNFINISHED, join};
+use crate::restore::{INTERRUPTED, Joined, PartRecord, RestoreRecord, UNFINISHED, join};
 
 fn invalid(what: &'static str) -> CatalogueError {
     CatalogueError::Restore(RecordError::Invalid(what))
@@ -31,7 +31,7 @@ impl Catalogue {
 
     pub(super) fn check_between_parts(&self, b: &Body) -> Result<(), CatalogueError> {
         if self.restore_unfinished() && b.record_type() != record_type::RESTORE {
-            return Err(invalid("a record between the parts of a restore record"));
+            return Err(CatalogueError::Restore(INTERRUPTED));
         }
         Ok(())
     }

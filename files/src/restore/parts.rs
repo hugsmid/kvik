@@ -18,6 +18,10 @@ pub(super) const FINDINGS_LEN: usize = field_len(8) + field_len(24);
 /// Why a manifest or a set of records that ends inside a restore record is refused.
 pub const UNFINISHED: RecordError = RecordError::Invalid("a restore record without all its parts");
 
+/// Why a record of another kind inside a restore record in parts is refused.
+pub const INTERRUPTED: RecordError =
+    RecordError::Invalid("a record between the parts of a restore record");
+
 /// Field 19: part `number` of `of`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestorePart {

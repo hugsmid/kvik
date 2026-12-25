@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::desc::FileDescription;
 use kvik_files::image;
-use kvik_files::record::{Body, EncodeError, Record, RecordError};
-use kvik_files::restore::{Joined, PartRecord, RestoreRecord, UNFINISHED, body_len, join};
+use kvik_files::record::{Body, EncodeError, Record};
+use kvik_files::restore::{
+    INTERRUPTED, Joined, PartRecord, RestoreRecord, UNFINISHED, body_len, join,
+};
 use kvik_files::{MANIFEST, MANIFEST_NEW};
 use kvik_log::block::MAX_BODY_LEN;
 use kvik_log::fs::{OpenMode, read_file};
@@ -100,9 +102,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
                 }
             }
         } else if open.is_some() {
-            return Err(bad(RecordError::Invalid(
-                "a record between the parts of a restore record",
-            )));
+            return Err(bad(INTERRUPTED));
         } else if let Body::LostRange(l) = &r.body {
             lost.push(l.clone());
         }
