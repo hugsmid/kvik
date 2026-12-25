@@ -357,3 +357,62 @@ fn the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_f
         }
     }
 }
+
+/// Q-13248: one of its generation is there above it, so the bottom is judged by that one in the same lookup.
+#[test]
+fn a_segment_let_go_while_one_that_stays_is_judged_leaves_its_generation_to_the_next() {
+    // Whether its own hole was noticed before, and whether only the segment in use is there above it.
+    for (noticed, in_use) in [(true, false), (false, false), (false, true)] {
+        let mut w = Timed::new();
+        let mut ends = Vec::new();
+        for generation in 1..=3 {
+            w.seal(3 * generation as usize);
+            let aside;
+            (w, aside) = restore(w, generation);
+            ends.extend(aside.ends().iter().cloned());
+        }
+        w.seal(13);
+        let all = w.sealed();
+        let elsewhere = times_of(&w, all[7]);
+        let (mut r, _) = watched(&mut w, SetAside::new(ends.clone()));
+        assert!(whole(&look(&mut r, &[all_of(9)])));
+        let next = if in_use {
+            w.mark().file_id
+        } else {
+            all[11].file_id
+        };
+        let below = w.sequences(all[if in_use { 12 } else { 10 }]).1;
+        let lasts = [4, 8].map(|k| (all[k], w.sequences(all[k]).1));
+        for k in if noticed { &[3, 9][..] } else { &[3] } {
+            let gone = times_of(&w, all[*k]);
+            remove(&w, &[all[*k]]);
+            assert!(!whole(&look(&mut r, &gone)));
+        }
+        record_released_through(&w.fs, &lasts);
+        remove(&w, &[all[4], all[5], all[8], all[10]]);
+        if !noticed {
+            remove(&w, &[all[9]]);
+        }
+        if in_use {
+            remove(&w, &all[11..]);
+        }
+        // Its end does not read, so the released segment above the restored ones stays.
+        let path = w.path(all[2]);
+        let bytes = w.fs.read(&path).unwrap();
+        let at = bytes.len() - END_MARKER_LEN - 20;
+        w.fs.poke(&path, at, &[!bytes[at]]);
+        let stays = all[4].file_id;
+        let lost = move |file: u64, _: u64, _: u64| file == stays;
+        let (mut fresh, _) = watched(&mut w, SetAside::new(ends));
+        for r in [&mut r, &mut fresh] {
+            for _ in 0..2 {
+                let got = r.lookup(&elsewhere, &lost).unwrap();
+                assert_eq!(got.complete, [false; 4], "{noticed} {in_use}");
+                let hole = got.hole.unwrap();
+                let through = (hole.first.sequence, hole.last.sequence);
+                assert_eq!((hole.file_id, hole.first.generation), (next, 3));
+                assert_eq!(through, (1, below));
+            }
+        }
+    }
+}
