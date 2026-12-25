@@ -280,6 +280,17 @@ fn a_segment_that_reads_nothing_after_one_that_keeps_its_trailer_past_the_restor
     }
 }
 
+/// Three segments that read nothing but the middle one's trailer.
+#[test]
+fn a_restored_end_one_past_a_kept_trailer_leaves_the_segments_around_it_one_loss_to_a_lookup() {
+    let whole = Damage::End(0, Fill::Ones);
+    for (first, end) in [(0, 26), (1, 38)] {
+        let middle = Damage::Head(u16::MAX);
+        let damages = [(first, whole), (first + 1, middle), (first + 2, whole)];
+        check(&damages, [end, lasts()[1]], 1);
+    }
+}
+
 proptest! {
     #[test]
     fn every_position_of_a_damaged_older_segment_is_read_or_reported_never_both(

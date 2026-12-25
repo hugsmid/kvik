@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use kvik_log::batch::SegmentIdentity;
-use kvik_log::fs::{Fs, MemFs, OpenMode};
+use kvik_log::fs::{FaultOp, Fs, MemFs, OpenMode};
 use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record, read_manifest};
 use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderError, TAIL, Wanted};
@@ -554,6 +554,30 @@ fn a_lookup_that_cannot_tell_where_a_damaged_end_ends_is_incomplete() {
     }
     log.fs.fail_reads(None);
     assert_eq!(r.lookup(&[within(5)], &every).unwrap().complete, [true]);
+}
+
+/// Segments 0 and 2 read nothing. Passing over segment 1 for the failed read would ask for the loss of 0 alone.
+#[test]
+fn a_lookup_that_fails_to_read_the_segment_before_a_loss_does_not_take_an_earlier_loss_for_it() {
+    let log = log(0);
+    let old = log.segments(0);
+    log.damage(old[0], 0, Fill::Ones);
+    log.damage(old[2], 0, Fill::Ones);
+    let (_, spans) = log.read();
+    assert_eq!(
+        spans.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [old[0].file_id, old[2].file_id]
+    );
+    assert!(log.looks_whole(&mut log.reader(), &spans));
+    // More reads of segment 1 than a lookup makes.
+    for skip in 0..64 {
+        let log = log.copy();
+        let mut r = log.reader();
+        let failed = std::io::ErrorKind::Other;
+        log.fs
+            .fail_nth(FaultOp::Read, &old[1].to_string(), skip, failed);
+        assert!(!log.looks_whole(&mut r, &spans[..1]), "read {skip}");
+    }
 }
 
 #[test]
