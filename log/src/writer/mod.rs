@@ -64,7 +64,7 @@ pub use commit_clock::CommitClock;
 pub use directories::{
     Directories, DirectoryOptions, DirectoryStart, DirectoryStats, GROUPS_PER_STEP,
     REUSED_PER_STEP, STATUS_INTERVAL, SealHook, SeriesEntries, StatusContent, TRAILERS_PER_STEP,
-    kept_series, lost_below, writer_catalogue,
+    kept_series, lost_below, lost_entries, writer_catalogue,
 };
 pub use generation::{init_generation, init_generation_in, is_first_mark};
 pub use maint::{AheadSegment, CreateError, DescribeError, SealError, SealJob, SegmentRequest};

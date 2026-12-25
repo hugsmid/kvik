@@ -1,9 +1,5 @@
-//! The round's read of the log in parts, and the manifest's lost ranges as the round and the seed use them.
+//! The round's read of the log in parts.
 
-use std::collections::BTreeMap;
-
-use kvik_log::directory::logdir::LostEntry;
-use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
@@ -48,26 +44,10 @@ pub(super) fn take(
     }
 }
 
-/// The manifest's lost ranges merged by identity, as a series directory's `lost` counts them (`format.md` A.18).
+/// A manifest record's position as the log's.
 pub(super) fn record_pos((generation, sequence): (u32, u64)) -> LogPos {
     LogPos {
         generation,
         sequence,
     }
-}
-
-pub(super) fn lost_entries(ranges: &[LostRange]) -> Vec<LostEntry> {
-    let at = record_pos;
-    let mut by: BTreeMap<(u32, u64), LostEntry> = BTreeMap::new();
-    for l in ranges {
-        let e = by.entry(l.identity).or_insert(LostEntry {
-            first: at(l.first),
-            last: at(l.last),
-            file_id: l.file_id,
-            cause: l.cause as u8,
-        });
-        e.first = e.first.min(at(l.first));
-        e.last = e.last.max(at(l.last));
-    }
-    by.into_values().collect()
 }

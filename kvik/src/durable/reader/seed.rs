@@ -75,7 +75,7 @@ impl DurableReader {
         self.seeds.fetch_add(1, Ordering::Relaxed);
         log.reread()?;
         let st = log.state();
-        let lost = lost_entries(log.lost_ranges());
+        let lost = kvik_log::writer::lost_entries(log.lost_ranges());
         let fs = &*self.env.fs;
         let id = self.store_id;
         // Q-2900: the marker voids every directory for a reader as for the start. Each file is a checked read,

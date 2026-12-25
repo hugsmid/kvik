@@ -285,6 +285,7 @@ impl SeriesFold {
             through: f.applied,
             judged_at: horizon,
             entries,
+            lost: None,
         })
     }
 }

@@ -186,6 +186,7 @@ impl SealHook for Hook {
             through,
             judged_at: written_at,
             entries,
+            lost: None,
         })
     }
     fn status(&self) -> Option<StatusContent> {

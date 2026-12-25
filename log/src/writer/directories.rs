@@ -12,16 +12,16 @@
 //! them out.
 
 mod kept;
+mod lost;
 mod pressure;
 mod reread;
 mod restamp;
 mod start;
 mod tail;
 
-use kept::lost_of;
 use pressure::PressureHold;
 
-pub use kept::{kept_series, lost_below};
+pub use kept::{kept_series, lost_below, lost_entries};
 pub use start::{GROUPS_PER_STEP, REUSED_PER_STEP, TRAILERS_PER_STEP};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -83,6 +83,9 @@ pub struct SeriesEntries {
     pub judged_at: i64,
     /// The entries, in strictly ascending series id.
     pub entries: Vec<SeriesEntry>,
+    /// The manifest's lost ranges, merged by identity ([`lost_entries`]), that the entries were judged without: what
+    /// the directory's `lost` counts. `None`: those the start read.
+    pub lost: Option<Vec<LostEntry>>,
 }
 
 /// The seal hook: registered by the crate that gives series entries their meaning, called on `kvik-maint`. A hook
@@ -119,6 +122,13 @@ pub trait SealHook: Send + Sync {
     /// The log directory is then read again as a start reads it (`format.md` A.18). To be answered only once the
     /// loss behind the change is in `MANIFEST` and in what [`SealHook::series`] gives.
     fn reread(&self) -> bool {
+        false
+    }
+
+    /// Whether entries were judged again after a loss since this was last asked; asking takes the request. A series
+    /// directory is then due at once, and those on disk are removed first if they are marked void (`format.md` A.18).
+    /// To be answered only once [`SealHook::series`] gives the entries judged without the loss, and the loss with them.
+    fn series_judged(&self) -> bool {
         false
     }
 
@@ -253,6 +263,8 @@ pub struct Directories {
     manifest_end: u64,
     manifest_crc32c: u32,
     lost: Vec<LostEntry>,
+    /// [`Directories::lost`] as the first start read it: a reread may meet a loss the hook has not judged.
+    start_lost: Vec<LostEntry>,
     full: Vec<GroupEntry>,
     open: Group,
     open_written: Option<u32>,
@@ -272,6 +284,7 @@ pub struct Directories {
     /// Entries of the series directory last written or kept.
     series_entries: u64,
     series_removed: bool,
+    judged: lost::Judged,
     uncovered: Uncovered,
     /// The last positions and sizes of the sealed segments not yet counted in `uncovered`.
     uncounted: BTreeMap<Position, u64>,
@@ -337,6 +350,7 @@ impl Directories {
             manifest_end: 0,
             manifest_crc32c: 0,
             lost: Vec::new(),
+            start_lost: Vec::new(),
             full: Vec::new(),
             open: Group {
                 number: 0,
@@ -352,6 +366,7 @@ impl Directories {
             series_entries: 0,
             kept: None,
             series_removed: false,
+            judged: lost::Judged::default(),
             uncovered: Uncovered::default(),
             uncounted: BTreeMap::new(),
             seen: Position::default(),
@@ -615,6 +630,7 @@ impl Directories {
         if self.call(|h| Some(h.reread())) == Some(true) {
             self.reread();
         }
+        self.take_judged();
         let mut wait: Option<Duration> = None;
         let mut soon = |d: Duration| wait = Some(wait.map_or(d, |w| w.min(d)));
         let again = self.starting.as_ref().is_some_and(|s| s.again);
@@ -627,6 +643,9 @@ impl Directories {
             soon(next);
             if !again {
                 // As in `finish`, the series directory does not wait for the log directory's start work.
+                if let Some(d) = self.write_judged(synced, now, wall) {
+                    soon(d);
+                }
                 if let Some(d) = self.copy_kept(now) {
                     soon(d);
                 }
@@ -650,6 +669,9 @@ impl Directories {
         self.count_uncovered(synced);
         if !self.remove_void_series() {
             soon(RETRY);
+        }
+        if let Some(d) = self.write_judged(synced, now, wall) {
+            soon(d);
         }
         if let Some(d) = self.copy_kept(now) {
             soon(d);
@@ -689,10 +711,14 @@ impl Directories {
             // The series directory does not depend on the log directory's start work, and without a rewrite the
             // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
             // the start's first step, so a stop before that step runs it.
-            if series && self.begun() && self.kept.is_some() {
-                // A copy that failed must not hold this last try back.
-                self.backoff.remove(&Work::Series);
-                self.write_series(synced, now, wall);
+            if self.begun() {
+                self.take_judged();
+                self.write_judged(synced, now, wall);
+                if series && self.kept.is_some() {
+                    // A copy that failed must not hold this last try back.
+                    self.backoff.remove(&Work::Series);
+                    self.write_series(synced, now, wall);
+                }
             }
         } else {
             self.backoff.clear();
@@ -743,7 +769,7 @@ impl Directories {
         now: Duration,
         wall: i64,
     ) -> bool {
-        if self.backing_off(Work::Series, now) {
+        if self.judged.unchecked() || self.backing_off(Work::Series, now) {
             return false;
         }
         let Some(s) = self.call(|h| h.series(synced, wall)) else {
@@ -758,9 +784,10 @@ impl Directories {
             self.back_off(Work::Tail, now);
             return false;
         }
+        let again = self.kept.is_some() || self.judged.due();
         if self
             .series_through
-            .is_some_and(|t| s.through < t || (s.through == t && self.kept.is_none()))
+            .is_some_and(|t| s.through < t || (s.through == t && !again))
         {
             // No progress: the hook is behind the seals; tried again after a wait.
             self.back_off(Work::Series, now);
@@ -768,7 +795,7 @@ impl Directories {
         }
         let d = SeriesDirectory {
             through: s.through,
-            lost: lost_below(&self.lost, s.through),
+            lost: lost_below(s.lost.as_deref().unwrap_or(&self.start_lost), s.through),
             stamp: self.start.stamp,
             judged_at: s.judged_at,
             entries: s.entries,
@@ -786,6 +813,7 @@ impl Directories {
         self.series_entries = entries;
         self.backoff.remove(&Work::Tail);
         self.kept = None;
+        self.judged.written();
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
         self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);
