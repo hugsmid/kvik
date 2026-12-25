@@ -111,7 +111,7 @@ fn a_copy_of_a_compacted_tree_or_registry_file_is_a_warning_that_names_it() {
         let original =
             g.fs.paths()
                 .into_iter()
-                .filter_map(|p| Some(p.strip_prefix(&g.dir).ok()?.to_str()?.to_owned()))
+                .filter_map(|p| Some(p.strip_prefix(&g.dir).ok()?.to_str()?.replace('\\', "/")))
                 .find(|p| p.starts_with(dir) && p.ends_with(&format!(".{ext}")))
                 .unwrap();
         let path = format!("{dir}/{name}");
