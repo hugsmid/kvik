@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::recent::Unread;
 use super::*;
 use crate::durable::pass_missing::{chunks_now, file_of, pass_missing};
+use crate::durable::read::chunks::Chunks;
 use crate::durable::repair_copy::COPY_WAIT;
 
 /// How long a consumer that waits at a hole leaves the log unread.
@@ -292,5 +294,40 @@ impl Deliverer {
     /// Forgets the holes above `above`.
     pub(super) fn void_holes(&mut self, above: LogPos) {
         self.holes.met.retain(|h| h.0 <= above);
+    }
+}
+
+/// The positions from `at` on that the manifest records lost now.
+pub(super) fn lost_from(at: LogPos, ctx: &Ctx<'_>) -> Result<Vec<(LogPos, LogPos)>, Unread> {
+    let reader = crate::durable::start::log_reader(ctx.dir, ctx.env)
+        .map_err(|e| Unread::Failed(file_of(&e)))?;
+    let of = |l: &kvik_log::manifest::LostRange| (log_pos(l.first), log_pos(l.last));
+    let all = reader.lost_ranges().iter().map(of);
+    let from = all
+        .filter(|r| at <= r.1)
+        .map(|r| (r.0.max(at), r.1))
+        .collect();
+    let _ = reader.close();
+    Ok(from)
+}
+
+/// What the log holds of `first..=last`, a hole met on the way from `at` to `to`: `None` when it lies below, and the
+/// read goes on; else where the read ends, `None` for at `to`.
+pub(super) fn hole_ends(
+    (first, last): (LogPos, LogPos),
+    (at, to): (LogPos, LogPos),
+    chunks: &Chunks,
+) -> Option<Result<Option<LogPos>, Unread>> {
+    if last < at {
+        None
+    } else if first >= to {
+        Some(Ok(None))
+    } else if first > at {
+        Some(Ok(Some(first)))
+    } else if chunks.compacted(at) {
+        Some(Err(Unread::Below))
+    } else {
+        let found_at = chunks.found_at(first, last);
+        Some(Err(Unread::Owed { last, found_at }))
     }
 }

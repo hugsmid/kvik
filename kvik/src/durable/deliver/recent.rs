@@ -14,12 +14,12 @@ use kvik_log::content::Item;
 use kvik_log::reader::{FoundFact, ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
+use super::holes::{hole_ends, lost_from};
 use super::{Ctx, Deliverer, FactRec, next};
 use crate::durable::history::{Key, WINDOW_FACTS};
 use crate::durable::index::Stored;
 use crate::durable::keys::{Found, LocalFacts, OnLog};
 use crate::durable::loss::Latch;
-use crate::durable::manifest::log_pos;
 use crate::durable::pass_missing::{file_of, pass_missing};
 use crate::durable::read::chunks::Chunks;
 
@@ -547,20 +547,6 @@ pub(super) struct Span {
     pub(super) until: Option<LogPos>,
 }
 
-/// The positions from `at` on that the manifest records lost now.
-fn lost_from(at: LogPos, ctx: &Ctx<'_>) -> Result<Vec<(LogPos, LogPos)>, Unread> {
-    let reader = crate::durable::start::log_reader(ctx.dir, ctx.env)
-        .map_err(|e| Unread::Failed(file_of(&e)))?;
-    let of = |l: &kvik_log::manifest::LostRange| (log_pos(l.first), log_pos(l.last));
-    let all = reader.lost_ranges().iter().map(of);
-    let from = all
-        .filter(|r| at <= r.1)
-        .map(|r| (r.0.max(at), r.1))
-        .collect();
-    let _ = reader.close();
-    Ok(from)
-}
-
 /// What [`read_positions`] read, with a [`Span`]'s `after` and `until`.
 struct Read {
     facts: Vec<Stored>,
@@ -568,27 +554,6 @@ struct Read {
     until: Option<LogPos>,
     /// Positions from `at` on were passed that no batch held and no hole named.
     jumped: bool,
-}
-
-/// What the log holds of `first..=last`, a hole met on the way from `at` to `to`: `None` when it lies below, and the
-/// read goes on; else where the read ends, `None` for at `to`.
-fn hole_ends(
-    (first, last): (LogPos, LogPos),
-    (at, to): (LogPos, LogPos),
-    chunks: &Chunks,
-) -> Option<Result<Option<LogPos>, Unread>> {
-    if last < at {
-        None
-    } else if first >= to {
-        Some(Ok(None))
-    } else if first > at {
-        Some(Ok(Some(first)))
-    } else if chunks.compacted(at) {
-        Some(Err(Unread::Below))
-    } else {
-        let found_at = chunks.found_at(first, last);
-        Some(Err(Unread::Owed { last, found_at }))
-    }
 }
 
 /// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, the
