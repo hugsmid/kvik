@@ -39,10 +39,8 @@ pub(super) fn compacted(
     // Q-11597: the kept log alone cannot say which keys the released or torn prefix held.
     let latest = if below {
         let latest = released::compacted_latest(&*env.fs, dir, store_id)?;
-        for (&id, &t) in &latest {
-            let span = super::super::history::span_of(index.registry(), id);
-            decider.history.claim_through(id, t, span);
-        }
+        let span = |id| super::super::history::span_of(index.registry(), id);
+        decider.history.claim(&latest, span);
         Some(latest)
     } else {
         None

@@ -735,6 +735,7 @@ mod executor_recovery_loss;
 mod executor_reseal_premise;
 #[cfg(test)]
 mod export;
+mod gates;
 #[cfg(test)]
 mod image;
 #[cfg(test)]

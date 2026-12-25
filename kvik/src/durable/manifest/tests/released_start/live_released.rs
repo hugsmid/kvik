@@ -25,6 +25,7 @@ use crate::series::{ChangedAtKind, IntervalLength};
 use crate::store::Reader;
 use crate::types::Quality;
 
+mod directory;
 mod histories;
 
 type Answers = Vec<Result<Live, QueryError>>;
@@ -44,7 +45,7 @@ fn own(w: &Writer, ids: &[SeriesId]) -> Answers {
 }
 
 /// Runs `f` while the clock runs, as commits that follow one another closely wait on it, and gives the next ones room.
-fn ticking<T>(r: &Rig, f: impl FnOnce() -> T) -> T {
+pub(super) fn ticking<T>(r: &Rig, f: impl FnOnce() -> T) -> T {
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {

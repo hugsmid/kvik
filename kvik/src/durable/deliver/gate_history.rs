@@ -1,7 +1,8 @@
 //! The gates core's history reads on the durable backend (Q-1880, Q-2001): the series' facts at or before a position,
-//! read from the log, judged by the same rules as the tests' double ([`Replay`]).
+//! read from the log above C(g) and from the compacted files at or below it (Q-13612), judged by the same rules as the
+//! tests' double ([`Replay`]).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,6 +13,7 @@ use super::{Deliverer, next};
 use crate::durable::gates::core_value;
 use crate::durable::index::quality_out;
 use crate::durable::keys::OnLog;
+use crate::durable::read::chunks::Chunks;
 use crate::gates::{FactItem, History, HistoryError, Replay, SeriesParams, SeriesState};
 use crate::wfold::Sourced;
 
@@ -65,12 +67,14 @@ pub(super) fn fact_item(row: &kvik_log::facts::FactRow, d: &Deliverer) -> FactIt
     }
 }
 
-/// [`History`] over the deliverer's log: a series' facts read through the segment indexes (`format.md` A.8), once
+/// [`History`] over the deliverer's log and compacted files: a series' facts read through their indexes, once
 /// per series, position and window for the core call it serves, so a reseed reads each series once for all its gates
 /// (Q-2001). A read takes the facts from a window before the time asked about and answers from them only where
 /// the facts before it cannot change the answer; otherwise it widens the window, at last to the whole series.
 pub(super) struct LogHistory<'a> {
     d: &'a Deliverer,
+    /// The compacted files at the first window; `None` where the manifest cannot be read.
+    chunks: OnceCell<Option<Chunks>>,
     read: RefCell<HashMap<WindowKey, Option<Rc<Window>>>>,
     params: RefCell<HashMap<(SeriesId, Position), SeriesParams>>,
 }
@@ -95,6 +99,7 @@ impl<'a> LogHistory<'a> {
     pub(super) fn new(d: &'a Deliverer) -> Self {
         LogHistory {
             d,
+            chunks: OnceCell::new(),
             read: RefCell::default(),
             params: RefCell::default(),
         }
@@ -113,21 +118,31 @@ impl<'a> LogHistory<'a> {
         }
         #[cfg(test)]
         self.d.gate_reads.set(self.d.gate_reads.get() + 1);
-        let unreadable = || HistoryError("the log could not be read".into());
+        let unreadable = || HistoryError("the log or a compacted file could not be read".into());
         self.d.slow.set(self.d.slow.get() + 1);
         let upto = log_pos(through);
+        let files = self.d.chunks.borrow();
+        let chunks = self.chunks.get_or_init(|| files.chunks());
+        let chunks = chunks.as_ref().ok_or_else(unreadable)?;
         let mut reader = self.d.local().ok_or_else(unreadable)?;
         let mut on = OnLog {
             reader: &mut reader,
             lost: &self.d.damaged,
             latch: &self.d.latch,
         };
-        let facts = on
-            .within(series.0, lo, i64::MAX, None, upto)
+        let (span, all) = ((lo, i64::MAX), (None, upto));
+        let mut facts = on
+            .within(series.0, span, all, chunks)
             .ok_or_else(unreadable)?;
+        let compacted = files.within(chunks, series.0, span, all);
+        facts.extend(compacted.ok_or_else(unreadable)?);
+        facts.sort_by_key(|f| f.position);
         // Whether a fact before the window may be committed after its first (a backfill it cannot see), and whether
         // any fact is before it at all.
-        let before = |on: &mut OnLog, above| on.any(series.0, i64::MIN, lo - 1, above, upto);
+        let before = |on: &mut OnLog, above| {
+            let (span, at) = ((i64::MIN, lo - 1), (above, upto));
+            on.any(series.0, span, at, chunks) || files.any(chunks, series.0, span, at)
+        };
         let (backfilled, whole) = match facts.first() {
             _ if lo == i64::MIN => (false, true),
             None => (false, !before(&mut on, None)),

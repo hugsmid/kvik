@@ -664,3 +664,59 @@ fn a_batch_that_reaches_into_a_recorded_range_stops_the_fold() {
         }
     }
 }
+
+/// Q-13609; the mark lasts in the file too, where it stands until a fact later than the write time.
+#[test]
+fn a_state_with_unread_facts_is_unsure_until_a_later_good_fact() {
+    use kvik_log::directory::{Frame, series::SeriesDirectory};
+
+    let now = T0 + 20 * S;
+    let fact = |seconds: i64, quality| FactRow {
+        series_id: 1,
+        t: T0 + seconds * S,
+        quality,
+        flags: FactFlags::default(),
+        value: Value::F64(1.0f64.to_bits()),
+        changed_at: None,
+    };
+    let mut unread = State::default();
+    unread.unread_to(T0 + 10 * S, now);
+    let entry = unread.entry(1, true);
+    assert_eq!(
+        (entry.candidate, entry.candidate_unsure, entry.latest_t),
+        (None, true, Some(T0 + 10 * S))
+    );
+    let frame = Frame {
+        generation: 1,
+        file_id: 1,
+        written_at: now,
+    };
+    let file = SeriesDirectory {
+        through: at(5),
+        lost: 0,
+        stamp: None,
+        judged_at: now,
+        entries: vec![entry],
+    };
+    let bytes = file.encode(frame, [7; 16]).unwrap();
+    let (_, read) = SeriesDirectory::decode(&bytes, &[7; 16]).unwrap();
+    assert_eq!(read.entries, [entry]);
+
+    let continued = State::of_entry(&read.entries[0], now);
+    for (mut st, clears) in [(unread, 11), (continued, 21)] {
+        assert_eq!((st.candidate(), st.unsure()), (None, true));
+        let ahead = T0 + 60 * S;
+        let mut apply = |k: u64, f: FactRow| {
+            st.apply(&f, at(k), now, false, ahead);
+            (st.candidate().map(|c| c.t), st.unsure())
+        };
+        let last = T0 + (clears - 1) * S;
+        assert_eq!(
+            apply(6, fact(clears - 1, Quality::Good)),
+            (Some(last), true)
+        );
+        assert_eq!(apply(7, fact(clears, Quality::Bad)), (Some(last), true));
+        let later = Some(T0 + clears * S);
+        assert_eq!(apply(8, fact(clears, Quality::Good)), (later, false));
+    }
+}

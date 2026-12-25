@@ -1,8 +1,14 @@
 //! What a run knows of a lost file's rows once the file is back, when it was opened while the file was lost and
 //! without a series directory (Q-13257).
 
+use std::sync::atomic::AtomicBool;
+
+use kvik_log::fs::FaultOp;
+
+use super::super::start::link_and_replace;
 use super::*;
 use crate::durable::live;
+use crate::durable::pause::{Hooked, Point};
 use crate::read::Live;
 
 /// Past the window of facts kept in memory for the duplicate check.
@@ -64,6 +70,7 @@ fn unseeded(r: &Rig, source: &Arc<Fake>) -> Arc<Writer> {
 struct Running {
     r: Rig,
     f: FileDescription,
+    plain: Vec<u8>,
     source: Arc<Fake>,
     w: Arc<Writer>,
     main: SeriesId,
@@ -72,7 +79,7 @@ struct Running {
 
 fn opened_while_lost(name: &str, before: Option<i64>) -> Running {
     let (r, f, plain) = copy_of(quiet_store(name), true);
-    let source = Fake::new(plain);
+    let source = Fake::new(plain.clone());
     source.set(Answer::Unreachable);
     let w = open_with(&r, &source);
     if let Some(t) = before {
@@ -87,6 +94,7 @@ fn opened_while_lost(name: &str, before: Option<i64>) -> Running {
     Running {
         r,
         f,
+        plain,
         source,
         w,
         main,
@@ -136,32 +144,126 @@ fn row(t: i64, text: &str) -> (i64, String) {
     (t, text.into())
 }
 
-/// Q-13257: the listing tells the running duplicate check nothing. The second fact stays for good, and outranks its
-/// equal.
+fn texts(r: &Rig, id: SeriesId, view: View) -> Vec<(i64, String)> {
+    rows(&open_reader(r), id, view)
+}
+
+/// Q-13257.
 #[test]
-fn a_run_opened_while_a_file_was_lost_takes_its_key_again_until_the_next_open() {
-    for resent in [true, false] {
-        let l = opened_while_lost(&format!("back-running-{resent}"), None);
-        l.swap();
-        if resent {
-            assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 1, "taken again");
-            // Below the series' newest fact in the kept log, and within the window.
-            assert_eq!(put(&l.w, l.main, 0, "SEG-0"), 1, "taken again");
-            assert_eq!(l.slow_path(), 0, "neither key was looked up");
-            assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 0, "only once");
+fn a_run_opened_while_a_file_was_lost_drops_a_resend_once_the_file_is_listed() {
+    let l = opened_while_lost("back-running-resend", None);
+    l.swap();
+    // The second below the series' newest fact in the kept log, and within the window.
+    assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 0);
+    assert_eq!(put(&l.w, l.main, 0, "SEG-0"), 0);
+    assert_eq!(l.slow_path(), 2, "both were looked up");
+    l.w.shutdown().unwrap();
+    let w = open_with(&l.r, &l.source);
+    assert!(!w.stats().ingest.start_seeded, "Q-12881");
+    assert_eq!(put(&w, l.quiet, 5, "QUIET"), 0);
+    assert_eq!(put(&w, l.main, 0, "SEG-0"), 0);
+    assert_eq!(texts(&l.r, l.quiet, View::History), [row(5, "QUIET")]);
+    w.shutdown().unwrap();
+}
+
+/// Q-13611: the later of the two equal facts is the current one.
+#[test]
+fn a_fact_resent_while_its_file_was_lost_stays_recorded_twice() {
+    let l = opened_while_lost("back-running-twice", None);
+    assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 1);
+    l.swap();
+    assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 0, "only once");
+    l.w.shutdown().unwrap();
+    let twice = [row(5, "QUIET"), row(5, "QUIET")];
+    assert_eq!(texts(&l.r, l.quiet, View::History), twice);
+    assert_eq!(texts(&l.r, l.quiet, View::Current), [row(5, "QUIET")]);
+}
+
+/// The swap stopped before its records, so the start lists the file, after it read what the kept log holds.
+#[test]
+fn a_start_that_lists_the_file_again_drops_a_resend_too() {
+    let l = opened_while_lost("back-running-start", None);
+    let epoch = quarantine_epoch(&l.w, &l.f).unwrap();
+    l.w.shutdown().unwrap();
+    link_and_replace(&l.r, &l.f, epoch, Some(&l.plain));
+    let w = unseeded(&l.r, &l.source);
+    assert!(!records(&l.r).is_lost_file(l.f.file_ref()));
+    assert_eq!(put(&w, l.quiet, 5, "QUIET"), 0);
+    assert_eq!(put(&w, l.main, 0, "SEG-0"), 0);
+    assert_eq!(w.stats().ingest.slow_path, 2);
+    w.shutdown().unwrap();
+}
+
+/// Swaps the copy in and runs `f` once, on the listing thread, at `point`.
+fn swap_with(l: &Running, point: Point, f: impl Fn(&Arc<Writer>) + Send + Sync + 'static) {
+    let w = Arc::downgrade(&l.w);
+    let ran = Arc::new(AtomicBool::new(false));
+    let once = ran.clone();
+    let hooked = Hooked::new(&l.r.dir, point, move || {
+        if !once.swap(true, AtomicOrdering::SeqCst) {
+            f(&w.upgrade().unwrap());
         }
-        l.w.shutdown().unwrap();
-        let w = open_with(&l.r, &l.source);
-        assert!(!w.stats().ingest.start_seeded, "Q-12881");
-        assert_eq!(put(&w, l.quiet, 5, "QUIET"), 0, "resent: {resent}");
-        assert_eq!(put(&w, l.main, 0, "SEG-0"), 0, "resent: {resent}");
-        let reader = open_reader(&l.r);
-        let kept = if resent { 2 } else { 1 };
-        let quiet = |view| rows(&reader, l.quiet, view);
-        assert_eq!(quiet(View::History), vec![row(5, "QUIET"); kept]);
-        assert_eq!(quiet(View::Current), [row(5, "QUIET")]);
-        w.shutdown().unwrap();
+    });
+    l.swap();
+    drop(hooked);
+    assert!(ran.load(AtomicOrdering::SeqCst));
+}
+
+/// The key has two facts in the log when it is looked up without the file, so the decisions keep its history.
+#[test]
+fn a_key_decided_slowly_while_the_file_is_listed_is_a_duplicate_afterwards() {
+    let l = opened_while_lost("back-running-slow", None);
+    assert_eq!(put(&l.w, l.quiet, 5, "OTHER"), 1);
+    let (quiet, looked) = (l.quiet, l.slow_path());
+    swap_with(&l, Point::Relisting, move |w| {
+        assert_eq!(put(w, quiet, 5, "ANOTHER"), 1);
+        assert_eq!(w.stats().ingest.slow_path, looked + 1);
+    });
+    for text in ["QUIET", "OTHER", "ANOTHER"] {
+        assert_eq!(put(&l.w, l.quiet, 5, text), 0, "{text}");
     }
+    l.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_resend_right_after_the_record_that_lists_the_file_is_a_duplicate() {
+    let l = opened_while_lost("back-running-record", None);
+    let quiet = l.quiet;
+    swap_with(&l, Point::Relisted, move |w| {
+        assert_eq!(put(w, quiet, 5, "QUIET"), 0);
+    });
+    l.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_listing_that_fails_changes_no_decision() {
+    let l = opened_while_lost("back-running-fails", None);
+    l.source.set(Answer::Copy);
+    assert!(matches!(step(&l.w), CopyStep::Fetched { .. }));
+    let copy = tmp(&l.r, &l.f);
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    l.r.fs
+        .fail_nth(FaultOp::Read, name, 0, std::io::ErrorKind::Other);
+    assert!(matches!(step(&l.w), CopyStep::Waiting { .. }));
+    assert!(records(&l.r).is_lost_file(l.f.file_ref()));
+    assert_eq!(put(&l.w, l.main, 0, "SEG-0"), 1, "as while it is lost");
+    assert_eq!(l.slow_path(), 0);
+    l.r.clock.advance(COPY_WAIT);
+    l.swap();
+    assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 0);
+    l.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_fact_newer_than_the_file_still_takes_the_fast_path_after_the_listing() {
+    let l = opened_while_lost("back-running-newer", None);
+    l.swap();
+    assert_eq!(put(&l.w, l.main, 1_000, "ABOVE"), 0, "in the window");
+    assert_eq!(put(&l.w, l.main, 1_001, "NEW"), 1);
+    assert_eq!(put(&l.w, l.quiet, 6, "NEW"), 1);
+    assert_eq!(put(&l.w, l.quiet, 6, "NEW"), 0);
+    assert_eq!(l.slow_path(), 0);
+    l.w.shutdown().unwrap();
 }
 
 /// Such a key is looked up in the files listed at the call.

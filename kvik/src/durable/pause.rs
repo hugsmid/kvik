@@ -39,6 +39,10 @@ pub(crate) enum Point {
     ShutdownStopped,
     /// In a live session's `next`, with nothing to hand out, before it waits to be rung.
     NextWaits,
+    /// In the listing of a lost file whose copy is back, the duplicate check told of it, before the record.
+    Relisting,
+    /// In the same, right after the record.
+    Relisted,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -68,6 +72,22 @@ fn arm(dir: &Path, point: Point, hook: Hook) {
 
 fn disarm(dir: &Path, point: Point) {
     lock(&HOOKS).retain(|(d, p, _)| !(d == dir && *p == point));
+}
+
+/// Runs a hook on every thread that reaches the point until dropped.
+pub(crate) struct Hooked(PathBuf, Point);
+
+impl Hooked {
+    pub(crate) fn new(dir: &Path, point: Point, hook: impl Fn() + Send + Sync + 'static) -> Hooked {
+        arm(dir, point, Arc::new(hook));
+        Hooked(dir.to_path_buf(), point)
+    }
+}
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        disarm(&self.0, self.1);
+    }
 }
 
 /// A one-shot pause: the first thread to reach the point stops there until [`Gate::release`].

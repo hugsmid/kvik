@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use kvik_log::reader::{FoundFact, LogReader, Wanted, Within};
+use kvik_log::reader::{FoundFact, LogReader, Lookup, Wanted, Within};
 use kvik_log::writer::Position as LogPos;
 
 use super::history::Key;
@@ -202,60 +202,70 @@ impl OnLog<'_> {
 }
 
 impl OnLog<'_> {
-    /// The series' facts with `t` in `from..=to` at positions above `above` and at or below `upto`, in position order;
-    /// none when a place that may hold one could not be read.
+    /// The series' facts with `t` in `from..=to` at positions above `above`, at or below `upto` and above C(g) of
+    /// `chunks`, in position order; none when a place that may hold one could not be read.
     pub(crate) fn within(
         &mut self,
         series: u32,
-        from: i64,
-        to: i64,
-        above: Option<kvik_log::writer::Position>,
-        upto: kvik_log::writer::Position,
+        (from, to): (i64, i64),
+        (above, upto): (Option<LogPos>, LogPos),
+        chunks: &Chunks,
     ) -> Option<Vec<FoundFact>> {
-        let wanted = [Wanted {
-            series_id: series,
-            from,
-            to,
-        }];
-        let within = kvik_log::reader::Within {
-            above,
-            upto: Some(upto),
-            ..kvik_log::reader::Within::default()
-        };
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        let l = self.reader.lookup_within(&wanted, &skipped, within).ok()?;
-        let mut facts = l.facts;
+        let mut facts = Vec::new();
+        for (above, upto) in chunks.tail_spans(above, upto) {
+            let within = Within {
+                above,
+                upto: Some(upto),
+                ..Within::default()
+            };
+            let l = self.lookup_above(series, (from, to), within, chunks)?;
+            if !l.complete[0] || l.overflowed {
+                return None;
+            }
+            facts.extend(l.facts);
+        }
         facts.sort_by_key(|f| f.position);
-        (l.complete[0] && !l.overflowed).then_some(facts)
+        Some(facts)
     }
 
     /// Whether [`OnLog::within`] may find a fact: it keeps none, and says yes when a place could not be read.
     pub(crate) fn any(
         &mut self,
         series: u32,
-        from: i64,
-        to: i64,
-        above: Option<kvik_log::writer::Position>,
-        upto: kvik_log::writer::Position,
+        span: (i64, i64),
+        (above, upto): (Option<LogPos>, LogPos),
+        chunks: &Chunks,
     ) -> bool {
+        chunks
+            .tail_spans(above, upto)
+            .into_iter()
+            .any(|(above, upto)| {
+                let within = Within {
+                    budget: 1,
+                    above,
+                    upto: Some(upto),
+                    expect: 0,
+                };
+                self.lookup_above(series, span, within, chunks)
+                    .is_none_or(|l| l.overflowed || !l.complete[0] || !l.facts.is_empty())
+            })
+    }
+
+    fn lookup_above(
+        &mut self,
+        series_id: u32,
+        (from, to): (i64, i64),
+        within: Within,
+        chunks: &Chunks,
+    ) -> Option<Lookup> {
         let wanted = [Wanted {
-            series_id: series,
+            series_id,
             from,
             to,
         }];
-        let within = kvik_log::reader::Within {
-            budget: 1,
-            above,
-            upto: Some(upto),
-            expect: 0,
-        };
         let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup_within(&wanted, &skipped, within) {
-            Ok(l) => l.overflowed || !l.complete[0] || !l.facts.is_empty(),
-            Err(_) => true,
-        }
+        let skipped = |f, a, z| chunks.below(f) || OnLog::skip(lost, latch, f, a, z);
+        self.reader.lookup_within(&wanted, &skipped, within).ok()
     }
 }
 

@@ -12,7 +12,7 @@
 //! A range found lost while the store is open is taken in by [`Decider::settle`] (Q-921 to Q-923); the durable
 //! fixes' decider, which keeps every fact with its position, is the oracle the differential test holds this one to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kvik_log::content::Item;
 use kvik_log::entries::{
@@ -202,6 +202,12 @@ impl Decider {
             self.history.forget_shown();
         }
         seen
+    }
+
+    /// Takes that a compacted file may hold a fact of each series of `newest` up to its `t`.
+    pub(crate) fn claim(&mut self, newest: &BTreeMap<u32, i64>) {
+        let registry = &self.registry;
+        self.history.claim(newest, |id| span_of(registry, id));
     }
 
     fn lose(&mut self, first: LogPos, last: LogPos) {

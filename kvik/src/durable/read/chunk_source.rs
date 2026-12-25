@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kvik_chunk::file::{CompactedFile, Fact, FileElement, FileError, Identity, ReadAt, TimedFact};
+use kvik_chunk::file::{
+    CompactedFile, Fact, FileElement, FileError, Identity, IndexEntry, ReadAt, TimedFact,
+};
 use kvik_files::desc::FileClass;
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType, flag};
 use kvik_log::fs::{Fs, FsFile, OpenMode};
@@ -536,16 +538,39 @@ fn open_live(
     f: &LiveFile,
 ) -> Result<(PathBuf, Opened), (PathBuf, FileError)> {
     let path = final_path(dir, f.generation, f.file_id);
-    let file = fs
-        .open(&path, OpenMode::Read)
-        .map_err(|e| (path.clone(), FileError::Io(e)))?;
-    let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
     let id = Identity {
         store_id,
         generation: f.generation,
         file_id: f.file_id,
     };
-    Ok((path, CompactedFile::open(At(file, len), &id, None)))
+    match open_at(fs, &path, &id) {
+        Ok(cf) => Ok((path, cf)),
+        Err(e) => Err((path, FileError::Io(e))),
+    }
+}
+
+fn open_at(fs: &dyn Fs, path: &Path, id: &Identity) -> io::Result<Opened> {
+    let file = fs.open(path, OpenMode::Read)?;
+    let len = file.len()?;
+    Ok(CompactedFile::open(At(file, len), id, None))
+}
+
+/// The greatest `t` of each series of the compacted file `id` at `path`, listed or not, from its index.
+pub(crate) fn newest_at(
+    fs: &dyn Fs,
+    path: &Path,
+    id: &Identity,
+) -> Result<BTreeMap<u32, i64>, FileError> {
+    let mut out = BTreeMap::new();
+    raise(&mut out, open_at(fs, path, id)??.index()?);
+    Ok(out)
+}
+
+fn raise(newest: &mut BTreeMap<u32, i64>, index: Vec<IndexEntry>) {
+    for e in index {
+        let t = newest.entry(e.series_id).or_insert(e.max_t);
+        *t = (*t).max(e.max_t);
+    }
 }
 
 pub(crate) type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
@@ -599,8 +624,8 @@ pub(crate) fn latest_by_series(
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
-) -> Result<std::collections::BTreeMap<u32, i64>, (PathBuf, FileError)> {
-    let mut out = std::collections::BTreeMap::new();
+) -> Result<BTreeMap<u32, i64>, (PathBuf, FileError)> {
+    let mut out = BTreeMap::new();
     for f in chunks.files() {
         let (path, cf) = open_live(fs, dir, store_id, f)?;
         let index = match cf.and_then(|cf| cf.index()) {
@@ -608,10 +633,7 @@ pub(crate) fn latest_by_series(
             Err(e) if damaged(&e) => continue,
             Err(e) => return Err((path, e)),
         };
-        for e in index {
-            let t = out.entry(e.series_id).or_insert(e.max_t);
-            *t = (*t).max(e.max_t);
-        }
+        raise(&mut out, index);
     }
     Ok(out)
 }

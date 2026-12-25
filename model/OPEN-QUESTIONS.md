@@ -364,6 +364,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
 | Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
+| Q-13608 | §7 Readers; §2.3 Live state; Q-1004 | The live state of a series whose newest fact the reader did not fold (lead's default, open) |
+| Q-13609 | §7 Readers; `format.md` A.18 | The series directory of a run that started from the log over a released prefix (lead's default, open) |
+| Q-13610 | §2.2; `api.md` Series | What `SeriesInfo` says of released facts (lead's default, open) |
+| Q-13611 | §2.4; §8 Self-repair; Q-13257 | A fact resent while its file was recorded lost (lead's default, open) |
+| Q-13612 | §6 Gates, Resume; Q-2001 | A gate's history over a released prefix (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15711,29 +15716,28 @@ every open: each of two opens after a checkpoint had cleared the marks owed them
 **Settle by.** The API freeze.
 
 ## Q-13257 — The latest values and claims of a run that began while the file was lost (lead)
-Lead, correctness. A store is opened while file 9 is recorded lost and starts from the kept log, so its latest values
-and its record of which keys exist are built without the file's rows. Hours later the file is listed again. Does this
-run learn of the rows?
-**Measured.** Queries of facts return the rows at once, in every reader. The rest does not learn of them:
-- **The writer's duplicate check.** A resend of a fact of the file is recorded a second time where the kept log holds
-  no fact of the series at or after its time, or where it lies in the 15 minutes before the series' newest, which the
-  check keeps in memory. An older key is looked up in the files and is a duplicate from the listing on, and so is every
-  key in a run opened before the loss. From the next open each is a duplicate again. The second fact stays for good: the
-  history holds two equal facts of the key, the current view one, the later.
-- **Latest values.** For a series whose newest fact only the file holds, the store's own reader, a reader opened before
-  the listing and one opened after it gave no live state, or an older fact as the latest, also after the next open: the
-  latest values were folded from the kept log alone. A store that never lost a file gave the same answer once its
-  segments were released and it had no series directory.
-**Provisional default.** The latest values are taken from the compacted files where the kept log and the series
-directory have none, from the listing on (applied, Q-13608). The duplicate check stays so: no fact is lost, and
-`api.md` says it (Health and statistics, `Closed`). Alternative: at the listing it notes each series of the file with
-its newest time, as a start does for the files listed then, so that every key of it is looked up.
-**Pinned by.** `released_start/copy_repair/lost_back/running.rs`
-`a_run_opened_while_a_file_was_lost_takes_its_key_again_until_the_next_open`,
-`a_key_below_the_window_is_a_duplicate_as_soon_as_its_file_is_back`,
-`a_run_opened_before_the_loss_drops_a_replay_once_the_file_is_back` and
+Lead, correctness. Settled. A store is opened while file 9 is recorded lost and starts from the kept log, so its latest
+values and its record of which keys exist are built without the file's rows. Hours later the file is listed again. Does
+this run learn of the rows? Queries of facts return them at once, in every reader; the rest did not learn of them:
+- **The writer's duplicate check.** A resend of a fact of the file was recorded a second time, for good, where the kept
+  log held no fact of the series at or after its time, or where it lay in the 15 minutes the check keeps in memory.
+- **Latest values.** For a series whose newest fact only the file holds there was no live state, or an older fact as the
+  latest, also after the next open. A store that never lost a file gave the same answer once its segments were released
+  and it had no series directory.
+**Ruling.** Both learn of them.
+- Before the record that lists the file again, by the running store or by a start, the duplicate check notes each series
+  of the file with its newest time, as a start does for the files listed then, and once more after the record, as a call
+  decided between the two may have looked a key up without the file. Every key at or below that time is then looked up in
+  the log and the files; a newer one is decided from memory as before. A file whose index cannot be read is not listed
+  again. A resend from before the listing is Q-13611.
+- The latest values are taken from the compacted files where the kept log and the series directory have none, from the
+  listing on (Q-13608).
+**Pinned by.** `released_start/copy_repair/lost_back/running.rs`, among them
+`a_run_opened_while_a_file_was_lost_drops_a_resend_once_the_file_is_listed`,
+`a_start_that_lists_the_file_again_drops_a_resend_too`,
+`a_key_decided_slowly_while_the_file_is_listed_is_a_duplicate_afterwards`,
+`a_resend_right_after_the_record_that_lists_the_file_is_a_duplicate` and
 `the_latest_value_of_a_series_only_the_file_holds_is_served_once_the_file_is_listed`.
-**Settle by.** The API freeze.
 
 ## Q-13258 — Aggregates between the listing and the next checkpoint (lead)
 Lead, correctness. A file is listed again. Until the next checkpoint the tree still serves its days without the file's
@@ -15814,7 +15818,9 @@ released, and a reader that continued it gave none for them.
 read from the files' indexes, until a later good fact; a file whose index cannot be read leaves the run without a
 series directory. Alternative: the start reads the facts and folds them, so that the next reader has nothing to look
 up; where a start does so, that replaces the marks. A directory written before this is not detected.
-**Pinned by.** `live_after_a_restart_over_a_released_prefix_is_as_before_the_release`.
+A marked series has no last arrival in the directory, so the next start asks the log for it.
+**Pinned by.** `live_after_a_restart_over_a_released_prefix_is_as_before_the_release` and
+`released_start/live_released/directory.rs`.
 **Settle by.** The first release that can release log segments.
 
 ## Q-13610 — What `SeriesInfo` says of released facts (lead)
@@ -15823,3 +15829,25 @@ indexes (Q-13608), but not which of them count for the lateness reference, nor h
 **Provisional default (applied).** `latest_t` counts them; the lateness reference stays the kept log's. Alternative: read
 the facts for both.
 **Settle by.** The API freeze.
+
+## Q-13611 — A fact resent while its file was recorded lost (lead)
+Lead, correctness. A file is recorded lost and a source sends one of its facts again. The store cannot know the fact, so
+it records it. Then the file is listed again. The history holds two equal facts of the key.
+**Provisional default (applied).** Both stay: the later one is the current fact and has the same value, and a recorded
+fact is never withdrawn. From the listing on a third is a duplicate. A call decided before the listing counts as sent
+while the file was lost. Alternative: a compaction of the two facts drops the later one, which changes the history a
+reader has already seen.
+**Pinned by.** `a_fact_resent_while_its_file_was_lost_stays_recorded_twice`.
+**Settle by.** The API freeze.
+
+## Q-13612 — A gate's history over a released prefix (lead)
+Lead, correctness. A gate that is watched anew, or that cannot replay from its checkpoint, starts from the history of its
+series. The deliverer read that history from the log alone, so a series whose newest fact lay in a released segment
+looked as if it had none, and the gate started without its state.
+**Provisional default (applied).** The history is read from the log above the compacted mark and from the compacted files
+at or below it. A call that reads history reads the manifest once, and opens only the files that may hold a fact it asks
+for. A file that cannot be read fails the read, which counts in
+`gate_errors` and leaves the gates without a state, as a log that cannot be read does; it is never an absent fact.
+Alternative: the gate starts from the kept log and its first transition says that the state before it is not known.
+**Pinned by.** `released_start/gates.rs`.
+**Settle by.** The first release that can release log segments.

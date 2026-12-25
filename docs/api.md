@@ -980,9 +980,9 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // manifest record. LossState, Closed, LossReport.state (Copying by the writer, once a copy has
 // answered in this run, Q-12877; Closed(Restored) with the whole range, Q-12878), RepairConfig with
 // repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. Queries of
-// facts return the rows of a loss closed as Restored at once, but a run that was opened while the file was lost may
-// record a resent fact of it once more until the next open (Q-13257); `live` takes a newest value only that file holds
-// from the listing on. The engine
+// facts return the rows of a loss closed as Restored at once, `live` counts them, and a fact of it sent again is a
+// duplicate, also in a run opened while the file was lost (Q-13257). One sent again while the file was lost stays
+// recorded twice (Q-13611). The engine
 // writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891) and of outcome 1 (also
 // after the swap that brings the last file back, Q-249); ResendRequest (series
 // always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose

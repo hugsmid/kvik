@@ -1,11 +1,14 @@
 //! A file recorded lost whose copy answers after all (Q-12876): the swap on its retired name, the record that lists
 //! it again, and the closing record of outcome 1 (`spec.md` §8 Self-repair, `format.md` A.14 and A.18).
 
+use kvik_chunk::file::{FileError, Identity};
 use kvik_files::catalogue::RestoredLoss;
 use kvik_files::record::{OUTCOME_RESTORED, Publish};
 
+use super::super::loss::Newest;
 use super::super::loss::stage::Held;
 use super::super::manifest::DriveError;
+use super::super::read::chunk_source::newest_at;
 use super::super::repair::driver::close_with;
 use super::super::tree::{Dirty, Relisted};
 use super::*;
@@ -33,6 +36,7 @@ pub(super) fn relist_check(
 pub(crate) struct MadeWithout {
     pub(crate) fs: Arc<dyn Fs>,
     pub(crate) dir: std::path::PathBuf,
+    pub(crate) store_id: [u8; 16],
     pub(crate) fold: Arc<super::super::derived::SeriesFold>,
     pub(crate) dirty: Arc<Dirty>,
 }
@@ -45,22 +49,41 @@ impl MadeWithout {
         kvik_log::directory::mark_series_void(&*self.fs, &self.dir)?;
         Ok(Voided(self))
     }
+
+    /// The greatest `t` of each series of file `desc`, whose clean copy is at `path`: what the running duplicate check
+    /// is told before the file is listed again (Q-13257).
+    pub(super) fn newest(&self, desc: &FileDescription, path: &Path) -> Result<Newest, FileError> {
+        let id = Identity {
+            store_id: self.store_id,
+            generation: desc.generation,
+            file_id: desc.file_id,
+        };
+        newest_at(&*self.fs, path, &id)
+    }
 }
 
 /// The series directories are void: a file may be listed again.
 pub(super) struct Voided<'a>(&'a MadeWithout);
 
-/// Lists `desc` again, its copy in place, then clears finding `epoch` by outcome 5 and lets the file serve; the
-/// epoch of the last record. In this order a start between the two still finds the finding its kept file names.
+/// Lists `desc` again, its copy in place and `newest` its series, then clears finding `epoch` by outcome 5 and lets the
+/// file serve; the epoch of the last record. In this order a start between the two still finds the finding its kept
+/// file names. The duplicate check is told before the record and after it, written or not ([`Latch::take_claims`]).
 pub(super) fn list_again(
     m: &mut StoreManifest,
     latch: &Latch,
     voided: &Voided<'_>,
-    desc: &FileDescription,
+    (desc, newest): (&FileDescription, Newest),
     epoch: u64,
     wall: i64,
 ) -> Result<u64, DriveError> {
-    let listed = m.append(relist(desc), wall)?;
+    latch.claim(newest);
+    #[cfg(test)]
+    super::super::pause::at(&voided.0.dir, super::super::pause::Point::Relisting);
+    let listed = m.append(relist(desc), wall);
+    #[cfg(test)]
+    super::super::pause::at(&voided.0.dir, super::super::pause::Point::Relisted);
+    latch.claims_settled();
+    let listed = listed?;
     let owed = Relisted::of(m.appender().catalogue(), desc.file_ref(), listed);
     voided.0.dirty.relist([owed]);
     let e = m.append(clearing(desc.file_ref(), epoch, OUTCOME_FROM_COPY), wall)?;
@@ -84,11 +107,15 @@ pub(super) fn roll_forward(
     if !(swapped && clean && open) || relist_check(m, desc, wall).is_err() {
         return Ok(());
     }
-    // Not voided, the file stays a candidate: its copy is asked for again.
+    // Its index unread or the directories not voided, the file stays a candidate: its copy is asked for again.
+    let n = final_path(&made.dir, desc.generation, desc.file_id);
+    let Ok(newest) = made.newest(desc, &n) else {
+        return Ok(());
+    };
     let Ok(voided) = made.void_directories() else {
         return Ok(());
     };
-    list_again(m, latch, &voided, desc, epoch, wall)
+    list_again(m, latch, &voided, (desc, newest), epoch, wall)
         .map(|_| ())
         .map_err(io::Error::other)
 }

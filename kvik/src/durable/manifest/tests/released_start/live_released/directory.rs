@@ -1,0 +1,114 @@
+//! The series directory a run writes that started from the log over a released prefix (Q-13609).
+
+use kvik_chunk::file::{CompactedFile, Identity};
+
+use super::super::replay::await_series_directory;
+use super::*;
+
+/// A [`quiet_store`] opened without a series directory after the release, with `older` a kept fact older than each
+/// released one, that wrote a directory, and opened again on that directory.
+fn on_its_directory(name: &str, n: usize, older: bool) -> (Rig, Arc<Writer>, Vec<SeriesId>) {
+    let (r, w, main, ids) = quiet_store(name, n);
+    release(&r, &w, main);
+    if older {
+        ticking(&r, || {
+            for id in &ids {
+                emit(&w, *id, -1, "OLDER");
+            }
+        });
+    }
+    let w = restart(&r, w, false);
+    ticking(&r, || emit(&w, main, 1_001, "RUN"));
+    let durable = w.log().as_ref().unwrap().stats().durable;
+    await_series_directory(&r, &w, durable);
+    let w = restart(&r, w, true);
+    (r, w, ids)
+}
+
+#[test]
+fn the_directory_of_an_unseeded_start_over_a_released_prefix_never_hides_a_released_fact() {
+    for (n, older) in [(1, false), (1, true), (100, false), (100, true)] {
+        let what = format!("n {n}, older {older}");
+        let (r, w, ids) = on_its_directory(&format!("live-directory-{n}-{older}"), n, older);
+        let want: Vec<_> = (0..n as i64)
+            .map(|k| note(k, &format!("QUIET-{k}")))
+            .collect();
+        let got = |a: Answers| a.iter().map(value).collect::<Vec<_>>();
+        let new = open_reader(&r);
+        for _ in 0..2 {
+            assert_eq!(got(own(&w, &ids)), want, "{what}, own");
+            assert_eq!(got(answers(&new, &ids)), want, "{what}, new");
+        }
+        assert!(durable(&new).seeded(), "{what}");
+        w.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_resend_after_a_seeded_start_on_that_directory_is_a_duplicate() {
+    let (_, w, ids) = on_its_directory("live-directory-resend", 3, false);
+    for (t, id) in ids.iter().enumerate() {
+        let text = Value::Text(format!("QUIET-{t}").into());
+        let resent = Reading::new(*id, Timestamp(t as i64), text);
+        let Emitted::Ready(ack) = w.emit(&[resent], Intent::Normal, true).unwrap() else {
+            panic!("series {t} recorded again");
+        };
+        assert_eq!(ack.recorded(), 0);
+    }
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn an_unread_series_has_no_last_arrival_at_the_next_seeded_start() {
+    let (_, w, ids) = on_its_directory("live-directory-arrival", 2, false);
+    let hub = w.hub().unwrap();
+    let arrival = |id: SeriesId| hub.run(move |d, _| d.arrival_taken(id.0));
+    assert_eq!(
+        ids.iter().map(|id| arrival(*id)).collect::<Vec<_>>(),
+        [None; 2]
+    );
+    assert!(arrival(kept(&ids)).is_some_and(|t| t > 0));
+    w.shutdown().unwrap();
+}
+
+/// Damages one byte of `f` that only a read of its series index meets; whether it has one, as a file without facts has
+/// none.
+fn damage_index(r: &Rig, store_id: [u8; 16], f: &FileDescription) -> bool {
+    let path = final_path(&r.dir, f.generation, f.file_id);
+    let id = Identity {
+        store_id,
+        generation: f.generation,
+        file_id: f.file_id,
+    };
+    let mut bytes = r.fs.read(&path).unwrap();
+    let at = (0..bytes.len()).rev().find(|&at| {
+        bytes[at] ^= 1;
+        let index_alone = CompactedFile::open(&bytes[..], &id, None)
+            .is_ok_and(|cf| cf.entries().is_ok() && cf.batches().is_ok() && cf.index().is_err());
+        bytes[at] ^= 1;
+        index_alone
+    });
+    if let Some(at) = at {
+        r.fs.poke(&path, at, &[bytes[at] ^ 1]);
+    }
+    at.is_some()
+}
+
+#[test]
+fn a_damaged_file_below_the_kept_log_leaves_the_run_without_a_series_directory() {
+    let (r, w, main, ids) = quiet_store("live-directory-damaged", 2);
+    release(&r, &w, main);
+    let files = live_compacted(&w);
+    let damaged = files.iter().filter(|f| damage_index(&r, w.store_id, f));
+    assert!(damaged.count() > 0);
+    let w = restart(&r, w, false);
+    assert!(w.made.fold.broken());
+    ticking(&r, || emit(&w, main, 1_001, "RUN"));
+    for got in answers(&open_reader(&r), &ids) {
+        assert!(matches!(got, Err(QueryError::Corrupt { .. })), "{got:?}");
+    }
+    w.shutdown().unwrap();
+    let w = Writer::open(&r.config).unwrap();
+    assert!(!w.stats().ingest.start_seeded);
+    w.shutdown().unwrap();
+}

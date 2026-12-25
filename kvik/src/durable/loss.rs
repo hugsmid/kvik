@@ -32,6 +32,8 @@ struct State {
     found: Vec<LossReport>,
     /// Lost ranges the writer's decisions have not yet taken in.
     fresh: Vec<Fresh>,
+    /// Files being listed again or listed since the last decision, for the duplicate check (Q-13257).
+    claims: Vec<Claim>,
     /// Every closed range taken, in the order taken, once per region (Q-938).
     closed: Vec<(LogPos, LogPos)>,
     regions: Regions,
@@ -82,6 +84,19 @@ pub(crate) struct Fresh {
     pub(crate) first: LogPos,
     pub(crate) last: LogPos,
     pub(crate) grew: bool,
+}
+
+/// The greatest `t` of each series of a file.
+pub(crate) type Newest = std::collections::BTreeMap<u32, i64>;
+
+/// A file on its way back into the listing.
+#[derive(Debug)]
+struct Claim {
+    newest: Arc<Newest>,
+    /// The writer's decisions have taken it in.
+    taken: bool,
+    /// Its record is written or has failed.
+    settled: bool,
 }
 
 /// The losses the scanning readers of a process found, latched for the life of the process: the reports, the
@@ -149,6 +164,36 @@ impl Latch {
     /// The lost ranges found since the last call.
     pub(crate) fn take_fresh(&self) -> Vec<Fresh> {
         std::mem::take(&mut self.lock().fresh)
+    }
+
+    /// Tells the writer's decisions, before the record that lists a file again, that the file may hold a fact of each
+    /// series of `newest` up to its `t` (Q-13257).
+    pub(crate) fn claim(&self, newest: Newest) {
+        self.lock().claims.push(Claim {
+            newest: Arc::new(newest),
+            taken: false,
+            settled: false,
+        });
+    }
+
+    /// The record of every file claimed is written or has failed.
+    pub(crate) fn claims_settled(&self) {
+        for c in &mut self.lock().claims {
+            c.settled = true;
+        }
+    }
+
+    /// The claims a decision takes in: each at the first decision after it is made, and once more after its record,
+    /// since a decision between the two may have looked a key up without the file.
+    pub(crate) fn take_claims(&self) -> Vec<Arc<Newest>> {
+        let mut s = self.lock();
+        let due = s.claims.iter().filter(|c| !c.taken || c.settled);
+        let out = due.map(|c| c.newest.clone()).collect();
+        s.claims.retain(|c| !c.settled);
+        for c in &mut s.claims {
+            c.taken = true;
+        }
+        out
     }
 
     /// The closed ranges taken after the first `*seen`, which then counts them all.
