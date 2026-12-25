@@ -424,6 +424,8 @@ impl Writer {
 mod take_tests;
 #[cfg(test)]
 mod timer_tests;
+#[cfg(test)]
+mod turn_tests;
 
 #[cfg(test)]
 mod tests {
