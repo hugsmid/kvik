@@ -107,7 +107,8 @@ fn verify_with_no_lease_makes_no_writes_at_all() {
             let mut env = f.env.clone();
             env.fs = Arc::new(rec.clone());
             let before = f.files();
-            f.run_in(cmd, env).unwrap();
+            let (out, done) = f.run_both(cmd, env);
+            assert!(done.is_ok(), "{cmd} (running={running}): {out}");
             let after = f.files();
             let log = rec.log.lock().unwrap().clone();
             assert!(log.is_empty(), "{cmd} (running={running}): {log:?}");

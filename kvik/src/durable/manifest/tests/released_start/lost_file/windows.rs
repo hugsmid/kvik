@@ -25,7 +25,7 @@ type Counts = Result<Vec<u64>, String>;
 
 const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
-fn open(r: &Rig) -> Arc<Writer> {
+pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
     let w = Writer::open(&r.config);
     HAND_STEPPED_AT_OPEN.set(false);
@@ -34,7 +34,10 @@ fn open(r: &Rig) -> Arc<Writer> {
 
 /// A compacted run whose facts lie two weeks apart, the positions of one file inside the range of the other's, under
 /// a tree only the test steps; its segments, released and unlinked or kept.
-fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+pub(super) fn two_files(
+    name: &str,
+    released: bool,
+) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -88,16 +91,16 @@ fn damage_segment(r: &Rig, d: &FileDescription) -> LostRange {
     }
 }
 
-fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
+pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     let x = Reading::new(id, Timestamp(t), Value::F64(1.0));
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }
 
-fn width(f: &FileDescription) -> u64 {
+pub(super) fn width(f: &FileDescription) -> u64 {
     f.range.map_or(0, |(a, b)| b.1 - a.1)
 }
 
-fn reader(r: &Rig) -> Arc<DurableReader> {
+pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
 }
 
@@ -163,21 +166,15 @@ fn lose_one(
     assert!(used > 0 && held.unwrap() == before);
     let f = live_compacted(w).into_iter().max_by_key(width).unwrap();
     damage(r, &f);
-    // Inside a range a start recorded, the call finds no report of its own to return (Q-13290).
-    let _ = w.record_file_lost(call(&f));
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     assert_eq!(lost_and_retired(w, &f), (true, true));
-    let (got, want, _) = counts(&own, id);
-    let (new, facts, _) = counts(&reader(r), id);
-    assert_eq!(new, facts, "a new reader");
-    assert_eq!(
-        (&got, &want),
-        (&facts, &facts),
-        "the reader that held the root"
-    );
     let (got, want, _) = counts(&reader(r), id);
     let want = want.unwrap();
     assert_ne!(want, before, "the file's facts are gone");
     assert_eq!(got.unwrap(), want, "a new reader");
+    let (got, facts, _) = counts(&own, id);
+    assert_eq!(facts.unwrap(), want, "the facts of the running reader");
+    assert_eq!(got.unwrap(), want, "the reader that held the root");
     assert_eq!(root(r), old, "no checkpoint ran");
     (want, f.range.unwrap())
 }

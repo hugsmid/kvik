@@ -397,9 +397,43 @@ fn a_second_call_after_the_loss_is_recorded_returns_the_report_and_writes_only_t
     w.shutdown().unwrap();
 }
 
+/// The live compacted files but the one of the definitions, whose range is one position; the widest last.
+fn files_of_facts(w: &Writer) -> Vec<FileDescription> {
+    let mut files = live_compacted(w);
+    files.sort_by_key(windows::width);
+    files.remove(0);
+    files
+}
+
+/// Q-13290: the range of the second file lies inside the first's.
+#[test]
+fn a_file_lost_inside_a_recorded_loss_returns_the_loss_that_took_it_in() {
+    let (r, w, _, _) = windows::two_files("lost-inside", true);
+    let files = files_of_facts(&w);
+    let [inner, outer] = &files[..] else {
+        panic!("{files:?}")
+    };
+    let record = |f| -> crate::health::LossReport {
+        damage(&r, f);
+        w.record_file_lost(call(f)).unwrap().report
+    };
+    let first = record(outer);
+    let both = record(inner);
+    assert_eq!(lost_and_retired(&w, inner), (true, true));
+    assert_eq!(both.identity, first.identity);
+    let own = inner.range.unwrap().0;
+    let own = crate::types::Position::new(own.0, own.1);
+    assert!(both.absorbed.contains(&own), "{both:?}");
+    for f in [inner, outer] {
+        assert_eq!(w.record_file_lost(call(f)).unwrap().report, both);
+    }
+    w.shutdown().unwrap();
+}
+
 mod abandon;
 mod marks;
 mod model_twin;
 mod power;
 mod reads;
+mod running;
 mod windows;

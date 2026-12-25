@@ -1111,13 +1111,20 @@ pub(super) fn start(
         });
     }
 
+    // A segment the residence records name is released, so its absence is no loss (Q-13290, Q-321).
+    let released = crate::manifest::released_prefix(&manifest_bytes, &manifest)
+        .and_then(|p| p.through)
+        .filter(|t| t.generation == g);
+    let log_first = released.map_or(generation.first, |t| {
+        generation.first.max(t.sequence.saturating_add(1))
+    });
     // F is at or above the generation's first position.
     let mut p = plan(
         &segs,
         &mark,
         boot,
         sealed_last,
-        own_sealed.is_empty().then_some(generation.first),
+        own_sealed.is_empty().then_some(log_first),
         manifest
             .highest_sequence(g)
             .max(sourced.highest)

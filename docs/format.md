@@ -334,7 +334,8 @@ value); the file falls under the other rows. In the last segment in use a seal i
 A `.kvl` file is sealed and is not scanned by recovery. Whether a segment that is not the last in use lost data is
 decided only by the gap between its last sequence and the next segment's `base_sequence` (`spec.md` §3 Recovery
 rule 2), never by the bytes after its last batch. A start checks the gap rule for unsealed segments and against the
-last sealed one of the current generation or, with none, against the generation's first position (1 in generation
+last sealed one of the current generation or, with none, against one past the last position its valid residence
+records name released (A.14 `0x29`, Q-13290) or, with no such record, the generation's first position (1 in generation
 0, the restore record's in a restored generation), so that a lowest segment damaged, zeroed or missing leaves a
 recorded gap (Q-321, Q-264); gaps between sealed segments are checked by the scrub. At most one segment is unused; any number
 may be awaiting a seal.

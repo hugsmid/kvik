@@ -2,8 +2,10 @@
 
 use kvik_log::directory::CheckedRead;
 use kvik_log::directory::cadence::READER_ALLOWANCE;
+use kvik_log::reader::ReaderState as LogState;
 
 use super::*;
+use crate::durable::read::chunk_source::EntryRow;
 use crate::durable::read::chunks::{Chunks, ChunksError};
 use crate::durable::reader::catalogue::SETTLE_TRIES;
 
@@ -124,10 +126,21 @@ impl DurableReader {
             let judged = d.judged_at.max(frame.written_at);
             return Ok((Latest::seeded(&file, &d, judged), Some(st.stamp)));
         }
-        // From the kept log's start: compacted files hold the entries below it (Q-4401); unreadable over a released
-        // prefix is an error, as at the writer's start (Q-4532), and otherwise left to the log.
-        // Under the manifest the log reader holds (B-8): a file written since is met by the next round.
+        // From the kept log's start: compacted files hold the entries below it (Q-4401).
         self.within_allowance(log, None)?;
+        let rows = self.compacted_entries(log, &st)?;
+        Ok((Latest::below(rows), None))
+    }
+
+    /// The registry entries of the compacted files (Q-4401), none above the durable position of `st` (B-8).
+    fn compacted_entries(
+        &self,
+        log: &LogReader,
+        st: &LogState,
+    ) -> Result<Vec<EntryRow>, ReaderError> {
+        let fs = &*self.env.fs;
+        let id = self.store_id;
+        // Under the manifest the log reader holds (B-8): a file written since is met by the next round.
         let witness = log.witness();
         let rows = match Chunks::at_cut(fs, &self.dir, &id, u64::MAX, &witness) {
             Err(ChunksError::Unsettled) => return Err(ReaderError::Unsettled),
@@ -146,6 +159,7 @@ impl DurableReader {
                     )),
                 }),
         };
+        // Unreadable over a released prefix is an error, as at the writer's start (Q-4532); otherwise left to the log.
         let rows = match rows {
             Ok(rows) => rows,
             Err((path, e)) if crate::durable::open::released_prefix(fs, &self.dir, &id) => {
@@ -167,12 +181,55 @@ impl DurableReader {
             }
             Err(_) => Vec::new(),
         };
-        // Reader-cuts 3.6: the mark is read again after the seed's files, the compacted entries among them (Q-7860).
-        if !log.mark_holds(&st)? {
+        // The mark is read again after the compacted entries (Q-7860).
+        if !log.mark_holds(st)? {
             return Err(ReaderError::Unsettled);
         }
-        // No entry above the durable position the seed was judged at (B-8): the log returns those in order.
-        Ok((Latest::below(at_or_below(rows, st.durable)), None))
+        Ok(at_or_below(rows, st.durable))
+    }
+
+    /// Gives the fact index of a broken state the registry entries below the kept log, once per index (Q-13289); one
+    /// whose mark moved meanwhile is dropped, to be read whole again at the next round.
+    pub(super) fn complete_index(
+        &self,
+        facts: &mut Option<FactsReader>,
+        st: &LogState,
+    ) -> Result<(), ReaderError> {
+        let Some(f) = facts.as_mut().filter(|f| !f.index.took_below()) else {
+            return Ok(());
+        };
+        match self.compacted_entries(&f.log, st) {
+            Ok(rows) => {
+                f.index.restore_below(rows);
+            }
+            Err(ReaderError::Unsettled) => {
+                if let Some(f) = facts.take() {
+                    let _ = f.log.close();
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// The registry of a new index after [`Self::complete_index`] against the log's state as `change` leaves it; `None`
+    /// if the index was dropped.
+    #[cfg(test)]
+    pub(crate) fn completed_index(
+        &self,
+        change: impl FnOnce(&mut LogState),
+    ) -> Option<crate::durable::registry::Registry> {
+        let mut log = self.second_reader().unwrap();
+        log.reread().unwrap();
+        let mut st = log.state();
+        change(&mut st);
+        let index = Index::default();
+        let mut facts = Some(FactsReader { log, index });
+        self.complete_index(&mut facts, &st).unwrap();
+        facts.map(|f| {
+            let _ = f.log.close();
+            f.index.registry().clone()
+        })
     }
 
     /// `Uncovered` when the sealed segments the seed would read pass [`READER_ALLOWANCE`], or the longest sealed segment where that is longer, and the reader does not scan
@@ -196,10 +253,7 @@ impl DurableReader {
     }
 }
 
-fn at_or_below(
-    rows: Vec<(LogPos, i64, kvik_log::entries::Entry)>,
-    durable: LogPos,
-) -> Vec<(LogPos, i64, kvik_log::entries::Entry)> {
+fn at_or_below(rows: Vec<EntryRow>, durable: LogPos) -> Vec<EntryRow> {
     rows.into_iter().filter(|(p, ..)| *p <= durable).collect()
 }
 

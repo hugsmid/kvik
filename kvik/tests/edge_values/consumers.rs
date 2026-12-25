@@ -154,7 +154,9 @@ fn a_funnel_window_past_its_limit_is_refused_by_the_durable_backend_only() {
             let wide = Operator::rolling(Aggregate::Count, d);
             let got = routed(&c, on(id, Some(wide), Condition::above(1.0)));
             match b {
-                Backend::Durable => assert_eq!(got, Err("not supported yet".into())),
+                Backend::Durable => {
+                    assert_eq!(got, Err("not supported yet".into()), "{id:?} {d:?}")
+                }
                 _ => assert_eq!(got, Ok(())),
             }
         }

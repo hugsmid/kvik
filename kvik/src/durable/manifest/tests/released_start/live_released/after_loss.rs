@@ -77,3 +77,30 @@ fn a_start_after_a_recorded_loss_has_the_newest_released_facts_of_the_other_file
     check(&w, "the start on that directory");
     w.shutdown().unwrap();
 }
+
+/// Q-13599.
+#[test]
+fn a_new_reader_gives_an_alias_once_where_the_log_still_holds_its_compacted_segment() {
+    let (r, w, main) = sealed_store("alias-once", 1);
+    w.alias(main, "q/other").unwrap();
+    seal_one(&r, &w, main, 1);
+    seal_one(&r, &w, main, 2);
+    let first = compact_and_release(&r, &w, 2, false).remove(0);
+    let residence = Residence {
+        segments: vec![first.clone()],
+        residence: RELEASED_NO_COPY,
+    };
+    let appended = slot(&w).wait().unwrap().append(residence.to_body(), 13);
+    appended.unwrap();
+    unlink(&r, &[first]);
+    assert_eq!(sealed_names(&r).len(), 2);
+    void(&r);
+    let new = open_reader(&r);
+    let names = new.series(SeriesKey::Id(main)).unwrap().names;
+    assert!(!durable(&new).seeded(), "no directory");
+    let mut once = names.clone();
+    once.dedup();
+    assert_eq!(names, once);
+    assert_eq!(names.last().map(String::as_str), Some("q/other"));
+    w.shutdown().unwrap();
+}

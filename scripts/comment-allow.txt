@@ -4,7 +4,7 @@ chunk 0 0 0
 cli 0 14 4
 export 0 0 0
 files 1 47 9
-kvik 0 393 62
+kvik 0 393 61
 log 2 28 12
 model 4 15 1
 sink 0 0 0

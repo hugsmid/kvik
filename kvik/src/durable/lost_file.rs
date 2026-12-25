@@ -13,6 +13,7 @@ use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_log::store::LOG_DIR;
 
+use super::acks::identities;
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
 use super::manifest::{DriveError, StoreManifest};
@@ -98,8 +99,9 @@ impl Writer {
             return Err(LostRefusal::NotCompacted.into());
         }
         if c.is_lost_file(f) && entry.is_some_and(|e| !e.is_live()) {
+            let ids = naming(c, f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         // Q-11303: a file not known as damaged is read back first; the check, which reads nothing, takes it as damaged.
         let known = accept.is_none() || Damaged::of(self.marks(c), c).contains(&f);
@@ -116,8 +118,9 @@ impl Writer {
             }
             retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
             self.latch.mark_lost((file.generation, f.file_id));
+            let ids = naming(d.appender().catalogue(), f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         let Some(desc) = entry
             .filter(|e| e.is_live() && e.description.kind == kind::COMPACTED)
@@ -177,9 +180,10 @@ impl Writer {
         self.latch.push_recorded(lost);
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
         self.latch.mark_lost((judged.desc.generation, f.file_id));
+        let ids = naming(d.appender().catalogue(), f);
         drop(d);
         drop(job);
-        self.report_of(f).map(|r| (Some(r), abandoned))
+        self.report_of(&ids).map(|r| (Some(r), abandoned))
     }
 
     /// Refuses `Backup` while a copy of the live file `f` may still come: asked before a known damaged file is read and
@@ -354,15 +358,23 @@ impl Writer {
         Error::SyncFailed.write(&self.dir).into()
     }
 
-    /// The loss report the records give for `f` (W4: the watch catches up from the manifest first).
-    fn report_of(&self, f: FileRef) -> Result<LossReport, RecordLostError> {
-        let losses = self.losses();
-        losses
-            .iter()
-            .find(|l| l.file_id == Some(f.file_id) && l.recorded)
-            .cloned()
+    /// The loss report the records give for a file named under `ids` (W4: the watch catches up from the manifest
+    /// first): a loss of several files gives one `file_id` only, and may be reported under a lower identity, unrecorded
+    /// where an unrecorded one made it longer (Q-200).
+    fn report_of(&self, ids: &BTreeSet<Position>) -> Result<LossReport, RecordLostError> {
+        self.losses()
+            .into_iter()
+            .find(|l| identities(l).any(|i| ids.contains(&i)))
             .ok_or_else(|| self.append_failed())
     }
+}
+
+/// The identities of the losses that name `f`.
+fn naming(c: &Catalogue, f: FileRef) -> BTreeSet<Position> {
+    c.losses()
+        .filter(|l| l.files.iter().any(|x| x.file == f))
+        .map(|l| Position::new(l.identity().0, l.identity().1))
+        .collect()
 }
 
 /// The files `c` knows that this run marked damaged.

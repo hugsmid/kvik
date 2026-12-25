@@ -552,7 +552,8 @@ impl Writer {
         if let Some(r) = self.held(|d| d.series(key)) {
             return r.map_err(Error::query);
         }
-        self.reader()?.with_latest(|v| read::latest::series(v, key))
+        let r = self.reader()?;
+        r.with_latest(|v| read::latest::series(v, key))
     }
 }
 

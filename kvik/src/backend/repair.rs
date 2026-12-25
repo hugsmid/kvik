@@ -194,7 +194,7 @@ impl Slot {
         let (id, repaired) = match c.id {
             Corruption::File(f, epoch) => (
                 CorruptionId::File {
-                    kind: self.file_kind(f).unwrap_or(kind::LOG_SEGMENT),
+                    kind: self.file_kind(f),
                     file_id: f.0,
                     epoch,
                 },
@@ -224,18 +224,19 @@ impl Slot {
                 epoch,
             } => {
                 let f = FileId(file_id);
-                (self.file_kind(f) == Some(kind)).then_some(Corruption::File(f, epoch))
+                (self.file_kind(f) == kind).then_some(Corruption::File(f, epoch))
             }
             CorruptionId::Range(p) => Some(Corruption::Range(mpos(p))),
             CorruptionId::ManifestRecord { .. } => None,
         }
     }
 
-    fn file_kind(&self, f: FileId) -> Option<u8> {
-        self.model.disk.files.get(&f).map(|x| match x.class {
-            FileClass::Segment => kind::LOG_SEGMENT,
-            _ => kind::COMPACTED,
-        })
+    /// A file the model no longer holds counts as a log segment, so that a finding of it can still be named seen.
+    fn file_kind(&self, f: FileId) -> u8 {
+        match self.model.disk.files.get(&f).map(|x| x.class) {
+            Some(FileClass::Segment) | None => kind::LOG_SEGMENT,
+            Some(_) => kind::COMPACTED,
+        }
     }
 }
 

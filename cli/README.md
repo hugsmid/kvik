@@ -31,7 +31,9 @@ tail opens at the newest durable position, or with `--since` at the facts commit
 ago, and `--once` stops it once they are sent. `rebuild` recomputes the summary trees from the facts. `verify` checks
 every file against the format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that
 cannot list the store or write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file
-checks, and `--no-lease` makes no writes so it works on a read-only store.
+checks, and `--no-lease` makes no writes so it works on a read-only store. Beside a running writer, a file of `derived/`
+that is replaced after the listing is checked in its newer form, and a status file or log directory root gone with no
+newer one is an error. A temporary file is a warning only if it is still there once every file has been checked.
 
 An invalid region or an interior sequence gap inside a sealed segment, such as a start leaves when it seals over a
 recorded loss, passes when the log-scoped recorded losses (`0x23` without a file) of its generation cover all its

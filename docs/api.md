@@ -719,7 +719,11 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   cut, and hold no more than the cap and one bucket's fold per series and, under `Resolution::Auto`, up to `max_points + 1`
   facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
-  find damage (Q-1060) or for a broken state (Q-1006).
+  find damage (Q-1060) or for a broken state (Q-1006), which takes the definitions below the kept log from the
+  compacted files and searches there for live values too (Q-13289, Q-13598). While one compacted file is damaged such a
+  state refuses the fact count of every series, and `live` of each whose newest fact in the log is no later than all
+  the file may hold, naming the file, whether or not a prefix is released, until the file is recorded lost or the
+  reader is opened again; a whole state still answers both.
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,
@@ -1128,8 +1132,9 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
     // knows no fault and no backup. A superseded store gives its Fault and no BackupFailed; a drill gives no Fault. The
     // model backend never gives BackupFailed (Q-12747)
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. acknowledge_corruptions leaves out an id no record shows
-// (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
+// CorruptionReport: `found_at` Q-7340, `repaired` Q-7341. A finding two losses share names the last of them in `loss`,
+// and acknowledging that one names it seen; for a compacted file lost under two, either does (Q-13601).
+// acknowledge_corruptions leaves out an id no record shows (Q-7342); acknowledge_losses writes one manifest record. A reader process takes the repair keys of its own
 // ReaderConfig::repair (Q-11588). LossState::Copying is given by the writer, once a copy has answered in this run
 // (Q-12877), and by the model backend; Closed(Restored) counts the whole range (Q-12878). The engine writes closing
 // records of outcome 1, also after the swap that brings the last file back (Q-249), then of outcome 2: at a start that
@@ -1159,7 +1164,10 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup: a copy of the file in the bucket may still replace it. It is refused
+// already lost returns the same report. A file whose range meets a loss already recorded joins it: the report is that
+// loss's, possibly under a lower identity, with the file's own in `absorbed` (Q-13290). Its `recorded` is false where
+// the file's loss joined one found in the log that no record holds yet.
+// Backup: a copy of the file in the bucket may still replace it. It is refused
 // so, in a store with a backup (one attached in this run, or a copy or restore record in its manifest):
 //   - with no attach tried in this run: with no end (Q-13024). A call refused by its first checks is no try;
 //   - with every attach so far failed or given up: for repair.copy_wait from the first of them, or from when the file

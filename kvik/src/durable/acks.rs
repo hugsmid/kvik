@@ -23,6 +23,8 @@ use crate::{LossReport, Position, Span, Timestamp};
 pub(crate) struct Acks {
     closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
+    /// The loss each corruption names: the last of those it caused (`spec.md` §8 Attention).
+    caused: BTreeMap<Corruption, Position>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
     /// The corruptions a restore carried from its source.
     carried: BTreeSet<Corruption>,
@@ -73,6 +75,11 @@ fn record_position(p: Position) -> RecordPosition {
     (p.generation, p.sequence)
 }
 
+/// Every identity `l` stands for, its own first.
+pub(crate) fn identities(l: &LossReport) -> impl Iterator<Item = Position> + '_ {
+    std::iter::once(l.identity).chain(l.absorbed.iter().copied())
+}
+
 impl Acks {
     pub(crate) fn of(c: &Catalogue) -> Self {
         let closings = c
@@ -109,7 +116,7 @@ impl Acks {
         let mut caused: BTreeMap<Corruption, Position> = BTreeMap::new();
         for (id, r) in &losses {
             for k in &r.causes {
-                caused.entry(*k).or_insert(*id);
+                caused.insert(*k, *id);
             }
         }
         // Spec §8 Attention: a corrupt manifest record is named by its rebuild's identity epoch, which dates it; a
@@ -165,6 +172,7 @@ impl Acks {
         Self {
             closings,
             losses,
+            caused,
             corruptions,
             carried: c.carried_losses().map(Corruption::Loss).collect(),
         }
@@ -268,7 +276,8 @@ impl Acks {
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
-    /// for, and the corruption each recorded one came from (`spec.md` §8 Attention).
+    /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601) with the finding of each file lost
+    /// under it, without which it stays open (Q-7030).
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
@@ -284,13 +293,18 @@ impl Acks {
                 last: record_position(last),
             })
             .collect();
+        let of_file = |k: &Corruption| matches!(k, Corruption::File { file, .. } if file.kind == kind::COMPACTED);
         let seen = ids
             .iter()
             .filter_map(|i| self.losses.get(i).map(|r| (i, r)))
             .flat_map(|(i, r)| {
                 let own = Corruption::Loss(record_position(*i));
                 let own = (r.ranged && !r.causes.contains(&own)).then_some(own);
-                own.into_iter().chain(r.causes.iter().copied())
+                let named = |k: &Corruption| {
+                    of_file(k) || self.caused.get(k).is_some_and(|l| ids.contains(l))
+                };
+                own.into_iter()
+                    .chain(r.causes.iter().copied().filter(named))
             })
             .collect();
         (losses, seen)

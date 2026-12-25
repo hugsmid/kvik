@@ -805,6 +805,11 @@ impl DurableReader {
                     {
                         f.index = Index::default();
                     }
+                    // Released before the index read it, as after a long pause between rounds: read again above it.
+                    Err(ReaderError::Released { .. }) if !std::mem::replace(&mut passed, true) => {
+                        f.log.restart();
+                        f.index = Index::default();
+                    }
                     indexed => break indexed,
                 }
             };
@@ -825,6 +830,12 @@ impl DurableReader {
         lose(latest, &mut w.facts, &mut tail, log.lost_ranges());
         if log.lost_ranges() != &*w.lost_ranges {
             w.lost_ranges = log.lost_ranges().into();
+        }
+        // After the last loss of the round, which may be the one that breaks the state.
+        if latest.broken()
+            && let Err(e) = self.complete_index(&mut w.facts, &st)
+        {
+            return Err(abandon(tail, failed(e)));
         }
         let (cut, chunks) = match self.catalogue(log, &mut w.chunks) {
             Ok(c) => c,

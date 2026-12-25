@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::block_on;
+use common::{Swap, block_on};
 use kvik::env::{Env, Fs, ManualClock, MemFs};
 use kvik::{
     CompactionConfig, Kind, Reading, SeriesSpec, Store, StoreConfig, Timestamp, Value, ValueType,
 };
+use kvik_log::directory::{self, Family};
 
 const T0: i64 = 1_767_225_600_000_000_000;
 
@@ -140,10 +141,11 @@ fn rows_after_a_vanished_file(end: &str) -> (String, Option<String>, bool) {
         let file = Fs::open(&f.fs, path, kvik::env::OpenMode::CreateNew).unwrap();
         file.write_at(&kept, 0).unwrap();
     }
-    f.env.fs = Arc::new(common::Recording::vanishing(
-        f.env.fs.clone(),
-        vec![path.clone()],
-    ));
+    let gone = Swap {
+        gone: path.clone(),
+        put: None,
+    };
+    f.env.fs = Arc::new(common::Recording::swapping(f.env.fs.clone(), vec![gone]));
     let (out, done) = f.run_both("verify --no-lease --format csv", f.env.clone());
     assert!(f.fs.read(path).is_none(), "{path:?} was not removed");
     let name = path.file_name().unwrap().to_string_lossy();
@@ -152,10 +154,176 @@ fn rows_after_a_vanished_file(end: &str) -> (String, Option<String>, bool) {
 }
 
 #[test]
-fn a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row() {
-    for end in [".stat", ".lease"] {
-        let (out, own, ok) = rows_after_a_vanished_file(end);
-        assert!(ok && own.is_none(), "{end}: {out}");
+fn a_lease_removed_between_the_listing_and_its_read_has_no_row() {
+    let (out, own, ok) = rows_after_a_vanished_file(".lease");
+    assert!(ok && own.is_none(), "{out}");
+}
+
+#[test]
+fn a_status_file_gone_with_no_newer_one_is_an_error() {
+    let (out, own, ok) = rows_after_a_vanished_file(".stat");
+    let own = own.unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(!ok && own.contains(",derived-status,error,A.18,"), "{out}");
+}
+
+/// A shut store and two status files its writer wrote, the older first; neither is on disk.
+fn two_status_files() -> (common::Fixture, [(PathBuf, Vec<u8>); 2]) {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.await_segments();
+    f.shut();
+    let newest = |f: &common::Fixture| {
+        let found = directory::generations(&f.fs, &f.dir, Family::Status);
+        found[0].1.clone()
+    };
+    let path = newest(&f);
+    let older = (path.clone(), f.fs.read(&path).unwrap());
+    f.reopen();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f.fs.read(&older.0).is_some() {
+        assert!(Instant::now() < deadline, "no second status file");
+        thread::sleep(Duration::from_millis(5));
+    }
+    f.await_segments();
+    f.shut();
+    let path = newest(&f);
+    let newer = (path.clone(), f.fs.read(&path).unwrap());
+    assert!(older.0 < newer.0);
+    Fs::remove_file(&f.fs, &newer.0).unwrap();
+    (f, [older, newer])
+}
+
+fn put(f: &common::Fixture, (path, bytes): &(PathBuf, Vec<u8>)) {
+    let file = Fs::open(&f.fs, path, kvik::env::OpenMode::CreateNew).unwrap();
+    file.write_at(bytes, 0).unwrap();
+}
+
+/// What a verify writes, in csv, over `f` with `swaps` made at the listings, and whether it found nothing.
+fn verify_swapping(f: &common::Fixture, swaps: Vec<Swap>) -> (String, bool) {
+    let mut env = f.env.clone();
+    env.fs = Arc::new(common::Recording::swapping(env.fs.clone(), swaps));
+    let (out, done) = f.run_both("verify --no-lease --format csv", env);
+    (out, done.is_ok())
+}
+
+fn row_of(out: &str, path: &Path) -> Option<String> {
+    let name = path.file_name().unwrap().to_string_lossy();
+    out.lines().find(|r| r.contains(&*name)).map(String::from)
+}
+
+#[test]
+fn a_status_file_replaced_between_the_listing_and_its_read_is_verified_in_its_newer_form() {
+    let (f, [older, newer]) = two_status_files();
+    put(&f, &older);
+    let swap = Swap {
+        gone: older.0.clone(),
+        put: Some(newer.clone()),
+    };
+    let (out, ok) = verify_swapping(&f, vec![swap]);
+    assert!(ok && row_of(&out, &older.0).is_none(), "{out}");
+    let row = row_of(&out, &newer.0).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(row.contains(",derived-status,ok,"), "{out}");
+}
+
+#[test]
+fn a_damaged_newer_status_file_is_an_error() {
+    let (f, [older, mut newer]) = two_status_files();
+    put(&f, &older);
+    *newer.1.last_mut().unwrap() ^= 0xFF;
+    let swap = Swap {
+        gone: older.0.clone(),
+        put: Some(newer.clone()),
+    };
+    let (out, ok) = verify_swapping(&f, vec![swap]);
+    assert!(!ok && row_of(&out, &older.0).is_none(), "{out}");
+    let row = row_of(&out, &newer.0).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(row.contains(",derived-status,error,"), "{out}");
+}
+
+#[test]
+fn a_status_file_gone_beside_a_newer_listed_one_has_no_row() {
+    let (f, [older, newer]) = two_status_files();
+    put(&f, &older);
+    put(&f, &newer);
+    let swap = Swap {
+        gone: older.0.clone(),
+        put: None,
+    };
+    let (out, ok) = verify_swapping(&f, vec![swap]);
+    assert!(ok && row_of(&out, &older.0).is_none(), "{out}");
+    assert!(row_of(&out, &newer.0).is_some(), "{out}");
+}
+
+#[test]
+fn a_newer_status_file_that_is_gone_too_ends_the_relisting_with_no_row_and_no_error() {
+    let (f, [older, newer]) = two_status_files();
+    put(&f, &older);
+    let swaps = vec![
+        Swap {
+            gone: older.0.clone(),
+            put: Some(newer.clone()),
+        },
+        Swap {
+            gone: newer.0.clone(),
+            put: None,
+        },
+    ];
+    let (out, ok) = verify_swapping(&f, swaps);
+    assert!(ok, "{out}");
+    assert!(!out.contains(".stat"), "{out}");
+}
+
+#[test]
+fn a_temporary_file_has_a_row_only_if_it_is_still_there_after_the_walk() {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.shut();
+    let path = f.dir.join("derived/disk-samples.tmp");
+    put(&f, &(path.clone(), b"half".to_vec()));
+    let (out, ok) = verify_swapping(&f, Vec::new());
+    let row = row_of(&out, &path).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(!ok && row.contains(",temp,warning,A.12,"), "{out}");
+    let swap = Swap {
+        gone: path.clone(),
+        put: None,
+    };
+    let (out, ok) = verify_swapping(&f, vec![swap]);
+    assert!(ok && row_of(&out, &path).is_none(), "{out}");
+}
+
+#[test]
+fn a_temporary_file_that_cannot_be_opened_keeps_its_row() {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.shut();
+    let path = f.dir.join("derived/disk-samples.tmp");
+    put(&f, &(path.clone(), b"half".to_vec()));
+    let mut env = f.env.clone();
+    env.fs = Arc::new(common::Recording::denying(env.fs.clone(), path.clone()));
+    let (out, done) = f.run_both("verify --no-lease --format csv", env);
+    let row = row_of(&out, &path).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(
+        done.is_err() && row.contains(",temp,warning,A.12,"),
+        "{out}"
+    );
+}
+
+/// A sound writer removes these with nothing in their place (Q-13600).
+#[test]
+fn a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row() {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.shut();
+    for family in [Family::Series, Family::Group(7)] {
+        let path = f.dir.join("derived").join(family.file_name(u64::MAX));
+        put(&f, &(path.clone(), b"never read".to_vec()));
+        let swap = Swap {
+            gone: path.clone(),
+            put: None,
+        };
+        let (out, ok) = verify_swapping(&f, vec![swap]);
+        assert!(ok && row_of(&out, &path).is_none(), "{family:?}: {out}");
+        assert!(f.fs.read(&path).is_none());
     }
 }
 
