@@ -8,6 +8,30 @@ use super::copy_answers::damaged_before_upload;
 use super::*;
 use crate::durable::restore::open_tests::history;
 
+/// A store `make` fills, tried until its first segment holds both definitions and all `facts` before the first seal: in
+/// one the timer cuts short, [`damage`] takes a definition or the only batch.
+fn whole<T>(facts: u64, make: impl Fn(&Rig, &Store) -> T) -> (Rig, Store, T, FileDescription) {
+    for _ in 0..20 {
+        let r = Rig::new();
+        let s = open_with(&r, |mut c| {
+            c.log.seal_interval = Duration::from_millis(400);
+            c
+        });
+        let t = make(&r, &s);
+        let d = first_segment(&s);
+        if d.range.unwrap().1.1 == 2 + facts {
+            return (r, s, t, d);
+        }
+        shut(s);
+    }
+    panic!("the timer cut every first segment");
+}
+
+fn never_uploaded() -> (Rig, Store, Arc<Watch>, FileDescription) {
+    let (r, s, (sink, _), d) = whole(4, |r, s| damaged_before_upload(r, s, None));
+    (r, s, sink, d)
+}
+
 /// Each rebuild's record: what it cleared, and the restatement and description it gave the file.
 fn rebuilds(r: &Rig) -> Vec<(Vec<Corruption>, u32, FileDescription)> {
     let of = records(r).into_iter().filter_map(|x| match x.body {
@@ -81,9 +105,7 @@ fn data_lost(s: &Store) -> Vec<crate::health::LossReport> {
 
 #[test]
 fn a_segment_damaged_before_its_upload_is_rebuilt_and_goes_up_with_the_later_ones() {
-    let r = Rig::new();
-    let s = open(&r);
-    let (sink, d) = damaged_before_upload(&r, &s, None);
+    let (r, s, sink, d) = never_uploaded();
     until("the uploads never stalled", || backup_reason(&s).is_some());
     let old = r.fs.read(&segment_path(&d)).unwrap();
     for n in 1..=2 {
@@ -107,10 +129,7 @@ fn a_segment_damaged_before_its_upload_is_rebuilt_and_goes_up_with_the_later_one
 fn a_segment_damaged_after_its_upload_is_rebuilt_once_its_copy_is_judged_and_leaves_the_old_object()
 {
     for lost in [true, false] {
-        let r = Rig::new();
-        let s = open(&r);
-        let sink = attached(&r, &s);
-        let d = first_segment(&s);
+        let (r, s, sink, d) = whole(4, attached);
         let first = keys(&s).file(&d, 0);
         damage(&r, &segment_path(&d));
         suspected(&r, &s, &d);
@@ -141,10 +160,7 @@ fn a_segment_damaged_after_its_upload_is_rebuilt_once_its_copy_is_judged_and_lea
 /// The copy is found damaged first and the local file after it.
 #[test]
 fn a_rebuild_clears_the_finding_about_the_local_file_and_not_the_one_about_the_copy() {
-    let r = Rig::new();
-    let s = open(&r);
-    let sink = attached(&r, &s);
-    let d = first_segment(&s);
+    let (r, s, sink, d) = whole(4, attached);
     let f = d.file_ref();
     sink.mem.set(&keys(&s).file(&d, 0), b"another object");
     judged(&r, &d, Found::DamagedInDeep);
@@ -177,9 +193,7 @@ fn a_rebuild_clears_the_finding_about_the_local_file_and_not_the_one_about_the_c
 
 #[test]
 fn a_restore_after_a_rebuild_gives_the_rebuilt_file_and_its_losses() {
-    let r = Rig::new();
-    let s = open(&r);
-    let (sink, d) = damaged_before_upload(&r, &s, None);
+    let (r, s, sink, d) = never_uploaded();
     rebuilt(&r);
     sent_again(&r, &s, &sink, &d);
     let ids =
@@ -217,10 +231,7 @@ fn a_restore_after_a_rebuild_gives_the_rebuilt_file_and_its_losses() {
 
 #[test]
 fn a_rebuilt_segment_is_compacted_and_once_its_loss_is_closed_released_with_a_backup() {
-    let r = Rig::new();
-    let s = open(&r);
-    ingest(&r, &s, 8, 4);
-    let d = first_segment(&s);
+    let (r, s, (), d) = whole(8, |r, s| ingest(r, s, 8, 4));
     damage(&r, &segment_path(&d));
     shut(s);
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
