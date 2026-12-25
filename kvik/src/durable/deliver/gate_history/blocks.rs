@@ -5,8 +5,7 @@
 use kvik_log::reader::FoundFact;
 use kvik_model::types::{DAY, HOUR, Nanos, Position, SeriesId};
 
-use super::fact_item;
-use crate::durable::deliver::Deliverer;
+use super::Kept;
 use crate::fold::{self, Reading};
 use crate::gates::{HistoryError, SeriesParams};
 use crate::wfold::Sourced;
@@ -58,13 +57,13 @@ pub(super) type Read<'a> = &'a dyn Fn(Nanos, Nanos) -> Result<Vec<FoundFact>, Hi
 
 /// The readings of `facts`, which are in position order: at each `t` the fact of the highest revision, then position
 /// (spec §2.2).
-fn current(facts: &[FoundFact], sp: &SeriesParams, d: &Deliverer) -> Vec<Reading> {
+fn current(facts: &[FoundFact], sp: &SeriesParams, d: &impl Kept) -> Vec<Reading> {
     let mut by_t: Vec<&FoundFact> = facts.iter().collect();
     by_t.sort_by_key(|f| (f.row.t, f.row.changed_at.unwrap_or(0), f.position));
     let mut out = Vec::with_capacity(by_t.len());
     for (i, f) in by_t.iter().enumerate() {
         if by_t.get(i + 1).is_none_or(|n| n.row.t != f.row.t) {
-            out.extend(sp.reading(&fact_item(&f.row, d)));
+            out.extend(sp.reading(&d.item(&f.row)));
         }
     }
     out
@@ -78,7 +77,7 @@ impl Blocks {
         from: Nanos,
         to: Nanos,
         sp: &SeriesParams,
-        d: &Deliverer,
+        d: &impl Kept,
         read: Read<'_>,
     ) -> Result<Sourced, HistoryError> {
         let mut out = Sourced {
@@ -119,7 +118,7 @@ impl Blocks {
         at: Nanos,
         to: Nanos,
         sp: &SeriesParams,
-        d: &Deliverer,
+        d: &impl Kept,
         read: Read<'_>,
     ) -> Result<(), HistoryError> {
         let holds = |b: &Block| b.of == of && b.lo <= at && (at < b.hi || b.hi == Nanos::MAX);
@@ -171,7 +170,7 @@ impl Blocks {
 fn last_before(
     t: Nanos,
     sp: &SeriesParams,
-    d: &Deliverer,
+    d: &impl Kept,
     read: Read<'_>,
 ) -> Result<Option<Reading>, HistoryError> {
     let mut hi = t;

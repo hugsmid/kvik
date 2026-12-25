@@ -21,6 +21,7 @@ impl Deliverer {
                 ReadEvent::Corruption { file_id, region } => {
                     self.stats.corruptions += 1;
                     self.damaged.insert(file_id, region.start, region.end);
+                    self.gate_starts_void();
                 }
             }
         }
@@ -41,6 +42,7 @@ impl Deliverer {
         }
         self.take_pending(ctx);
         self.forget_latched();
+        self.gate_starts_due(ctx);
         self.gate_timers(ctx);
         self.keep_window_budget();
     }
@@ -308,6 +310,7 @@ impl Deliverer {
             above,
         );
         self.recent.void(above);
+        self.gate_starts_void();
         self.folds.get_mut().clear();
         self.items.retain(|p, _| *p <= above);
         self.items_from = self.items_from.min(next(above));

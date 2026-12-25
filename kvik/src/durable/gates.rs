@@ -384,14 +384,15 @@ impl Writer {
     }
 
     /// Watches a gate: routing change 4, at its position. An equal spec under the name is the gate in force and
-    /// writes nothing (Q-91 (c)).
+    /// writes nothing (Q-91 (c)). Returns once the gate is judged, a window's off the writer's lock (Q-13449).
     pub(crate) fn watch(&self, consumer: &str, name: &str, gate: &Gate) -> Result<GateId, Error> {
         check_name(name).map_err(Error::Gate)?;
         gate.check().map_err(Error::Gate)?;
         let hub = self.hub()?.clone();
         self.writable()?;
+        let mut starter = hub.starter(consumer);
         let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Result<Routing, GateId>, Error> {
+        let change = hub.run(|dl, c| -> Result<Result<Routing, (GateId, _)>, Error> {
             dl.pump(c);
             if !dl.is_bound(consumer) {
                 return Err(Error::Closed);
@@ -413,7 +414,7 @@ impl Writer {
                 routes.and_then(|r| r.gates.iter().find(|(_, g)| g.spec.name == name))
             {
                 return if g.spec == spec {
-                    Ok(Err(GateId(*id)))
+                    Ok(Err((GateId(*id), g.watched_at)))
                 } else {
                     Err(Error::Gate(GateError::NameInUse))
                 };
@@ -435,7 +436,11 @@ impl Writer {
         })?;
         let change = match change {
             Ok(c) => c,
-            Err(existing) => return Ok(existing),
+            Err((existing, at)) => {
+                drop(d);
+                starter.judge(Some(at));
+                return Ok(existing);
+            }
         };
         if !self.gates_live.load(Ordering::SeqCst) {
             return Err(Error::NotSupportedYet(
@@ -443,8 +448,9 @@ impl Writer {
             ));
         }
         let id = change.gate.as_ref().map_or(0, |g| g.id);
-        self.commit_routing(&mut d, change)?;
+        let ack = self.commit_routing(&mut d, change)?;
         drop(d);
+        starter.judge(Some(ack.last));
         hub.run(|_, _| ());
         Ok(GateId(id))
     }
@@ -505,5 +511,7 @@ impl Writer {
     }
 }
 
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

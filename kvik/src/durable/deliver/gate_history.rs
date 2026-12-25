@@ -2,12 +2,14 @@
 //! read from the log, judged by the same rules as the tests' double ([`Replay`]).
 
 mod blocks;
+mod owned;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use kvik_log::entries::Entry;
+use kvik_log::facts::FactRow;
 use kvik_log::reader::FoundFact;
 use kvik_log::writer::Position as LogPos;
 use kvik_model::types::{Nanos, Position, SeriesId};
@@ -19,6 +21,7 @@ use crate::durable::keys::OnLog;
 use crate::gates::{FactItem, History, HistoryError, Replay, SeriesParams, SeriesState};
 use crate::wfold::Sourced;
 use blocks::{Blocks, Of};
+pub(super) use owned::{Known, Matching, Owned, Reads, note_matching};
 
 pub(super) fn log_pos(p: Position) -> LogPos {
     LogPos {
@@ -58,8 +61,11 @@ pub(super) fn names_of(id: u32, view: &crate::durable::routing::View) -> Vec<Str
 }
 
 /// A fact as the gates core is fed it.
-pub(super) fn fact_item(row: &kvik_log::facts::FactRow, d: &Deliverer) -> FactItem {
-    let spec = d.view.registry.get(row.series_id).map(|s| &s.spec);
+pub(super) fn fact_item(row: &FactRow, d: &Deliverer) -> FactItem {
+    item_of(row, d.view.registry.get(row.series_id).map(|s| &s.spec))
+}
+
+fn item_of(row: &FactRow, spec: Option<&crate::series::SeriesSpec>) -> FactItem {
     FactItem {
         series: SeriesId(row.series_id),
         t: row.t,
@@ -69,13 +75,29 @@ pub(super) fn fact_item(row: &kvik_log::facts::FactRow, d: &Deliverer) -> FactIt
     }
 }
 
-/// [`History`] over the deliverer's log: a series' facts read through the segment indexes (`format.md` A.8), once
+/// What a [`LogHistory`] stands on: the deliverer under its lock, or what a gate's start took of it ([`Owned`]).
+pub(super) trait Kept {
+    /// Runs `f` on the log, or fails when there is none to read.
+    fn on_log<R>(&self, f: impl FnOnce(&mut OnLog<'_>) -> R) -> Result<R, HistoryError>;
+    /// Counts a read asked for.
+    fn asked(&self);
+    /// Counts the facts a read found.
+    #[cfg(test)]
+    fn found(&self, facts: u64);
+    fn item(&self, row: &FactRow) -> FactItem;
+    /// As [`History::params`].
+    fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError>;
+    /// As [`History::matching`].
+    fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError>;
+}
+
+/// [`History`] over the log of `d`: a series' facts read through the segment indexes (`format.md` A.8), once
 /// per series, position and window for the core call it serves, so a reseed reads each series once for all its gates
 /// (Q-2001). A read takes the facts from a window before the time asked about and answers from them only where
 /// the facts before it cannot change the answer; otherwise it widens the window, at last to the whole series. A
 /// window's readings are read in [`Blocks`].
-pub(super) struct LogHistory<'a> {
-    d: &'a Deliverer,
+pub(super) struct LogHistory<'a, K = Deliverer> {
+    d: &'a K,
     read: RefCell<HashMap<WindowKey, Option<Rc<Window>>>>,
     blocks: RefCell<Blocks>,
     params: RefCell<HashMap<(SeriesId, Position), SeriesParams>>,
@@ -83,6 +105,56 @@ pub(super) struct LogHistory<'a> {
 
 fn unreadable() -> HistoryError {
     HistoryError("the log could not be read".into())
+}
+
+impl Kept for Deliverer {
+    fn on_log<R>(&self, f: impl FnOnce(&mut OnLog<'_>) -> R) -> Result<R, HistoryError> {
+        let mut reader = self.local().ok_or_else(unreadable)?;
+        Ok(f(&mut OnLog {
+            reader: &mut reader,
+            lost: &self.damaged,
+            latch: &self.latch,
+        }))
+    }
+
+    fn asked(&self) {
+        self.slow.set(self.slow.get() + 1);
+    }
+
+    #[cfg(test)]
+    fn found(&self, facts: u64) {
+        self.gate_reads.set(self.gate_reads.get() + 1);
+        self.gate_facts_read.set(self.gate_facts_read.get() + facts);
+    }
+
+    fn item(&self, row: &FactRow) -> FactItem {
+        fact_item(row, self)
+    }
+
+    // The view as of `through` (Q-8217): parameters change only at an entry's position on this backend, so the
+    // view is exact for every evaluation at or after it.
+    fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError> {
+        // The view at the head serves where no later entry is about the series.
+        let mut later = self.entries.range(next(log_pos(through))..);
+        let changed = later.any(|(_, e)| {
+            defined(e) == Some(series.0)
+                || params_changed(e) == Some(series.0)
+                || matches!(e, Entry::ScaleRaise { id, .. } if *id == series.0)
+        });
+        let view = changed.then(|| self.view_before(next(log_pos(through))));
+        let v = view.as_ref().unwrap_or(&self.view);
+        Ok(v.series_params(series.0))
+    }
+
+    fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError> {
+        let view = if log_pos(through) >= self.head {
+            None
+        } else {
+            Some(self.view_before(next(log_pos(through))))
+        };
+        let v = view.as_ref().unwrap_or(&self.view);
+        Ok(v.matching(pattern).into_iter().map(SeriesId).collect())
+    }
 }
 
 /// A window: its series, the position read through and its `lo`.
@@ -101,8 +173,8 @@ struct Window {
     whole: bool,
 }
 
-impl<'a> LogHistory<'a> {
-    pub(super) fn new(d: &'a Deliverer) -> Self {
+impl<'a, K: Kept> LogHistory<'a, K> {
+    pub(super) fn new(d: &'a K) -> Self {
         LogHistory {
             d,
             read: RefCell::default(),
@@ -119,21 +191,13 @@ impl<'a> LogHistory<'a> {
         hi: Nanos,
         through: Position,
     ) -> Result<Vec<FoundFact>, HistoryError> {
-        self.d.slow.set(self.d.slow.get() + 1);
-        let mut reader = self.d.local().ok_or_else(unreadable)?;
-        let facts = OnLog {
-            reader: &mut reader,
-            lost: &self.d.damaged,
-            latch: &self.d.latch,
-        }
-        .within(series.0, lo, hi, None, log_pos(through))
-        .ok_or_else(unreadable)?;
+        self.d.asked();
+        let facts = self
+            .d
+            .on_log(|on| on.within(series.0, lo, hi, None, log_pos(through)))?
+            .ok_or_else(unreadable)?;
         #[cfg(test)]
-        {
-            self.d.gate_reads.set(self.d.gate_reads.get() + 1);
-            let read = self.d.gate_facts_read.get() + facts.len() as u64;
-            self.d.gate_facts_read.set(read);
-        }
+        self.d.found(facts.len() as u64);
         Ok(facts)
     }
 
@@ -156,33 +220,22 @@ impl<'a> LogHistory<'a> {
         drop(read);
         let facts = self.facts(series, lo, i64::MAX, through)?;
         let upto = log_pos(through);
-        let mut reader = self.d.local().ok_or_else(unreadable)?;
-        let mut on = OnLog {
-            reader: &mut reader,
-            lost: &self.d.damaged,
-            latch: &self.d.latch,
-        };
         // Whether a fact before the window may be committed after its first (a backfill it cannot see), and whether
         // any fact is before it at all.
         let before = |on: &mut OnLog, above| on.any(series.0, i64::MIN, lo - 1, above, upto);
-        let (backfilled, whole) = match facts.first() {
+        let (backfilled, whole) = self.d.on_log(|on| match facts.first() {
             _ if lo == i64::MIN => (false, true),
-            None => (false, !before(&mut on, None)),
-            Some(f) => match before(&mut on, Some(f.position)) {
+            None => (false, !before(on, None)),
+            Some(f) => match before(on, Some(f.position)) {
                 true => (true, false),
-                false => (false, !before(&mut on, None)),
+                false => (false, !before(on, None)),
             },
-        };
+        })?;
         let backfilled = backfilled || (facts.is_empty() && !whole);
-        drop(reader);
         let w = (!backfilled).then(|| {
             let mut replay = Replay::default();
             for f in &facts {
-                replay.push(
-                    f.received_at,
-                    core_pos(f.position),
-                    fact_item(&f.row, self.d),
-                );
+                replay.push(f.received_at, core_pos(f.position), self.d.item(&f.row));
             }
             Rc::new(Window {
                 replay,
@@ -292,7 +345,7 @@ impl Deliverer {
 // They change no answer about a time at or after `lo` once the window holds a usable fact in effect then; nor the
 // last arrival once the window has one; nor the facts committed from a
 // time after its first commit (the seed asks for those after the look-back's start, which needs one anyway).
-impl History for LogHistory<'_> {
+impl<K: Kept> History for LogHistory<'_, K> {
     fn series(
         &self,
         series: SeriesId,
@@ -355,29 +408,11 @@ impl History for LogHistory<'_> {
             })
     }
 
-    // The view as of `through` (Q-8217): parameters change only at an entry's position on this backend, so the
-    // view is exact for every evaluation at or after it.
     fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError> {
         if let Some(sp) = self.params.borrow().get(&(series, through)) {
             return Ok(sp.clone());
         }
-        // The view at the head serves where no later entry is about the series.
-        let mut later = self.d.entries.range(next(log_pos(through))..);
-        let changed = later.any(|(_, e)| {
-            defined(e) == Some(series.0)
-                || params_changed(e) == Some(series.0)
-                || matches!(e, Entry::ScaleRaise { id, .. } if *id == series.0)
-        });
-        let view = changed.then(|| self.d.view_before(next(log_pos(through))));
-        let v = view.as_ref().unwrap_or(&self.d.view);
-        let sp = v
-            .registry
-            .get(series.0)
-            .map(|s| SeriesParams {
-                params: crate::durable::windows::params(&s.def),
-                states: s.def.state_names.clone(),
-            })
-            .unwrap_or_default();
+        let sp = self.d.params(series, through)?;
         self.params
             .borrow_mut()
             .insert((series, through), sp.clone());
@@ -385,12 +420,6 @@ impl History for LogHistory<'_> {
     }
 
     fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError> {
-        let view = if log_pos(through) >= self.d.head {
-            None
-        } else {
-            Some(self.d.view_before(next(log_pos(through))))
-        };
-        let v = view.as_ref().unwrap_or(&self.d.view);
-        Ok(v.matching(pattern).into_iter().map(SeriesId).collect())
+        self.d.matching(pattern, through)
     }
 }

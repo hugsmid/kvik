@@ -24,6 +24,7 @@ mod funnels;
 mod gate_history;
 mod gate_losses;
 mod gate_resume;
+mod gate_start;
 pub(crate) use gate_resume::GateConfig;
 mod gates;
 mod held;
@@ -256,6 +257,8 @@ struct Rt {
     forget: Option<LogPos>,
     /// Its gates, from its first watch applied in this run or its take with gates in force.
     gates: Option<gates::GateRun>,
+    /// Its gates are being started off the writer's lock (Q-13449): what is judged once they are.
+    gate_start: Option<gate_start::Start>,
     runners: BTreeMap<u32, Runner>,
     /// A void changed the funnels in force: the runners are synced at the next evaluation.
     stale_runners: bool,
@@ -353,6 +356,17 @@ pub(crate) struct Deliverer {
     gate_floor: Option<i64>,
     /// `conditions.replay_max` and `conditions.checkpoint_interval`, in nanoseconds and facts (spec §6 Gates, Resume).
     gate_config: gate_resume::GateConfig,
+    /// The calls in progress that judge the starts of a consumer's gates, and the starts so far.
+    starters: BTreeMap<String, usize>,
+    starts: u64,
+    /// The segment the reader started past, with every one before it (Q-7645).
+    past: Option<(u32, u64)>,
+    /// The tests' oracle: every start is judged under the lock.
+    #[cfg(test)]
+    starts_here: bool,
+    /// Jobs that failed, whose starts were judged under the lock.
+    #[cfg(test)]
+    starts_failed: u64,
     /// A floor the tests set in place of the commit clock's.
     #[cfg(test)]
     floor_hold: Option<(i64, LogPos)>,
@@ -507,6 +521,7 @@ impl Deliverer {
                 "no segment after {f} to start past"
             )));
         }
+        d.past = past;
         d.take_below(below);
         d.load(dir, env, clocks)?;
         d.finish(dir, env, generation)?;
@@ -580,6 +595,13 @@ impl Deliverer {
             last_commit_time: i64::MIN,
             gate_floor: None,
             gate_config: gate_resume::GateConfig::default(),
+            starters: BTreeMap::new(),
+            starts: 0,
+            past: None,
+            #[cfg(test)]
+            starts_here: false,
+            #[cfg(test)]
+            starts_failed: 0,
             #[cfg(test)]
             floor_hold: None,
             #[cfg(test)]

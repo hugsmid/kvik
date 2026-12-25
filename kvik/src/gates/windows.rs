@@ -164,6 +164,15 @@ impl Windows {
         self.shed.insert(key);
     }
 
+    /// Sheds each fold held that `was` shed.
+    pub(super) fn shed_as(&mut self, was: &Windows) {
+        for key in &was.shed {
+            if self.folds.contains_key(key) {
+                self.shed(*key);
+            }
+        }
+    }
+
     /// Whether `key` has no fold and may have one.
     pub(super) fn lacks(&self, key: (SeriesId, Nanos)) -> bool {
         !self.folds.contains_key(&key) && !self.shed.contains(&key)

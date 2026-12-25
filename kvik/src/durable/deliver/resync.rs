@@ -338,7 +338,13 @@ impl Deliverer {
             return Ok(None);
         }
         self.tick(ctx);
+        if self.gate_attaching(name) {
+            return Ok(None);
+        }
         self.catch_up(name, ctx);
+        if self.gate_withholds(name) {
+            return Ok(None);
+        }
         let Some(mut p) = self
             .consumers
             .get_mut(name)

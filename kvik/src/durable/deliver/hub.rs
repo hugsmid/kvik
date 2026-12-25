@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
+use kvik_log::reader::LogReader;
 use kvik_log::writer::{Fault as LogFault, FaultOp, Watch};
 
 use super::signal::Signal;
@@ -42,6 +43,8 @@ pub(crate) struct Hub {
     idle_read: Duration,
     /// What the `kvik-deliver` thread waits on while no consumer is known (Q-3270).
     signal: Arc<Signal>,
+    /// What a caller waits on while another judges its consumer's gates (Q-13449).
+    pub(super) starts: super::gate_start::Starts,
 }
 
 /// How often the `kvik-deliver` thread reads acknowledged batches back while no consumer is known: it bounds how far
@@ -81,6 +84,7 @@ impl Hub {
             acked: Mutex::new(Vec::new()),
             idle_read: idle_read(),
             signal: Arc::default(),
+            starts: super::gate_start::Starts::default(),
         })
     }
 
@@ -161,6 +165,17 @@ impl Hub {
             mono,
         };
         f(&mut d, &ctx)
+    }
+
+    /// A log reader for a job that judges a gate's start, passing over what the deliverer's does; none when it cannot
+    /// be opened. It lives as long as the job's caller, so that its lease holds no release back for longer.
+    pub(super) fn gate_reader(&self, past: Option<(u32, u64)>) -> Option<LogReader> {
+        crate::durable::start::log_reader_past(&self.dir, &self.env, past).ok()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pause(&self, at: crate::durable::pause::Point) {
+        crate::durable::pause::at(&self.dir, at);
     }
 
     /// Holds the deliverer, for a test that makes a call wait for it.

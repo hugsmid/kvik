@@ -172,6 +172,7 @@ kvik-compact    kvik  lib         durable::compact::tests::every_input_position_
 kvik-gates-core kvik  lib         gates::differential::
 kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
+kvik-gates-apart kvik lib         durable::gates::start_tests::
 kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
 '
 

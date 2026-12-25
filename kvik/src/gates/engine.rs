@@ -371,6 +371,16 @@ impl Core {
         self.windows.shed(key);
     }
 
+    /// Sheds the folds shed from `was`, of which this core was a copy.
+    pub fn shed_as(&mut self, was: &Core) {
+        self.windows.shed_as(&was.windows);
+    }
+
+    /// The series the instances read.
+    pub fn series_read(&self) -> impl Iterator<Item = SeriesId> + '_ {
+        self.series.keys().copied()
+    }
+
     /// The earliest timer due.
     pub fn next_due(&self) -> Option<Nanos> {
         self.timers.first_key_value().map(|(k, _)| k.0)

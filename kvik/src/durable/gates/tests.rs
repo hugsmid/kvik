@@ -18,7 +18,7 @@ fn open(name: &str) -> (Arc<Writer>, StoreConfig) {
     (w, c)
 }
 
-fn open_clocked(name: &str) -> (Arc<Writer>, StoreConfig, ManualClock) {
+pub(super) fn open_clocked(name: &str) -> (Arc<Writer>, StoreConfig, ManualClock) {
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(MemFs::new());
@@ -33,7 +33,7 @@ fn open_clocked(name: &str) -> (Arc<Writer>, StoreConfig, ManualClock) {
     (Writer::open(&config).unwrap(), config, clock)
 }
 
-fn gauge(w: &Writer, name: &str) -> SeriesId {
+pub(super) fn gauge(w: &Writer, name: &str) -> SeriesId {
     let spec = SeriesSpec::new(
         name,
         Kind::Gauge {
@@ -57,7 +57,7 @@ fn humidity(series: impl Into<SeriesKey>) -> Gate {
     .stale_after(Duration::from_secs(600))
 }
 
-fn head(w: &Writer) -> crate::types::Position {
+pub(super) fn head(w: &Writer) -> crate::types::Position {
     w.stats().log.durable
 }
 
@@ -429,14 +429,14 @@ fn the_gate_limits_admit_the_last_gate_and_refuse_one_more() {
     assert_eq!(admit(&view_with(&[]), "new").unwrap(), 1);
 }
 
-fn emit(w: &Arc<Writer>, clock: &ManualClock, s: SeriesId, v: f64) {
+pub(super) fn emit(w: &Arc<Writer>, clock: &ManualClock, s: SeriesId, v: f64) {
     emit_all(
         w,
         &[crate::types::Reading::new(s, clock.wall(), Value::F64(v))],
     );
 }
 
-fn emit_all(w: &Arc<Writer>, rs: &[crate::types::Reading]) {
+pub(super) fn emit_all(w: &Arc<Writer>, rs: &[crate::types::Reading]) {
     match w.emit(rs, crate::types::Intent::Normal, true) {
         Ok(crate::durable::Emitted::Ready(_)) => {}
         Ok(crate::durable::Emitted::Queued(mut q)) => {

@@ -9,7 +9,6 @@ use kvik_log::entries::RouteOperator;
 use super::Deliverer;
 use super::gate_history::fact_item;
 use crate::durable::index::Stored;
-use crate::durable::windows::params;
 use crate::fold::{self, Reading};
 use crate::gates::SeriesParams;
 use crate::health::DeliveryStats;
@@ -142,18 +141,6 @@ impl Deliverer {
         sp.reading(&fact_item(&f.row, self))
     }
 
-    /// The series' summary parameters and state names as the view holds them now.
-    fn series_params(&self, series: u32) -> SeriesParams {
-        self.view
-            .registry
-            .get(series)
-            .map(|s| SeriesParams {
-                params: params(&s.def),
-                states: s.def.state_names.clone(),
-            })
-            .unwrap_or_default()
-    }
-
     /// Feeds the folds of a fact's series with the fact now current at its `t` (N1).
     pub(super) fn feed_folds(&self, f: &Stored) {
         self.folds
@@ -170,7 +157,7 @@ impl Deliverer {
         let mut held = match found {
             Some(h) => h,
             None => {
-                let sp = self.series_params(series);
+                let sp = self.view.series_params(series);
                 Held {
                     fold: Fold::new(series, sp.params, op.width),
                     sp,
