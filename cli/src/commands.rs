@@ -3,8 +3,9 @@
 use std::io::Write;
 
 use kvik::env::Env;
-use kvik::{Health, Live, Reader, Select, Selection, SeriesId, Snapshot};
-use kvik_log::directory::status::{flag, health};
+use kvik::{Health, Live, Reader, Select, Selection, SeriesId, Snapshot, Timestamp};
+use kvik_log::directory::Frame;
+use kvik_log::directory::status::{StatusFile, flag, health, stop};
 
 use crate::Error;
 use crate::args::Args;
@@ -120,7 +121,6 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     let dir = &c.args.store;
     let fs = &*c.env.fs;
     let st = c.reader.refresh()?;
-    let now = c.env.clock.wall();
     let mut t = Table::new(SECTIONED);
     let mut attention: Vec<String> = Vec::new();
     let seen = c.reader.health();
@@ -221,48 +221,106 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
         if kvik_log::directory::series_voided(fs, dir) {
             add(&mut t, "series_directory", "voided", "true");
         }
-        match files::status(fs, dir, &d.store_id) {
-            Err(e) => add(&mut t, "status", "unsupported", e.to_string()),
-            Ok(Some((frame, s))) => {
-                let age_ns = now.0.saturating_sub(frame.written_at);
-                let stale = !s.interval_ns.is_some_and(|i| {
-                    age_ns <= i64::try_from(i.saturating_mul(2)).unwrap_or(i64::MAX)
-                });
-                add(&mut t, "status", "age_ms", num(age_ns / 1_000_000));
-                if stale {
-                    add(&mut t, "status", "health", "unknown (stale)");
-                    add(&mut t, "status", "pressure", "unknown (stale)");
-                } else {
-                    if s.health != health::OK {
-                        attention.push(format!("status {}", files::health_name(s.health)));
-                        attention.extend(s.reasons.iter().map(|r| files::reason_name(*r)));
-                    }
-                    add(&mut t, "status", "health", files::health_name(s.health));
-                    add(
-                        &mut t,
-                        "status",
-                        "pressure",
-                        s.pressure_in_force(frame.written_at, now.0).to_string(),
-                    );
-                }
-                if s.flags & flag::PARTIAL != 0 {
-                    add(&mut t, "status", "partial", "true");
-                }
-                for r in &s.reasons {
-                    add(&mut t, "status", "reason", files::reason_name(*r));
-                }
-                for (id, v) in &s.counters {
-                    add(&mut t, "status", files::counter_name(*id), num(v));
-                }
-            }
-            Ok(None) => add(&mut t, "status", "state", "none or invalid"),
-        }
+        status(c, &d.store_id, &mut t, &mut attention);
     }
     c.table(&t, out)?;
     if attention.is_empty() {
         Ok(())
     } else {
         Err(Error::Unhealthy { reasons: attention })
+    }
+}
+
+/// How old a status file is, and whether that is more than twice its interval; one without an interval has no age it
+/// must keep (`format.md` A.18).
+fn age(now: Timestamp, frame: &Frame, s: &StatusFile) -> (i64, bool) {
+    let age = now.0.saturating_sub(frame.written_at);
+    let stale = s
+        .interval_ns
+        .is_some_and(|i| age > i64::try_from(i.saturating_mul(2)).unwrap_or(i64::MAX));
+    (age, stale)
+}
+
+/// The status file's rows, and why it needs attention. The lock is looked at only where a running writer would have
+/// written a file by now: beside one out of date or torn, or none (Q-13674, Q-13675, Q-13828).
+fn status(c: &Ctx<'_>, store_id: &[u8; 16], t: &mut Table, attention: &mut Vec<String>) {
+    let (dir, fs) = (&c.args.store, &*c.env.fs);
+    let now = c.env.clock.wall();
+    let read = || files::status(fs, dir, store_id);
+    let mut found = read();
+    let overdue = match &found {
+        Err(_) => false,
+        Ok(Some((f, s))) => age(now, f, s).1 && s.health != health::READ_ONLY,
+        Ok(None) => !files::is_drill(fs, dir, store_id),
+    };
+    let torn = || files::status_torn(fs, dir, store_id);
+    let writer = (overdue || torn()).then(|| kvik_log::store::writer_holds(fs, dir));
+    if writer.is_some() {
+        // The writer may have written since the first look, its last file at a stop too.
+        found = read();
+    }
+    let held = matches!(writer, Some(Ok(true)));
+    let free = matches!(writer, Some(Ok(false)));
+    let silent = "a writer holds the store and has written no status";
+    let unclean = "the store stopped without a shutdown";
+    if free && torn() {
+        attention.push(format!(
+            "{unclean}, or lost power just after one: its last status file does not read"
+        ));
+    }
+    match &found {
+        Err(e) => add(t, "status", "unsupported", e.to_string()),
+        Ok(None) => {
+            add(t, "status", "state", "none or invalid");
+            if held {
+                attention.push(format!("{silent} file"));
+            }
+        }
+        Ok(Some((frame, s))) => {
+            let (age, stale) = age(now, frame, s);
+            // The last file of a store that turned read-only holds until a writer replaces it (Q-13676).
+            let last = s.health == health::READ_ONLY;
+            add(t, "status", "age_ms", num(age / 1_000_000));
+            if !last && (stale || s.interval_ns.is_none()) {
+                add(t, "status", "health", "unknown (stale)");
+                add(t, "status", "pressure", "unknown (stale)");
+                if stale && held {
+                    attention.push(format!("{silent} for {} s", age / 1_000_000_000));
+                } else if stale && free && s.stop == stop::RUNNING {
+                    let at = c.clock.time(kvik::Timestamp(frame.written_at));
+                    attention.push(format!("{unclean} and last wrote its status at {at}"));
+                }
+            } else {
+                if s.health != health::OK {
+                    attention.push(format!("status {}", files::health_name(s.health)));
+                    attention.extend(s.reasons.iter().map(|r| files::reason_name(*r)));
+                }
+                add(t, "status", "health", files::health_name(s.health));
+                add(
+                    t,
+                    "status",
+                    "pressure",
+                    s.pressure_in_force(frame.written_at, now.0).to_string(),
+                );
+            }
+        }
+    }
+    match writer {
+        None => {}
+        Some(Ok(true)) => add(t, "status", "writer", "running"),
+        Some(Ok(false)) => add(t, "status", "writer", "none"),
+        Some(Err(_)) => add(t, "status", "writer", "unknown"),
+    }
+    if let Ok(Some((_, s))) = found {
+        if s.flags & flag::PARTIAL != 0 {
+            add(t, "status", "partial", "true");
+        }
+        for r in &s.reasons {
+            add(t, "status", "reason", files::reason_name(*r));
+        }
+        for (id, v) in &s.counters {
+            add(t, "status", files::counter_name(*id), num(v));
+        }
     }
 }
 

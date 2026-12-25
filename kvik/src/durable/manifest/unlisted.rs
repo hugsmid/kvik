@@ -10,8 +10,8 @@ use crate::health::Reason;
 /// The sealed segments no record lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unlisted {
-    /// Their lengths, by generation and `file_id`.
-    pub(crate) files: BTreeMap<(u32, u64), u64>,
+    /// By generation and `file_id`.
+    pub(crate) files: BTreeSet<(u32, u64)>,
     /// In each generation, the first with no description and how many unlisted ones lie above it.
     pub(crate) first: BTreeMap<u32, (u64, u64)>,
 }
@@ -40,11 +40,10 @@ impl Unlisted {
         sealed: &BTreeSet<(u32, u64)>,
         listed: impl Fn(u64) -> bool,
         described: impl Fn(u32, u64) -> bool,
-        len: impl Fn(u32, u64) -> u64,
     ) -> Self {
         let mut out = Self::default();
         for &(g, id) in sealed.iter().filter(|(_, id)| !listed(*id)) {
-            out.files.insert((g, id), len(g, id));
+            out.files.insert((g, id));
             if let Some((_, waiting)) = out.first.get_mut(&g) {
                 *waiting += 1;
             } else if !described(g, id) {
@@ -65,21 +64,37 @@ impl Unlisted {
             .collect()
     }
 
-    /// What the backup cannot queue yet, each segment once, the failing ones included (Q-13230). The lister does not
-    /// look while it has nothing to list, so a segment only `log` names is added here; `len` gives its length.
+    /// The segments only `log` names: the lister does not look while it has nothing to list.
+    fn named_alone(&self, log: &[LogReason]) -> BTreeSet<u64> {
+        let mut alone = failing(log);
+        for (_, id) in &self.files {
+            alone.remove(id);
+        }
+        alone
+    }
+
+    /// How many segments the backup cannot queue yet, each once, the failing ones included (Q-13230).
+    pub(crate) fn count(&self, log: &[LogReason]) -> u64 {
+        (self.files.len() + self.named_alone(log).len()) as u64
+    }
+
+    /// [`Unlisted::count`] with their bytes; `lens` gives the length of every sealed segment, asked only while
+    /// something waits.
     pub(crate) fn waiting(
         &self,
         log: &[LogReason],
-        len: impl Fn(&BTreeSet<u64>) -> u64,
+        lens: impl FnOnce() -> BTreeMap<u64, u64>,
     ) -> Waiting {
-        let mut alone = failing(log);
-        for (_, id) in self.files.keys() {
-            alone.remove(id);
+        let alone = self.named_alone(log);
+        let files = (self.files.len() + alone.len()) as u64;
+        if files == 0 {
+            return Waiting::default();
         }
-        let known = self.files.values().fold(0u64, |a, n| a.saturating_add(*n));
-        Waiting {
-            files: (self.files.len() + alone.len()) as u64,
-            bytes: known.saturating_add(if alone.is_empty() { 0 } else { len(&alone) }),
-        }
+        let lens = lens();
+        let ids = self.files.iter().map(|(_, id)| id).chain(&alone);
+        let bytes = ids
+            .filter_map(|id| lens.get(id))
+            .fold(0u64, |a, n| a.saturating_add(*n));
+        Waiting { files, bytes }
     }
 }

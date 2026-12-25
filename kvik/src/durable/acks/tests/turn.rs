@@ -44,16 +44,17 @@ fn turn(w: &Writer) -> Turn {
     Turn::new(slot, cell)
 }
 
-/// One step that had the manifest, which the store's own thread may hold for a moment.
-fn step(t: &mut Turn) {
+/// Steps as the polls do, past the moments in which the store's own maintenance thread holds the manifest.
+fn step_until_free(t: &mut Turn) {
     let start = Instant::now();
     loop {
         t.step();
-        if !t.take_busy() {
+        if !t.met_it_held() {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(20), "always held");
-        std::thread::sleep(Duration::from_millis(1));
+        assert!(start.elapsed() < Duration::from_secs(10), "never free");
+        assert_eq!(t.next(), Next::Idle, "tried at the next poll, not at once");
+        assert_eq!(t.next(), DUE);
     }
 }
 
@@ -124,7 +125,7 @@ fn the_turn_is_idle_before_the_wait_and_reads_no_log() {
     clock.advance(TICK);
     assert_eq!(look(&mut t), DUE);
     drop(watch);
-    step(&mut t);
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     assert_eq!(t.next(), Next::Idle, "nothing is due once closed");
     w.shutdown().unwrap();
@@ -140,7 +141,7 @@ fn the_turn_writes_nothing_under_manual() {
     assert_eq!(t.next(), Next::Idle);
     clock.advance(2 * DAY);
     assert_eq!(t.next(), Next::Idle);
-    step(&mut t);
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 0);
     w.shutdown().unwrap();
 }
@@ -161,7 +162,7 @@ fn the_turn_is_idle_once_the_store_is_faulted_closed_or_dropped() {
     w.dropped.store(false, Ordering::SeqCst);
     w.shutdown().unwrap();
     assert_eq!(t.next(), Next::Idle);
-    step(&mut t);
+    step_until_free(&mut t);
 }
 
 #[test]
@@ -196,7 +197,7 @@ fn a_guarded_loss_backs_the_turn_off() {
     let mut wait = WAIT;
     for _ in 0..8 {
         assert_eq!(t.next(), DUE);
-        step(&mut t);
+        step_until_free(&mut t);
         clock.advance(wait - TICK);
         assert_eq!(t.next(), Next::Idle, "{wait:?}");
         clock.advance(TICK);
@@ -206,7 +207,7 @@ fn a_guarded_loss_backs_the_turn_off() {
     assert_eq!(closings(&w), 0);
     attached.store(false, Ordering::SeqCst);
     assert_eq!(t.next(), DUE);
-    step(&mut t);
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     w.shutdown().unwrap();
 }
@@ -224,7 +225,7 @@ fn another_due_loss_ends_the_back_off() {
     let mut t = turn(&w);
     clock.advance(DAY - WAIT / 2);
     assert_eq!(t.next(), DUE);
-    step(&mut t);
+    step_until_free(&mut t);
     clock.advance(WAIT / 2 - TICK);
     assert_eq!(t.next(), Next::Idle);
     clock.advance(TICK);
@@ -245,7 +246,7 @@ fn the_turn_tries_again_while_the_manifest_is_driven() {
     assert_eq!(closings(&w), 0);
     assert_eq!(t.next(), Next::Idle, "tried at the next poll, not at once");
     assert_eq!(t.next(), DUE);
-    step(&mut t);
+    step_until_free(&mut t);
     assert_eq!(closings(&w), 1);
     w.shutdown().unwrap();
 }

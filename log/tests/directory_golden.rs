@@ -12,7 +12,7 @@ use kvik_log::directory::logdir::{Group, GroupEntry, LostEntry, Root, SegmentRec
 use kvik_log::directory::series::{
     Candidate, CandidateValue, Pending, SeriesDirectory, SeriesEntry, StartCounts,
 };
-use kvik_log::directory::status::{StatusFile, counter, flag, health, reason};
+use kvik_log::directory::status::{StatusFile, counter, flag, health, reason, stop};
 use kvik_log::directory::{Frame, block_type};
 use kvik_log::facts::Quality;
 use kvik_log::header::{FileHeader, kind};
@@ -288,6 +288,7 @@ fn status() -> StatusFile {
         mark_synced: at(95),
         health: health::DEGRADED,
         flags: flag::PARTIAL,
+        stop: stop::UNMARKED,
         pressure: false,
         pressure_since: None,
         slot_count: 0,
@@ -300,13 +301,17 @@ fn status() -> StatusFile {
 }
 
 fn status_bytes() -> Vec<u8> {
+    status_bytes_with(stop::UNMARKED)
+}
+
+fn status_bytes_with(stop: u8) -> Vec<u8> {
     let mut b = Body::default();
     b.u64(60 * S as u64)
         .pos(0, 95)
         .u8(1)
         .u8(0)
         .u8(1)
-        .zeros(1)
+        .u8(stop)
         .i64(0);
     b.u32(0).u32(1).u32(2).u16(4).u16(16);
     b.u16(3).zeros(2);
@@ -322,6 +327,7 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
         ("logdir-labels.grp", lay_group(&group_labels())),
         ("series.sdir", series_bytes()),
         ("status.stat", status_bytes()),
+        ("status-clean.stat", status_bytes_with(stop::CLEAN)),
     ]
 }
 
@@ -371,6 +377,16 @@ fn golden_files_decode_to_what_they_show_and_encode_again() {
         (frame(9), status())
     );
     assert_eq!(status().encode(frame(9), STORE).unwrap(), b);
+    let b = read("status-clean.stat");
+    let clean = StatusFile {
+        stop: stop::CLEAN,
+        ..status()
+    };
+    assert_eq!(
+        StatusFile::decode(&b, &STORE).unwrap(),
+        (frame(9), clean.clone())
+    );
+    assert_eq!(clean.encode(frame(9), STORE).unwrap(), b);
 }
 
 #[test]

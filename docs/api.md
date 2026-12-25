@@ -267,9 +267,9 @@ in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
 - Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
-  drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
-  one of the store's own threads, or while unwinding, the threads are not joined there and the lock is released when
-  the writer thread ends.
+  drop returns; it is equivalent to a process crash (nothing acknowledged is lost), and `kvik health` says so until
+  the next start (Q-13677). When the last clone is dropped on one of the store's own threads, or while unwinding, the
+  threads are not joined there and the lock is released when the writer thread ends.
 - `tick(&self)` runs due timers now: window expiry, held-for and stale-for conditions, scheduled values taking effect.
   The durable backend also closes the losses whose re-send stage ended (Q-12045) and writes the cursor files that are
   due; it runs the timers itself about once a second unless `Env::background_timers` is off. The model backend runs
@@ -1094,7 +1094,11 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
 // The writer's status file (`format.md` A.18) carries these reasons as codes, so `kvik health` shows them from another
 // process. The command prints its table, then exits 1 while its reader's health, or a status file no older than twice
-// its interval, needs attention; a file that is stale, absent or partial fails nothing by itself (Q-13227).
+// its interval, needs attention, whether or not the file is partial; while a file of any age says that the store turned
+// read-only; while a writer holds the store beside a file that is older or absent; and while none holds it beside an
+// older file that no `shutdown` marked as its last, or one that does not read: the store was killed or dropped, or lost
+// power; a file from before the mark, or with no interval, fails nothing here (Q-13227, Q-13674 to Q-13677, Q-13828, Q-13829).
+// An ingest wait counts there once it has lasted 10 s (Q-13678); `Store::health` lists it at once
 pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing,
     ForeignClaim { generation: u32 } }   // non-exhaustive
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
@@ -1280,10 +1284,13 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
 pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats>;
 // ConsumerStats { cursor: Position, cursor_age: Option<Duration>, catching_up, funnels (in force), unconfirmed }
 // unconfirmed: deliveries handed out and not confirmed; at `limits.consumer_queue` no more come
-// cursor_age: now less the commit time of the batch at the cursor; zero with nothing committed after it; None when that
-// batch cannot be found in the local log (released, lost, or a cursor before the first batch). A consumer whose funnels
-// match little has an old cursor without being behind: `catching_up` tells the two apart. No health reason names a
-// consumer that is behind (Q-13033, Q-13233)
+// cursor_age: the time since the commit of the first batch the consumer has not confirmed: the one that holds its first
+// delivery queued or unconfirmed, the one the cursor is inside included. Zero with none, so neither idle time before a
+// batch nor batches that hold nothing for the consumer count. While it catches up what it will be sent is not known, and
+// a resync stands for every position since the cursor: then the first batch above the cursor counts, whatever it holds.
+// A batch the deliverer has not taken yet counts too. None while the consumer has no cursor, and when that batch cannot
+// be found in the local log (released or lost). No health reason names a consumer that is behind (Q-13033, Q-13233,
+// Q-13679)
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
 - When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against
@@ -1713,7 +1720,8 @@ pub struct FileIdentity { pub device: u64, pub inode: u64 }                     
   lengths changes both (Q-12817). `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
   only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581). A
-  wrapper around another `Fs` forwards it, and `device`, or loses them.
+  wrapper around another `Fs` forwards it, and `device`, or loses them. `FsFile::try_lock_shared`, by default refused as
+  `Unsupported`, is how `kvik health` looks at the writer's lock (Q-13674).
 - `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
   directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
   the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is

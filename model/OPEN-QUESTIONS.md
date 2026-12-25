@@ -17221,9 +17221,9 @@ and only the model backend raises `Reason::ClockSkew`.
 
 ## Q-13033 — Time behind for a consumer (lead)
 Lead, API. "Time behind is measured", and nothing showed it, so a consumer stuck for good looked like any other.
-**Ruled (22 December).** `ConsumerStats.cursor_age`: now less the commit time of the batch at the cursor, zero with
-nothing committed after it. No health reason in 1.0, as an old cursor is not a consumer behind: its funnels may match
-little.
+**Ruled (22 December).** `ConsumerStats.cursor_age`: the time since the commit of the first batch above the cursor, zero
+with none. It was first ruled as the age of the batch at the cursor, by which one new batch after an idle hour put a
+consumer an hour behind at once. Which batches count is Q-13679. No health reason in 1.0.
 **Settle by.** A health reason for a consumer, after 1.0.
 
 ## Q-13034 — Statistics, reasons and errors that nothing sets (lead)
@@ -17865,22 +17865,42 @@ note on a row that stays `ok`; a part above the mark stays an error. Pinned as
 
 ## Q-13226 — Which reasons raise the status file's level (lead)
 Lead, format. Two reasons are information only: a restore's set-aside positions, and a disk filling below its warning.
-**Provisional default (recommended).** Those that need attention (`Reason::needs_attention`); the others are codes and
-leave the level `ok`.
-**Settle by.** The format freeze.
+**Ruled (22 December).** Those that need attention (`Reason::needs_attention`); the others are codes and leave the
+level `ok`. An ingest wait raises it only once it has lasted 10 s (Q-13678).
+**Settle by.** Settled: pinned in `kvik/src/durable/reasons/tests.rs`.
 
 ## Q-13227 — The exit status of `kvik health` (lead)
 Lead, command line. It was 0 whatever the table said.
-**Provisional default (recommended).** 1, after the table, while the tool's own reader needs attention or a status file
-in force has a level other than `ok`; 0 for a stale, absent or partial file, since a store that is shut down is well.
-A wait of ingest in force when the file was written counts too, until the writer writes it again a second later.
-**Settle by.** The next public interface review.
+**Ruled (22 December).** 1, after the table, while the tool's own reader needs attention or a status file in force has a
+level other than `ok`, partial or not: the flag changes nothing. A file that is out of date fails while the writer's
+lock is held, since a fault is not a shutdown, and nothing otherwise: a store that is shut down is well. (A killed
+one is told apart since Q-13677.) An ingest wait
+counts from 10 s (Q-13678). The points this left open are Q-13674 to Q-13677.
+**Settle by.** Settled: pinned in `cli/tests/health_ended.rs` and `cli/tests/output.rs`.
 
 ## Q-13228 — How fresh the losses in the status file are (lead)
 Lead, format. The losses come from the log, which the maintenance thread must not read at each look.
 **Provisional default (recommended).** As of the last change the process saw (a loss found, recorded, acknowledged or
 closed), and read again every 60 s while a loss is open or a read failed. With none known the hook reads nothing.
-**Settle by.** A measurement of the look's cost on a store with an open loss.
+**Measured (23 December), and kept at 60 s.** On ext4, a virtual machine of 4 cores at 2.30 GHz, compaction on and the
+sync interval 0; 20 looks each, taken by the test's own thread. A due look reads the log written since the last one; its
+p50 and longest time:
+
+| Facts a second | Log batches a look | Read | Page cache warm | Page cache dropped |
+|---|---|---|---|---|
+| 37 (a home) | 2,220 | 0.47 MB | 2.1 / 3.9 ms | 4.2 / 5.9 ms |
+| 37 | 60 | 0.06 MB | 0.3 / 0.4 ms | 0.8 / 1.0 ms |
+| 1,000 | 60,000 | 12.2 MB | 52 / 79 ms | 53 / 167 ms |
+| 1,000 | about 2,600 | 1.8 MB | 6.5 / 16 ms | 20 / 37 ms |
+| 1,000 | 60 | 1.2 MB | 3.9 / 5.0 ms | 8.0 / 9.7 ms |
+
+A look between two due ones takes 3 to 6 µs and reads no log. The first look of an opened store took 23 to 25 µs over a
+log of up to 2.4 million facts: the loss watch goes on with the reader the start read the log with, so nothing is read
+again. The worst case, every fact a batch of its own at 1,000 a second, is 0.1 % of `kvik-maint`; the writer groups such
+emits into fewer batches. `KVIK_LOOK_DIR` names an empty directory on the disk to measure, and the run takes about 50
+minutes:
+`cargo test --release --locked -p kvik --lib -- --ignored --nocapture measure_the_look_with_a_loss_open`.
+**Settle by.** Settled: measured above.
 
 ## Q-13229 — When `ListingBlocked` is raised (lead)
 Lead, API. A segment still being described also holds back those behind it, for a moment. A damaged segment with
@@ -17912,13 +17932,14 @@ one per funnel short while a consumer is behind. A resync sends a state only whe
 emitted, or, for a consumer taken again, from the last one confirmed.
 **Settle by.** The next public API review.
 
-## Q-13233 — The age of a cursor whose batch is not in memory (lead)
+## Q-13233 — The age of a cursor whose next batch is not in memory (lead)
 Lead, statistics. A seeded start holds no commit time at or below its seed. The first one it holds is of a later
-batch, so the age taken from it is too small, and most so for a consumer that is stuck. A lost range or a released
-prefix does the same.
+batch, so for a cursor below the seed an age taken from it is too small, and most so for a consumer that is stuck. A
+lost range or a released prefix does the same.
 **Provisional default (recommended).** Below the seed the commit time is read from the log once for each value of the
-cursor, an answer of none kept too. Where no batch found holds the cursor the age is `None`, as it is before the first
-batch and for a consumer known and not yet started.
+cursor, an answer of none kept too. Where the first batch found does not follow the cursor directly the age is `None`,
+as it is while the consumer has no cursor. The origin has an answer while the log's first batch is kept, and the last
+position of a generation where the next generation's first batch follows it, except below a seed.
 **Settle by.** The next public API review.
 
 ## Q-13234 — Which of them go, and which are marked (lead)
@@ -17930,6 +17951,107 @@ Lead, API. Every struct and enum concerned is non-exhaustive, so each can come b
 `Reason::ClockSkew` and `ClockStats`. `MaintenanceStats.release_errors` shows the release's `step_errors`, counted and
 never shown.
 **Settle by.** The interface freeze.
+
+## Q-13674 — How a tool learns whether a writer runs (lead)
+Lead, format and command line. A status file that is out of date says the same of a store shut down and of one that a
+fault keeps from writing. The writer's lock tells them apart, but readers never took it. An exclusive try would let two
+tools take each other for a writer, and could turn away a writer that starts at that moment.
+**Provisional default (recommended).** The tool tries a shared lock on `LOCK`, opened for reading, and lets go at once,
+and only where the status file is out of date or absent. A writer refused the lock tries again ten times, 2 ms apart,
+before it fails with `Locked`. A file system with no shared lock gives no answer (`status writer unknown`), and that
+fails nothing. `FsFile::try_lock_shared` is a provided method that refuses as `Unsupported`.
+**Settle by.** The format freeze.
+
+## Q-13673 — What a store that turned read-only says of itself (lead)
+Lead, format. After a fault nothing was written, so the last status file, often `ok`, stood until it was out of date.
+**Provisional default (recommended).** One last status file with a level of its own, 3 `read_only`, which a reader from
+before it shows as "other" and counts as not `ok`. It is the only file operation after a fault, on `kvik-maint` and
+never on the writer's thread. It carries the codes of the file before it, since making them again can read the log. It
+is tried again after a growing wait while the store stays open, and once at a stop. Like every derived file it is not
+synced. A store whose maintenance thread itself panicked writes none; the lock then tells (Q-13674).
+**Settle by.** The format freeze.
+
+## Q-13678 — From when an ingest wait counts for the level (lead)
+Lead, format. A wait of a moment, as at the end of an open while the first segment is made, turned the file `degraded`
+and `kvik health` to exit 1.
+**Ruled (22 December).** From 10 s.
+**Provisional default (recommended).** Measured by the log's monotonic clock from the first writer's turn that
+published a wait to the look; a change of cause does not begin it again, a turn without a wait ends it. The code and
+the pressure flag are set at once, and `Store::health` lists the reason at once. Disk critical, disk low and a blocked
+seal raise the level at once by their own reasons. A load that waits often, and each time for less than 10 s, never
+raises the level; the pressure flag shows it.
+**Settle by.** The format freeze.
+
+## Q-13675 — An absent status file while the lock is held (lead)
+Lead, command line. A store that never wrote a status file has none to be out of date. A restore drill holds the lock
+for as long as it is served and writes no status file at all.
+**Provisional default (recommended).** It fails as an outdated one does, a drill's directory excepted, which the restore
+record tells. So a new store, and one that starts over an old file, fail from the lock being taken to the first status
+file, about a second after the open: a monitor that starts with the store waits for the first `0`.
+**Settle by.** The next public interface review.
+
+## Q-13676 — How long the last file of a read-only store holds (lead)
+Lead, format and command line. After two intervals any other file says nothing of the writer. If this one did so too, a
+store that a fault stopped and whose process then ended would turn green by itself.
+**Provisional default (recommended).** It holds at any age, with the lock held or not and with interval 0 too, until a
+writer opens the store and writes its first file. A person who shuts the store after a fault sees exit 1 until then.
+**Settle by.** The next public interface review.
+
+## Q-13677 — A killed store (lead)
+Lead, command line and format. The system lets go of a killed process's lock, so once the file was out of date the tool
+saw what a clean shutdown leaves, and exited 0.
+**Ruled (24 December).** A store fails loudly: a shutdown's last status file carries a mark of a clean stop
+(`format.md` A.18, byte 23), and a file out of date without it, with no lock held, makes `kvik health` exit 1 and say
+that the store stopped without a shutdown and when it last wrote. A start clears it. A file from before the mark says
+nothing and exits as it did. It costs a file at each shutdown, and a store killed on purpose, or copied while it runs,
+fails until its next start.
+**Settle by.** Settled: pinned in `cli/tests/health_ended.rs`, `cli/tests/health_stop.rs` and
+`log/tests/directories_faults.rs`.
+
+## Q-13828 — A power loss and the unsynced status file (lead)
+Lead, command line. The status file is never synced. A power loss can leave the file before it, the newest one torn
+(often empty), or none at all.
+**Provisional default (recommended).** The file before it is judged by its own mark. A newest file that is there and
+does not read fails while no writer holds the store, whatever an older one says: no shutdown or start leaves one. It
+cannot tell a power loss while the store ran from one in the moments after a shutdown, nor a build from before the mark,
+and the message says the first. No file at all fails nothing: a store restored and never opened has none, and neither
+has one that an older build opened and closed at once. Syncing the last file of a shutdown would remove the first
+doubt, against A.18's rule that no derived file is synced.
+**Settle by.** The format freeze.
+
+## Q-13829 — Which stops count as clean (lead)
+Lead, format. `Log::shutdown` is one way for a store to end; a drop, a full disk and a late failure are others.
+**Provisional default (recommended).** Only a `shutdown` whose log part went well. A drop without one leaves no mark, as
+`api.md` calls it equivalent to a crash. A shutdown that cannot write the file, as below `limits.disk_critical`, leaves
+none either and reads as a kill; it is tried once, so that a full disk does not hold up a stop. The registry file and the
+cursor files are written after the mark: a failure there is returned by `shutdown` and is not seen by `kvik health`,
+and costs a longer start or deliveries sent again, no data.
+**Settle by.** The format freeze.
+
+## Q-13830 — A store killed while it opens (lead)
+Lead, command line. A start clears the mark with its first status file, about a second after the open. A writer killed
+before that, as one that runs out of memory in every recovery, leaves the file of the run before: after a clean stop
+that one still says so, and the tool exits 0 between two tries. A build from before the mark that opens a killed store
+and closes it within a second leaves that store's file too: the tool then still names the kill.
+**Provisional default (recommended).** Accepted: while a try holds the lock the tool exits 1 (Q-13675), and whoever
+starts the process sees it end. The alternative is a status file written before the recovery, one more write in every
+start.
+**Settle by.** The next public interface review.
+
+## Q-13679 — Which batches count as unconfirmed (lead)
+Lead, API. A cursor moves only when a delivery is confirmed, so it stays below batches that hold nothing for the
+consumer: facts its funnels do not match, definitions, and its own route. If every batch above the cursor counted, a
+consumer that has confirmed all it was sent would have an age, which grows until its next delivery is confirmed.
+**Provisional default (recommended).** Zero for a consumer that is not catching up and has no delivery queued or
+unconfirmed. Where it has one, the batch that holds the first of them counts, as every batch below it held nothing for
+the consumer; were it the first batch above the cursor, the first delivery after an hour of other series would put the
+consumer an hour behind at once. A consumer that catches up counts from the first batch above the cursor, matching or
+not: what it will be sent is known only once the log is read. So does one whose first unconfirmed delivery is a resync,
+which stands for every position since the cursor. A condition delivery made by a timer counts from the batch at its
+position, so it can have an age the moment it is made, and has none where the cursor is at that position already. A
+batch acknowledged and not yet taken by the deliverer counts, as its match is not known, from its acknowledgement, which
+is later than its commit by its wait for the sync.
+**Settle by.** A health reason for a consumer, after 1.0, or the next public API review.
 
 ## Q-13235 — `eviction_age` and `fill_threshold` set to other values (lead)
 Lead, API. Nothing is evicted, so neither has an effect. Both have defaults, so a refusal could only name a value that

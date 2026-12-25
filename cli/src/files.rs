@@ -5,11 +5,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kvik::env::Fs;
+use kvik_files::restore::RestoreRecord;
+use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::status::{StatusFile, counter, health, reason};
-use kvik_log::directory::{self, Family, Frame};
+use kvik_log::directory::{self, DerivedError, Family, Frame};
 use kvik_log::entries::Entry;
+use kvik_log::fs::read_file;
 use kvik_log::lease::{LeaseSlot, read_leases};
+use kvik_log::manifest::MAX_MANIFEST_FILE;
 use kvik_log::store::StoreDescriptor;
 
 /// Every file under the store directory with its length, by path relative to it.
@@ -93,6 +97,37 @@ pub fn status(
     directory::read_latest(fs, dir, Family::Status, |b| StatusFile::decode(b, store_id))
 }
 
+/// Whether the newest status file is there and does not read, as one that a power loss tore.
+pub fn status_torn(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
+    let newest = directory::generations(fs, dir, Family::Status);
+    let Some((id, path)) = newest.first() else {
+        return false;
+    };
+    let Ok(bytes) = read_file(fs, path, MAX_BLOCK_FILE) else {
+        return false;
+    };
+    match StatusFile::decode(&bytes, store_id) {
+        Ok((f, _)) => f.file_id != *id,
+        Err(e) => matches!(e, DerivedError::Invalid(_)),
+    }
+}
+
+/// Whether the store is a restore drill's: whoever serves it holds the lock and writes no status file. A manifest that
+/// does not read is no drill's.
+pub fn is_drill(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
+    let path = dir.join(kvik_log::store::MANIFEST);
+    let Ok(bytes) = read_file(fs, &path, MAX_MANIFEST_FILE) else {
+        return false;
+    };
+    let Ok(image) = kvik_files::image::read(&bytes, store_id) else {
+        return false;
+    };
+    image
+        .records()
+        .find_map(|r| RestoreRecord::from_body(&r.body))
+        .is_some_and(|r| r.is_ok_and(|r| r.drill))
+}
+
 /// The site zone and tzdata version in force: the newest registry file's last entries of each, else the
 /// descriptor's.
 pub fn in_force(fs: &dyn Fs, dir: &Path, d: &StoreDescriptor) -> (String, String) {
@@ -154,6 +189,7 @@ pub fn reason_name(id: u16) -> String {
         reason::FILES_REFUSED => "files_refused".into(),
         reason::MANIFEST_LONG => "manifest_long".into(),
         reason::STRAY_FILE => "stray_file".into(),
+        reason::OTHER => "other".into(),
         other => format!("reason_{other}"),
     }
 }
@@ -164,6 +200,7 @@ pub fn health_name(level: u8) -> String {
         health::OK => "ok".into(),
         health::DEGRADED => "degraded".into(),
         health::CRITICAL => "critical".into(),
+        health::READ_ONLY => "read_only".into(),
         _ => "other".into(),
     }
 }
@@ -188,6 +225,37 @@ pub(crate) fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_status_reason_code_has_its_name() {
+        let named = [
+            (1, "data_lost"),
+            (2, "ingest_waiting"),
+            (3, "disk_low"),
+            (4, "disk_critical"),
+            (5, "seal_blocked"),
+            (6, "manifest_rebuilt"),
+            (7, "segment_damaged"),
+            (8, "segment_unreadable"),
+            (9, "storage_suspect"),
+            (10, "losses_unknown"),
+            (11, "set_aside"),
+            (12, "local_data_unreadable"),
+            (13, "tree_behind"),
+            (14, "compaction_behind"),
+            (15, "disk_filling"),
+            (16, "compacted_file_damaged"),
+            (17, "backup_stalled"),
+            (18, "backup_refused"),
+            (19, "listing_blocked"),
+            (20, "manifest_held"),
+            (21, "reason_21"),
+            (0xffff, "other"),
+        ];
+        for (code, name) in named {
+            assert_eq!(reason_name(code), name, "{code}");
+        }
+    }
 
     #[test]
     fn a_files_kind_is_its_directory_and_extension() {

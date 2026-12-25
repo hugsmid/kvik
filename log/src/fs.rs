@@ -215,6 +215,11 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     /// handle holds it (spec §3 Single writer). Released when the file is
     /// dropped.
     fn try_lock_exclusive(&self) -> io::Result<bool>;
+    /// As [`FsFile::try_lock_exclusive`] for a shared lock, which excludes an exclusive one only; a handle opened for
+    /// reading takes it. Unsupported by default (Q-13674).
+    fn try_lock_shared(&self) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// The file's identity where the platform gives one; `None` otherwise. A file renamed over another has a new
     /// identity at that path.
     fn identity(&self) -> io::Result<Option<FileIdentity>> {

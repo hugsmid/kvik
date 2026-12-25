@@ -299,8 +299,6 @@ pub(crate) struct Lister {
     log_dir: PathBuf,
     clock: Arc<dyn Clock>,
     pending: BTreeMap<u64, FileDescription>,
-    /// Lengths of the sealed segments not listed yet, by `file_id`.
-    lens: BTreeMap<u64, u64>,
     /// Where each look publishes what it left unlisted.
     report: Option<Reports>,
     wait: Option<Wait>,
@@ -331,7 +329,6 @@ impl Lister {
             log_dir,
             clock,
             pending: BTreeMap::new(),
-            lens: BTreeMap::new(),
             report: None,
             wait: None,
             stopped: false,
@@ -350,25 +347,16 @@ impl Lister {
 
     /// Publishes the sealed segments `catalogue` does not list; called while the slot is held, so that a copy made of
     /// a segment just listed never meets it still counted here.
-    fn publish(&mut self, sealed: &BTreeSet<(u32, u64)>, catalogue: &Catalogue) {
-        let Some(report) = self.report.clone() else {
+    fn publish(&self, sealed: &BTreeSet<(u32, u64)>, catalogue: &Catalogue) {
+        let Some(report) = &self.report else {
             return;
         };
-        let listed = |id| is_listed(catalogue, id);
-        self.lens.retain(|id, _| !listed(*id));
-        if sealed
-            .iter()
-            .any(|(_, id)| !listed(*id) && !self.lens.contains_key(id))
-        {
-            self.lens.extend(sealed_lens(&*self.fs, &self.log_dir));
-        }
         let u = Unlisted::of(
             sealed,
-            listed,
+            |id| is_listed(catalogue, id),
             |g, id| self.pending.get(&id).is_some_and(|d| d.generation == g),
-            |_, id| self.lens.get(&id).copied().unwrap_or(0),
         );
-        lock(&report).unlisted = Arc::new(u);
+        lock(report).unlisted = Arc::new(u);
     }
 
     /// The strays the last good look at the log directory found, once.
@@ -465,7 +453,6 @@ impl Background for Lister {
         if !new.is_empty() {
             self.wait = None;
         }
-        self.lens.extend(new.iter().map(|f| (f.id.file_id, f.len)));
         self.pending
             .extend(new.iter().map(|f| (f.id.file_id, description(f))));
         if self.pending.is_empty() {

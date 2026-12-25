@@ -368,7 +368,7 @@ impl Index {
             sequence += item.sequences();
         }
         let follows = self.commits.last().is_some_and(|(p, _)| {
-            (p.generation, p.sequence + 1) == (b.first.generation, b.first.sequence)
+            (p.generation, p.sequence.saturating_add(1)) == (b.first.generation, b.first.sequence)
         });
         if follows {
             self.after_gap.remove(&b.last);
@@ -550,20 +550,27 @@ impl Index {
         self.commit_at(at).unwrap_or_default()
     }
 
-    /// The commit time of the batch that holds `p`, or `None` where no batch taken does (released, lost or below a
-    /// seed).
-    pub(crate) fn commit_time_at(&self, p: LogPos) -> Option<i64> {
+    /// The commit time of the first batch that ends above `p`; `None` where the first one taken does not follow `p`
+    /// directly, as one between is lost, released or below a seed (Q-13233).
+    pub(crate) fn commit_time_after(&self, p: LogPos) -> Option<i64> {
         let (last, t) = self
             .commits
-            .range(Bound::Included(&p), Bound::Unbounded)
+            .range(Bound::Excluded(&p), Bound::Unbounded)
             .next()?;
-        self.after_gap
-            .get(last)
-            .is_none_or(|first| *first <= p)
-            .then_some(*t)
+        let follows = self.after_gap.get(last).is_none_or(|first| {
+            let ends_there = || {
+                let mut before = self.commits.range(Bound::Unbounded, Bound::Included(&p));
+                before.next_back().is_some_and(|(q, _)| *q == p)
+            };
+            let next = (p.generation, p.sequence.saturating_add(1));
+            // A generation in between may have been released or lost whole.
+            let adjacent = p.generation.checked_add(1) == Some(first.generation);
+            (first.generation, first.sequence) <= next
+                || (adjacent && first.sequence == 1 && ends_there())
+        });
+        follows.then_some(*t)
     }
 
-    /// The commit time of the first batch kept that ends at or after `p`.
     /// The commit time of the batch holding `p`, right only at or above the lowest batch held: below it, and in a gap,
     /// the answer is the next batch's.
     pub(crate) fn commit_time_of(&self, p: LogPos) -> Option<i64> {

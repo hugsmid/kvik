@@ -15,4 +15,5 @@ Regenerate only after a deliberate format change: `KVIK_BLESS_GOLDEN=1 cargo tes
 | `logdir-labels.grp` | The same group with segment 1's flags byte `0x05`: bit 0 `has_entries` and bit 2 `has_labels` (a hint copied from A.8) |
 | `series.sdir` | A series directory (kind 16, file id 2) through position 95, one lost position at or below it, judged at 00:10:01, complete over released log (flag bit 0), in 120-byte records: series 1 with an `f64` candidate and start counts (2 late, none future, last received 00:09:51); series 7 orphaned, with an unsure text candidate and a pending fact with more after it, and no start counts |
 | `series-v1.sdir` | The same directory as a v1 writer wrote it (96-byte records, no start counts, no body flag): kept to show an old store is read as before |
-| `status.stat` | A status file (kind 17, file id 9): 60 s interval, degraded (disk low) and partial, pressure clear, no slots, two counters |
+| `status.stat` | A status file (kind 17, file id 9): 60 s interval, degraded (disk low) and partial, pressure clear, no slots, two counters, no mark of the stop, as a writer from before the mark left it |
+| `status-clean.stat` | The same file with byte 23 at 2: the last file of a clean stop |

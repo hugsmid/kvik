@@ -4595,6 +4595,17 @@ impl Model {
         })
     }
 
+    /// The first delivery the consumer has not confirmed, taken or queued.
+    pub fn first_unconfirmed(&self, id: ConsumerId) -> Option<&Envelope> {
+        let c = self
+            .vol
+            .as_ref()?
+            .consumers
+            .iter()
+            .find(|c| c.decl.id == id)?;
+        c.unconfirmed.first().or(c.queue.front())
+    }
+
     /// Runs catch-up, receiving and confirming for every consumer until all
     /// are live with empty queues.
     pub fn drain(&mut self) -> Result<(), Error> {

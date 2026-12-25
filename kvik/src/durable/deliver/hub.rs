@@ -25,6 +25,28 @@ use crate::env::Env;
 use crate::health::{ConsumerStats, DeliveryStats, Reason};
 use kvik_log::writer::Position as LogPos;
 
+/// The emits acknowledged since the deliverer last took them.
+#[derive(Debug, Default)]
+struct Acked {
+    noted: Vec<(LogPos, Stamp)>,
+    /// The first of those the running turn took that lies above its head.
+    taking: Option<(LogPos, Stamp)>,
+}
+
+impl Acked {
+    fn take(&mut self, head: LogPos) -> Vec<(LogPos, Stamp)> {
+        let noted = std::mem::take(&mut self.noted);
+        self.taking = noted.iter().copied().filter(|(p, _)| *p > head).min();
+        noted
+    }
+
+    /// The first above `head`, of those the running turn took and those noted since.
+    fn first_above(&self, head: LogPos) -> Option<Stamp> {
+        let all = self.taking.iter().chain(&self.noted);
+        all.filter(|(p, _)| *p > head).min().map(|(_, s)| *s)
+    }
+}
+
 /// The deliverer of a writer with what its calls share: the writer's progress, the clocks and a cursor file fault.
 /// The `kvik-deliver` thread holds one too, never the writer, so dropping the last `Store` clone stops the store at
 /// once, as a crash would.
@@ -54,7 +76,7 @@ pub(crate) struct Hub {
     /// backend gives; and not at all when the environment turns background timers off (`Env::background_timers`).
     last_tick: Mutex<Instant>,
     /// Emits acknowledged since the deliverer last took them, with the clocks at each ([`Hub::acked`]).
-    acked: Mutex<Vec<(LogPos, Stamp)>>,
+    acked: Mutex<Acked>,
     /// Runs of the timers emits noted since the deliverer last took them ([`Hub::owe_timers`]).
     owed: Mutex<Owed>,
     /// The cursor file writes running.
@@ -114,7 +136,7 @@ impl Hub {
             reading: Mutex::new(()),
             closed: AtomicBool::new(false),
             last_tick: Mutex::new(Instant::now()),
-            acked: Mutex::new(Vec::new()),
+            acked: Mutex::default(),
             owed: Mutex::default(),
             writes: Writes::default(),
             age_reads: Mutex::default(),
@@ -146,8 +168,8 @@ impl Hub {
     pub(crate) fn acked(&self, last: LogPos) {
         let at = self.stamp();
         let mut acked = lock(&self.acked);
-        if acked.len() < ACKED {
-            acked.push((last, at));
+        if acked.noted.len() < ACKED {
+            acked.noted.push((last, at));
         }
     }
 
@@ -206,7 +228,7 @@ impl Hub {
         let wall = self.env.clock.wall().0;
         let now = self.clocks.now();
         let mono = i64::try_from(self.env.clock.monotonic().0).unwrap_or(i64::MAX);
-        let acked = std::mem::take(&mut *lock(&self.acked));
+        let acked = lock(&self.acked).take(d.head);
         // Kept by the deliverer whatever `f` does: a call that takes no batch must not drop an instant (Q-1119).
         d.note_acked(acked);
         let owed = std::mem::take(&mut *lock(&self.owed));
@@ -226,6 +248,8 @@ impl Hub {
             *lock(&self.last_tick) = Instant::now();
         }
         lock(&self.published).update(&d);
+        // Seen by the calls that ask until the copy has them.
+        lock(&self.acked).taking = None;
         r
     }
 
@@ -254,7 +278,11 @@ impl Hub {
 
     /// Per-consumer statistics.
     pub(crate) fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
+        // Held over the look at the copy, so that a turn that ends meanwhile shows its batches in one of the two.
+        let acked = lock(&self.acked);
         let (mut stats, age) = lock(&self.published).stats(name)?;
+        let age = age.or_noted(|head| acked.first_above(head).map(|s| s.now));
+        drop(acked);
         stats.cursor_age = self.cursor_age(name, age);
         Some(stats)
     }

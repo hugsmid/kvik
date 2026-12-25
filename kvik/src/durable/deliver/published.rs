@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kvik_log::entries::Selection;
 
-use super::age::AgeOf;
+use super::age::Committed;
 use super::{Deliverer, Rt};
 use crate::durable::index::pos;
 use crate::durable::loss::Regions;
@@ -52,7 +52,7 @@ impl Emits {
 #[derive(Debug)]
 struct Consumer {
     stats: ConsumerStats,
-    age: AgeOf,
+    age: Committed,
     /// A handle is live.
     bound: bool,
     emits: Arc<Emits>,
@@ -131,7 +131,7 @@ impl Published {
     }
 
     /// All but the cursor's age, with what that is worked out from.
-    pub(super) fn stats(&self, name: &str) -> Option<(ConsumerStats, AgeOf)> {
+    pub(super) fn stats(&self, name: &str) -> Option<(ConsumerStats, Committed)> {
         self.consumers.get(name).map(|c| (c.stats.clone(), c.age))
     }
 

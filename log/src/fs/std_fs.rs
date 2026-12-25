@@ -309,6 +309,19 @@ impl Fs for StoreFs {
     as_std_fs!();
 }
 
+impl StdFile {
+    fn locked(&self, r: Result<(), std::fs::TryLockError>) -> io::Result<bool> {
+        match r {
+            Ok(()) => {
+                self.1.store(true, Ordering::Relaxed);
+                Ok(true)
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
 impl FsFile for StdFile {
     #[cfg(unix)]
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
@@ -366,14 +379,10 @@ impl FsFile for StdFile {
         Ok(self.0.metadata()?.nlink() > 0)
     }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
-        match self.0.try_lock() {
-            Ok(()) => {
-                self.1.store(true, Ordering::Relaxed);
-                Ok(true)
-            }
-            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
-            Err(std::fs::TryLockError::Error(e)) => Err(e),
-        }
+        self.locked(self.0.try_lock())
+    }
+    fn try_lock_shared(&self) -> io::Result<bool> {
+        self.locked(self.0.try_lock_shared())
     }
 }
 

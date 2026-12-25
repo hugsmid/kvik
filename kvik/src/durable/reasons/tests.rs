@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use kvik_log::directory::status::StatusFile;
 use kvik_log::directory::{Family, read_latest};
+use kvik_log::writer::{SealHook, StatusContent};
 
 use super::*;
 use crate::config::{CompactionConfig, DiskLow, LogConfig, StoreConfig, TreeConfig};
@@ -244,16 +245,19 @@ fn each_reason_has_its_code_and_a_segment_damaged_or_unreadable_is_not_other() {
             _ if r.needs_attention() => health::DEGRADED,
             _ => health::OK,
         };
-        assert_eq!(status(&[r]), (level, want.into_iter().collect()));
+        assert_eq!(
+            status(&[r], WAIT_ATTENTION),
+            (level, want.into_iter().collect())
+        );
     }
     let all: Vec<Reason> = table().into_iter().rev().map(|(r, _)| r).collect();
-    let (level, codes) = status(&all);
+    let (level, codes) = status(&all, Duration::ZERO);
     assert_eq!(level, health::CRITICAL);
     assert_eq!(
         codes,
         (2..=22).chain([24, 25, 0xffff]).collect::<Vec<u16>>()
     );
-    assert_eq!(status(&[]), (health::OK, Vec::new()));
+    assert_eq!(status(&[], WAIT_ATTENTION), (health::OK, Vec::new()));
 }
 
 #[test]
@@ -264,7 +268,7 @@ fn reasons_that_are_information_leave_the_level_ok_and_are_in_the_file() {
         .filter(|r| !r.needs_attention())
         .collect();
     assert_eq!(
-        status(&quiet),
+        status(&quiet, WAIT_ATTENTION),
         (health::OK, vec![reason::SET_ASIDE, reason::DISK_FILLING])
     );
 }
@@ -312,7 +316,7 @@ fn the_status_file_carries_the_codes_of_the_reasons_health_lists() {
             })
         });
         let level = u8::from(!codes.is_empty());
-        assert_eq!(status(&listed(w)), (level, codes.to_vec()));
+        assert_eq!(status(&listed(w), Duration::ZERO), (level, codes.to_vec()));
         assert_eq!(status_file(&fs, w).unwrap().health, level);
     };
     shows(&[]);
@@ -504,6 +508,10 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
             .expect("the hook waited")
     };
     assert_eq!(ask(s.clone()), None, "no loss was ever read");
+    let hook = crate::durable::derived::Hook::over(s.clone());
+    assert_eq!(SealHook::status(&hook), None);
+    let last = hook.stop_status().expect("a clean stop goes unmarked");
+    assert_eq!((last.health, last.partial), (health::OK, true));
     lock(&s.last).losses = Some((
         s.seen(),
         Losses {
@@ -528,21 +536,96 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
     r.w.shutdown().unwrap();
 }
 
+/// The store turned read-only: a fault of the log's, one of the hub's and a restore's claim.
 #[test]
-fn a_hub_fault_stops_the_status_file() {
+fn a_fault_writes_one_last_status_file_with_the_read_only_level() {
+    type Faulted = fn(&Rig, &MemFs);
+    let faults: [(&str, Faulted); 3] = [
+        ("log", |r, fs| {
+            let other = std::io::ErrorKind::Other;
+            fs.fail_nth(kvik_log::fs::FaultOp::Sync, ".open", 0, other);
+            let id = SeriesId(1);
+            let reading = Reading::new(id, r.clock.wall(), Value::F64(2.0));
+            let _ = r.w.emit(&[reading], Intent::Normal, true);
+        }),
+        ("hub", |r, _| {
+            let e = std::io::Error::other("no space");
+            r.w.hub.as_ref().unwrap().failed(&e);
+        }),
+        ("superseded", |r, _| r.w.supersede(4)),
+    ];
+    for (name, fault) in faults {
+        let fs = MemFs::new();
+        let r = open(&format!("last-{name}"), Arc::new(fs.clone()));
+        emit(&r.w, &r.clock, 1.0);
+        let shown = || status_file(&fs, &r.w);
+        until("no status file", || {
+            r.clock.advance(Duration::from_secs(2));
+            shown().is_some_and(|f| f.health == health::OK && f.reasons.is_empty())
+        });
+        lock(&r.w.counters).unchecked_readings = 1;
+        let codes = vec![reason::LOCAL_DATA_UNREADABLE];
+        until("the reason never came", || {
+            r.clock.advance(Duration::from_secs(2));
+            shown().is_some_and(|f| f.reasons == codes)
+        });
+        fault(&r, &fs);
+        until(&format!("{name}: no last status file"), || {
+            r.clock.advance(Duration::from_secs(2));
+            shown().is_some_and(|f| f.health == health::READ_ONLY)
+        });
+        let last = shown().unwrap();
+        assert_eq!((last.reasons, last.pressure, last.flags), (codes, false, 0));
+        let batches = |f: &StatusFile| f.counter(kvik_log::directory::status::counter::BATCHES);
+        assert!(batches(&shown().unwrap()).is_some_and(|n| n > 0));
+        let ids = || kvik_log::directory::generations(&fs, r.w.dir(), Family::Status);
+        // The new file is in place before the older one is removed (format A.18).
+        until("the older status file stayed", || ids().len() == 1);
+        let before = ids();
+        let hook = crate::durable::derived::Hook::over(r.w.sources.clone());
+        assert!(hook.stop_status().is_none(), "{name}: a clean stop");
+        for _ in 0..4 {
+            r.clock.advance(STATUS_INTERVAL + Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert_eq!(ids(), before);
+        let _ = r.w.shutdown();
+        assert_eq!(ids(), before);
+    }
+}
+
+/// The clock stands still from before the fault on, so no timer of the maintenance thread comes due.
+#[test]
+fn a_fault_of_the_log_writes_the_last_status_file_without_waiting_for_a_timer() {
     let fs = MemFs::new();
-    let r = open("hub-fault", Arc::new(fs.clone()));
+    let r = open_with("last-at-once", Arc::new(fs.clone()), false);
+    emit(&r.w, &r.clock, 1.0);
+    let level = || status_file(&fs, &r.w).map(|f| f.health);
     until("no status file", || {
         r.clock.advance(Duration::from_secs(2));
-        r.w.tick();
-        status_file(&fs, &r.w).is_some()
+        level() == Some(health::OK)
     });
-    r.w.hub
-        .as_ref()
-        .unwrap()
-        .failed(&std::io::Error::other("no space"));
-    // One already being made may still land.
-    std::thread::sleep(Duration::from_millis(1_500));
+    // Longer than the thread's longest wait, so that what the last advance made due is done.
+    std::thread::sleep(Duration::from_secs(2));
+    let other = std::io::ErrorKind::Other;
+    fs.fail_nth(kvik_log::fs::FaultOp::Sync, ".open", 0, other);
+    let reading = Reading::new(SeriesId(1), r.clock.wall(), Value::F64(2.0));
+    let _ = r.w.emit(&[reading], Intent::Normal, true);
+    until("no last status file", || level() == Some(health::READ_ONLY));
+    let _ = r.w.shutdown();
+}
+
+#[test]
+fn a_disk_that_refuses_every_write_leaves_the_old_status_file() {
+    let fs = MemFs::new();
+    let r = open("refused", Arc::new(fs.clone()));
+    emit(&r.w, &r.clock, 1.0);
+    until("no status file", || {
+        r.clock.advance(Duration::from_secs(2));
+        status_file(&fs, &r.w).is_some_and(|f| f.health == health::OK && f.reasons.is_empty())
+    });
+    fs.crash_after(0);
+    r.w.supersede(4);
     let ids = || kvik_log::directory::generations(&fs, r.w.dir(), Family::Status);
     let before = ids();
     for _ in 0..4 {
@@ -550,7 +633,109 @@ fn a_hub_fault_stops_the_status_file() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert_eq!(ids(), before);
+    assert_eq!(status_file(&fs, &r.w).unwrap().health, health::OK);
     let _ = r.w.shutdown();
+}
+
+/// Holds `kvik-maint` in the creation of a log segment while set.
+#[derive(Default)]
+struct Creation {
+    held: Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+
+impl Creation {
+    fn on(fs: &MemFs) -> Arc<Creation> {
+        let c = Arc::new(Creation::default());
+        let at = c.clone();
+        fs.set_sync_hook(Some(Arc::new(move |p: &std::path::Path| {
+            let maint = std::thread::current().name() == Some("kvik-maint");
+            if maint && p.extension().is_some_and(|e| e == "open") {
+                drop(at.cv.wait_while(lock(&at.held), |h| *h).unwrap());
+            }
+        })));
+        c
+    }
+
+    fn hold(&self, held: bool) {
+        *lock(&self.held) = held;
+        self.cv.notify_all();
+    }
+}
+
+#[test]
+fn an_ingest_wait_raises_the_level_only_from_ten_seconds() {
+    let fs = MemFs::new();
+    let creation = Creation::on(&fs);
+    let r = open_with("wait", Arc::new(fs.clone()), false);
+    let w = &r.w;
+    let spec = SeriesSpec::new("a/b/text", Kind::Text, "");
+    let id = w.define(&spec).unwrap();
+    let hook = crate::durable::derived::Hook::over(w.sources.clone());
+    let look = || kvik_log::writer::SealHook::status(&hook).unwrap();
+    let waiting = |s: &StatusContent| s.reasons == [reason::INGEST_WAITING];
+    let mut calls = Vec::new();
+    for round in 0..2 {
+        creation.hold(true);
+        // Fills the segment in use and, if it was there, the one created ahead.
+        until("ingest never waited", || {
+            let text = Value::Text("x".repeat(250));
+            let some: Vec<Reading> = (0..5_000)
+                .map(|_| {
+                    r.clock.advance(Duration::from_nanos(1));
+                    Reading::new(id, r.clock.wall(), text.clone())
+                })
+                .collect();
+            calls.push(w.emit(&some, Intent::Normal, true).unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+            waiting(&look())
+        });
+        for (step, level) in [
+            (Duration::ZERO, health::OK),
+            (Duration::from_millis(9_900), health::OK),
+            (Duration::from_millis(100), health::DEGRADED),
+            (Duration::from_secs(60), health::DEGRADED),
+        ] {
+            r.clock.advance(step);
+            let s = look();
+            assert!(waiting(&s), "{round} {step:?}: {s:?}");
+            assert!(s.pressure);
+            assert_eq!(s.health, level, "{round} {step:?}");
+        }
+        creation.hold(false);
+        until("the wait never ended", || {
+            r.clock.advance(Duration::from_millis(10));
+            look().reasons.is_empty()
+        });
+        assert_eq!((look().health, look().pressure), (health::OK, false));
+    }
+    drop(calls);
+    r.w.shutdown().unwrap();
+}
+
+#[test]
+fn disk_critical_raises_the_level_at_once_whatever_the_wait() {
+    let waits = |w| Reason::IngestWaiting(w);
+    let critical = Reason::DiskCritical { free: 1 };
+    let low = Reason::DiskLow { free: 1 };
+    let sealing = Reason::SealBlocked { file_id: 1 };
+    for waited in [Duration::ZERO, WAIT_ATTENTION] {
+        let level = |r: &[Reason]| status(r, waited).0;
+        let disk = waits(Wait::DiskFull);
+        assert_eq!(level(&[disk, critical.clone()]), health::CRITICAL);
+        assert_eq!(
+            level(&[waits(Wait::QueueFull), low.clone()]),
+            health::DEGRADED
+        );
+        assert_eq!(
+            level(&[waits(Wait::SealBlocked), sealing.clone()]),
+            health::DEGRADED
+        );
+    }
+    let short = WAIT_ATTENTION - Duration::from_nanos(1);
+    let one = [waits(Wait::QueueFull)];
+    assert_eq!(status(&one, short), (health::OK, vec![2]));
+    assert_eq!(status(&one, WAIT_ATTENTION), (health::DEGRADED, vec![2]));
 }
 
 #[test]

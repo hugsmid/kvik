@@ -811,7 +811,9 @@ while it exists; a new file is created only when none exists.
   checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
-  `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
+  `LOCK` stays empty. Readers never take it; a tool that asks whether a writer runs tries a shared lock on a handle
+  opened for reading and lets go at once, and a writer refused the lock tries again for about 20 ms before it fails,
+  so such a look never turns it away (Q-13674). Network file systems are not supported. That a second open in the same
   process is refused is verified at roadmap 4.1 on all three platforms; the interface also keeps an in-process table
   of open store paths (`api.md` Handles).
 
@@ -1502,7 +1504,8 @@ belong to; `file_id` its generation within its family (below); `base_sequence` 0
   under the same `file_id` after a wait that doubles from 100 ms to a minute; none is tried while free space is below
   `limits.disk_critical`. The log directory, the series directory, the status file and the start's listings each
   wait on their own failures, so one that keeps failing holds back no other. It never makes the store read-only, and neither does a seal hook that fails. A writer
-  removes `*.tmp` files of these families at its start, and writes nothing more after the store turns read-only. No
+  removes `*.tmp` files of these families at its start, and after the store turns read-only writes nothing more but one
+  last status file (Q-13673). No
   derived file names a position above the last synced mark (`spec.md` §3 Durable mark): a sealed segment is listed
   only once the mark on stable storage is past it, also at the start, and the writer forces that mark sync. On
   Windows a rename that a reader's handle refuses is retried at the next write.
@@ -1652,9 +1655,10 @@ reader finds the next. Fields whose flag is clear are zero.
 
 **Status file body** (48 bytes, then the arrays): 0 the periodic interval in nanoseconds (0: written on a change of
 health or pressure, or a new reason, only); 8 the last synced mark (12), diagnostic: a reader reads the mark from
-`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8`
+`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical, 3 read-only; a reader shows any other value as "other"); 21 pressure flag `u8`
 (0 or 1; set by roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the
-store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 the **stop mark** `u8` (0 none: a
+writer from before the mark, 1 running, 2 clean stop; a reader takes any other value as 0); 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
 and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
@@ -1665,12 +1669,26 @@ manifest held, 21 files refused, 22 manifest long, 24 stray file, 25 cursor writ
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
-its interval (or with no interval) says nothing about the writer: it may have stopped, crashed or turned read-only,
-after which it writes no file; a reader ignores its pressure flag and its level.
+its interval (or with no interval) says nothing about the writer: it may have stopped or crashed, or a fault may keep
+it from writing; a reader ignores its pressure flag and its level. Level 3 is the exception: it holds at any age. The
+stop mark is another, in a file with an interval.
+
+**The stop mark.** Every status file carries 1, the last file of a read-only store included, but the one that a
+shutdown writes as its last derived file, once the log's own shutdown has gone well: that one carries 2, with the
+pressure flag clear, and is tried once. A writer dropped without a shutdown leaves 1, as a killed one does. So a file
+out of date at 1 while no writer holds the store's lock says that the writer stopped without a shutdown, or could not
+write that file; the next writer's first file ends it (Q-13677, Q-13829). 0 says nothing. Neither does an absent file;
+a newest file that is there and invalid was torn by a power loss (Q-13828).
+
+**A store that turns read-only** (a fault, or a restore that claimed its bucket) writes one last status file, at level
+3 with the pressure flag clear and the codes of the file before it, and none after it. It is written where the disk
+takes it, free space at least `limits.disk_critical` included, tried again as any derived file is while the store
+stays open, and once more as it closes (Q-13673). A reader takes it as true until a writer replaces it (Q-13676).
 
 **Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
-is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set
-aside, and disk filling below its warning, are codes that leave the level at 0 (Q-13226). Losses are as of the last
+is 3 in a read-only store's last file; else 2 while disk critical is among them, 1 while any reason needs attention
+(`Reason::needs_attention`), else 0: set aside, disk filling below its warning, and ingest waiting until the wait has
+lasted 10 s, are codes that leave the level at 0 (Q-13226, Q-13678). Losses are as of the last
 change the writer saw or the last 60 s, since finding them can read the log (Q-13228). Ingest waiting, and with it the
 pressure flag, follows the reasons the log itself gives: a call that waits before it is queued, which health names,
 raises neither (Q-13311).

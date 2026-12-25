@@ -149,6 +149,8 @@ impl SeriesAt {
 struct Info {
     stats: LogStats,
     reasons: Vec<Reason>,
+    /// When the ingest wait in `reasons` began, whatever its causes since (Q-13678).
+    waiting_since: Option<Duration>,
     fault: Option<Fault>,
     /// Raised at every turn that published something, with `progress_cv` notified.
     progress: u64,
@@ -192,6 +194,8 @@ struct Shared {
     change_wakers: Mutex<(u64, BTreeMap<u64, Waker>)>,
     /// A shutdown has begun: no description is handed out and one in flight is dropped (Q-221 (b)).
     stopping: AtomicBool,
+    /// A shutdown was asked for, not a drop: its last status file may mark a clean stop (Q-13677).
+    shut_down: AtomicBool,
     halt: Arc<Halt>,
     fs: Arc<dyn Fs>,
     clock: Arc<dyn Clock>,
@@ -459,6 +463,7 @@ impl Log {
             info: Mutex::new(Info {
                 stats,
                 reasons: Vec::new(),
+                waiting_since: None,
                 fault: None,
                 progress: 0,
                 progress_waiters: 0,
@@ -470,6 +475,7 @@ impl Log {
             progress_wakers: Mutex::new((0, BTreeMap::new())),
             change_wakers: Mutex::new((0, BTreeMap::new())),
             stopping: AtomicBool::new(false),
+            shut_down: AtomicBool::new(false),
             halt,
             fs,
             commit_clock,
@@ -634,6 +640,12 @@ impl Log {
         lock(&self.shared.info).reasons.clone()
     }
 
+    /// How long ingest has waited, as of the writer's last turn: from the first turn that published a wait, through
+    /// any change of its cause; `None` while it does not (Q-13678).
+    pub fn ingest_waited(&self) -> Option<Duration> {
+        self.watch().ingest_waited()
+    }
+
     /// A handle that stops writes from another thread without keeping the store's lock alive.
     pub fn stopper(&self) -> Stopper {
         Stopper(self.shared.clone())
@@ -695,6 +707,7 @@ impl Log {
     /// (Q-221 (b)), syncs the mark and joins both threads. Calls that cannot be committed (ingest waiting on the disk) fail with
     /// [`CommitError::ShutDown`](super::CommitError::ShutDown). Returns the fault if the store became read-only.
     pub fn shutdown(mut self) -> Result<(), Fault> {
+        self.shared.shut_down.store(true, Ordering::SeqCst);
         self.stop().0
     }
 
@@ -702,6 +715,7 @@ impl Log {
     /// writer, and with it the store's lock, is dropped: for work that must finish under the single-writer lock
     /// after the clean shutdown's mark sync (`spec.md` §3 Single writer).
     pub fn shutdown_then<R>(mut self, then: impl FnOnce(&LogWriter) -> R) -> Result<R, Fault> {
+        self.shared.shut_down.store(true, Ordering::SeqCst);
         let (r, writer) = self.stop();
         r?;
         Ok(then(

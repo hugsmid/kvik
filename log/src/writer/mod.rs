@@ -402,7 +402,8 @@ pub struct Fault {
 }
 
 /// The read-only flag shared by the writer and the maintenance work: set at the site of the first write or sync
-/// failure, on either thread, and checked before every file operation, so none starts after a fault is known.
+/// failure, on either thread, and checked before every file operation, so none starts after a fault is known but those
+/// of the last status file (`format.md` A.18, Q-13673).
 #[derive(Debug, Default)]
 pub struct Halt {
     set: AtomicBool,

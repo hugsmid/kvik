@@ -1759,27 +1759,55 @@ impl Slot {
         let at = self.model.disk.cursors.get(&c.id).copied();
         Some(ConsumerStats {
             cursor: at.map_or(Position::ORIGIN, pos),
-            cursor_age: at.and_then(|p| self.cursor_age(p, now)),
+            cursor_age: at.and_then(|p| match self.unconfirmed_after(name, pos(p)) {
+                Some(from) => self.cursor_age(from, now),
+                None => Some(std::time::Duration::ZERO),
+            }),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
             unconfirmed: c.gates.unconfirmed(),
         })
     }
 
-    /// Now less the commit time of the batch that holds `p`; zero at the head.
-    fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
-        if pos(p) >= self.head() {
+    /// The position the first unconfirmed batch follows; `None` for a consumer that is live with nothing queued or
+    /// unconfirmed. A catch-up and a resync count from the cursor (Q-13679).
+    fn unconfirmed_after(&self, name: &str, cursor: Position) -> Option<Position> {
+        use km::engine::DeliveryKind as K;
+        let id = self.consumers.get(name)?.id;
+        if self.model.in_catch_up(id) {
+            return Some(cursor);
+        }
+        let other = self.model.first_unconfirmed(id).map(|e| match e.kind {
+            K::Resync(_) | K::GenerationChanged { .. } => cursor,
+            K::Fact(_) | K::Trigger(_) => pos(e.position),
+        });
+        let first = other.into_iter().chain(self.first_transition(name)).min()?;
+        let before = Position::new(first.generation, first.sequence.saturating_sub(1));
+        Some(cursor.max(before))
+    }
+
+    /// Now less the commit time of the first batch that ends above `p`, where it follows `p` directly; zero with none.
+    fn cursor_age(&self, p: Position, now: Timestamp) -> Option<std::time::Duration> {
+        if p >= self.head() {
             return Some(std::time::Duration::ZERO);
         }
         let batches = self.model.disk.files.values().flat_map(|f| &f.batches);
-        let committed = batches
-            .filter(|b| b.last().is_some_and(|e| e.position >= p))
-            .find_map(|b| b.first().filter(|e| e.position <= p))?
-            .received_at;
+        let ends = batches.filter_map(|b| {
+            let (first, last) = (b.first()?, b.last()?);
+            Some((pos(last.position), pos(first.position), first.received_at))
+        });
+        let (mut before, mut above) = (None, None);
+        for b in ends {
+            if b.0 <= p {
+                before = before.max(Some(b.0));
+            } else if above.is_none_or(|a| b < a) {
+                above = Some(b);
+            }
+        }
+        let (_, first, committed) = above?;
         let age = now.0.saturating_sub(committed);
-        Some(std::time::Duration::from_nanos(
-            u64::try_from(age).unwrap_or(0),
-        ))
+        let age = std::time::Duration::from_nanos(u64::try_from(age).unwrap_or(0));
+        follows(p, first, before).then_some(age)
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.
@@ -1859,4 +1887,25 @@ impl Slot {
         }
         ts(self.model.now)
     }
+}
+
+/// Whether a batch from `first`, with the batch ending at `before` as the last at or below `p`, follows `p` directly. A
+/// generation in between may have been released or lost whole.
+fn follows(p: Position, first: Position, before: Option<Position>) -> bool {
+    let adjacent = p.generation.checked_add(1) == Some(first.generation);
+    first <= Position::new(p.generation, p.sequence.saturating_add(1))
+        || (adjacent && first.sequence == 1 && before == Some(p))
+}
+
+#[test]
+fn a_batch_follows_a_position_in_its_generation_or_from_the_start_of_the_next() {
+    let p = Position::new;
+    let end = p(0, 5);
+    assert!(follows(end, p(0, 6), Some(end)));
+    assert!(!follows(end, p(0, 7), Some(end)));
+    assert!(follows(end, p(1, 1), Some(end)));
+    assert!(!follows(end, p(1, 1), Some(p(0, 4))));
+    assert!(!follows(end, p(1, 2), Some(end)));
+    assert!(!follows(end, p(2, 1), Some(end)));
+    assert!(!follows(p(0, u64::MAX), p(1, 1), Some(end)));
 }

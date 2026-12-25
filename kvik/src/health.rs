@@ -1018,9 +1018,10 @@ pub struct SeriesStats {
 pub struct ConsumerStats {
     /// The durable cursor (in memory with the model backend).
     pub cursor: Position,
-    /// Now less the commit time of the batch at the cursor; zero with nothing committed after it, `None` when that
-    /// batch cannot be found in the local log (Q-13233). A consumer whose funnels match little has an old cursor
-    /// without being behind; `catching_up` tells the two apart.
+    /// The time since the commit of the first batch the consumer has not confirmed, zero with none: idle time before it
+    /// and batches that hold nothing for the consumer do not count. While it catches up, or its first unconfirmed
+    /// delivery is a resync, every batch above the cursor counts (Q-13679). `None` while the consumer has no cursor, and
+    /// when that batch cannot be found in the local log (Q-13233).
     pub cursor_age: Option<Duration>,
     /// Whether it is catching up from the log.
     pub catching_up: bool,

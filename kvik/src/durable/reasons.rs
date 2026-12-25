@@ -89,8 +89,8 @@ struct Unchecked {
 enum Ask {
     /// A caller: every answer is as of now, waited for and read.
     Caller,
-    /// The seal hook, once a second on the maintenance thread: keeps an answer it cannot have at once, and writes
-    /// nothing but the hour's growth sample (Q-8650).
+    /// The seal hook, once a second on the maintenance thread: keeps an answer it cannot have at once, takes only
+    /// locks held briefly and never across file work, and writes nothing but the hour's growth sample (Q-8650).
     Hook,
 }
 
@@ -102,7 +102,7 @@ impl Sources {
     }
 
     /// Every reason for the status file: losses as of the last change seen or the last [`STATUS_INTERVAL`] (Q-13228).
-    /// `None` while the losses were never read.
+    /// `None` while the losses were never read. It can read the log and write the growth sample, so never after a fault.
     pub(crate) fn kept(&self) -> Option<Vec<Reason>> {
         let losses = self.losses_kept()?;
         Some(self.reasons(Ask::Hook, losses))
@@ -197,9 +197,7 @@ impl Sources {
                 out.push(r);
             }
         }
-        // No length is read: the reason carries the files only.
-        let waiting = unlisted.waiting(&log, |_| 0);
-        out.extend(self.backup.reason(&*r.env.clock, waiting));
+        out.extend(self.backup.reason(&*r.env.clock, unlisted.count(&log)));
         out
     }
 
@@ -228,10 +226,9 @@ impl Sources {
     /// The sealed segments no record lists, with their bytes (Q-13029).
     pub(crate) fn waiting(&self) -> Waiting {
         let r = &*self.reports;
-        self.unlisted().waiting(&r.log.reasons(), |ids| {
+        self.unlisted().waiting(&r.log.reasons(), || {
             let log = r.dir.join(kvik_log::store::LOG_DIR);
-            let lens = super::manifest::listing::sealed_lens(&*r.env.fs, &log);
-            ids.iter().filter_map(|id| lens.get(id)).sum()
+            super::manifest::listing::sealed_lens(&*r.env.fs, &log)
         })
     }
 
@@ -388,16 +385,24 @@ fn code(r: &Reason) -> Option<u16> {
     })
 }
 
-/// The level and the ascending codes the status file carries for `reasons`: one that is information only is a code
-/// and leaves the level (Q-13226).
-pub(crate) fn status(reasons: &[Reason]) -> (u8, Vec<u16>) {
+/// How long an ingest wait lasts before it raises the status file's level (Q-13678).
+const WAIT_ATTENTION: Duration = Duration::from_secs(10);
+
+/// The level and the ascending codes the status file carries for `reasons`, with ingest waiting for `waited`: a reason
+/// that is information only (Q-13226), or an ingest wait shorter than [`WAIT_ATTENTION`], is a code and leaves the
+/// level.
+pub(crate) fn status(reasons: &[Reason], waited: Duration) -> (u8, Vec<u16>) {
     let mut codes: Vec<u16> = reasons.iter().filter_map(code).collect();
     codes.sort_unstable();
     codes.dedup();
+    let raises = |r: &Reason| match r {
+        Reason::IngestWaiting(_) => waited >= WAIT_ATTENTION,
+        r => r.needs_attention(),
+    };
     let critical = [reason::DISK_CRITICAL, reason::FILES_REFUSED];
     let level = if critical.iter().any(|c| codes.contains(c)) {
         health::CRITICAL
-    } else if reasons.iter().any(Reason::needs_attention) {
+    } else if reasons.iter().any(raises) {
         health::DEGRADED
     } else {
         health::OK
@@ -405,5 +410,7 @@ pub(crate) fn status(reasons: &[Reason]) -> (u8, Vec<u16>) {
     (level, codes)
 }
 
+#[cfg(test)]
+mod look_cost;
 #[cfg(test)]
 pub(crate) mod tests;
