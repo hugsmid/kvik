@@ -741,15 +741,37 @@ fn a_segment_sealed_shorter_in_place_is_listed_the_same_from_the_memo() {
     let id = define(&w);
     emit(&w, id, 0, "R-0000");
     r.seal(&w, id, 1);
-    for t in 2..6 {
-        emit(&w, id, t, &format!("R-{t:04}"));
-    }
-    r.seal(&w, id, 6);
     let store_id = w.store_id;
+    let batches = |&(generation, file_id): &(u32, u64)| {
+        let ident = SegmentIdentity {
+            store_id,
+            file_id,
+            generation,
+        };
+        let b = r.fs.read(&r.segment_path(generation, file_id)).unwrap();
+        let plan = kvik_log::reseal::plan(&b, &ident, &Default::default());
+        plan.unwrap().batches.len()
+    };
+    // Each round below takes the last batch off and leaves one. The seal goes by the time, so a slow emit parts them.
+    let mut found = None;
+    let mut t = 2;
+    r.until("a segment of three batches", || {
+        for _ in 0..4 {
+            emit(&w, id, t, &format!("R-{t:04}"));
+            t += 1;
+        }
+        r.seal(&w, id, t);
+        t += 1;
+        found = r.sealed_files()[1..]
+            .iter()
+            .find(|s| batches(s) >= 3)
+            .copied();
+        found.is_some()
+    });
+    let (generation, file_id) = found.unwrap();
     w.shutdown().unwrap();
     // An identical copy of the first segment, which the memo sets aside.
     let (copy, _) = put_sealed_1000(&r, &[]);
-    let (generation, file_id) = r.sealed_files()[1];
     // The memo is of the unlisted segments: the one replaced is among them, then is not.
     for listed in [vec![], vec![(generation, file_id)]] {
         let listed = listed.into_iter().collect();
