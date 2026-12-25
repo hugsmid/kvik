@@ -1,10 +1,12 @@
 //! The summary of the sealed segments a reader's lookups choose from: built from a listing at the first lookup, and
-//! extended by name at each later one (`spec.md` §7 Readers).
+//! extended by name at each later one (`spec.md` §7 Readers). One built for positions above a bound begins at a floor, and
+//! one that is to answer below it is built again (Q-13723).
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Bound::{Excluded, Unbounded};
 
+use super::floor::{Descent, Floor, Seals};
 use super::seal::Seal;
 use super::*;
 use crate::fs::FsFile;
@@ -31,6 +33,8 @@ pub(super) struct Slots {
     pub(super) adrift: Vec<u64>,
     /// The lowest segment met last, by file id, with its base.
     pub(super) low: Option<(u64, Option<u64>)>,
+    /// The segment it was built from, if not from the lowest; it stays when that segment leaves.
+    pub(super) floor: Option<Floor>,
 }
 
 /// What a call found when it brought the summary up to the mark.
@@ -89,11 +93,13 @@ enum Put {
 }
 
 impl LogReader {
-    /// Builds the summary from a listing (RC-19), taken once more when it may have missed a segment.
+    /// Builds the summary, for positions above `above`, from a listing (RC-19), taken once more when it may have missed a
+    /// segment.
     pub(super) fn build_slots(
         &mut self,
         mark: &MarkSlot,
         seen: &mut Seen,
+        above: Option<Position>,
     ) -> Result<Step, ReaderError> {
         let mut listed = self.listing_to(mark)?;
         let mut back = std::mem::take(&mut self.caches.back);
@@ -114,27 +120,45 @@ impl LogReader {
                 self.caches.give_up();
                 return Ok(Step::GivenUp);
             }
+            let mut seals = Seals::new();
+            let floor = self.floor_of(&names, above, mark, Descent::Build(&mut seals))?;
+            let floor = floor.map(|(at, floor)| {
+                names.drain(..at);
+                floor
+            });
             self.caches.drop_slots();
             self.caches.slots = Some(Slots {
                 spans: self.caches.no_spans(),
                 unexplained: Vec::new(),
                 adrift: Vec::new(),
                 low: None,
+                floor,
             });
-            let built = self.fill_slots(names, mark, seen);
+            let built = self.fill_slots(names, seals, mark, seen);
             let Ok(Some(Bounds { lows, ends })) = built else {
                 self.caches.slots = None;
                 return built.map(|_| Step::GivenUp);
             };
-            if mark.generation > 0 || lows.first().is_none_or(|(_, base)| *base != 1) {
+            if let Some(f) = floor
+                && !self.holds_slot(f.file_id, &[])
+            {
+                // It left meanwhile, and no other says what is missing after it.
+                listed.retain(|n| n.file_id != f.file_id);
+                continue;
+            }
+            let from_1 = lows.first().is_some_and(|(_, base)| *base == 1);
+            if mark.generation > 0 || (floor.is_none() && !from_1) {
                 // It names what was released.
                 let _ = self.take_manifest();
             }
+            // What lies below the floor is not asked for.
+            let begun = |generation| floor.is_some_and(|f| generation <= f.last.generation);
             let unexplained: Vec<_> = lows
                 .into_iter()
-                .filter(|&(n, base)| !self.explained(n, base))
+                .filter(|&(n, base)| !begun(n.generation) && !self.explained(n, base))
                 .collect();
-            let short = !unexplained.is_empty() || !self.restored_whole(&ends);
+            let least = floor.map_or(0, |f| f.last.generation);
+            let short = !unexplained.is_empty() || !self.restored_whole(&ends, least);
             self.keep_beside(seen, mark, unexplained);
             if again || !short {
                 return Ok(Step::Stands);
@@ -147,11 +171,12 @@ impl LogReader {
         }
     }
 
-    /// Gives the sealed segments of `names` up to the first one that is not a slot each; `None` if the summary is given
-    /// up.
+    /// Gives the sealed segments of `names` up to the first one that is not a slot each, from `seals` where it holds
+    /// them and the caches still their index; `None` if the summary is given up.
     fn fill_slots(
         &mut self,
         names: Vec<SegmentName>,
+        mut seals: Seals,
         mark: &MarkSlot,
         seen: &mut Seen,
     ) -> Result<Option<Bounds>, ReaderError> {
@@ -159,7 +184,18 @@ impl LogReader {
         let mut names = names.into_iter().peekable();
         while let Some(n) = names.next_if(|n| n.sealed) {
             let mut n = n;
-            match self.append(&mut n, None, mark)? {
+            let held = seals.remove(&n.file_id).and_then(|(own, seal)| {
+                let index = self.caches.take_index(own.file_id)?;
+                Some((own, Seal { index, ..seal }))
+            });
+            let put = match held {
+                Some((own, seal)) => {
+                    n = own;
+                    self.put_seal(n, seal)
+                }
+                None => self.append(&mut n, None, mark)?,
+            };
+            match put {
                 Put::Slot(base, last) => {
                     ends.insert(n.generation, last.unwrap_or(0));
                     if lows.iter().all(|l| l.0.generation != n.generation) {
@@ -198,7 +234,9 @@ impl LogReader {
         let there = |id: u64| {
             slots.spans.slot_of(id).is_some() || seen.tail.iter().any(|n| n.file_id == id)
         };
-        let stood = self.caches.stood.iter().copied();
+        // One below the floor is not asked for, and stays noted for a summary that goes lower.
+        let from = slots.floor.map_or(0, |f| f.file_id);
+        let stood = self.caches.stood.range(from..).copied();
         let gone: Vec<u64> = stood.filter(|&id| !there(id)).collect();
         let mut adrift = Vec::new();
         for id in gone {
@@ -225,9 +263,10 @@ impl LogReader {
             )
     }
 
-    /// Whether the last sequences `ends` of the older generations reach the ends the restores recorded.
-    fn restored_whole(&self, ends: &BTreeMap<u32, u64>) -> bool {
-        let mut restored = self.cfg.set_aside.ends().iter();
+    /// Whether the last sequences `ends` of the older generations from `least` on reach the ends the restores recorded.
+    fn restored_whole(&self, ends: &BTreeMap<u32, u64>, least: u32) -> bool {
+        let restored = self.cfg.set_aside.ends().iter();
+        let mut restored = restored.filter(|e| e.end.0 >= least);
         restored.all(|e| ends.get(&e.end.0).copied().unwrap_or(0) >= e.end.1)
     }
 
@@ -272,13 +311,18 @@ impl LogReader {
             }
             Met::Unreadable => Seal::default(),
         };
-        if !self.caches.push_slot(&seal.of(*n)) {
-            return Ok(Put::GivenUp);
+        Ok(self.put_seal(*n, seal))
+    }
+
+    /// Gives `n` the next slot, `seal` being what was read of it.
+    fn put_seal(&mut self, n: SegmentName, seal: Seal) -> Put {
+        if !self.caches.push_slot(&seal.of(n)) {
+            return Put::GivenUp;
         }
         self.caches.put_index(n.file_id, seal.index);
         // The summary holds what a check of the positions needs of it now.
         self.verified.forget((n.generation, n.file_id));
-        Ok(Put::Slot(seal.base, seal.last))
+        Put::Slot(seal.base, seal.last)
     }
 
     /// The ids above `last` up to the mark's. Where more than a pass looks for by name lie between, only those a
@@ -566,6 +610,8 @@ impl LogReader {
         }
         let mut names = self.listing_to(mark)?;
         self.without_copies(&mut names, mark.file_id);
+        let floor = self.caches.slots.as_ref().and_then(|s| s.floor);
+        names.retain(|n| floor.is_none_or(|f| n.file_id > f.file_id));
         let released = |n: &SegmentName| {
             let of = self.manifest.released.as_ref();
             of.is_some_and(|r| r.segments.contains(&(n.generation, n.file_id)))

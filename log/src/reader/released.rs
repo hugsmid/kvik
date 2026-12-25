@@ -23,14 +23,16 @@ impl LogReader {
         }
     }
 
-    /// Forgets each segment a lookup took a fact from that is unlisted because the manifest names it released: its
-    /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
+    /// Forgets each segment from `from` on that a lookup took a fact from and that is unlisted because the manifest names
+    /// it released: its facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
     pub(super) fn unreleased_gone(
         &mut self,
         listed: &std::collections::HashSet<u64>,
+        from: u64,
         generation: u32,
     ) -> bool {
-        let gone = self.caches.stood_beside(listed);
+        let mut gone = self.caches.stood_beside(listed);
+        gone.retain(|&id| id >= from);
         self.unreleased(gone, generation)
     }
 

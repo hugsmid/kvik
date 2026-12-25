@@ -6,7 +6,7 @@ use super::plan::{Plan, meets};
 use super::slots::{Seen, TRIED};
 use super::*;
 use crate::mark::MarkSlot;
-use crate::reader::continuity::Judged;
+use crate::reader::continuity::{Judged, passed_over};
 use crate::reader::spans::{Hole, SealedSpans};
 
 /// What became of a slot whose segment is absent by name.
@@ -20,6 +20,7 @@ pub(super) enum Left {
     Below(u32),
     /// It may be needed: a fact was taken from it (Q-1066), or what is around it cannot be told now.
     Stays,
+    /// There is no summary any more, and the call walks.
     GivenUp,
 }
 
@@ -169,6 +170,16 @@ impl LogReader {
             .iter()
             .filter_map(|&k| self.caches.spans().and_then(|s| s.name(k)));
         let (gone, mut vanished): (Vec<_>, Vec<_>) = names.partition(|&n| named(self, n));
+        let floored = self
+            .caches
+            .slots
+            .as_ref()
+            .is_some_and(|s| s.floor.is_some());
+        if floored && beside[0].is_none() && !vanished.is_empty() {
+            // The segments below the floor are not known: the gap before `above` would go unnoted (Q-13723).
+            self.caches.drop_slots();
+            return Left::GivenUp;
+        }
         // Read before any slot is forgotten: without them the gap could not be noted. One that records alone made
         // needs none: a caller that does not serve it is told ([`LogReader::released_past`]).
         let [below, above] = beside;
@@ -217,13 +228,14 @@ impl LogReader {
     }
 
     /// Judges the gaps between neighbouring slots, and the one from the last slot to the first segment of the tail, as
-    /// [`LogReader::range_hole`] does, but for those below segment `from`. One that recorded losses cover is dropped for
-    /// good.
+    /// [`LogReader::range_hole`] does with `above`, but for those below segment `from`. One that recorded losses cover is
+    /// dropped for good.
     pub(super) fn judge_slots(
         &mut self,
         mark: &MarkSlot,
         lost: &dyn Fn(u64, u64, u64) -> bool,
         from: u64,
+        above: Option<Position>,
         seen: &Seen,
     ) -> Result<Gaps, ReaderError> {
         let next = match seen.tail.first() {
@@ -244,7 +256,7 @@ impl LogReader {
                 return Ok(Gaps::Explained);
             };
             let past = hole.generation == mark.generation && hole.file_id > mark.file_id;
-            if past || hole.prev < from {
+            if past || hole.prev < from || passed_over(hole.generation, hole.last, above) {
                 k += 1;
                 continue;
             }

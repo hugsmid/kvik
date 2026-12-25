@@ -77,6 +77,9 @@ pub(in crate::reader) struct Caches {
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
+    /// Those of earlier plans' `listed` below the floor of every plan since: one gone is counted by a plan that goes as
+    /// low (Q-13723).
+    pub(super) passed: Vec<u64>,
     /// The summary, once built, and whether the last plan was made with it.
     pub(super) slots: Option<Slots>,
     pub(super) by_slots: bool,
@@ -123,6 +126,7 @@ impl Default for Caches {
             away_after: (0, 0),
             back: Vec::new(),
             listed: None,
+            passed: Vec::new(),
             slots: None,
             before: None,
             by_slots: false,
@@ -219,6 +223,13 @@ impl Caches {
             self.bytes -= old.bytes;
         }
         self.note_held(0);
+    }
+
+    /// Takes out the index held of a sealed segment.
+    pub(super) fn take_index(&mut self, file_id: u64) -> Option<SealIndex> {
+        let c = self.index.remove(&file_id)?;
+        self.bytes -= c.bytes;
+        Some(c.value)
     }
 
     /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
@@ -344,6 +355,11 @@ impl Caches {
 
     pub(in crate::reader) fn spans(&self) -> Option<&SealedSpans> {
         self.slots.as_ref().map(|s| &s.spans)
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn floor(&self) -> Option<Floor> {
+        self.slots.as_ref().and_then(|s| s.floor)
     }
 
     /// Makes a change to the summary, which gives it the room it asks for beside `more` bytes in hand: the entries make

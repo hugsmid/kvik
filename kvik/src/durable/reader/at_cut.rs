@@ -32,11 +32,15 @@ impl From<QueryError> for Ended {
 }
 
 impl DurableReader {
-    /// The facts in the `wanted` ranges at `v`'s cut, read from the log: the regions the manifest records or the
-    /// process found are lost, any other damage or a segment that cannot be read is `NotAvailable`, and a mark under
-    /// another reset stamp or generation than the cut's ends it.
+    /// The facts in the `wanted` ranges at `v`'s cut, from the compacted files and the log above them: the regions
+    /// the manifest records or the process found are lost, any other damage or a segment that cannot be read is
+    /// `NotAvailable`, and a mark under another reset stamp or generation than the cut's ends it.
     pub(crate) fn lookup(&self, v: &View, wanted: &[Wanted]) -> Result<Vec<FoundFact>, QueryError> {
-        let log = self.at_cut(v, |r, lost| r.lookup(wanted, lost))?;
+        let within = Within {
+            above: log_above(v, None, v.cut().durable),
+            ..Within::default()
+        };
+        let log = self.at_cut(v, |r, lost| r.lookup_within(wanted, lost, within))?;
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
         Ok(self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
@@ -52,12 +56,10 @@ impl DurableReader {
         within: Within,
     ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
         let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
-        // Below C(g) the log is not asked, so that a segment gone from there is not missed (Q-12942).
-        let mut log = within;
-        if !v.chunks().files().is_empty() {
-            let spans = v.chunks().tail_spans(within.above, upto);
-            log.above = spans.first().map_or(Some(upto), |s| s.0);
-        }
+        let log = Within {
+            above: log_above(v, within.above, upto),
+            ..within
+        };
         let (found, vanished) = self.log_within(v, wanted, log)?;
         if v.chunks().files().is_empty() {
             return Ok((found, vanished));
@@ -377,6 +379,18 @@ impl DurableReader {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, s);
     }
+}
+
+/// The position above which a lookup of the facts above `above` and at or below `upto` asks the log. Below C(g) it is not
+/// asked, so that a segment gone or damaged there is not missed (Q-12942, Q-13724); a lookup wholly there asks above all
+/// the log holds, and reads its mark alone.
+fn log_above(v: &View, above: Option<LogPos>, upto: LogPos) -> Option<LogPos> {
+    if v.chunks().files().is_empty() {
+        return above;
+    }
+    let spans = v.chunks().tail_spans(above, upto);
+    let first = spans.first();
+    first.map_or(Some(v.cut().durable), |s| s.0)
 }
 
 fn unreadable() -> QueryError {

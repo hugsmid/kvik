@@ -228,6 +228,51 @@ fn a_copy_that_hides_its_original_in_another_generation_is_read_through_it() {
     assert_eq!(w.reader().position_at(early, &NONE).unwrap(), position);
 }
 
+/// The first lookup above a bound meets the copy on its way down to the bound's segment (Q-13723).
+#[test]
+fn a_first_lookup_above_a_bound_reads_a_copy_that_hides_its_original_as_one_with_no_bound_does() {
+    for by_walk in [true, false] {
+        let mut w = world(5);
+        let all = w.sealed();
+        let original = SegmentName {
+            generation: 1,
+            ..all[2]
+        };
+        w.fs.rename(&w.path(all[2]), &w.path(original)).unwrap();
+        edit_header(&w, original, |h| h.generation = 1);
+        copy(&w, original, all[2]);
+        let wanted = [
+            all_of(series_in(&w, original)),
+            all_of(series_in(&w, all[3])),
+        ];
+        let bound = Within {
+            above: Some(Position {
+                generation: 0,
+                sequence: w.sequences(all[0]).1,
+            }),
+            ..Within::default()
+        };
+        let mut reader = || {
+            let mut r = w.reader();
+            if by_walk {
+                r.caches.spans_off();
+            }
+            r
+        };
+        let want = reader().lookup(&wanted, &NONE).unwrap();
+        assert_eq!(
+            (want.complete.as_slice(), want.facts.len()),
+            (&[false, true][..], 4)
+        );
+        let mut r = reader();
+        for i in 0..2 {
+            let got = r.lookup_within(&wanted, &NONE, bound).unwrap();
+            assert_eq!(got.complete, want.complete, "by walk {by_walk}, lookup {i}");
+            assert_eq!(got.facts, want.facts, "by walk {by_walk}, lookup {i}");
+        }
+    }
+}
+
 /// Replaces what stands under `n`.
 fn put(w: &World, n: SegmentName, bytes: &[u8]) {
     w.fs.remove_file(&w.path(n)).unwrap();

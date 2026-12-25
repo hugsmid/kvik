@@ -52,14 +52,14 @@ impl Verified {
             .copied()
     }
 
-    fn set_base(&self, key: (u32, u64), base: u64) {
+    pub(super) fn set_base(&self, key: (u32, u64), base: u64) {
         self.bases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key, base);
     }
 
-    fn last(&self, key: (u32, u64)) -> Option<u64> {
+    pub(super) fn last(&self, key: (u32, u64)) -> Option<u64> {
         self.lasts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -203,6 +203,17 @@ fn covered(lost: &[LostRange], g: u32, first: u64, last: u64) -> bool {
         }
     }
     false
+}
+
+/// Whether a hole of `generation` that ends at `last` holds no position above `above` (Q-13724).
+pub(super) fn passed_over(generation: u32, last: u64, above: Option<Position>) -> bool {
+    let sequence = last;
+    above.is_some_and(|a| {
+        Position {
+            generation,
+            sequence,
+        } <= a
+    })
 }
 
 impl LogReader {
@@ -466,10 +477,11 @@ impl LogReader {
 
     /// The first hole between consecutive segments of `names` (sorted by file id) that the manifest does not explain;
     /// a range read over one is incomplete (RC-8). Only sealed segments with a trailer give a last sequence, so a pair
-    /// without one is not judged (Q-7517).
+    /// without one is not judged (Q-7517), nor is a hole that ends at or below `above` (Q-13724).
     pub(super) fn range_hole(
         &self,
         names: &[SegmentName],
+        above: Option<Position>,
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<Option<Judged>, ReaderError> {
         for w in names.windows(2) {
@@ -490,7 +502,7 @@ impl LogReader {
                 continue;
             };
             // First: `base` is read from a file.
-            if base > last + 1 {
+            if base > last + 1 && !passed_over(n.generation, base - 1, above) {
                 match self.judge_between(p.file_id, n, (last + 1, base - 1), lost)? {
                     Some(Judged::Covered) => self.verified.set_covered(key),
                     None | Some(Judged::Released { .. }) => {}
