@@ -6,6 +6,7 @@ use kvik_files::desc::FileDescription;
 use kvik_model::engine::{Config, FileClass, FileId, ManifestOp, ManifestRecord, Model};
 use kvik_model::types::{Kind, Nanos, Position as P, Reading, SECOND, SeriesId, ValueType};
 
+use super::seen::Hidden;
 use crate::health::LossReport;
 use crate::types::Position;
 
@@ -106,6 +107,16 @@ impl Twin {
             .positions
             .get(&p)
             .unwrap_or_else(|| panic!("no fact was acknowledged at {p:?}"))
+    }
+
+    /// The model's positions of the first and last facts the store holds in `range`.
+    pub(super) fn span(&self, range: Hidden) -> (P, P) {
+        let mut held = self
+            .positions
+            .range(range.0.unwrap()..=range.1.unwrap())
+            .map(|(_, p)| *p);
+        let first = held.next().unwrap();
+        (first, held.next_back().unwrap_or(first))
     }
 
     /// The model's identity of the store's loss `identity`.

@@ -15169,6 +15169,8 @@ repaired, and the publish that retires a marked file should drop its mark.
 Lead, API. A recorded loss voids the series directory, so the next reader seeds its definitions from the compacted
 files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost or the store writes its next
 series directory, no new reader reads anything, the losses included.
+So does damage in a sealed segment, met by a start or by a reader that no directory seeds above it, although a compacted
+run holds the segment and no loss is recorded.
 **Provisional default (recommended).** The matrix allows that refusal, naming a file it damaged, and no other.
 **Settle by.** The next review of a reader's start.
 
@@ -15231,6 +15233,47 @@ run, and each start whose scan meets the segment makes it again, until the segme
 at its segment's described end, and one the examination answers with a covering run should leave the reports. Pinned by
 `a_read_of_a_damaged_segment_a_compacted_run_holds_reports_the_sound_positions_above_it_lost`.
 **Settle by.** Before self-repair is announced, with Q-12742.
+
+## Q-13121 — What a read-only store knows of its own manifest (lead)
+Lead, API. A start that ends read-only holds no manifest slot, and the acknowledgements, closings and findings are read
+through the slot alone. The lost ranges are read by the log's reader. So a loss that closed long ago waits for a re-send
+again, its wait counted from now at every look, its request is offered, and `acknowledged` is false; no corruption is
+named and no alert raised, storage suspect included. A reader in another process reads the manifest and says all of it
+right.
+**Provisional default (recommended).** The matrix compares the losses of such a store by range alone, and nothing that
+rests on those records. A read-only store should read them from the manifest as a reader does. Pinned by
+`a_read_only_store_asks_again_for_a_loss_that_closed_and_names_no_corruption`.
+**Settle by.** Before self-repair is announced.
+
+## Q-13122 — A find that runs on over another loss (lead)
+Lead, durability. A find in a segment damaged to its end runs to the mark (Q-12743), over every loss above it, and one
+report is made of them all: in `Found`, not recorded, under the recorded loss's identity. While it lasts no re-send is
+asked for, the recorded loss does not close, and `record_file_lost` of a file under it records the loss and answers
+`OutcomeUnknown`. For a segment with the only copy it ends with the segment's record; under a compacted run, or while
+the store is read-only, it lasts for the run (Q-13120).
+**Provisional default (recommended).** The matrix leaves such a report out, and the model's losses that it holds. The
+find should end at its segment's described end, as Q-13120 says. Pinned by
+`a_find_that_runs_on_over_a_recorded_loss_hides_it_and_keeps_it_open`.
+**Settle by.** With Q-13120.
+
+## Q-13123 — A find joined to an earlier find of a later segment (lead)
+Lead, durability. The process's marks join a find to one it overlaps and keep the name of the segment met first. If
+that is the later one, as when a seeded start met a damaged batch of the open segment before a read met the segment
+below, the joined find is taken for recorded once the later segment's record is there. The lower segment's damage is
+then in no report and no health reason: the examination still finds and records it, but a read-only store shows nothing
+of it for the run.
+**Provisional default (recommended).** The matrix leaves such a loss out of the model's side and pins it. A joined find
+should take the lowest segment it holds. Pinned by
+`a_segment_found_damaged_below_a_recorded_loss_met_by_the_same_process_is_not_reported`.
+**Settle by.** With Q-13120.
+
+## Q-13124 — What a start that cannot read a region counts (lead)
+Lead, test method. `LocalDataUnreadable` counts, beside the regions the start's scan met (Q-12742), each lost range or
+find of the start with a damaged compacted file under it (Q-11334), once a range and not once a file. A start with no
+seed reads the log in order and its find in a segment below which everything is released starts at the first position,
+so over every compacted file. A read-only start counts each damaged batch of the open segment too, as it records none.
+**Provisional default (recommended).** The matrix gives the model the same count.
+**Settle by.** With Q-12742.
 
 ## Q-12736 — Health of a quarantined segment whose loss is closed
 Lead, API. The model's health is `Ok` once a loss is closed; the store still holds a damaged file that the chunk job

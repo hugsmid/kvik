@@ -2,21 +2,93 @@
 
 use kvik_model::engine::{CorruptionReport as ModelReport, Model};
 
+use super::twin::TwinSegment;
 use super::*;
 
+/// Positions of the store a report hides.
+pub(super) type Hidden = (Option<Position>, Option<Position>);
+
+/// Whether `range` meets one of `hidden`.
+pub(super) fn meets_any(hidden: &[Hidden], range: Hidden) -> bool {
+    hidden.iter().any(|h| h.0 <= range.1 && range.0 <= h.1)
+}
+
 impl Pair {
+    /// Whether `l` is a find that runs on past the end of a damaged segment, over another loss: every loss it meets
+    /// is part of that one report (Q-13120, Q-13122).
+    pub(super) fn runs_on(&self, l: &LossReport) -> bool {
+        let past = |k: &usize| {
+            let s = self.segment(*k);
+            // What the compacted run serves is cut from the report (Q-10445).
+            let cut = u64::from(s.covered);
+            let end = Position::new(s.range.1.generation, s.range.1.sequence + cut);
+            l.first <= Some(end) && Some(end) < l.last
+        };
+        let over = || {
+            let recorded = self.recorded_lost();
+            let met =
+                |(_, a, z): &(_, Position, Position)| l.first <= Some(*z) && Some(*a) <= l.last;
+            let tail = |c: &Position| l.first <= Some(*c) && Some(*c) <= l.last;
+            recorded.iter().any(met) || self.cut.iter().any(tail)
+        };
+        !l.recorded && (self.twin.false_find(l) || self.hurt.iter().any(past) && over())
+    }
+
+    /// The ranges of the `reports` that hide others.
+    pub(super) fn hidden(&self, reports: &[LossReport]) -> Vec<Hidden> {
+        let on = reports.iter().filter(|l| self.runs_on(l));
+        on.map(|l| (l.first, l.last)).collect()
+    }
+
+    /// Whether a report shows find `l` of the store's process: it is taken for recorded once records name every
+    /// region met from the segment it began in on (Q-12743).
+    pub(super) fn stands(&self, l: &LossReport) -> bool {
+        let recorded = self.recorded_lost();
+        let listed = |id: u64| self.twin.segments.iter().any(|s| s.file_id == id);
+        let whole = |id: u64| listed(id) || self.unrecorded_cuts() == 0;
+        let named = |id: &u64| recorded.iter().any(|(r, ..)| r.file_id == *id) && whole(*id);
+        let met = self.w.latch.found_segments();
+        met.iter().any(|id| Some(*id) >= l.file_id && !named(id))
+    }
+
+    /// How many batches damaged in the open segment no record names.
+    pub(super) fn unrecorded_cuts(&self) -> usize {
+        let recorded = self.recorded_lost();
+        let named = |c: &&Position| !recorded.iter().any(|(_, a, z)| a <= *c && *c <= z);
+        self.cut.iter().filter(named).count()
+    }
+
+    /// The ranges of the damaged segments a read met and no report shows: the find joined an earlier one of a later
+    /// segment and keeps that one's name, whose record then ends both (Q-13123).
+    pub(super) fn unshown(&self) -> Vec<Hidden> {
+        let finds = self.w.latch.found();
+        let taken = |s: &TwinSegment| {
+            let holds = |l: &&LossReport| l.first <= Some(s.range.0) && Some(s.range.0) <= l.last;
+            let find = finds.iter().find(holds);
+            find.is_some_and(|l| l.file_id > Some(s.file_id) && !self.stands(l))
+        };
+        let bare = |k: &&usize| !self.segment(**k).covered && self.lost_ranges(**k).is_empty();
+        let hurt = self.hurt.iter().filter(bare).map(|k| self.segment(*k));
+        let ends = |s: TwinSegment| (Some(s.range.0), Some(s.range.1));
+        hurt.filter(taken).map(ends).collect()
+    }
+
+    /// Whether the store is read-only over a manifest that names a finding or a loss: it reads no closing,
+    /// acknowledgement or finding of it (Q-13121).
+    pub(super) fn unread_records(&self) -> bool {
+        !self.tasks.writes && (!self.recorded_lost().is_empty() || self.records_a_finding())
+    }
+
     /// What the store shows, in the model's positions and by role.
     pub(super) fn seen(&self) -> Seen {
         assert_eq!(self.clock.wall().0, self.twin.model.wall);
         let of = |p: Position| self.twin.of(p);
-        let mut losses: Vec<SeenLoss> = settled(|| {
+        let reports = settled(|| {
             let (losses, error) = self.w.loss_reports();
             error.map_or(Ok(losses), Err)
-        })
-        .iter()
-        .filter(|l| !self.twin.false_find(l))
-        .map(|l| seen_loss(l, &self.twin))
-        .collect();
+        });
+        let shown = reports.iter().filter(|l| !self.runs_on(l));
+        let mut losses: Vec<SeenLoss> = shown.map(|l| seen_loss(l, &self.twin)).collect();
         losses.sort_by(SeenLoss::order);
         let mut requests: Vec<_> = self
             .w
@@ -48,7 +120,7 @@ impl Pair {
             })
             .collect();
         attention.sort();
-        let (level, reasons) = projected(&self.w.health(), &self.twin);
+        let (level, reasons) = self.projected(&self.w.health());
         Seen {
             losses,
             requests,
@@ -92,6 +164,43 @@ impl Pair {
             loss: c.loss.map(|p| self.twin.loss(p)),
             repaired: c.repaired,
         }
+    }
+
+    /// The store's level and reasons. A reason it does not list fails the case: it is either a fault or needs a rule here.
+    pub(super) fn projected(&self, h: &Health) -> (Level, BTreeSet<Raised>) {
+        let twin = &self.twin;
+        let (level, reasons) = match h {
+            Health::Ok => (Level::Ok, &[][..]),
+            Health::Degraded { reasons } => (Level::Degraded, &reasons[..]),
+            Health::ReadOnly { reasons, .. } => (Level::Fatal, &reasons[..]),
+            h => panic!("the store is up: {h:?}"),
+        };
+        let kept = reasons
+            .iter()
+            .filter(|r| !matches!(r, Reason::DataLost(l) if self.runs_on(l)));
+        let raised: BTreeSet<Raised> = kept
+            .map(|r| match r {
+                Reason::DataLost(l) => {
+                    Raised::DataLost(twin.of(l.first.unwrap()), twin.of(twin.last(l).unwrap()))
+                }
+                Reason::StorageSuspect { corruptions, .. } => Raised::StorageSuspect(*corruptions),
+                Reason::CompactedFileDamaged { file_id, .. } => {
+                    Raised::Damaged(role(twin, *file_id))
+                }
+                Reason::SegmentDamaged { file_id } => {
+                    Raised::SegmentDamaged(twin.segment(*file_id))
+                }
+                Reason::LocalDataUnreadable {
+                    readings: 0,
+                    deliveries: 0,
+                    evaluations: 0,
+                    regions,
+                } => Raised::Unread(*regions),
+                r => panic!("no rule for {r:?}"),
+            })
+            .collect();
+        let excused = raised.is_empty() && !reasons.is_empty() && level == Level::Degraded;
+        (if excused { Level::Ok } else { level }, raised)
     }
 
     /// What the model shows.
@@ -169,6 +278,32 @@ pub(super) struct Seen {
     pub(super) reasons: BTreeSet<Raised>,
 }
 
+impl Seen {
+    /// Leaves out each loss that meets `span`: the store shows it as part of a find that runs on (Q-13122).
+    pub(super) fn hide(&mut self, span: (P, P)) {
+        let apart = |a: P, z: P| z < span.0 || span.1 < a;
+        self.losses
+            .retain(|l| apart(l.range.0.unwrap(), l.range.1.unwrap()));
+        self.requests.retain(|(_, a, z, _)| apart(*a, *z));
+        self.reasons
+            .retain(|r| !matches!(r, Raised::DataLost(a, z) if !apart(*a, *z)));
+        if self.reasons.is_empty() && self.level == Level::Degraded {
+            self.level = Level::Ok;
+        }
+    }
+
+    /// Leaves out what a read-only store does not read of its manifest (Q-13121): each loss keeps its range.
+    pub(super) fn blind(&mut self) {
+        for l in &mut self.losses {
+            (l.state, l.acknowledged) = (None, false);
+        }
+        self.requests.clear();
+        self.corruptions.clear();
+        self.attention.clear();
+        self.reasons.clear();
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SeenLoss {
     pub(super) identity: P,
@@ -220,38 +355,6 @@ pub(super) enum Raised {
     SegmentDamaged(usize),
     /// Regions the start could not read, recorded since or not; the model reads none (Q-11334, Q-12742).
     Unread(u64),
-}
-
-/// The store's level and reasons. A reason it does not list fails the case: it is either a fault or needs a rule here.
-pub(super) fn projected(h: &Health, twin: &Twin) -> (Level, BTreeSet<Raised>) {
-    let (level, reasons) = match h {
-        Health::Ok => (Level::Ok, &[][..]),
-        Health::Degraded { reasons } => (Level::Degraded, &reasons[..]),
-        Health::ReadOnly { reasons, .. } => (Level::Fatal, &reasons[..]),
-        h => panic!("the store is up: {h:?}"),
-    };
-    let kept = reasons
-        .iter()
-        .filter(|r| !matches!(r, Reason::DataLost(l) if twin.false_find(l)));
-    let raised: BTreeSet<Raised> = kept
-        .map(|r| match r {
-            Reason::DataLost(l) => {
-                Raised::DataLost(twin.of(l.first.unwrap()), twin.of(twin.last(l).unwrap()))
-            }
-            Reason::StorageSuspect { corruptions, .. } => Raised::StorageSuspect(*corruptions),
-            Reason::CompactedFileDamaged { file_id, .. } => Raised::Damaged(role(twin, *file_id)),
-            Reason::SegmentDamaged { file_id } => Raised::SegmentDamaged(twin.segment(*file_id)),
-            Reason::LocalDataUnreadable {
-                readings: 0,
-                deliveries: 0,
-                evaluations: 0,
-                regions,
-            } => Raised::Unread(*regions),
-            r => panic!("no rule for {r:?}"),
-        })
-        .collect();
-    let excused = raised.is_empty() && !reasons.is_empty() && level == Level::Degraded;
-    (if excused { Level::Ok } else { level }, raised)
 }
 
 /// The model's losses, level and reasons as the store gives them. A quarantined compacted file is

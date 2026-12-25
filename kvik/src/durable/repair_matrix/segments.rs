@@ -13,7 +13,7 @@ use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::store::MANIFEST;
 use std::path::PathBuf;
 
-use super::base::{BARE, COVERED, NEXT_BARE};
+use super::base::{BARE, COVERED, NEXT_BARE, ONE};
 use super::rows::power;
 use super::seen::Raised;
 use super::twin::TwinSegment;
@@ -72,7 +72,7 @@ impl Pair {
             By::Check => self
                 .tasks
                 .suspect(kind::LOG_SEGMENT, self.segment(k).file_id),
-            By::Reader => self.read_beside(),
+            By::Reader => drop(self.read_beside()),
         }
     }
 
@@ -94,8 +94,9 @@ impl Pair {
         }
     }
 
-    /// After a start: a find is not kept over one, so each damaged segment whose records are not all written is found
-    /// again (Q-13118). Returns how many regions the start's scan met that no recorded range held (Q-12742).
+    /// After a start: a find is not kept over one, so each damaged segment with no record is found again (Q-13118); one
+    /// with its quarantine alone the examination takes up by itself (Q-12738). Returns how many regions the start's
+    /// scan met that no recorded range held (Q-12742).
     pub(super) fn segments_opened(&mut self) -> u64 {
         let owed = |k: &usize| {
             let lost = self.segment(*k).covered || !self.lost_ranges(*k).is_empty();
@@ -109,7 +110,9 @@ impl Pair {
         let unread = self.hurt.iter().filter(unread).count() as u64;
         for &k in &owed {
             if self.tasks.writes {
-                self.find_segment(k, By::Check);
+                if self.quarantines(k) == 0 {
+                    self.find_segment(k, By::Check);
+                }
                 self.tasks.examine_turn();
                 self.segment_in_twin(k);
             } else if met.contains(&self.segment(k).file_id) {
@@ -135,6 +138,13 @@ impl Pair {
         assert!(self.tasks.writes);
     }
 
+    /// Whether a read of the store's process has met the damage of segment `k`: one that starts from a series
+    /// directory reads nothing below its end.
+    pub(super) fn met(&self, k: usize) -> bool {
+        let id = self.segment(k).file_id;
+        self.w.latch.found_segments().contains(&id)
+    }
+
     fn stop(&mut self) {
         let stopped = self.w.shutdown();
         assert!(stopped.is_ok() || !self.tasks.writes, "{stopped:?}");
@@ -148,6 +158,10 @@ impl Pair {
 
     pub(super) fn manifest(&self) -> Vec<u8> {
         self.fs.read(&Path::new(DIR).join(MANIFEST)).unwrap()
+    }
+
+    pub(super) fn records_a_finding(&self) -> bool {
+        !self.records(Quarantine::from_body).is_empty()
     }
 
     fn records<T>(&self, of: impl Fn(&Body) -> Option<T>) -> Vec<T> {
@@ -165,6 +179,15 @@ impl Pair {
         };
         let of = |b: &Body| Quarantine::from_body(b).map(Result::unwrap).filter(names);
         self.records(of).len()
+    }
+
+    /// Every lost range recorded, with its first and last positions: the reports may show one as found (Q-13122).
+    pub(super) fn recorded_lost(&self) -> Vec<(LostRange, Position, Position)> {
+        let at = |(g, s)| Position::new(g, s);
+        self.records(|b| match b {
+            Body::LostRange(l) => Some((l.clone(), at(l.first), at(l.last))),
+            _ => None,
+        })
     }
 
     /// The lost ranges recorded of segment `k`.
@@ -228,6 +251,12 @@ fn recorded_then_closed(p: &mut Pair, k: usize) {
 fn series_directories(fs: &MemFs) -> Vec<PathBuf> {
     let directory = |x: &PathBuf| x.extension().is_some_and(|e| e == "sdir");
     fs.paths().into_iter().filter(directory).collect()
+}
+
+fn remove_series_directories(p: &mut Pair) {
+    for path in series_directories(&p.fs) {
+        p.fs.remove_file(&path).unwrap();
+    }
 }
 
 fn unknown(r: Result<Vec<Fact>, QueryError>) -> bool {
@@ -298,9 +327,7 @@ fn a_new_reader_seeded_right_below_a_recorded_loss_knows_no_series_of_the_releas
     p.examine_segment(NEXT_BARE);
     p.w.shutdown().unwrap();
     let read = |p: &Pair| power(&Arc::new(p.reader().unwrap()));
-    for path in series_directories(&p.fs) {
-        p.fs.remove_file(&path).unwrap();
-    }
+    remove_series_directories(&mut p);
     assert!(!read(&p).unwrap().is_empty());
     // Where the store's own directories end is a matter of when they were written, so one is made to end there.
     let stopped = Built::get().copy(Base::Sealed).0;
@@ -381,6 +408,79 @@ fn a_read_of_a_damaged_segment_a_compacted_run_holds_reports_the_sound_positions
     }
 }
 
+/// The loss of a text in the open segment between two whole ones, recorded by a start.
+fn tail_lost(p: &mut Pair) -> LossReport {
+    p.tail(&["TAIL-0", "TAIL-1", "TAIL-2"]);
+    p.restart_after(quiet(), |p| p.damage_tail(1));
+    let mut losses = p.w.losses();
+    assert_eq!(losses.len(), 1);
+    assert!(losses[0].recorded && p.w.resend_requests().len() == 1);
+    losses.remove(0)
+}
+
+/// Pins Q-13122.
+#[test]
+fn a_find_that_runs_on_over_a_recorded_loss_hides_it_and_keeps_it_open() {
+    let mut p = Pair::new(Base::Sealed, quiet());
+    let tail = tail_lost(&mut p);
+    p.damage_segment(COVERED);
+    p.find_segment(COVERED, By::Check);
+    p.examine_segment(COVERED);
+    // A start with no seed meets the two in the order of the log; Q-13123 is of the other order.
+    p.restart_after(quiet(), remove_series_directories);
+    p.advance(DAY);
+    p.repair_turn();
+    p.tick();
+    let l = p.w.losses().remove(0);
+    assert_eq!((l.identity, l.recorded), (tail.identity, false));
+    assert!(l.first < tail.first && tail.last < l.last);
+    assert_eq!(p.state(), LossState::Found);
+    assert!(p.w.resend_requests().is_empty());
+    // The file is recorded lost under the find, and the call does not say so.
+    let call = p.call(ONE);
+    p.poke(ONE);
+    assert!(p.w.record_file_lost(call).is_err());
+    let one = p.file(ONE).file_id;
+    assert!(p.recorded_lost().iter().any(|(l, ..)| l.file_id == one));
+}
+
+/// Pins Q-13123.
+#[test]
+fn a_segment_found_damaged_below_a_recorded_loss_met_by_the_same_process_is_not_reported() {
+    let mut p = Pair::new(Base::Sealed, quiet());
+    let tail = tail_lost(&mut p);
+    p.start_read_only();
+    p.damage_segment(BARE);
+    p.find_segment(BARE, By::Reader);
+    assert!(p.met(BARE) && p.lost_ranges(BARE).is_empty());
+    let losses = p.w.losses();
+    assert_eq!(losses.len(), 1);
+    assert_eq!((losses[0].first, losses[0].last), (tail.first, tail.last));
+    p.start_writable();
+    assert_eq!(p.w.losses().len(), 2);
+}
+
+/// Pins Q-13121.
+#[test]
+fn a_read_only_store_asks_again_for_a_loss_that_closed_and_names_no_corruption() {
+    let mut p = Pair::new(Base::Sealed, quiet());
+    p.damage_segment(BARE);
+    p.find_segment(BARE, By::Check);
+    p.examine_segment(BARE);
+    p.advance(DAY);
+    p.repair_turn();
+    let closed = LossState::Closed(Closed::ResendEnded);
+    assert_eq!((p.state(), p.alerting()), (closed, 1));
+    p.start_read_only();
+    let until = Timestamp(p.clock.wall().0 + DAY.as_nanos() as i64);
+    assert_eq!(p.state(), LossState::AwaitingResend { until });
+    assert_eq!((p.w.resend_requests().len(), p.alerting()), (1, 0));
+    let read = p.reader().unwrap().losses().unwrap();
+    assert_eq!(read[0].state, Some(closed));
+    p.start_writable();
+    assert_eq!((p.state(), p.alerting()), (closed, 1));
+}
+
 #[test]
 fn row_9_damage_found_while_read_only_is_found_then_recorded_by_the_next_start_that_writes() {
     let mut p = Pair::new(Base::Sealed, quiet());
@@ -425,7 +525,7 @@ fn once_a_read_met_a_region_no_reader_of_the_process_knows_a_series_of_the_relea
         } else {
             p.damage_segment(COVERED);
         }
-        p.read_beside();
+        assert!(p.read_beside());
         p.tasks.examine_turn();
         assert_eq!(p.w.latch.found_segments().is_empty(), clean);
         for r in [reader, own] {

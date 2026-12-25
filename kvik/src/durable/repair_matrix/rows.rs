@@ -49,7 +49,7 @@ fn the_twin_and_the_store_agree_before_any_fault() {
 fn the_projection_refuses_a_reason_it_does_not_know() {
     let p = Pair::new(Base::Released, quiet());
     let reasons = vec![Reason::SealBlocked { file_id: 6 }];
-    projected(&Health::Degraded { reasons }, &p.twin);
+    p.projected(&Health::Degraded { reasons });
 }
 
 /// The file made again: compacted from the inputs of `old`, over its range.
@@ -80,7 +80,7 @@ fn repaired_without_loss(p: &mut Pair, role: usize) {
     let lossless = |p: &Pair| p.w.losses().is_empty() && p.w.resend_requests().is_empty();
     assert!(lossless(p));
     assert_eq!(alerts(p), [(false, None)]);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
+    let (_, raised) = p.projected(&p.w.health());
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(role)]));
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
@@ -102,7 +102,7 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
     let before = base::live_files(&p.fs, &p.w.store_id);
     let old = p.file(ONE);
     p.tasks.check(old.file_id);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
+    let (_, raised) = p.projected(&p.w.health());
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
     // Nothing wakes a waiting job for a new mark (Q-13112).
     assert_eq!(p.tasks.job.next(), Next::Idle);
@@ -131,7 +131,7 @@ fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss(
     };
     let path = final_path(Path::new(DIR), old.generation, old.file_id);
     assert_eq!(file, path);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
+    let (_, raised) = p.projected(&p.w.health());
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(TWO)]));
     p.tasks.job_turn();
     made_again(&p, &before, old);
@@ -164,7 +164,8 @@ fn a_file_recorded_lost_twice_is_one_loss() {
     let mut p = Pair::new(Base::Released, quiet());
     let lost = p.lose(ONE);
     let before = p.w.losses();
-    assert_eq!(p.record_lost(ONE), lost);
+    p.record_lost(ONE);
+    assert_eq!(p.loss_of(ONE), lost);
     assert_eq!(p.w.losses(), before);
 }
 
@@ -257,7 +258,7 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
         assert_eq!(p.alerting(), 1);
         assert_eq!(lock(&p.w.counters).start_seeded, !whole);
         let named = BTreeSet::from([Raised::Damaged(ONE)]);
-        let (_, raised) = projected(&p.w.health(), &p.twin);
+        let (_, raised) = p.projected(&p.w.health());
         assert_eq!(
             raised,
             if whole {
@@ -267,7 +268,7 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
             }
         );
         p.tasks.job_turn();
-        let (_, raised) = projected(&p.w.health(), &p.twin);
+        let (_, raised) = p.projected(&p.w.health());
         assert_eq!(raised, named);
     }
 }

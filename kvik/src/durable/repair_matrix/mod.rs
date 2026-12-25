@@ -2,8 +2,8 @@
 //! and on a twin model, a fault put on the files, every maintenance turn stepped by hand, and the two compared after
 //! every step.
 //!
-//! No thread of the store's own checks, compacts or repairs: the scheduled check, the chunk job and the repair turn
-//! here are the store's types over its manifest slot and damage marks.
+//! No thread of the store's own checks, compacts or repairs: the scheduled check, the examination of a damaged segment,
+//! the chunk job and the repair turn here are the store's types over its manifest slot and damage marks.
 //!
 //! [`seen`] says where the two may differ.
 
@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use kvik_files::desc::{FileRef, kind};
 use kvik_log::fs::Fs;
+use kvik_log::manifest::LostRange;
 use kvik_log::setaside::SetAside;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::{Background, Next};
@@ -34,7 +35,7 @@ use kvik_model::recovery::{Loss, LossState as ModelState, Outcome as ModelOutcom
 use kvik_model::types::Position as P;
 
 use self::base::{Base, Built, DIR};
-use self::seen::{SeenLoss, projected, seen_loss};
+use self::seen::{SeenLoss, meets_any, seen_loss};
 use self::twin::{Twin, Twinned};
 use super::compact::final_path;
 use super::compact::job::{Compactor, Parts as JobParts, Settings};
@@ -226,6 +227,8 @@ struct Pair {
     /// The segments damaged, and those of them nothing has found since.
     hurt: BTreeSet<usize>,
     unfound: BTreeSet<usize>,
+    /// The positions damaged in the open segment.
+    cut: BTreeSet<Position>,
 }
 
 impl Pair {
@@ -253,6 +256,7 @@ impl Pair {
             damaged: BTreeSet::new(),
             hurt: BTreeSet::new(),
             unfound: BTreeSet::new(),
+            cut: BTreeSet::new(),
         };
         p.opened();
         p
@@ -279,10 +283,28 @@ impl Pair {
             m.restart_with(true);
         }
         // A start reads a damaged file under a loss's range (Q-11334), and every file when it has no seed (Q-7857).
+        let seeded = lock(&self.w.counters).start_seeded;
+        let mut ranges: Vec<_> = self.recorded_lost().iter().map(|l| (l.1, l.2)).collect();
+        if !seeded {
+            let finds = self.w.latch.found();
+            ranges.extend(finds.iter().map(|l| (l.first.unwrap(), l.last.unwrap())));
+        }
+        let holds = |r: usize, l: &(Position, Position)| {
+            let (a, z) = self.range(r);
+            l.0 <= z && a <= l.1
+        };
         let (under, clear): (Vec<usize>, Vec<usize>) =
-            self.damaged.iter().partition(|r| self.joins(**r));
-        self.twin.unread = under.len() as u64 + self.segments_opened();
-        let met = if lock(&self.w.counters).start_seeded {
+            (self.damaged.iter()).partition(|r| ranges.iter().any(|l| holds(**r, l)));
+        ranges.retain(|l| under.iter().any(|r| holds(*r, l)));
+        // The start closes no loss that a find of an examination still owed hides (Q-13122).
+        let hid = self.tasks.writes && !self.hidden(&self.w.losses()).is_empty();
+        // A start that cannot write counts each damaged batch of the open segment too.
+        let met = ranges.len() + self.unrecorded_cuts();
+        self.twin.unread = met as u64 + self.segments_opened();
+        if hid {
+            self.w.drive_repair();
+        }
+        let met = if seeded {
             under
         } else {
             [under, clear].concat()
@@ -358,14 +380,16 @@ impl Pair {
         }
     }
 
-    /// Records the file of `role` lost; returns the loss's identity.
-    fn record_lost(&mut self, role: usize) -> Position {
+    /// Records the file of `role` lost.
+    fn record_lost(&mut self, role: usize) {
         let (f, call) = (self.file(role), self.call(role));
         let (joins, at) = (self.joins(role), self.range(role).0);
-        let starts = |l: &LossReport| l.identity < at && Some(at) <= l.last;
-        let below = self.w.losses().iter().any(|l| l.recorded && starts(l));
+        let identity = |l: &LostRange| Position::new(l.identity.0, l.identity.1);
+        let starts = |(l, _, z): &(LostRange, _, _)| identity(l) < at && at <= *z;
+        let below = self.recorded_lost().iter().any(starts) || self.found_over(role);
         let lost = self.w.record_file_lost(call);
-        // Under a loss that starts lower the file is recorded lost and the call still fails (Q-13109).
+        // Under a loss that starts lower, or a find, the file is recorded lost and the call still fails (Q-13109,
+        // Q-13122).
         assert_eq!(lost.is_err(), below, "{lost:?}");
         self.twin.model.corrupt_hot(f.twin);
         let call = ModelCall {
@@ -384,9 +408,6 @@ impl Pair {
             self.twin.taken_in.insert(at, identity);
         }
         self.compare();
-        let losses = self.w.losses();
-        let holds = |l: &&LossReport| l.recorded && l.first <= Some(at) && Some(at) <= l.last;
-        losses.iter().find(holds).unwrap().identity
     }
 
     /// The first and last positions of the file of `role`.
@@ -404,14 +425,32 @@ impl Pair {
     /// Whether the file of `role` meets the range of a recorded loss.
     fn joins(&self, role: usize) -> bool {
         let (a, z) = self.range(role);
+        let meets = |(_, first, last): &(_, Position, Position)| *first <= z && a <= *last;
+        self.recorded_lost().iter().any(meets)
+    }
+
+    /// Whether a find of a damaged segment runs over the file of `role`: its loss becomes part of that report.
+    fn found_over(&self, role: usize) -> bool {
+        let (a, z) = self.range(role);
         let meets = |l: &LossReport| l.first <= Some(z) && Some(a) <= l.last;
-        self.w.losses().iter().any(|l| l.recorded && meets(l))
+        let finds = self.w.latch.found();
+        let shown = |l: &LossReport| self.runs_on(l) && self.stands(l);
+        finds.iter().any(|l| meets(l) && shown(l))
     }
 
     fn lose(&mut self, role: usize) -> Position {
         self.damage(role);
         self.check(role);
-        self.record_lost(role)
+        self.record_lost(role);
+        self.loss_of(role)
+    }
+
+    /// The identity of the recorded loss that holds the file of `role`.
+    fn loss_of(&self, role: usize) -> Position {
+        let at = self.range(role).0;
+        let losses = self.w.losses();
+        let holds = |l: &&LossReport| l.recorded && l.first <= Some(at) && Some(at) <= l.last;
+        losses.iter().find(holds).unwrap().identity
     }
 
     fn repair_turn(&mut self) {
@@ -517,21 +556,36 @@ impl Pair {
     }
 
     /// Damages the batch of the tail's text `k` in the open segment, and a reader of the store's process meets it
-    /// (Q-13108).
+    /// (Q-13108), or the next start where that reader is refused.
     fn damage_tail_read(&mut self, k: usize) {
         let batch = self.poke_tail(k);
-        self.twin.damage_open(batch);
-        self.read_beside();
-        self.compare();
+        if self.read_beside() {
+            self.twin.damage_open(batch);
+            self.compare();
+        } else {
+            let damage = |p: &mut Self| p.twin.model.corrupt_open_batch(batch).unwrap();
+            self.restart_after(self.config.repair, damage);
+        }
     }
 
-    /// A new reader of the store's process, which shares its marks, reads the log as a query for facts does.
-    fn read_beside(&self) {
-        settled(|| {
-            let r = self.beside()?;
+    /// A new reader of the store's process, which shares its marks, reads the log as a query for facts does. Returns
+    /// whether it was not refused for a damaged file (Q-13114).
+    fn read_beside(&self) -> bool {
+        let read = |r: DurableReader| {
             r.with(|_, _| Ok(())).map_err(|e| e.to_string())?;
-            r.losses().map_err(|e| e.to_string())
-        });
+            r.losses().map(|_| ()).map_err(|e| e.to_string())
+        };
+        self.unless_refused(|| self.beside().and_then(read))
+            .is_some()
+    }
+
+    /// [`settled`], or `None` for the refusal of Q-13114. The store's threads write and void its series directories
+    /// meanwhile, so a reader may be refused where one just now was not.
+    fn unless_refused<T>(&self, f: impl Fn() -> Result<T, String>) -> Option<T> {
+        settled(|| match f() {
+            Err(e) if self.excused(&e) => Ok(None),
+            r => r.map(Some),
+        })
     }
 
     fn beside(&self) -> Result<DurableReader, String> {
@@ -545,7 +599,7 @@ impl Pair {
 
     /// Damages the batch of the tail's text `k` on the store's side; returns the model's batch.
     fn poke_tail(&mut self, k: usize) -> usize {
-        let (text, position) = &self.notes[k];
+        let (text, position) = self.notes[k].clone();
         let log = Path::new(DIR).join(LOG_DIR);
         let open = |p: &std::path::PathBuf| {
             p.starts_with(&log) && p.extension().is_some_and(|e| e == "open")
@@ -558,7 +612,8 @@ impl Pair {
         let mut found = self.fs.paths().into_iter().filter(open).filter_map(holds);
         let (path, at) = found.next().unwrap();
         self.fs.poke(&path, at, b"X");
-        self.twin.batch_of(self.twin.of(*position))
+        self.cut.insert(position);
+        self.twin.batch_of(self.twin.of(position))
     }
 
     /// The state of the only `data_lost`.
@@ -592,7 +647,14 @@ impl Pair {
             let lost = lost.iter().any(|(g, ..)| *g == f.twin);
             assert_ne!(live, lost, "{f:?}: live {live}, lost {lost}");
         }
-        let (store, twin) = (self.seen(), self.seen_twin());
+        let (mut store, mut twin) = (self.seen(), self.seen_twin());
+        for h in [self.hidden(&self.w.losses()), self.unshown()].concat() {
+            twin.hide(self.twin.span(h));
+        }
+        if self.unread_records() {
+            store.blind();
+            twin.blind();
+        }
         let sides = "the store on the left, the model on the right";
         assert_eq!(store.losses, twin.losses, "{sides}");
         assert_eq!(store.corruptions, twin.corruptions, "{sides}");
@@ -604,16 +666,16 @@ impl Pair {
     /// A reader opened now, with the writer's `repair` keys, gives each loss the writer's state and asks for the same.
     fn compare_reader(&self) {
         // It would find the damage nothing in the store's process has, and need not meet what that has only found.
-        let found = |l: &LossReport| !l.recorded && !self.twin.false_find(l);
+        let found = |l: &LossReport| !l.recorded && !self.runs_on(l);
         let found = !self.hurt.is_empty() && self.w.losses().iter().any(found);
-        if found || !self.unfound.is_empty() || self.refused() {
+        if found || !self.unfound.is_empty() || self.unread_records() {
             return;
         }
-        let losses = settled(|| {
-            let r = self.reader()?;
-            Ok::<_, String>((r.losses().map_err(|e| e.to_string())?, r.attention()))
-        });
-        let (mut losses, attention) = losses;
+        let read = |r: DurableReader| Ok((r.losses().map_err(|e| e.to_string())?, r.attention()));
+        let read = self.unless_refused(|| self.reader().and_then(read));
+        let Some((mut losses, attention)) = read else {
+            return;
+        };
         let now = self.clock.wall();
         // Only the writer knows a `repair_done` it wrote no record for (Q-243).
         for l in losses
@@ -631,8 +693,10 @@ impl Pair {
             v
         };
         let mut writers = self.w.losses();
-        for found in [&mut losses, &mut writers] {
-            found.retain(|l| !self.twin.false_find(l));
+        // Either may have met what the other has not.
+        let hidden = [self.hidden(&losses), self.hidden(&writers)].concat();
+        for shown in [&mut losses, &mut writers] {
+            shown.retain(|l| !meets_any(&hidden, (l.first, l.last)));
         }
         assert_eq!(states(&losses), states(&writers), "a reader's losses");
         // A fault is the writer's own.
@@ -641,18 +705,10 @@ impl Pair {
         assert_eq!(attention, asks, "a reader's attention");
     }
 
-    /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114).
-    fn refused(&self) -> bool {
-        let first = |r: DurableReader| r.losses().map_err(|e| e.to_string());
-        let Err(e) = self.reader().and_then(first) else {
-            return false;
-        };
-        self.excused(&e)
-    }
-
-    /// Whether refusal `e` is the one of Q-13114: only once a loss is recorded, and naming a damaged file.
+    /// Whether refusal `e` is the one of Q-13114: only once a loss is recorded or a segment damaged, and naming a
+    /// damaged file.
     fn excused(&self, e: &str) -> bool {
-        let lost = !self.twin.model.disk.lost_records().is_empty();
+        let lost = !self.recorded_lost().is_empty() || !self.hurt.is_empty();
         lost && e.contains("could not be read over a released prefix")
             && self.damaged.iter().any(|&role| {
                 let f = self.file(role);

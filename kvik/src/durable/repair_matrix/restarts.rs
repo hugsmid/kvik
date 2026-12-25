@@ -77,7 +77,7 @@ impl Pair {
         match s {
             Step::Damage(role) => self.damage(role),
             Step::Check(role) => self.check(role),
-            Step::RecordLost(role) => drop(self.record_lost(role)),
+            Step::RecordLost(role) => self.record_lost(role),
             Step::Pass(d) => self.advance(d),
             Step::Turn => self.repair_turn(),
             Step::Tick => self.tick(),
