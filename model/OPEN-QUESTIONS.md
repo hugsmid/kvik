@@ -16236,6 +16236,13 @@ position, a pass reports the same gap as a hole, which the store's readers pass 
 **Provisional default (recommended).** They are reported as lost at the end of segment 1, so that the loss is not silent
 and a lookup is incomplete until it is taken as lost. The next start records the same positions. Pinned as
 `a_segment_missing_after_one_awaiting_its_seal_is_lost_at_the_end_of_that_one`.
+**Cost.** A segment that ends with no seal that reads is judged again at every lookup. In the mark's generation that is a
+probe of the next segment and a read of its header for each segment awaiting its seal, and a read of the manifest where
+positions are missing before that one, also once a record names them. A segment with a region at its head costs each
+lookup that reads it a walk back over the segments before it: their trailers and first positions, and an earlier segment
+whole where no seal reads. In a generation before a restore either one also costs a read of the mark, a listing of
+`log/` and a probe of the ids it lacks, and still does once the loss is recorded. This is accepted, as it falls only on
+damaged segments and those awaiting a seal; it is not measured.
 **Settle by.** The release of 1.0.
 
 ## Q-13639 — The last segments of an earlier generation gone whole (lead)
