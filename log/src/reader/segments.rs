@@ -40,6 +40,12 @@ fn over_limit(names: &[SegmentName], mark: &MarkSlot, limit: u64) -> Option<(u64
     None
 }
 
+/// Whether a segment counts under `mark`: those of earlier generations are sealed and read whole, whichever segment it
+/// names (Q-268).
+pub(super) fn up_to(n: &SegmentName, mark: &MarkSlot) -> bool {
+    n.file_id > 0 && (n.file_id <= mark.file_id || n.generation < mark.generation)
+}
+
 /// `(generation, file_id)` of segments found absent under both names, each below the mark's file id when probed:
 /// such an id is in recovery's maximum and is never issued again; one at the mark's may be after a crash.
 #[derive(Debug, Default)]
@@ -256,10 +262,7 @@ impl LogReader {
         Ok(self
             .segments()?
             .into_iter()
-            // Segments of earlier generations are sealed and read whole, whichever segment the mark names (Q-268).
-            .filter(|n| {
-                n.file_id > 0 && (n.file_id <= mark.file_id || n.generation < mark.generation)
-            })
+            .filter(|n| up_to(n, mark))
             .collect())
     }
 

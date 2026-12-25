@@ -11,6 +11,7 @@ use crate::fs::FsFile;
 use crate::mark::MarkSlot;
 use crate::reader::continuity::Judged;
 use crate::reader::named::Met;
+use crate::reader::segments::up_to;
 use crate::reader::spans::SealedSpans;
 
 /// How many ids between two segments of an older generation, or in a gap, are tried by name.
@@ -95,6 +96,9 @@ impl LogReader {
         seen: &mut Seen,
     ) -> Result<Step, ReaderError> {
         let mut listed = self.listing_to(mark)?;
+        let mut back = std::mem::take(&mut self.caches.back);
+        back.retain(|&n| up_to(&n, mark) && matches!(self.open_sealed(n), Ok(Some(_))));
+        join(&mut listed, back);
         let mut again = false;
         loop {
             let mut names = listed.clone();
@@ -420,7 +424,10 @@ impl LogReader {
                 && matches!(self.open_sealed(name), Ok(Some(_)))
             {
                 self.gone.is_back(n);
-                back |= file_id <= last.file_id;
+                if file_id <= last.file_id {
+                    self.caches.back.push(name);
+                    back = true;
+                }
             }
         }
         back

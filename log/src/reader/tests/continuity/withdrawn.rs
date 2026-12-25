@@ -3,12 +3,17 @@
 use super::*;
 use crate::manifest::RECORD_SEGMENT_WITHDRAWN;
 
-/// Withdraws `n`, its description carrying `span`, and removes its file.
-fn withdraw(fs: &MemFs, n: SegmentName, span: (u64, u64)) {
+/// Records that `n`, its description carrying `span`, is withdrawn.
+pub(in crate::reader::tests) fn record_withdrawn(fs: &MemFs, n: SegmentName, span: (u64, u64)) {
     let mut d = description(n);
     d[20..28].copy_from_slice(&span.0.to_le_bytes());
     d[32..40].copy_from_slice(&span.1.to_le_bytes());
     append(fs, RECORD_SEGMENT_WITHDRAWN, &[(1, d)]);
+}
+
+/// [`record_withdrawn`], its file removed.
+fn withdraw(fs: &MemFs, n: SegmentName, span: (u64, u64)) {
+    record_withdrawn(fs, n, span);
     fs.remove_file(&segment_path(n)).unwrap();
 }
 

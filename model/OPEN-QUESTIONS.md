@@ -18233,7 +18233,9 @@ back, the reader answered `complete` without its facts until it was opened again
 **Provisional default (recommended).** The reader keeps the names of the segments it forgot, the highest 4,096 of them, and tries
 128 of them by name, in turn, whenever it brings the summary up to the mark: one that is there has the summary built again. A
 name is kept until a summary holds the segment, which may be gone again before one is built; and where a summary is built again,
-the segments that the one before it held and it lacks are kept too, as no lookup may have met that they were gone. So
+the segments that the one before it held and it lacks are kept too, as no lookup may have met that they were gone. The build
+takes the segment by name where the listing misses it, so each return costs one build
+(`a_segment_that_is_back_in_any_state_has_the_summary_built_again_once`). So
 one of 4,096 is found within 32 lookups; to try them all at each took 13 ms a lookup, 128 take 0.1 ms. A reader that has
 forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,

@@ -2,6 +2,8 @@
 
 use super::summary::{after, look, whole};
 use super::*;
+use crate::reader::tests::continuity::record_lost;
+use crate::reader::tests::continuity::withdrawn::record_withdrawn;
 
 /// Q-12696: a call that provably cannot need it is answered.
 #[test]
@@ -351,4 +353,173 @@ fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_an
         (r.caches.away.len() as u64, seen.take().0),
         (MANY, usual + 128)
     );
+}
+
+/// How a segment that was gone is there again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Back {
+    Whole,
+    Damaged(usize),
+    /// A byte this far from its end is another.
+    DamagedAtEnd(usize),
+    Cut(usize),
+    /// It holds the bytes of the segment beside it.
+    Copied,
+    /// As that, with one of them changed: it refuses the lookup, that of a new reader too.
+    Misnamed,
+    /// A copy under its id in another generation stands beside it, or alone.
+    Hidden,
+    HiddenAlone,
+    /// An unsealed file of its name stands beside it.
+    Unsealed,
+    /// No listing names it.
+    Unlisted,
+    /// Records name its positions lost and it withdrawn.
+    Withdrawn,
+    /// A record names it released.
+    Released,
+    /// The summary no longer fits in its bytes.
+    NoRoom,
+    GoneAgain,
+}
+
+/// Q-13864: a name is tried until the summary holds the segment, so each state is to end the search or cost no build.
+#[test]
+fn a_segment_that_is_back_in_any_state_has_the_summary_built_again_once() {
+    let lost = |_, _, _| true;
+    let mut states = vec![
+        Back::Whole,
+        Back::Damaged(0),
+        Back::Damaged(HEADER_LEN + 9),
+        Back::Copied,
+        Back::Misnamed,
+        Back::Hidden,
+        Back::HiddenAlone,
+        Back::Unsealed,
+        Back::Unlisted,
+        Back::Withdrawn,
+        Back::Released,
+        Back::NoRoom,
+        Back::GoneAgain,
+    ];
+    states.extend([1, END_MARKER_LEN + 9, 200].map(Back::DamagedAtEnd));
+    states.extend([0, HEADER_LEN / 2, HEADER_LEN, HEADER_LEN + 500].map(Back::Cut));
+    for (back, k) in states.into_iter().flat_map(|b| [(b, 0), (b, 3), (b, 5)]) {
+        let mut w = Timed::new();
+        w.seal(6);
+        w.advance(1);
+        let all = w.sealed();
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        look(&mut r, &[all_of(9)]);
+        let needs = times_of(&w, all[k]);
+        let (bytes, span) = (w.fs.read(&w.path(all[k])).unwrap(), w.sequences(all[k]));
+        remove(&w, &all[k..=k]);
+        let got = r.lookup(&needs, &lost).unwrap();
+        assert!(got.facts.is_empty() && r.caches.away.len() == 1);
+
+        let mut now = bytes.clone();
+        let other = SegmentName {
+            generation: 1,
+            ..all[k]
+        };
+        match back {
+            Back::Damaged(at) => now[at] ^= 0xFF,
+            Back::DamagedAtEnd(at) => {
+                let at = now.len() - at;
+                now[at] ^= 0xFF;
+            }
+            Back::Cut(len) => now.truncate(len),
+            Back::Copied => now = w.fs.read(&w.path(all[(k + 1) % 6])).unwrap(),
+            Back::Misnamed => {
+                now = w.fs.read(&w.path(all[(k + 1) % 6])).unwrap();
+                now[HEADER_LEN + 9] ^= 0xFF;
+            }
+            Back::Hidden | Back::HiddenAlone => put_back(&w, other, &bytes),
+            Back::Unsealed => {
+                let open = SegmentName {
+                    sealed: false,
+                    ..all[k]
+                };
+                put_back(&w, open, &bytes);
+            }
+            Back::Unlisted => seen.hide(usize::MAX, &all[k..=k]),
+            Back::Withdrawn => {
+                record_lost(&w.fs, all[k].file_id, span.0, span.1);
+                record_withdrawn(&w.fs, all[k], span);
+            }
+            Back::Released => record_released(&w.fs, &all[k..=k]),
+            Back::NoRoom => r.caches.limit_spans(200),
+            Back::Whole | Back::GoneAgain => {}
+        }
+        if back != Back::HiddenAlone {
+            put_back(&w, all[k], &now);
+        }
+        seen.take();
+        let before = r.caches.vanished();
+        let mut listings = 0;
+        for n in 0..50 {
+            if back == Back::GoneAgain && n < 8 {
+                if n % 2 == 0 {
+                    remove(&w, &all[k..=k]);
+                } else {
+                    put_back(&w, all[k], &now);
+                }
+            }
+            let got = r.lookup(&needs, &lost);
+            assert_eq!(got.is_err(), back == Back::Misnamed, "{back:?} {k}");
+            listings += seen.take().2;
+            if [Back::Unlisted, Back::Unsealed, Back::Withdrawn].contains(&back) {
+                assert!(!got.unwrap().facts.is_empty(), "{back:?} {k}");
+            }
+        }
+        let dropped = r.caches.vanished() - before;
+        // Without a summary a lookup lists: given up, refused, or with no sealed segment below one that is not.
+        let none = r.caches.spans().is_none();
+        let known = matches!(back, Back::NoRoom | Back::Misnamed);
+        assert_eq!(
+            none,
+            known || (back == Back::Unsealed && k == 0),
+            "{back:?} {k}"
+        );
+        assert!(dropped <= 2, "{back:?} {k}: {dropped}");
+        assert!(none || listings <= 2, "{back:?} {k}: {listings}");
+        println!(
+            "{back:?} {k}: {listings} listings, {dropped} dropped, away {}",
+            r.caches.away.len()
+        );
+    }
+}
+
+/// Q-13864: a listing fails, then a segment that refuses the call ends a build half-way, before one is built.
+#[test]
+fn a_segment_gone_unnoticed_is_not_forgotten_by_builds_that_fail() {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    look(&mut r, &[all_of(9)]);
+    let of = |k: usize| (times_of(&w, all[k]), w.fs.read(&w.path(all[k])).unwrap());
+    let ((low, first), (needs, third), (_, last)) = (of(0), of(3), of(5));
+    remove(&w, &all[3..=3]);
+    assert_eq!(look(&mut r, &needs).complete, [false; 4]);
+    remove(&w, &all[..1]);
+    assert_eq!(r.caches.away.len(), 1, "the other is not noticed");
+    put_back(&w, all[3], &third);
+    let mut misnamed = last.clone();
+    misnamed[..HEADER_LEN].copy_from_slice(&third[..HEADER_LEN]);
+    remove(&w, &all[5..]);
+    put_back(&w, all[5], &misnamed);
+    for failing in [1, 1, 0, 0] {
+        seen.failing.store(failing, Ordering::SeqCst);
+        r.lookup(&needs, &NONE).unwrap_err();
+        assert!(r.caches.spans().is_none());
+    }
+    remove(&w, &all[5..]);
+    put_back(&w, all[5], &last);
+    assert!(whole(&look(&mut r, &needs)));
+    assert!(r.caches.away.contains(&(0, all[0].file_id)));
+    put_back(&w, all[0], &first);
+    let got = look(&mut r, &low);
+    assert!(whole(&got) && !got.facts.is_empty());
+    assert!(r.caches.away.is_empty());
 }

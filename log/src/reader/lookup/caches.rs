@@ -72,6 +72,8 @@ pub(in crate::reader) struct Caches {
     pub(in crate::reader) away: std::collections::BTreeSet<(u32, u64)>,
     /// The one of them tried last.
     pub(in crate::reader) away_after: (u32, u64),
+    /// Those found there, for the next build: a listing that misses one would have it found, and all built, each time.
+    pub(super) back: Vec<SegmentName>,
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
@@ -119,6 +121,7 @@ impl Default for Caches {
             stood: std::collections::BTreeSet::new(),
             away: std::collections::BTreeSet::new(),
             away_after: (0, 0),
+            back: Vec::new(),
             listed: None,
             slots: None,
             before: None,
@@ -424,6 +427,11 @@ impl Caches {
         }
         #[cfg(not(test))]
         let _ = room;
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn vanished(&self) -> u64 {
+        self.vanished
     }
 
     #[cfg(test)]

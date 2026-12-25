@@ -18,7 +18,7 @@ use crate::writer::{Position, SystemClock};
 mod gone;
 mod released;
 mod segment_search;
-mod withdrawn;
+pub(super) mod withdrawn;
 
 const STORE: [u8; 16] = [1; 16];
 
