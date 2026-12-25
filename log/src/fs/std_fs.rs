@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 use rustix::fs::OFlags;
@@ -118,11 +119,20 @@ fn open_file(path: &Path, mode: OpenMode, created: Created) -> io::Result<Box<dy
     if cfg!(windows) && mode == OpenMode::CreateNew {
         f.sync_all()?;
     }
-    Ok(Box::new(StdFile(f)))
+    Ok(Box::new(StdFile(f, AtomicBool::new(false))))
 }
 
 #[derive(Debug)]
-struct StdFile(File);
+struct StdFile(File, AtomicBool);
+
+/// Closing alone leaves the lock held while a process being started still has a copy of the descriptor.
+impl Drop for StdFile {
+    fn drop(&mut self) {
+        if *self.1.get_mut() {
+            let _ = self.0.unlock();
+        }
+    }
+}
 
 impl Fs for StdFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
@@ -346,7 +356,10 @@ impl FsFile for StdFile {
     }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
         match self.0.try_lock() {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.1.store(true, Ordering::Relaxed);
+                Ok(true)
+            }
             Err(std::fs::TryLockError::WouldBlock) => Ok(false),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         }
@@ -446,6 +459,22 @@ mod tests {
         f.sync_all().unwrap();
         assert!(f.drop_cache().unwrap());
         StdFs.remove_file(&p).unwrap();
+    }
+
+    /// As a process started at that moment has, until it runs its program.
+    #[test]
+    fn a_lock_ends_with_its_file_while_a_copy_of_the_descriptor_is_open() {
+        let p = std::env::temp_dir().join(format!("kvik-lock-{}", std::process::id()));
+        let open = || StdFile(File::create(&p).unwrap(), AtomicBool::new(false));
+        let (f, g) = (open(), open());
+        assert!(f.try_lock_exclusive().unwrap());
+        let copy = f.0.try_clone().unwrap();
+        drop(open());
+        assert!(!g.try_lock_exclusive().unwrap());
+        drop(f);
+        assert!(g.try_lock_exclusive().unwrap());
+        drop((g, copy));
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]
