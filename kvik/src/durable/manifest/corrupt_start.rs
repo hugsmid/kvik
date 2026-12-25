@@ -70,7 +70,9 @@ pub(crate) fn rebuild_if_corrupt(
     };
     let files = scan(fs, dir, store_id).map_err(|e| io_err(dir, e))?;
     let present = segments_by_name(fs, dir).map_err(|e| io_err(dir, e))?;
-    if image.is_none_or(|i| unrestated_input(&i, &files, &present)) {
+    // Q-13861: with only a torn tail, a segment the scan leaves out for its damage is met by the log's start, as at a
+    // plain restart. Under a corrupt record it counts as gone.
+    if image.is_none_or(|i| unrestated_input(&i, &files, &present, torn)) {
         return Err(OpenError::Corrupt { file: path });
     }
     // Q-8640: a torn tail is the log start's to truncate, once truncating it leaves every row accounted for.
@@ -119,12 +121,20 @@ pub(crate) fn rebuild_if_corrupt(
 /// valid residence record and no valid record's file restating it, or is an input of a valid record's file and listed nowhere, or is an input of a local
 /// compacted file no valid record names, may hold rows only the lost records accounted for; a final rebuild would
 /// drop them (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
-fn unrestated_input(image: &Image, files: &[LocalFile], present: &BTreeSet<FileRef>) -> bool {
+/// With `torn`, a segment in `present` is not gone.
+fn unrestated_input(
+    image: &Image,
+    files: &[LocalFile],
+    present: &BTreeSet<FileRef>,
+    torn: bool,
+) -> bool {
     let Ok(old) = Catalogue::replay_valid(image.records()) else {
         return true;
     };
     let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();
-    let gone = |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s);
+    let gone = |s: &FileRef| {
+        s.kind == kind::LOG_SEGMENT && !local.contains(s) && !(torn && present.contains(s))
+    };
     let restated: BTreeSet<FileRef> = old
         .files()
         .flat_map(|e| e.description.inputs.iter().copied())

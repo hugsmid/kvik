@@ -123,3 +123,5 @@ fn carried(r: &Rig) -> Vec<LostRange> {
     rebuild_manifest(&r.fs, &r.dir, id, state, &NoContext, Finality::Final, 30).unwrap();
     log_losses(r)
 }
+
+mod torn;
