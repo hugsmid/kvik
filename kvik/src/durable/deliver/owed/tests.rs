@@ -144,3 +144,26 @@ fn a_run_owed_since_before_the_last_batch_s_instant_is_made_as_of_that_instant()
     drop(held);
     r.w.shutdown().unwrap();
 }
+
+#[test]
+fn a_run_owed_since_before_the_last_run_of_the_timers_is_made_as_of_that_run() {
+    let r = rig("after-a-run");
+    let held = Hold::new(&r.dir, Point::DeliverThread);
+    r.emit();
+    let hub = r.w.hub().unwrap();
+    let owed = hub.run_quiet(|d, c| {
+        d.pump(c);
+        c.stamp()
+    });
+    r.clock.advance(Duration::from_secs(60));
+    let (ran, evaluated) = hub.run_quiet(|d, c| {
+        d.tick(c);
+        d.owed.note(d.head, owed);
+        d.pump(c);
+        let last = d.consumers["c"].evaluated.values().copied().max();
+        (c.now, last)
+    });
+    assert_eq!(evaluated, Some(ran));
+    drop(held);
+    r.w.shutdown().unwrap();
+}

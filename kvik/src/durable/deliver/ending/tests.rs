@@ -201,6 +201,51 @@ fn a_consumer_whose_reset_point_cannot_be_confirmed_after_a_log_fault_ends() {
     r.fs.fail_nth(kvik_log::fs::FaultOp::Sync, "/MARK", 0, ErrorKind::Other);
     w.confirm("facts", resync).unwrap_err();
     assert!(ended(&w, "facts").is_some());
+    // Nor is one more write of its file waited for: the log refuses it as well.
+    assert!(!w.hub().unwrap().run(|d, c| d.owes("facts", true, c)));
+    w.shutdown().unwrap_err();
+}
+
+/// Its own confirmations make room, also where all that is ready is still in the log.
+#[test]
+fn a_consumer_held_back_with_more_to_read_from_the_log_is_not_ended() {
+    let mut r = rig("held-back");
+    r.config.limits.consumer_queue = 1;
+    let (w, id) = r.open();
+    two(&w, id);
+    for _ in 0..3 {
+        r.emit(&w, id);
+    }
+    assert!(w.poll_delivery("facts", None).unwrap().is_some());
+    assert!(w.poll_delivery("facts", None).unwrap().is_none());
+    w.supersede(9);
+    assert!(ended(&w, "facts").is_none());
+    w.hub().unwrap().run(|d, _| {
+        let rt = &d.consumers["facts"];
+        assert!(rt.queue.is_empty() && rt.behind.is_some());
+    });
+    w.shutdown().unwrap_err();
+}
+
+#[test]
+fn timers_are_waited_for_until_both_clocks_have_passed_their_bound() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let r = rig("clocks");
+    let (w, id) = r.open();
+    two(&w, id);
+    w.supersede(9);
+    for (mono, now, owed) in [(HOUR, 0, true), (0, HOUR, true), (HOUR, HOUR, false)] {
+        let got = w.hub().unwrap().run(|d, c| {
+            let at = c.stamp();
+            d.faulted = Some(super::super::Stamp {
+                mono: at.mono - mono,
+                now: at.now - now,
+                ..at
+            });
+            d.owes("silence", false, c)
+        });
+        assert_eq!(got, owed, "{mono} ns monotonic, {now} ns by the clock");
+    }
     w.shutdown().unwrap_err();
 }
 
