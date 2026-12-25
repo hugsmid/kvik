@@ -230,3 +230,31 @@ fn position_at_past_a_segment_gone_is_never_an_earlier_one() {
         assert!(above.complete && above.position.is_some());
     }
 }
+
+/// Q-13248: the hole stands while the lowest segment, though recorded released, is there, and is none once it left.
+#[test]
+fn a_hole_below_a_released_generation_stands_until_its_segments_leave() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let restored = w.sealed();
+    let (mut w, _) = restore(w, 1);
+    w.seal(5);
+    let recent = times_of(&w, w.sealed()[4]);
+    let mut r = w.reader();
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    let gone = times_of(&w, restored[0]);
+    remove(&w, &restored[..1]);
+    assert!(!whole(&look(&mut r, &gone)));
+    let last = w.sequences(restored[2]).1;
+    record_released_through(&w.fs, &[(restored[1], 0), (restored[2], last)]);
+    let got = look(&mut r, &recent);
+    assert_eq!(got.complete, [false; 4]);
+    assert_eq!(got.hole.unwrap().file_id, restored[1].file_id);
+    remove(&w, &restored[1..]);
+    let got = r.lookup(&recent, &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let got = look(&mut r, &recent);
+    assert!(whole(&got) && got.hole.is_none());
+    let fresh = look(&mut w.reader(), &recent);
+    assert_eq!((got.released, got.facts), (fresh.released, fresh.facts));
+}

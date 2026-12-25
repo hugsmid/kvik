@@ -613,6 +613,34 @@ fn a_segment_gone_above_a_zeroed_one_is_missed_by_a_reader_that_had_both() {
     ]);
 }
 
+/// The lowest segment is gone with no record, and those above it, the last of their generation, are then released: no
+/// hole is named below one of them (Q-13248).
+#[test]
+fn a_lowest_segment_gone_below_a_released_generation_leaves_no_hole() {
+    let of = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Restore, Some(of(Some((22351, 35329))))),
+        (Op::Remove(56097), None),
+        (Op::Seal, None),
+        (Op::Write(1, 1, 0), None),
+        (Op::Write(1, 52, 0), Some(of(None))),
+        (Op::Release(2), Some(of(Some((7495, 1441))))),
+    ]);
+    // One of them leaves before the restore.
+    history(vec![
+        (Op::Remove(23038), None),
+        (Op::Release(1), None),
+        (Op::Seal, None),
+        (Op::Restore, Some(of(None))),
+        (Op::Release(2), Some(of(Some((14420, 11536))))),
+    ]);
+}
+
 proptest! {
     #[test]
     fn a_lookup_through_the_spans_equals_the_walk(
