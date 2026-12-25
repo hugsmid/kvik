@@ -15165,13 +15165,13 @@ the fact is found, and the drill test reads as of a time as well.
 
 ## Q-12789 — A read as of a time fails in a reader that looked in a segment since released (lead)
 Lead, reads. A reader remembers the segments its lookups took facts from. Its other lookups forget one the manifest
-names as released (`unreleased_gone`, `log/src/reader/released.rs`); `LogReader::position_at` does not, takes it for
-missing and answers `NotAvailable`. The store's own reader is one, so on a running store each release can end
-`View::AsOfTime` reads, commits since included (measured); a reader opened afterwards answers rightly. No wrong fact
-is returned. Found by `kvik/tests/restore_drill.rs`; pinned as
-`a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released`.
-**Provisional default (recommended).** A fault to fix: `position_at` uses the check the other lookups use.
-**Settle by.** Gate 8.4.
+names as released (`unreleased_gone`, `log/src/reader/released.rs`); `LogReader::position_at` did not, took it for
+missing and answered `NotAvailable`. The store's own reader is one, so on a running store each release could end
+`View::AsOfTime` reads, commits since included (measured); a reader opened afterwards answered rightly. No wrong fact
+was returned. Found by `kvik/tests/restore_drill.rs`.
+**Ruled: fixed** (commit 1f17e416, as Q-12874). `position_at` uses the check the other lookups use. Pinned as
+`a_read_as_of_a_time_finds_the_facts_in_a_reader_that_looked_in_a_segment_since_released`.
+**Settle by.** Settled.
 
 ## Q-12790 — One restore call tries a lagging listing once (lead)
 Lead, restore. A record the last-uploaded marker names and the listing does not show is "tried at most ten times by one

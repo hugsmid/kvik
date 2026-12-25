@@ -12,9 +12,8 @@ use std::time::Duration;
 use common::durable::{gauge, num};
 use kvik::{
     BackupError, BackupRefusal, BackupStats, Consumer, ConsumerError, DefineError, Delivery,
-    DeliveryKind, EmitError, Encryption, Fault, Funnel, Health, Position, QueryError, Reader,
-    ReaderConfig, Reason, RestoreMode, ResyncCause, Select, SeriesId, Start, Store, View,
-    WriteError,
+    DeliveryKind, EmitError, Encryption, Fault, Funnel, Health, Position, Reader, ReaderConfig,
+    Reason, RestoreMode, ResyncCause, Select, SeriesId, Start, Store, View, WriteError,
 };
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_files::desc::kind;
@@ -616,9 +615,9 @@ fn a_read_as_of_a_time_finds_nothing_in_a_drills_store() {
     }
 }
 
-/// Q-12789: the reader that looked in a segment before its release takes it for missing afterwards.
+/// Q-12789: the lookup reads whole again what it knew of a segment since released.
 #[test]
-fn a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released() {
+fn a_read_as_of_a_time_finds_the_facts_in_a_reader_that_looked_in_a_segment_since_released() {
     if !RELEASES {
         return;
     }
@@ -638,10 +637,10 @@ fn a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released
     assert_eq!(read(&a.reader(), id, view).unwrap().len(), 4);
     let sealed = r.sealed("a");
     r.wait_released("a", &a, &sealed);
-    let e = read(&a.reader(), id, view);
-    assert!(matches!(e, Err(QueryError::NotAvailable { .. })), "{e:?}");
+    let got = read(&a.reader(), id, view).unwrap();
+    assert_eq!(got.len(), 4);
     let other = Reader::open(ReaderConfig::new(a.dir()).env(r.env())).unwrap();
-    assert_eq!(read(&other, id, view).unwrap().len(), 4);
+    assert_eq!(read(&other, id, view).unwrap(), got);
     block_on(a.shutdown()).unwrap();
 }
 

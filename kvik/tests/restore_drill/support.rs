@@ -383,8 +383,8 @@ pub struct Reads {
 }
 
 impl Reads {
-    /// Reads `ids` in each view but as of a time (Q-12788, Q-12789), as of `cut` among them. Nothing of `ids` may lie
-    /// above `up_to`.
+    /// Reads `ids` in each view but as of a time (Q-12788), as of `cut` among them. Nothing of `ids` may lie above
+    /// `up_to`.
     pub fn of(r: &Reader, ids: &[SeriesId], up_to: Position, cut: Position) -> Self {
         let mut facts = Vec::new();
         for &id in ids {
