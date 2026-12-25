@@ -3429,25 +3429,27 @@ fn s4_overflow_catch_up_with_conditions_and_route_changes() {
     );
 }
 
-/// Positions of the entries in log segments on a local tier.
-fn local_entries(m: &Model) -> BTreeSet<Position> {
+/// Positions of the entries in log segments on no local tier.
+fn away_entries(m: &Model) -> impl Iterator<Item = Position> + '_ {
     use kvik_model::engine::{FileClass, Locality};
     m.disk
         .published()
         .into_iter()
         .filter(|f| {
             m.disk.files[f].class == FileClass::Segment
-                && (m.disk.locality(*f) == Locality::Hot
-                    || (m.disk.cold.contains(f) && !m.disk.quarantined.contains(f)))
+                && m.disk.locality(*f) != Locality::Hot
+                && (!m.disk.on_cold(*f) || m.disk.quarantined.contains(f))
         })
         .flat_map(|f| m.disk.files[&f].entries().map(|e| e.position))
-        .collect()
 }
 
-/// Judged at the end of a history: no delivery op brings a released segment back.
-fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
+/// `away` holds each position that was in no local log segment after some step of the history: a cold tier may be back
+/// at its end.
+fn facts_without_gaps(
+    m: &Model,
+    away: &BTreeSet<Position>,
+) -> Result<(), proptest::test_runner::TestCaseError> {
     let dur = durable(m);
-    let local = local_entries(m);
     for d in delivery_consumers() {
         let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
         for o in m.observed.get(&d.id).into_iter().flatten() {
@@ -3464,8 +3466,8 @@ fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseEr
                 .collect();
             for (after, _) in &replaced {
                 proptest::prop_assert!(
-                    !local.contains(&after.next()),
-                    "consumer {} session {}: the entry after {:?} is in the local log",
+                    away.contains(&after.next()),
+                    "consumer {} session {}: the entry after {:?} never left the local log",
                     d.id.0,
                     s,
                     after
@@ -3507,11 +3509,11 @@ fn s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces() {
         put(0, 45.0),
         DOp::Advance(7_862_400_000_000_000),
         DOp::Upload,
-        DOp::Housekeeping,
+        DOp::MoveOffMachine,
         DOp::Receive { c: 1, n: 1 },
         put(0, 0.0),
     ];
-    let m = delivery_history(&ops).unwrap();
+    let (m, away) = delivery_history_away(&ops).unwrap();
     let replaced: Vec<_> = m.received[&ConsumerId(1)]
         .iter()
         .filter_map(|r| r.delivery.resync())
@@ -3524,17 +3526,27 @@ fn s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces() {
     };
     // Its reset point was passed before, so there is nothing to forget (Q-12806).
     assert_eq!(replaced, [(Some((at(6), at(9))), None)]);
-    facts_without_gaps(&m).unwrap();
+    facts_without_gaps(&m, &away).unwrap();
 }
 
 fn delivery_history(ops: &[DOp]) -> Result<Model, proptest::test_runner::TestCaseError> {
+    delivery_history_away(ops).map(|(m, _)| m)
+}
+
+/// The history, and every position [`away_entries`] gave after one of its steps.
+fn delivery_history_away(
+    ops: &[DOp],
+) -> Result<(Model, BTreeSet<Position>), proptest::test_runner::TestCaseError> {
     let (mut m, ids) = delivery_machine();
+    let mut away = BTreeSet::new();
     for op in ops {
         apply_delivery(&mut m, &ids, op).map_err(proptest::test_runner::TestCaseError::fail)?;
+        away.extend(away_entries(&m));
     }
     settle(&mut m);
     m.drain().unwrap();
-    Ok(m)
+    away.extend(away_entries(&m));
+    Ok((m, away))
 }
 
 proptest::proptest! {
@@ -3601,7 +3613,8 @@ proptest::proptest! {
     fn s4_no_gap_no_repeat_within_a_session(
         ops in proptest::collection::vec(arb_delivery_op(), 1..100)
     ) {
-        facts_without_gaps(&delivery_history(&ops)?)?;
+        let (m, away) = delivery_history_away(&ops)?;
+        facts_without_gaps(&m, &away)?;
     }
 }
 
