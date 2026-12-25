@@ -136,6 +136,14 @@ impl LogReader {
                     Some(next) if next.generation == n.generation => n = next,
                     _ => {
                         if let Some(s) = stands {
+                            // The last of its generation, and released: so is what lay below it (Q-13248).
+                            if left
+                                && let e @ ReaderError::Released { .. } =
+                                    self.missing_or_released(n.file_id, n.generation)
+                            {
+                                self.release_slots();
+                                return Err(e);
+                            }
                             let told = (&mut p.out.hole, &mut p.out.complete[..]);
                             self.take_standing(s, p.mark.generation, told)?;
                         }

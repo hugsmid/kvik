@@ -15631,7 +15631,10 @@ record: `a_listed_prefix_that_is_gone_is_released_with_or_without_its_record`,
 **Provisional default (recommended).** Changed with Q-13020: the first is now `the_lowest_listed_segment_gone_is_a_hole`,
 the last `a_vanished_segment_nothing_was_taken_from_is_a_gap_in_the_middle_and_at_the_bottom`. Two of the store's that
 pinned the same are changed with them: `a_lowest_segment_a_read_took_nothing_from_is_not_available_once_removed` and
-`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
+`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`. A reader that still holds the last segment of a
+generation as its lowest, once that is released, learns so before it judges what lies below: the record accounts for the
+positions, as it does for a reader opened since, and the lookup ends with `Released` (Q-12937). Pinned as
+`a_lowest_segment_gone_below_a_released_generation_leaves_no_hole`.
 **Settle by.** Review.
 
 ## Q-13249 — What the deliverer drops after its reader starts again (lead)
