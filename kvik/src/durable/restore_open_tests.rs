@@ -91,32 +91,13 @@ impl Rig {
             kvik_log::manifest::listed_segments(&b, &m)
         };
         let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
-        let covered = |sealed: &std::collections::BTreeSet<(u32, u64)>| {
-            sealed
-                .iter()
-                .filter(|(g, _)| *g == target.generation)
-                .max()
-                .is_some_and(|&(generation, file_id)| {
-                    let seg = kvik_log::batch::SegmentIdentity {
-                        store_id: id,
-                        file_id,
-                        generation,
-                    };
-                    kvik_log::writer::describe_sealed(
-                        &*fs,
-                        &dir.join(kvik_log::store::LOG_DIR),
-                        &seg,
-                    )
-                    .is_ok_and(|f| f.sequences.is_some_and(|(_, last)| last >= target.sequence))
-                })
-        };
         self.clock.advance(Duration::from_secs(1));
         s.tick().unwrap();
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
             let mut n = sealed();
-            let all = covered(&n);
+            let all = covers(&*fs, dir, id, &n, target);
             // A restore lists the older generations' segments, but for those it set aside, which stay unlisted.
             n.retain(|(g, _)| *g == target.generation);
             if all && n.is_subset(&listed()) {
@@ -125,6 +106,14 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(1));
         }
         panic!("the positions committed at the call were never sealed and listed");
+    }
+
+    /// Whether every position up to `target` lies in a sealed segment, listed or not.
+    pub fn sealed_through(&self, dir: &str, target: kvik_log::writer::Position) -> bool {
+        let dir = Path::new(dir);
+        let id = read_descriptor(&self.fs, dir).unwrap().store_id;
+        let sealed = crate::durable::manifest::listing::sealed_in_log(&self.fs, dir, id).unwrap();
+        covers(&self.fs, dir, id, &sealed, target)
     }
 
     /// Uploads every sealed segment and record of the closed store in `dir` to `sink`, as a backup would.
@@ -185,6 +174,27 @@ impl Rig {
             &ThreadPause,
         ))
     }
+}
+
+/// Whether the newest of the `sealed` segments of the generation of `target`, in the store in `dir`, ends at or above
+/// `target`.
+fn covers(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    sealed: &std::collections::BTreeSet<(u32, u64)>,
+    target: kvik_log::writer::Position,
+) -> bool {
+    let newest = sealed.iter().filter(|(g, _)| *g == target.generation).max();
+    newest.is_some_and(|&(generation, file_id)| {
+        let seg = kvik_log::batch::SegmentIdentity {
+            store_id,
+            file_id,
+            generation,
+        };
+        kvik_log::writer::describe_sealed(fs, &dir.join(kvik_log::store::LOG_DIR), &seg)
+            .is_ok_and(|f| f.sequences.is_some_and(|(_, last)| last >= target.sequence))
+    })
 }
 
 pub(crate) fn gauge(name: &str) -> SeriesSpec {
