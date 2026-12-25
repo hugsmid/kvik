@@ -162,11 +162,11 @@ fn a_writer_thread_that_ends_in_a_panic_ends_the_consumers_owed_a_trigger_too() 
     let reading = Reading::new(id, r.clock.wall(), Value::F64(1.0));
     let _ = w.emit(&[reading], Intent::Normal, true);
     let t = Instant::now();
-    while ended(&w, "silence").is_none() {
+    // A poll can give the end before the `kvik-deliver` thread has woken who waits.
+    while ended(&w, "silence").is_none() || woken.0.load(Ordering::SeqCst) == 0 {
         assert!(t.elapsed() < Duration::from_secs(20), "it waits for ever");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(woken.0.load(Ordering::SeqCst) > 0);
     r.fs.set_sync_hook(None);
     // Joining the thread passes its panic on.
     let shut = std::panic::AssertUnwindSafe(|| w.shutdown());
