@@ -19,6 +19,8 @@ use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
+mod blocks;
+
 /// On the log's own clock: a segment holding a batch is sealed this long after it came into use.
 const SEAL: Duration = Duration::from_millis(200);
 
@@ -26,6 +28,8 @@ struct Rig {
     fs: MemFs,
     clock: ManualClock,
     dir: PathBuf,
+    /// [`SEAL`], or longer for a store in which the timer is to seal nothing.
+    seal: std::cell::Cell<Duration>,
 }
 
 fn rig(name: &str) -> Rig {
@@ -33,6 +37,7 @@ fn rig(name: &str) -> Rig {
         fs: MemFs::new(),
         clock: ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap()),
         dir: PathBuf::from(format!("durable-unit/listing/{name}")),
+        seal: std::cell::Cell::new(SEAL),
     }
 }
 
@@ -45,7 +50,7 @@ impl Rig {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
-            seal_interval: SEAL,
+            seal_interval: self.seal.get(),
             ..LogConfig::default()
         };
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")

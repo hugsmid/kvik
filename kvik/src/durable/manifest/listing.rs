@@ -91,6 +91,16 @@ struct Look {
     listed: u64,
 }
 
+/// The segments whose check failed. One that could not be read ([`Reason::SegmentUnreadable`]) is waited for and holds
+/// nothing back for good.
+fn failed(reasons: Vec<Reason>) -> BTreeSet<u64> {
+    let of = |r| match r {
+        Reason::SegmentDamaged { file_id } => Some(file_id),
+        _ => None,
+    };
+    reasons.into_iter().filter_map(of).collect()
+}
+
 /// The lowest unlisted segment of each generation in `sealed`, where it is one of `damaged`: what lies above a segment
 /// still waiting for its description is not judged.
 fn blocked(
@@ -295,16 +305,10 @@ impl Lister {
         self.blocks = Some(blocks);
     }
 
-    /// What a look for a block would go by now; `None` where none is named. A segment that could not be read
-    /// ([`Reason::SegmentUnreadable`]) is waited for and is no block.
+    /// What a look for a block would go by now; `None` where none is named.
     fn sight(&self, ctx: &Ctx) -> Option<Look> {
         let listed = self.blocks.as_ref()?.lock().listed;
-        let failed = |r: Reason| match r {
-            Reason::SegmentDamaged { file_id } => Some(file_id),
-            _ => None,
-        };
-        let mut damaged: BTreeSet<u64> =
-            ctx.watch.reasons().into_iter().filter_map(failed).collect();
+        let mut damaged = failed(ctx.watch.reasons());
         if !damaged.is_empty() {
             let way = ctx.watch.on_way();
             damaged.retain(|f| !way.contains(f));
