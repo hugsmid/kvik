@@ -15,7 +15,7 @@ use crate::fetch::FetchState;
 use crate::keys::{Keys, ObjectName};
 use crate::port::ManifestPort;
 
-/// The objects a pass listed, by class (self-repair A2.11; counts only, Q-12782).
+/// The objects a pass listed, by class (counts only, Q-12782).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Listing {

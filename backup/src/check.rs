@@ -1,4 +1,4 @@
-//! The scheduled check of the bucket (`spec.md` §8 Hashes, Self-repair; repair design 2.7, A2.11; Q-10257): a step
+//! The scheduled check of the bucket (`spec.md` §8 Hashes, Self-repair; Q-10257): a step
 //! function like the upload driver. A pass lists the store's files, looks up by `stat` each copy the listing leaves
 //! out, downloads and verifies one object, and records what is lost. An object is judged only by the thresholds of
 //! Q-82, by lookups the bucket answered: a listing that leaves a key out proves nothing (Q-12776).

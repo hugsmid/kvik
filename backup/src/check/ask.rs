@@ -1,4 +1,4 @@
-//! What the bucket holds for a damaged file no copy record names (repair design A1.4, last row; Q-12781): asked by
+//! What the bucket holds for a damaged file no copy record names (Q-12781): asked by
 //! key, in a step of its own that needs no pass and no schedule, as the file waits for the answer. The answers last for
 //! the process (Q-10422).
 
