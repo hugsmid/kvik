@@ -387,6 +387,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13599 | §2.1; Q-4401 | A new reader gives an alias twice where the log still holds a compacted one (provisional) |
 | Q-13600 | `format.md` A.18; Q-13292, Q-2870, Q-13148 | Derived files a sound writer removes with no newer one (provisional) |
 | Q-13601 | §8 Self-repair, Attention; Q-12749 | Which of two losses a shared finding names, and which acknowledgement sees it (provisional) |
+| Q-13602 | `format.md` A.12; Q-13292, Q-7661 | A temporary file `verify` lists while a running writer writes it (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -17106,6 +17107,16 @@ lost file under one loss only. Pinned by
 `a_finding_two_losses_share_is_named_and_seen_as_in_the_model` (`kvik/src/durable/acks/tests/model_states.rs`),
 `a_file_lost_under_two_losses_is_seen_with_either` and `a_restored_store_keeps_each_carried_file_scoped_loss`.
 **Settle by.** The next public API review.
+
+## Q-13602 — A temporary file `verify` lists while a running writer writes it (lead)
+Lead, tools. Found with Q-13292, by the same test. A writer writes `derived/disk-samples.tmp` and renames it at once. A
+`verify` whose listing falls in between warned of a leftover temporary file on a sound store, with exit code 1.
+Measured beside 4 busy loops: `verify_with_no_lease_makes_no_writes_at_all` failed by a warning in 3 of 264 runs; the
+run whose report was kept named that file.
+**Provisional default (recommended).** A temporary file has its row only if it is still there once every file has been
+checked. One still being written then, such as a large compaction output (Q-7661), is a warning as before: `verify`
+cannot tell it from a leftover. Pinned by `a_temporary_file_has_a_row_only_if_it_is_still_there_after_the_walk`.
+**Settle by.** The next change to `verify`.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
 Lead, delivery. Open, given a default.

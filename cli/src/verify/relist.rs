@@ -1,9 +1,11 @@
-//! What has a row in place of a derived file gone between the listing and its read (Q-12958, Q-13292).
+//! What has a row in place of a derived file gone between the listing and its read (Q-12958, Q-13292), and temporary
+//! files gone by the end of the walk (Q-13602).
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use kvik::env::Fs;
+use kvik::env::{Fs, OpenMode};
 use kvik_log::directory::Family;
 
 use super::{FileKind, ResultKind, StoreSummary, VerifyRow, checks, classify_path};
@@ -63,6 +65,19 @@ pub(super) fn rows_for_gone(
 /// (Q-2870), and group files no root will name again (Q-13148).
 fn removed_with_no_newer(family: Family) -> bool {
     matches!(family, Family::Series | Family::Group(_))
+}
+
+/// Drops the row of each temporary file that is gone: a running writer was still writing it, so it is no leftover.
+pub(super) fn forget_gone_temporaries(
+    fs: &dyn Fs,
+    store: &Path,
+    rows: &mut BTreeMap<String, VerifyRow>,
+) {
+    let gone = |rel: &str| {
+        fs.open(&store.join(rel), OpenMode::Read)
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    rows.retain(|rel, _| classify_path(rel) != FileKind::Temp || !gone(rel));
 }
 
 fn derived_files(fs: &dyn Fs, store: &Path) -> io::Result<Vec<String>> {

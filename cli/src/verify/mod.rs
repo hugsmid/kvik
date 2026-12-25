@@ -363,6 +363,7 @@ pub(crate) fn run(
             rows.insert(rel.clone(), row);
         }
     }
+    relist::forget_gone_temporaries(&*env.fs, &args.store, &mut rows);
 
     for mandatory in [("MANIFEST", "manifest"), ("log/MARK", "mark")] {
         if !rows.contains_key(mandatory.0) {

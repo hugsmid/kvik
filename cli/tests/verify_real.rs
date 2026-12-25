@@ -273,6 +273,24 @@ fn a_newer_status_file_that_is_gone_too_ends_the_relisting_with_no_row_and_no_er
     assert!(!out.contains(".stat"), "{out}");
 }
 
+#[test]
+fn a_temporary_file_has_a_row_only_if_it_is_still_there_after_the_walk() {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.shut();
+    let path = f.dir.join("derived/disk-samples.tmp");
+    put(&f, &(path.clone(), b"half".to_vec()));
+    let (out, ok) = verify_swapping(&f, Vec::new());
+    let row = row_of(&out, &path).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(!ok && row.contains(",temp,warning,A.12,"), "{out}");
+    let swap = Swap {
+        gone: path.clone(),
+        put: None,
+    };
+    let (out, ok) = verify_swapping(&f, vec![swap]);
+    assert!(ok && row_of(&out, &path).is_none(), "{out}");
+}
+
 /// A sound writer removes these with nothing in their place (Q-13600).
 #[test]
 fn a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row() {
