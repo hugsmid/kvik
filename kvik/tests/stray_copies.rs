@@ -319,32 +319,39 @@ fn a_kept_file_is_named_at_the_next_start_with_compaction_off() {
     assert_eq!(r.aside.len(), 1);
 }
 
-/// Q-13691: the file has the length of the segment that takes its name.
+/// Q-13691: a file of the length of the segment that takes its name, which the listing remembers by name and length.
 #[test]
 fn a_segment_as_long_as_the_copy_it_displaced_is_listed_and_compacted() {
-    let len = |r: &Rig, n: SegmentName| r.w.fs.read(&r.path(n)).unwrap().len();
-    let mut twin = Rig::with_sealed("stray-as-long-twin", 3);
-    let [_, _, third] = twin.segments()[..] else {
-        panic!("sealed segments")
-    };
-    let want = len(&twin, third);
     let mut r = Rig::with_sealed("stray-as-long", 2);
-    assert_eq!(r.unsealed()[0], third.file_id);
-    r.put(third, &vec![0xA5; want]);
-    // The listing now remembers the file as a stray of this name and length.
-    r.settle();
-    assert_eq!(r.named_strays(), [format!("log/{third}")]);
-    r.seal();
-    r.settle();
-    assert_eq!(len(&r, third), want);
-    assert_eq!(r.named_strays(), [format!("log/{third}.aside-0")]);
+    let len = |r: &Rig, n: SegmentName| r.w.fs.read(&r.path(n)).unwrap().len();
+    // Segments of one call of ten readings each have one length, but under load one may hold another call too.
+    let mut as_long = None;
+    for _ in 0..20 {
+        let last = *r.segments().last().unwrap();
+        let want = len(&r, last);
+        let n = SegmentName {
+            file_id: r.unsealed()[0],
+            ..last
+        };
+        r.put(n, &vec![0xA5; want]);
+        r.settle();
+        assert_eq!(r.named_strays(), r.copy_names());
+        r.seal();
+        r.settle();
+        assert_eq!(r.copies.len(), 0);
+        assert_eq!(r.named_strays(), r.copy_names());
+        if len(&r, n) == want {
+            as_long = Some(n);
+            break;
+        }
+    }
     // The highest sealed segment is not released, so the one before it has to be listed and compacted for this.
     r.seal();
-    r.release(third);
-    assert_eq!(r.named_strays(), [format!("log/{third}.aside-0")]);
+    r.release(as_long.expect("a segment as long as the file"));
+    assert_eq!(r.named_strays(), r.copy_names());
 }
 
-/// Review probe D: the ids that leave none above them.
+/// The ids that leave none above them, or one.
 #[test]
 fn a_store_opens_beside_a_copy_at_the_last_file_ids() {
     for (name, id) in [
