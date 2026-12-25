@@ -262,6 +262,22 @@ fn a_shutdown_writes_the_directory_a_judged_loss_asks_for() {
     }
 }
 
+/// Nothing is judged without a hook, so a stop before the start's first step leaves that step to the next start.
+#[test]
+fn a_shutdown_before_the_start_began_does_none_of_it_without_a_hook() {
+    let w = World::new();
+    directory::mark_series_void(&w.fs, &dir()).unwrap();
+    let opts = DirectoryOptions {
+        hook: None,
+        status_interval: None,
+    };
+    let fs = Arc::new(w.fs.clone());
+    let mut d = Directories::new(fs, &dir(), STORE_ID, w.start.clone(), opts);
+    w.fs.clear_ops();
+    d.finish(w.synced, w.now, w.wall);
+    assert!(w.fs.ops().is_empty(), "{:?}", w.fs.ops());
+}
+
 /// The kept directory's entries are from before the loss, which a loss under positions already lost does not show.
 #[test]
 fn a_kept_directory_is_not_copied_after_a_loss_was_judged() {

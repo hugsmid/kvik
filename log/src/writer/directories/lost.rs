@@ -8,14 +8,14 @@ use crate::directory;
 
 /// What the last [`super::SealHook::series_judged`] still asks for.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Judged {
+pub(super) struct Owed {
     /// The directories on disk may be marked void: none is written before they are removed.
     unchecked: bool,
     /// No directory was written since.
     due: bool,
 }
 
-impl Judged {
+impl Owed {
     pub(super) fn unchecked(self) -> bool {
         self.unchecked
     }
@@ -32,7 +32,7 @@ impl Judged {
 impl Directories {
     pub(super) fn take_judged(&mut self) {
         if self.call(|h| Some(h.series_judged())) == Some(true) {
-            self.judged = Judged {
+            self.judged = Owed {
                 unchecked: true,
                 due: true,
             };

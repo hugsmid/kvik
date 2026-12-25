@@ -284,7 +284,7 @@ pub struct Directories {
     /// Entries of the series directory last written or kept.
     series_entries: u64,
     series_removed: bool,
-    judged: lost::Judged,
+    judged: lost::Owed,
     uncovered: Uncovered,
     /// The last positions and sizes of the sealed segments not yet counted in `uncovered`.
     uncounted: BTreeMap<Position, u64>,
@@ -366,7 +366,7 @@ impl Directories {
             series_entries: 0,
             kept: None,
             series_removed: false,
-            judged: lost::Judged::default(),
+            judged: lost::Owed::default(),
             uncovered: Uncovered::default(),
             uncounted: BTreeMap::new(),
             seen: Position::default(),
@@ -711,10 +711,10 @@ impl Directories {
             // The series directory does not depend on the log directory's start work, and without a rewrite the
             // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
             // the start's first step, so a stop before that step runs it.
-            if self.begun() {
+            if series && self.begun() {
                 self.take_judged();
                 self.write_judged(synced, now, wall);
-                if series && self.kept.is_some() {
+                if self.kept.is_some() {
                     // A copy that failed must not hold this last try back.
                     self.backoff.remove(&Work::Series);
                     self.write_series(synced, now, wall);
