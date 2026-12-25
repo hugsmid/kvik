@@ -216,7 +216,7 @@ reserved bytes zero) and exactly one block (`0x64`, not skippable) that ends the
 |---:|---:|---|
 | 0 | 8 | `seq`: rises by one per root |
 | 8 | 12 | K, the checkpoint: the visible nodes are the canonical nodes of the current view at K |
-| 20 | 4 | `lost`: how many of the manifest's lost ranges at or below K the nodes were folded without (Q-13286, Q-13773) |
+| 20 | 4 | `lost`: which positions at or below K the nodes were folded without, as a hash; 0 = none (Losses, below) |
 | 24 | 16 | the mark's reset stamp when written (A.10 bytes 84..100) |
 | 40 | 8 | `next_file_id`: above every part `file_id` the root names, live or retired |
 | 48 | 8 | global floor: entries of a part whose `seq` is below it are invisible |
@@ -263,26 +263,42 @@ it wrote is served here as it stands until this version rebuilds it (Q-13683).
 **Parts over one period.** The format sets no limit, and a reader takes any number. This version merges a settled
 period again once more than 32 parts overlay its largest, so at rest at most 33 lie over it (Q-12766).
 
-**Losses.** `lost` counts the distinct lost-range records (`format.md` A.14) whose first position is at or below K,
-compared by generation, then sequence, so records of older generations, file-scoped records and extensions each count;
-it saturates at 2^32 − 1. A log-scoped record is not counted while the process that counts has read whole a batch that
-holds a position of its range and has not found that batch lost, nor passed it over in a lookup, since: the nodes hold
-those facts (Q-13773). A process that has not read the range counts it. The count describes the nodes, not the manifest
-now: it changes only with a new K, whose facts are read at a cut that has those records, or with a root that covers
-nothing. A reader takes a root only when its count over the manifest at its cut, at the root's K, equals `lost`;
-otherwise it takes an older root that fits, or facts. From its next listing it takes no root of another floor than the
-newest one it can read: a discard has said that those nodes are wrong, even if the count comes back to theirs (Q-13776).
-A start or a checkpoint that finds them unequal discards the tree (`spec.md` §5.6). The four bytes were reserved and
-zero before, so a root written without the field reads as folded before any loss: with a recorded loss at or below its K
-the tree is rebuilt once. A build from before the field refuses a root whose `lost` is not zero, as this crate refuses
-any reserved byte that is not (stricter than the common rules, a tree file being derived): its reader takes facts, and
-its writer removes the root at its start and rebuilds the tree under roots whose bytes are zero, so the next start of a
-build with the field rebuilds it once more.
+**Losses.** `lost` says which positions the nodes leave out: 0 if none, else the CRC-32C of the bytes below with bit 31
+set. The nodes leave out the log's lost ranges the manifest records (`format.md` A.14) and the losses the process found
+that no live compacted file serves, less the batches of either that the process has read whole and has not found lost,
+nor passed over as lost in a lookup, since: the nodes hold those facts (Q-13773, Q-13776). They also leave out what a
+record of a compacted file takes, whatever the process has read. What a process has not read counts as left out. The
+input is, little-endian and with no padding:
+- for each span of the log left out, ascending: `u8` 1, then the first and the last position, each a `u32` generation
+  and a `u64` sequence (25 bytes). Spans are clipped at K; those that overlap or follow on in one generation are one
+  span, so the bytes do not depend on how records or finds cut the range;
+- then for each distinct lost-range record of a compacted file whose first position is at or below K, ascending by
+  first, last, file id and positions: `u8` 2, first, last, `u64` file id, `u64` number of positions (41 bytes), the
+  last position not clipped.
+
+For the one span from generation 0, sequence 1 to generation 0, sequence 1 the input is `01 00000000 0100000000000000
+00000000 0100000000000000`. The field describes the nodes, not the manifest now: it changes only with a new K, whose
+facts are read at a cut that has those losses, or with a root that covers nothing. A reader takes a root only when what
+it leaves out at its cut, at the root's K, gives `lost`; otherwise it takes an older root that fits, or facts. From its
+next listing it takes no root of another floor than the newest one it can read: a discard has said that those nodes are
+wrong, even if what is left out comes back to theirs. A start or a checkpoint that finds them unequal discards the tree
+(`spec.md` §5.6). Two sets that differ agree by chance about once in 2^31 (Q-13858).
+
+**Compatibility of `lost`.** The four bytes were first reserved and zero, then a count of the recorded losses left out.
+A count other than zero has bit 31 clear, so it fits nothing: the tree is discarded once, at the first start of a build
+that writes the hash. Zero fits where nothing is left out, and otherwise the tree is discarded once. A zero written by a
+build that counted, over nodes that left out a loss it had found and no start had recorded, cannot be told from one
+whose nodes leave out nothing (Q-13776). A build that counts finds a hash unequal to its count: its readers take facts,
+and its writer discards the tree once at its start. A build from before the count refuses a root whose `lost` is not
+zero, as this crate refuses any reserved byte that is not (stricter than the common rules, a tree file being derived):
+its reader takes facts, and its writer removes the root at its start and rebuilds the tree.
 
 ## T.13 What an implementation of T.8 to T.12 must test
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated
 files and a fuzz target over raw and re-checksummed bytes); every refusal of T.11 and T.12 has a named vector; golden
 files of a part, an empty part, a newer major version and a root; and a root is refused by a reader and discarded by a
-writer whenever `lost` differs from the count it makes of the manifest's records, in either direction. A root over log released above its K is discarded
-with K in the generation of the release and in an older one, and a root of `format_minor` 0 is discarded once where the
-log has released a segment and kept where it has not.
+writer whenever `lost` differs from what it leaves out itself, also where two lost ranges change places or one of
+several batches of a range reads whole; the bytes hashed have a fixed vector; and a root with a count in `lost` is
+discarded once and then kept. A root over log released above its K is discarded with K in the generation of the release
+and in an older one, and a root of `format_minor` 0 is discarded once where the log has released a segment and kept
+where it has not.
