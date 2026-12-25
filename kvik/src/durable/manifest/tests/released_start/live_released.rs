@@ -84,9 +84,15 @@ fn define_many(r: &Rig, w: Arc<Writer>, specs: &[SeriesSpec]) -> (Arc<Writer>, V
     (w, ids.into_iter().map(SeriesId).collect())
 }
 
-/// Voids the series directories: a reader opened since folds the kept log from its start.
+/// Voids the series directories: a reader opened since folds the kept log from its start. An open writer that meets the
+/// marker removes them too, so a name may be gone by the time it is removed here.
 fn void(r: &Rig) {
-    kvik_log::directory::void_series(&r.fs, &r.dir).unwrap();
+    loop {
+        match kvik_log::directory::void_series(&r.fs, &r.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            done => return done.unwrap(),
+        }
+    }
 }
 
 fn durable(r: &Reader) -> Arc<DurableReader> {
