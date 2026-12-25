@@ -163,10 +163,12 @@ fn a_complete_directory_is_continued_from_the_last_released_position_on_and_not_
     let whole = entry(&r, ids[0]).unwrap();
     let (frame, mut d) = newest(&r);
     d.entries.clear();
+    let end = gone[1].range.unwrap().1;
     // What the start leaves of the entry taken out says whether it continued the directory.
     for (end, left) in [
         (gone[0].range.unwrap().0, Some(whole)),
-        (gone[1].range.unwrap().1, None),
+        ((end.0, end.1 - 1), Some(whole)),
+        (end, None),
     ] {
         d.through = LogPos {
             generation: end.0,
@@ -297,24 +299,20 @@ fn the_last_arrival_is_that_of_the_last_released_fact_by_position_that_was_not_o
     }
 }
 
-/// The first segment's part spans the third's in one week, and the last fact is in a part of another.
+/// Each series' facts fall in two weeks and in two runs whose parts of a week overlap.
 #[test]
-fn the_last_arrival_is_found_over_runs_whose_parts_of_a_series_overlap() {
-    let (r, w, ids) = three_sealed(
-        "heal-runs",
-        Kind::Text,
-        Timing::Observed,
-        &[(
-            false,
-            &|q| vec![text(q, T, "V"), text(q, T + 100, "V")],
-            &|q| {
-                vec![
-                    text(q, T + 50, "V"),
-                    text(q, T - 20 * 7 * 24 * HOUR_NS, "V"),
-                ]
-            },
-        )],
-    );
+fn the_last_arrival_through_any_position_is_what_a_scan_of_the_facts_finds() {
+    let row = |q: SeriesId, k: u64| {
+        // The bits of a multiplicative hash stand for a generator.
+        let h = (u64::from(q.0) * 64 + k).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        let weeks = if h & 1 == 0 { 0 } else { 20 };
+        let t = T - weeks * 7 * 24 * HOUR_NS + (h >> 1 & 1) as i64;
+        text(q, t, "V").changed_at(h >> 3 & 7)
+    };
+    let low: Rows<'_> = &|q| (0..7).map(|k| row(q, k)).collect();
+    let third: Rows<'_> = &|q| (7..12).map(|k| row(q, k)).collect();
+    let quiet = [(true, low, third); 8];
+    let (r, w, ids) = three_sealed("heal-runs", Kind::Text, Timing::Observed, &quiet);
     let segs: Vec<_> = sealed_names(&r)
         .iter()
         .map(|n| describe(&r, w.store_id, n))
@@ -328,17 +326,37 @@ fn the_last_arrival_is_found_over_runs_whose_parts_of_a_series_overlap() {
         compact(&r, &mut a, seg, n);
     }
     drop(a);
-    let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
-    let want = reader(&r)
-        .facts(ids[0], all, View::History)
-        .unwrap()
-        .map(Result::unwrap)
-        .max_by_key(|f| f.position)
-        .unwrap();
-    assert_eq!(want.t, Timestamp(T - 20 * 7 * 24 * HOUR_NS));
     let chunks = ChunkFacts::new(r.config.env.fs.clone(), r.dir.clone(), store_id(&r), latch);
-    let got = chunks.last_arrival(ids[0].0, crate::durable::derived::END);
-    assert_eq!(got, Some(want.received_at.0));
+    let all = Timestamp(i64::MIN)..Timestamp(i64::MAX);
+    let mut outranked_last = 0;
+    for id in ids {
+        let mut facts: Vec<_> = reader(&r)
+            .facts(id, all.clone(), View::History)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        facts.sort_unstable_by_key(|f| f.position);
+        assert_eq!(facts.len(), 12);
+        let mut want = None;
+        for (k, f) in facts.iter().enumerate() {
+            let earlier = facts[..k].iter().filter(|g| g.t == f.t);
+            if earlier.map(|g| g.changed_at).max() <= Some(f.changed_at) {
+                want = Some(f.received_at.0);
+            } else {
+                outranked_last += 1;
+            }
+            let through = LogPos {
+                generation: f.position.generation,
+                sequence: f.position.sequence,
+            };
+            assert_eq!(chunks.last_arrival(id.0, through), want, "{id:?} at {k}");
+        }
+        assert_eq!(
+            chunks.last_arrival(id.0, crate::durable::derived::END),
+            want
+        );
+    }
+    assert!(outranked_last > 20, "{outranked_last}");
 }
 
 /// The residence record did not survive (`released_start`'s `..._with_the_residence_record_lost`); the start sees the

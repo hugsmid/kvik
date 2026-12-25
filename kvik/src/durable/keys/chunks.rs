@@ -61,6 +61,17 @@ impl ChunkFacts {
     }
 
     fn read(&self, chunks: &Chunks, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
+        self.read_in(chunks, series, (from, to), (None, TOP))
+    }
+
+    /// The facts with `t` in `from..=to` at the positions above `above` up to `upto`.
+    fn read_in(
+        &self,
+        chunks: &Chunks,
+        series: u32,
+        (from, to): (i64, i64),
+        (above, upto): (Option<LogPos>, LogPos),
+    ) -> Option<Vec<FoundFact>> {
         if chunks.files().is_empty() {
             return Some(Vec::new());
         }
@@ -78,8 +89,8 @@ impl ChunkFacts {
             series: &[series],
             from,
             to,
-            above: None,
-            upto: TOP,
+            above,
+            upto,
             revisions: true,
         };
         match source.read(&pass, u64::MAX, 0) {
@@ -167,26 +178,52 @@ impl ChunkFacts {
         .ok()?;
         parts.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
         let mut found: Option<(LogPos, i64)> = None;
-        for (last, (from, to)) in parts {
-            if found.is_some_and(|(p, _)| p >= last) {
+        'parts: for (last, (from, to)) in parts {
+            let top = last.min(through);
+            if found.is_some_and(|(p, _)| p >= top) {
                 break;
             }
-            // Every fact of a key has its `t`, so the rows of the span rank each other whole.
-            let mut rows = self.read(&chunks, series, from, to)?;
-            rows.sort_by_key(|f| f.position);
-            let mut highest: BTreeMap<i64, u64> = BTreeMap::new();
-            for f in rows.iter().take_while(|f| f.position <= through) {
-                let c = f.row.changed_at;
-                let before = highest.get(&f.row.t).copied();
-                if !c.zip(before).is_some_and(|(c, b)| b > c) {
-                    found = found.max(Some((f.position, f.received_at)));
+            // Read back by position: the part's last fact, seldom outranked, is all that most series need.
+            let (mut back, mut looked) = (1, None);
+            loop {
+                let above = top
+                    .sequence
+                    .checked_sub(back)
+                    .map(|sequence| LogPos { sequence, ..top });
+                let mut rows = self.read_in(&chunks, series, (from, to), (above, top))?;
+                rows.sort_unstable_by_key(|f| std::cmp::Reverse(f.position));
+                for f in rows {
+                    if looked.is_some_and(|p| f.position >= p) {
+                        continue;
+                    }
+                    if found.is_some_and(|(p, _)| p >= f.position) {
+                        continue 'parts;
+                    }
+                    if !self.outranked(&chunks, series, &f)? {
+                        found = Some((f.position, f.received_at));
+                        continue 'parts;
+                    }
+                    looked = Some(f.position);
                 }
-                if let Some(c) = c {
-                    highest.insert(f.row.t, before.map_or(c, |b| b.max(c)));
+                if above.is_none() {
+                    break;
                 }
+                back = back.saturating_mul(16);
             }
         }
         found.map(|(_, received_at)| received_at)
+    }
+
+    /// Whether an earlier fact of the key of `f` outranks it.
+    fn outranked(&self, chunks: &Chunks, series: u32, f: &FoundFact) -> Option<bool> {
+        let Some(c) = f.row.changed_at else {
+            return Some(false);
+        };
+        let key = self.read(chunks, series, f.row.t, f.row.t)?;
+        Some(
+            key.iter()
+                .any(|g| g.position < f.position && g.row.changed_at > Some(c)),
+        )
     }
 
     /// [`LocalFacts::at`] without a mutable borrow.
