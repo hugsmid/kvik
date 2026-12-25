@@ -1,7 +1,7 @@
 //! The series directory written after a file is recorded lost while the store runs, and who starts from it (`format.md`
 //! A.18, Q-13718).
 
-use super::windows::{WEEK, files_of, open, put, reader, sealed_of, width};
+use super::windows::{WEEK, all_taken, files_of, open, put, reader, sealed_of, width};
 use super::*;
 use crate::durable::read::latest;
 use crate::durable::reader::DurableReader;

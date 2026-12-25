@@ -88,7 +88,18 @@ pub(super) fn sealed_of(
             w.log().as_ref().unwrap().stats().sealed_segments > k as u64
         });
     }
+    all_taken(&r, &w);
     (r, w, ids)
+}
+
+/// Waits until the run's own reader has taken every batch, the last in a segment that stays: a segment unlinked by hand
+/// under its position, as no release does, would stop it, and the series directories with it.
+pub(super) fn all_taken(r: &Rig, w: &Writer) {
+    until("every batch taken", || {
+        r.clock.advance(Duration::from_millis(1));
+        let last = w.log().as_ref().unwrap().stats().durable;
+        w.made.fold.taken() >= (last.generation, last.sequence)
+    });
 }
 
 pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {

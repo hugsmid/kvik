@@ -89,6 +89,7 @@ fn the_heap_of_a_search() {
         r.clock.advance(Duration::from_millis(100));
         Some(synced(&w)) > end()
     });
+    all_taken(&r, &w);
     let segments = compact_and_release(&r, &w, sealed_names(&r).len(), true);
     unlink(&r, &segments);
     directory_written(&r, &w);

@@ -66,8 +66,15 @@ fn a_listing_from_before_the_log_was_released_keeps_the_bound() {
     let now = listed(&w);
     // Of the same epoch, but with no compacted prefix.
     let without = Chunks::origin(now.epoch());
+    // From between the release of the first segment and that of the second, which held 13.
+    let ((g, _), (_, end)) = segments[0].range.unwrap();
+    let between = Chunks::of_ranges(&[(g, end)], &[], &[]);
     let bound = 2 * WEEK + 1;
-    for (what, chunks) in [("before", before), ("without", without)] {
+    for (what, chunks) in [
+        ("before", before),
+        ("without", without),
+        ("between", between),
+    ] {
         assert_eq!(latest_left(&w, &r, ids[0], f, chunks), bound, "{what}");
     }
     // The file is not recorded lost, so the listing of now still has it.
