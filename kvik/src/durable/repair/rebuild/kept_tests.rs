@@ -68,6 +68,73 @@ fn a_renamed_file_damaged_before_its_record_is_rebuilt_from_the_file_it_replaced
     }
 }
 
+/// Q-10919: the kept file is the source only where it holds more batches, so this one is examined as any other.
+#[test]
+fn a_renamed_file_whose_seal_alone_is_damaged_since_is_its_own_source() {
+    let s = store(Row::SealedBad, "kept-equal");
+    let old = s.r.bytes();
+    let mut e = turn(&s);
+    fail_the_record(&s, &mut e);
+    drop(e);
+    s.r.fs.restart();
+    let s = s.reopen();
+    assert_eq!(s.r.bytes(), planned(&old));
+    s.r.damage_seal();
+    turns(&s);
+    assert_eq!(s.quarantines(), 1);
+    let got = state(&s);
+    assert_eq!((got.restated, got.losses.len()), (1, 1));
+    assert_eq!(got.bytes, planned(&old));
+    assert!(taken(&s));
+}
+
+/// Steps until idle, with a limit in place of [`super::super::segment::tests::run`]'s panic.
+fn steps(e: &mut Examine) -> usize {
+    let mut n = 0;
+    while e.next() != Next::Idle && n < 100 {
+        e.step();
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn a_record_that_is_due_hands_the_checks_entry_over() {
+    // The manifest cannot be written.
+    let s = store(Row::Batch, "entry-faulted");
+    let mut e = turn(&s);
+    fail_the_record(&s, &mut e);
+    s.held_by_check();
+    let before = s.r.drops();
+    let n = steps(&mut e);
+    assert!(n < 10, "{n} steps");
+    assert_eq!(s.r.drops() - before, 1);
+    assert_eq!(state(&s).restated, 0);
+    drop(e);
+    s.r.fs.restart();
+
+    // A copy may come: the attached backup has judged none.
+    let s = s.reopen();
+    s.append(copy_record(&state(&s).description));
+    s.held_by_check();
+    let mut e = turn(&s);
+    e.over(Box::new(s.segments(true)));
+    let before = s.r.drops();
+    let n = steps(&mut e);
+    assert!(n < 10, "{n} steps");
+    assert_eq!(s.r.drops() - before, 1);
+    assert_eq!(state(&s).restated, 0);
+    drop(e);
+
+    // Nothing in the way: the one read is enough, and the finding was no transient one.
+    let s = s.reopen();
+    s.held_by_check();
+    let before = s.r.drops();
+    steps(&mut turn(&s));
+    assert_eq!(state(&s).restated, 1);
+    assert_eq!((s.r.drops() - before, s.r.transient()), (1, 0));
+}
+
 #[test]
 fn a_kept_file_damaged_too_is_no_source_and_the_further_loss_is_recorded() {
     let s = store(Row::Batch, "kept-damaged");

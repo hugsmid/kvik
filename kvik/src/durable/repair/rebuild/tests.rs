@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use kvik_files::corruption::Corruption;
 use kvik_files::record::{Body, OUTCOME_REBUILT_IN_PLACE};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::fs::FaultOp;
 use kvik_log::manifest::LostRange;
 use kvik_log::store::{LOG_DIR, MANIFEST};
@@ -248,6 +249,25 @@ fn grown_damage_goes_back_to_the_region_record() {
     let got = state(&s);
     assert_eq!(got.description.range, Some(((1, 1), (1, 4))));
     assert_eq!(got.restated, 1);
+}
+
+/// The described file has no finding: one damaged since goes back for its `0x26`, which keeps its bytes.
+#[test]
+fn a_described_file_damaged_before_the_rebuilds_read_gets_its_finding_first() {
+    let s = store(Row::SealedBad, "damaged-since");
+    let mut e = turn(&s);
+    while s.losses().is_empty() {
+        e.step();
+    }
+    s.r.damage_seal();
+    let old = s.r.bytes();
+    settle(&s, &mut e);
+    let got = state(&s);
+    assert_eq!((s.quarantines(), got.restated), (1, 1));
+    let [Corruption::File { epoch, .. }] = got.findings[..] else {
+        panic!("{got:?}");
+    };
+    assert_eq!(s.r.fs.read(&kept_path(&s, epoch)).unwrap(), old);
 }
 
 #[test]
@@ -560,6 +580,23 @@ fn a_row_4b_link_left_by_a_crash_is_removed_at_the_next_start() {
     assert_eq!(state(&s).names.len(), 2);
     let s = s.reopen();
     assert_eq!(state(&s).names.len(), 1);
+}
+
+#[test]
+fn a_link_left_beside_a_segment_released_since_is_removed_at_the_next_start() {
+    let s = store(Row::SealedBad, "link-released");
+    s.r.fs
+        .fail_nth(FaultOp::Remove, ".damaged-", 0, std::io::ErrorKind::Other);
+    turns(&s);
+    let released = Residence {
+        segments: vec![state(&s).description],
+        residence: RELEASED_NO_COPY,
+    };
+    s.append(released.to_body());
+    s.r.fs.remove_file(&s.r.path()).unwrap();
+    let in_log = |s: &Store| s.r.fs.read_dir(&s.r.dir.join(LOG_DIR)).unwrap().len();
+    assert_eq!(in_log(&s), 1);
+    assert_eq!(in_log(&s.reopen()), 0);
 }
 
 #[test]
