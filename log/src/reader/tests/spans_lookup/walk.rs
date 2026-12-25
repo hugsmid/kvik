@@ -695,6 +695,22 @@ fn through_as_of(
     Ok(())
 }
 
+/// Every series at the time of one fact.
+fn at(k: u16) -> Option<Ask> {
+    let times = Some((k, k));
+    Some(Ask { times, ..ALL })
+}
+
+/// One series at every time.
+fn one(upto: Option<u16>) -> Option<Ask> {
+    let series = 1;
+    Some(Ask {
+        series,
+        upto,
+        ..ALL
+    })
+}
+
 fn history(ops: Vec<(Op, Option<Ask>)>) {
     for block_len in [None, Some(2)] {
         through(ops.clone(), 4 << 20, (4 << 20, block_len)).unwrap();

@@ -20537,6 +20537,7 @@ a listing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
 `a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
 `a_segment_above_a_restored_mark_is_read_once_it_is_back`,
+`the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read`,
 `a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or

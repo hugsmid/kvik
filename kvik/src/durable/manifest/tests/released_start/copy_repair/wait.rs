@@ -207,6 +207,25 @@ fn an_answer_restarts_the_wait() {
     }
 }
 
+/// The copy is here already, so a try of its swap asks the bucket nothing.
+#[test]
+fn a_try_of_the_swap_restarts_the_wait() {
+    let (r, f, _, source, w) = unmarked("wait-swap");
+    mark(&w, &f);
+    source.set(Answer::Copy);
+    assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
+    r.clock.advance(COPY_WAIT - SEC);
+    let asked = source.lookups.load(AtomicOrdering::SeqCst);
+    let name = n_path(&r, &f);
+    let name = name.file_name().unwrap().to_str().unwrap();
+    r.fs.fail_nth(FaultOp::Rename, name, 0, std::io::ErrorKind::Other);
+    let did = step(&w);
+    assert!(matches!(did, CopyStep::Waiting { .. }), "{did:?}");
+    assert_eq!(source.lookups.load(AtomicOrdering::SeqCst), asked);
+    ends_after(&r, &w, &f, COPY_WAIT);
+    w.shutdown().unwrap();
+}
+
 /// A repair whose download panics.
 #[derive(Debug)]
 struct Panics;

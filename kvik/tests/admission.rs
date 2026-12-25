@@ -814,36 +814,37 @@ fn a_snapshots_heavy_calls_and_read_of_facts_take_a_slot_as_the_typed_calls_do()
 #[test]
 fn a_query_with_an_empty_budget_waits_and_commits_go_on_while_every_slot_is_held() {
     let (w, s, g) = store("budget-writer", 1);
-    let r = Arc::new(
-        Reader::open(
-            ReaderConfig::new(&w.dir)
-                .env(w.env())
-                .query_budgets(1, 50)
-                .admission_wait(Duration::ZERO),
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .query_budgets(1, 50)
+            .admission_wait(Duration::ZERO),
+    )
+    .unwrap();
+    // The query keeps its last row, and so its slot, until the commits and the refusal are done.
+    let mut q = stream(&r, g);
+    let opened = Instant::now();
+    let (done, wait) = std::sync::mpsc::channel();
+    let q = std::thread::spawn(move || {
+        let n = q.by_ref().take(99).count();
+        let waited = opened.elapsed();
+        (
+            n,
+            waited,
+            wait.recv_timeout(Duration::from_secs(60)),
+            q.count(),
         )
-        .unwrap(),
-    );
-    let began = Instant::now();
-    let q = {
-        let r = r.clone();
-        std::thread::spawn(move || {
-            let n = r.facts(g, at(0)..at(100), View::History).unwrap().count();
-            (n, Instant::now())
-        })
-    };
-    std::thread::sleep(Duration::from_millis(200));
-    let started = Instant::now();
+    });
     for i in 100..110 {
         block_on(s.emit(&[num(g, i, i as f64)])).unwrap();
     }
-    let committed = Instant::now();
     busy(r.facts(g, at(0)..at(100), View::History));
-    let (n, ended) = q.join().unwrap();
-    assert_eq!(n, 100);
-    assert!(committed < ended, "the commits waited for the query");
-    assert!(committed - started < Duration::from_millis(500));
+    let _ = done.send(());
+    let (n, waited, told, last) = q.join().unwrap();
+    assert_eq!((n, last), (99, 1));
+    assert!(told.is_ok(), "the commits waited for the query");
     assert!(
-        ended - began >= Duration::from_millis(900),
+        waited >= Duration::from_millis(900),
         "the query did not wait"
     );
 }
