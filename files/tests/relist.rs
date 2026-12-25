@@ -663,6 +663,15 @@ fn a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored() {
     }
 }
 
+#[test]
+fn a_loss_whose_file_is_back_is_offered_as_restored_only_while_its_hot_copy_has_no_open_finding() {
+    let offered = |more| !restored(&replay(LISTED, more).unwrap()).is_empty();
+    let cleared = || from_copy(comp_ref(102), QUARANTINED);
+    assert!(!offered(vec![]));
+    assert!(offered(vec![cleared()]));
+    assert!(!offered(vec![cleared(), quarantined(&merged())]));
+}
+
 /// The clearing outlives the listing it was written for: with that listing damaged, it shows nothing about a publish
 /// a rebuild restated below the retirement.
 #[test]

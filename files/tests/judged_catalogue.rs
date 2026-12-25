@@ -473,3 +473,19 @@ fn a_verdict_that_rests_on_a_recorded_loss_follows_the_losses() {
         (Change::StillHolds { .. }, true, Some(4))
     ));
 }
+
+/// A segment past the prefix's end, with one after it inside the named range: the rule breaks at the first.
+#[test]
+fn a_publish_that_leaves_a_segment_between_two_covered_ones_is_judged_in_full() {
+    let segs = vec![segment(1, 1, 50), segment(2, 20, 60), segment(3, 30, 40)];
+    let mut j = JudgedCatalogue::new(Catalogue::new());
+    j.apply(&Record::new(1, 0, T0, Body::Sealed(segs))).unwrap();
+    let r = Record::new(
+        2,
+        0,
+        T0,
+        publish(vec![output(100, 1, 50, &[seg_ref(1)])], vec![]),
+    );
+    assert_eq!(j.apply(&r).unwrap(), Change::JudgedInFull);
+    assert_as_judged_in_full(&j);
+}
