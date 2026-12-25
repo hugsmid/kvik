@@ -16218,7 +16218,10 @@ with no valid header there counts as a sealed segment that no record lists, and 
 writes and seals on; once it creates that id's `.open` the file is passed over, and the seal keeps it aside.
 **Provisional default (recommended).** Unchanged: the refusal is loud and names the file, and nothing tells the file from
 a damaged segment of a store that lost its newer files. In a running store it ends when the writer reaches the id; a
-store stopped before that starts again once the file is moved away by hand.
+store stopped before that starts again once the file is moved away by hand. An id the writer never reaches, as a start
+beside a copy took the next one above it (Q-13693), lies between two segments for good: there refreshes refuse too once
+the log has passed it, and a file with no valid header is reported as a loss of the positions after it, all of which are
+still served. A start after the file is moved away ends both.
 Test: `kvik/tests/stray_copies_property.rs`
 `a_changed_copy_at_each_of_the_running_writers_next_ids_changes_no_answer`, which seals up to the id before it asks.
 **Settle by.** The format freeze.

@@ -31,6 +31,8 @@ pub struct Rig {
     /// Every segment seen sealed, with its bytes.
     pub sealed: BTreeMap<SegmentName, Vec<u8>>,
     next: i64,
+    /// The highest file id at the last start, above which the writer takes its next ones.
+    floor: u64,
 }
 
 impl Rig {
@@ -54,6 +56,7 @@ impl Rig {
             aside: BTreeMap::new(),
             sealed: BTreeMap::new(),
             next: 0,
+            floor: 0,
         }
     }
 
@@ -181,6 +184,16 @@ impl Rig {
         }
     }
 
+    /// The `k`th id the running writer seals next: the one in use, the one created ahead, then those to come.
+    pub fn next_id(&self, k: u64) -> u64 {
+        let [in_use, ahead] = self.unsealed();
+        match k {
+            0 => in_use,
+            1 => ahead,
+            _ => ahead.max(self.floor) + k - 1,
+        }
+    }
+
     pub fn put(&mut self, n: SegmentName, bytes: &[u8]) {
         let path = self.path(n);
         let f = self.w.fs.open(&path, OpenMode::CreateNew).unwrap();
@@ -210,6 +223,7 @@ impl Rig {
 
     pub fn try_open(&mut self) -> Result<(), OpenError> {
         self.close();
+        self.floor = self.top();
         self.store = Some(block_on(Store::open(self.config.clone()))?);
         Ok(())
     }
@@ -313,8 +327,17 @@ impl Rig {
 
     /// Waits until health names the files put, and no other, by the names they have now.
     pub fn wait_named(&mut self) {
+        self.wait_until(|named, put| named == put);
+    }
+
+    /// Waits until health names nothing but files put, by the names they have now.
+    pub fn wait_none_other_named(&mut self) {
+        self.wait_until(|named, put| named.iter().all(|n| put.contains(n)));
+    }
+
+    fn wait_until(&mut self, agree: impl Fn(&[String], &[String]) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.named_strays() != self.copy_names() {
+        while !agree(&self.named_strays(), &self.copy_names()) {
             let (named, put) = (self.named_strays(), self.copy_names());
             assert!(Instant::now() < deadline, "{named:?}, put {put:?}");
             std::thread::sleep(Duration::from_millis(2));

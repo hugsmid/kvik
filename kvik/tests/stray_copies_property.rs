@@ -156,10 +156,7 @@ impl Side {
                 generation: original.generation + 1,
                 ..original
             },
-            Place::Next(k) => {
-                let [in_use, ahead] = self.rig.unsealed();
-                at(if k == 0 { in_use } else { ahead + k - 1 })
-            }
+            Place::Next(k) => at(self.rig.next_id(k)),
         };
         if self.rig.copies.contains_key(&name) {
             return 0;
@@ -296,20 +293,18 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
         }
         prop_assert_eq!(a.len(), b.len());
         prop_assert_eq!(plain.health(), beside.health(), "step {} {:?}", k, step);
-        let put = beside.rig.copy_names();
-        // A look at the whole directory names every file; one put since shows at the next (Q-13694).
-        match step {
-            Step::Reopen | Step::Release | Step::Settle | Step::Copy(_, Place::Above, _) => {
-                let named = beside.rig.named_strays();
-                prop_assert_eq!(named, put, "step {} {:?}", k, step);
-            }
-            // The listing after the seal, which the maintenance thread has yet to make.
-            Step::Emit(..) | Step::Seal => beside.rig.wait_named(),
-            Step::Changed(..) if seals > 0 => beside.rig.wait_named(),
-            Step::Copy(..) | Step::Changed(..) => {
-                let named = beside.rig.named_strays();
-                prop_assert!(named.iter().all(|n| put.contains(n)), "step {k} {named:?}");
-            }
+        // A look at the whole directory names every file; one put since shows at the next (Q-13694). A seal may move a
+        // file at any step, under load one the step before began, and the listing after it names it anew.
+        let looked = match step {
+            Step::Copy(_, Place::Above, _) => true,
+            Step::Copy(..) => false,
+            Step::Changed(..) => seals > 0,
+            _ => true,
+        };
+        if looked {
+            beside.rig.wait_named();
+        } else {
+            beside.rig.wait_none_other_named();
         }
     }
     DISPLACED.fetch_add(beside.rig.aside.len() as u64, Ordering::Relaxed);
@@ -360,6 +355,19 @@ fn a_changed_copy_at_each_of_the_running_writers_next_ids_changes_no_answer() {
     for k in 0..4 {
         past(Step::Changed(0, k, 0));
     }
+}
+
+/// The segment created ahead outlives the second start, which takes its next ids from above the copy.
+#[test]
+fn a_changed_copy_at_the_next_id_past_those_a_start_skipped_changes_no_answer() {
+    same(&[
+        Step::Reopen,
+        Step::Copy(0, Place::Next(3), 0),
+        Step::Reopen,
+        Step::Changed(0, 2, 0),
+        Step::Changed(0, 3, 1 << 20),
+    ])
+    .unwrap();
 }
 
 /// The first start removes the unsealed segment the file lay beside, as it is not of the configured size.
