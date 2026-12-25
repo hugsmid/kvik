@@ -586,6 +586,22 @@ fn through_as_of(
     Ok(())
 }
 
+/// Every series at the time of one fact.
+fn at(k: u16) -> Option<Ask> {
+    let times = Some((k, k));
+    Some(Ask { times, ..ALL })
+}
+
+/// One series at every time.
+fn one(upto: Option<u16>) -> Option<Ask> {
+    let series = 1;
+    Some(Ask {
+        series,
+        upto,
+        ..ALL
+    })
+}
+
 fn history(ops: Vec<(Op, Option<Ask>)>) {
     for block_len in [None, Some(2)] {
         through(ops.clone(), 4 << 20, (4 << 20, block_len)).unwrap();
@@ -710,13 +726,6 @@ fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
 /// built one.
 #[test]
 fn a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back() {
-    let one = |upto| {
-        Some(Ask {
-            series: 1,
-            upto,
-            ..ALL
-        })
-    };
     for block_len in [None, Some(2)] {
         let ops = vec![
             (Op::Remove(0), one(Some(0)), vec![]),
@@ -731,15 +740,30 @@ fn a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back() {
     }
 }
 
+/// Q-13864: after a restore, before anything is written, the mark names no segment, and the last one is above it.
+#[test]
+fn the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read() {
+    history(vec![
+        (Op::Restore, at(0)),
+        (Op::Remove(1), at(800)),
+        (Op::Return(0), None),
+        (Op::Remove(2), at(800)),
+        (Op::Return(0), None),
+    ]);
+    let ops = vec![
+        (Op::Restore, None, vec![]),
+        (Op::Return(0), one(Some(0)), vec![]),
+        (Op::Remove(9_346), None, vec![(25_956, 0)]),
+        (Op::Return(0), None, vec![]),
+        (Op::Remove(33_689), one(None), vec![]),
+        (Op::Return(0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+}
+
 /// Q-13864: no lookup met that the lowest was gone before another, back, had the summary built again.
 #[test]
 fn a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back() {
-    let at = |k| {
-        Some(Ask {
-            times: Some((k, k)),
-            ..ALL
-        })
-    };
     history(vec![
         (Op::Seal, at(800)),
         (Op::Remove(0), None),
