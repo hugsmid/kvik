@@ -1,7 +1,7 @@
 //! The examination of a sealed segment that a read or the scheduled check found damaged: one device read, begun with
 //! a fresh drop, feeds the hash and the log scan the same bytes, and repair design A1.3's table decides what is
 //! written (Q-10420, Q-10421, Q-11567). A lost position is recorded once no copy may come and no compacted run holds it
-//! (A2.3); a file whose losses are finished goes to the rebuild.
+//! (`spec.md` §8, Corrupt block); a file whose losses are finished goes to the rebuild.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

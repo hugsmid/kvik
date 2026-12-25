@@ -33,7 +33,8 @@ pub(crate) fn settle_kept(
     };
     let gone = !e.is_live() || c.released().contains_key(&f);
     if gone || is_described()? || kvik_log::fs::same_file(fs, n, &link)? {
-        // Row 4b's link in the unrecorded state is the evidence the rebuild resumes by, and is another file.
+        // The link of a segment listed with an invalid batch, renamed but not yet recorded, is another file: it stays,
+        // as the rebuild resumes by it.
         fs.remove_file(&link)?;
     } else if epoch == NO_EPOCH {
         fs.rename(&link, n)?;
