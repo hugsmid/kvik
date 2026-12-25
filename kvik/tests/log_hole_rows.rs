@@ -110,6 +110,9 @@ fn row(name: &str, compact: bool, harm: Harm, scrub: bool) {
         paths.push(sealed_with(&w, t.as_bytes()));
     }
     drop(c);
+    until(&w, "compacted", || {
+        !compact || s.stats().maintenance.rows_compacted >= 4
+    });
     block_on(s.shutdown()).unwrap();
     drop(s);
     let two = &paths[0];
