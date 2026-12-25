@@ -41,6 +41,10 @@ pub(crate) enum Point {
     ShutdownStopped,
     /// In a live session's `next`, with nothing to hand out, before it waits to be rung.
     NextWaits,
+    /// A gate's start is claimed, before it is judged; no lock is held.
+    GateJudge,
+    /// It is judged and not yet put in place; no lock is held.
+    GateInstall,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -109,6 +113,11 @@ impl Gate {
         self.reached
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("{:?} not reached", self.point));
+    }
+
+    /// Whether a thread has stopped at the point, once: a caller that may never reach it asks again.
+    pub(crate) fn has_reached(&self) -> bool {
+        self.reached.try_recv().is_ok()
     }
 
     pub(crate) fn release(self) {}

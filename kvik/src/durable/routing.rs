@@ -18,6 +18,7 @@ use super::registry::Registry;
 use super::windows::params;
 use crate::backend::{Error, convert};
 use crate::consume::{Condition, Funnel, Operator, Select};
+use crate::gates::SeriesParams;
 use crate::pattern;
 use crate::read::Aggregate;
 use crate::series::{Kind, StateValues, Timing};
@@ -94,6 +95,17 @@ impl View {
     /// The live series with a name or alias matching `pattern`, in id order.
     pub(crate) fn matching(&self, pattern: &str) -> BTreeSet<u32> {
         resolve(&self.registry, pattern)
+    }
+
+    /// The series' summary parameters and state names.
+    pub(crate) fn series_params(&self, series: u32) -> SeriesParams {
+        self.registry
+            .get(series)
+            .map(|s| SeriesParams {
+                params: params(&s.def),
+                states: s.def.state_names.clone(),
+            })
+            .unwrap_or_default()
     }
 
     /// Applies an entry at its position.

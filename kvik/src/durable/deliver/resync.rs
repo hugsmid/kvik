@@ -22,6 +22,22 @@ use crate::durable::index::{fact_out, pos};
 use crate::durable::routing::{View, model_condition};
 use crate::time::Timestamp;
 
+impl Pend {
+    /// A reset point's resync; its gate states are taken as it is handed out.
+    pub(super) fn reset_point(forget_above: LogPos, position: LogPos) -> Pend {
+        Pend::Resync {
+            cause: ResyncCause::ResetPoint,
+            forget_above: Some(forget_above),
+            position,
+            funnels: Vec::new(),
+            gates: Vec::new(),
+            gate_frontier: None,
+            reset: true,
+            unchecked: false,
+        }
+    }
+}
+
 impl Deliverer {
     /// Queues a resync at `position` with the state now of every funnel in force (`spec.md` §4 Resync, §6 Restart
     /// and resume): conditions are rebuilt as of now from the latch; a state that differs from it, or with no
@@ -173,16 +189,7 @@ impl Deliverer {
                             *position = (*position).max(p);
                         }
                         _ => {
-                            rt.queue.push_back(Pend::Resync {
-                                cause: ResyncCause::ResetPoint,
-                                forget_above: Some(fa),
-                                position: p,
-                                funnels: Vec::new(),
-                                gates: Vec::new(),
-                                gate_frontier: None,
-                                reset: true,
-                                unchecked: false,
-                            });
+                            rt.queue.push_back(Pend::reset_point(fa, p));
                             rt.reset_open = true;
                         }
                     }
@@ -337,7 +344,13 @@ impl Deliverer {
             return Ok(None);
         }
         self.tick(ctx);
+        if self.gate_attaching(name) {
+            return Ok(None);
+        }
         self.catch_up(name, ctx);
+        if self.gate_withholds(name) {
+            return Ok(None);
+        }
         let Some(mut p) = self
             .consumers
             .get_mut(name)

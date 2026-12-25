@@ -134,7 +134,8 @@ Durable backend:
 - **Gates** are judged live on the commit clock; a window cadence below 1 s is refused `NotSupportedYet` (Q-8153). The
   cursor file holds the gate cursor and a checkpoint; a start replays the transitions after the gate cursor, flagged
   `replayed`, and reseeds instead beyond `conditions.replay_max`, without a cursor file or after a reset point
-  (Q-1583, Q-2080, Q-2082).
+  (Q-1583, Q-2080, Q-2082). A `watch` of a window, and a consumer's take, return once their gates are judged and hold no
+  emit back meanwhile (Q-13449).
 
 - **Every start kind:** a new consumer starts after the position before `start` with no resync; one whose cursor
   file was unreadable at the start (a missing file of a consumer never routed starts it as new on the durable

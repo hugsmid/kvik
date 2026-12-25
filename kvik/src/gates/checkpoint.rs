@@ -65,14 +65,16 @@ fn value_in(v: &CheckpointValue) -> Value {
 
 impl Snapshot {
     /// The checkpoint that holds this snapshot; an instance whose `set_by` is its id in `reseeded` is flagged as
-    /// set by a reseed (Q-2160).
+    /// set by a reseed (Q-2160); `lost`: the recorded losses at or below its frontier.
     pub fn to_checkpoint(
         &self,
         reseeded: &BTreeMap<(ConditionId, SeriesId), TransitionId>,
+        lost: u32,
     ) -> Checkpoint {
         Checkpoint {
             through: pos_out(self.frontier.at),
             now: self.frontier.now,
+            lost,
             instances: self
                 .instances
                 .iter()

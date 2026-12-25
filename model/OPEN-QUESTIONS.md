@@ -310,7 +310,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
-
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
 | Q-9982 | `format.md` A.6 type 10 | A golden vector for type 10 (provisional, lead) |
@@ -392,6 +391,33 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13290 | §8; `api.md` `record_file_lost` | A file recorded lost inside a range already recorded: what the call returns (provisional) |
 | Q-13291 | §5.6 | Settling a store whose tree is stale after a loss, with nothing new to write (provisional) |
 | Q-13292 | `format.md` A.18 | `verify` on a running store reports an error for a status file replaced while it runs (provisional) |
+| Q-13406 | §6 Gates, Resume; §3 Order of a start | How long the commit times a gate replay reads are held (provisional, lead) |
+| Q-13407 | §6 Gates, Resume; §7 Release | A gate checkpoint in a released segment (provisional, lead) |
+| Q-13408 | §6 Gates, Identity; §2.1 Labels; Q-1582 | A batch of label changes alone moves a gate replay's frontier (provisional, lead) |
+| Q-13409 | §6 Gates, Resume; `format.md` A.15 | Where a gate replay starts with no checkpoint in the cursor file (provisional, lead) |
+| Q-13410 | §6 Gates, Transitions and Resume; §7 Release | A gate that reads facts only the compacted files hold (open, lead) |
+| Q-13411 | `api.md` `conditions.replay_max`; Q-2085 | Label changes counted as facts by the replay bound (provisional, lead) |
+| Q-13412 | §6 Gates, Resume | The transitions of a consumer whose every gate was unwatched before a kill (provisional, lead) |
+| Q-13653 | §6 Gates, Resume; `format.md` A.15 | How a gate checkpoint says which losses its states leave out (provisional, lead) |
+| Q-13654 | §6 Gates, Resume; §4 Resync | Which position a consumer forgets above when the count differs (provisional, lead) |
+| Q-13655 | §6 Gates, Resume | A loss no gate of the consumer reads reseeds its gates (provisional, lead) |
+| Q-13656 | `format.md` A.15 | A checkpoint from before the count, over a recorded loss (provisional, lead) |
+| Q-13657 | §6 Gates, Resume | The transition a window gate gave when it replayed over a loss below its checkpoint (provisional, lead) |
+| Q-13658 | §6 Gates, Resume; Q-2172; Q-13287 | A loss below a checkpoint that no start has recorded (provisional, lead) |
+| Q-13659 | §6 Latch; §4 Resync | A condition funnel's latch that rests on a lost fact (open, lead) |
+| Q-13660 | §6 Gates, Resume | What holds the rule for a loss below a gate checkpoint (provisional, lead) |
+| Q-13661 | §4 Resync; §6 Gates, Resume | A loss at the end of the log, or between a gate checkpoint and the cursor (open, lead) |
+| Q-13662 | §6 Gates, Clock and Resume | Gate timers after a start whose log ends in a loss (open, lead) |
+| Q-13798 | Q-13449; live-54 §3.5 | How many of a window's units have a merge of their own for the head, and their bytes (provisional, lead) |
+| Q-13799 | §6 Gates, Transitions (Seed); Q-8217 | The parameters a look-back is judged under when they changed inside it (open, lead) |
+| Q-13800 | §6 Gates, Transitions (Seed); Q-13449 | A withdrawal of the live fact inside a look-back reads the log (provisional, lead) |
+| Q-13801 | §6 Gates, Transitions (Seed); Q-13410 | What a start judged off the writer's lock reads (provisional, lead) |
+| Q-13802 | §4 Order; §6 Gates; Q-2003 | What a consumer gets while a gate of its own starts (provisional, lead) |
+| Q-13803 | §6 Gates; Q-13449 | A start that cannot be judged off the writer's lock (provisional, lead) |
+| Q-13804 | §6 Gates, Transitions; Q-13449 | The starts still judged under the writer's lock (provisional, lead) |
+| Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
+| Q-13806 | §6 Gates, Resume; Q-8153; Q-13449 | What a take after a long time away still costs (provisional, lead) |
+
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
 | Q-13298 | `api.md` Handles and life cycle; §4 At-least-once | A confirmation that meets a shutdown already begun (provisional) |
@@ -6405,8 +6431,9 @@ decision scanned the whole log per read, twice per gate at every reseed, under t
 **Decision (provisional).** A read takes the series' facts at or before `through` through the segment indexes
 (`format.md` A.8; a segment without one is scanned) and judges them by the double's own rules (`Replay`), so the two
 cannot differ; the gate differential checks it end to end. One read per series and position serves a whole core
-call, so a reseed reads each watched series once for all its gates. A read that cannot read every place that may
-hold the series fails (Q-1881). Cost: memory and I/O proportional to the series' facts, not the log's; bounded in
+call, so a reseed reads each watched series once for all its gates; not inside a seed, where the position read through
+moved with each fact, until Q-13449 had a seed read as of its look-back's start alone. A read that cannot read every
+place that may hold the series fails (Q-1881). Cost: memory and I/O proportional to the series' facts, not the log's; bounded in
 time by Q-2295. The bounded read of Q-1880 (from `commit_at(T − 2L)`, with the series' state there from the
 summaries) is a merge condition on cond2 step 5, which builds it with replay.
 **Pinned by.** `kvik/tests/consumer_properties.rs` `gate_deliveries_follow_the_model_without_restarts`;
@@ -6476,6 +6503,8 @@ Decided by the builder with cond2 step 5, provisional; settle with cond2 step 6.
 **Decision (provisional).** The take reseeds rather than replays: the replay would judge across positions the reset
 point voids. Cond2 step 6 replaces this with the reseed at the reset point during the replay (design §4.4 step 5).
 Reset points below the checkpoint do not stop a replay: nothing after the checkpoint rests on them.
+**Corrected by Q-13653.** That last sentence holds only for a reset point recorded before the checkpoint was written:
+the states of a checkpoint may stand on a fact that is recorded lost later.
 **Pinned by.** `kvik/tests/gates_durable.rs`
 `a_power_loss_replays_up_to_its_reset_point_then_reseeds_there` (renamed by Q-2170), and
 `gate_deliveries_after_crashes_follow_the_rules` (a power loss ends the resume with a reset point).
@@ -6614,7 +6643,8 @@ Decided by the builder with cond2 step 6, provisional.
 its facts. Consumers past the range receive a plain resync (§4 Resync).
 **Decision (provisional).** The running engine keeps what it judged; a later replay from a checkpoint before the range
 reseeds there (Q-2170), as the model's history, which lists every lost range among its reset points, does. Until a
-restart the live states may rest on the lost facts. Not in the differentials.
+restart the live states may rest on the lost facts. Not in the differentials. From a checkpoint above the range the next
+start reseeds at the take and sends the reset point (Q-13653, Q-13658).
 **Pinned by.** Nothing yet.
 
 ## Q-2173 — An `Each` gate's refusals across a restore
@@ -9049,6 +9079,16 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1882 | cond2 step 4 | Decided by the lead, provisional: either; the real read takes the cheaper |
 | Q-2000 | cond2 step 5 | Superseded by Q-2080 |
 | Q-2001 | cond2 step 5 | Decided at review, provisional: one indexed read per series per core call; the bounded read with replay, before step 5 merges |
+| Q-13449 | settled | Ruled by the lead: nothing is refused, the cost goes; built, and a start is judged off the writer's lock |
+| Q-13798 | 1.0 | Provisional: 96 units with a merge of their own, about 33 KB a wide fold |
+| Q-13799 | 1.0 | Open, for the lead: the model's parameters at the start, or the durable backend's at the look-back's first evaluation |
+| Q-13800 | 1.0 | Provisional: left as it is |
+| Q-13801 | 7.3 | Provisional: from the log, never the tree |
+| Q-13802 | 1.0 | Provisional: they wait, and `watch` returns once the gate is judged |
+| Q-13803 | 1.0 | Provisional: judged again under the writer's lock |
+| Q-13804 | 1.0 | Provisional: left under the lock |
+| Q-13805 | 1.0 | Provisional: one for each call that has a start to judge |
+| Q-13806 | 1.0 | Provisional: left as it is, bounded by `conditions.replay_max` |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -11988,7 +12028,8 @@ property's floor.
 ## Q-8112 — The width cap for a funnel operator and a gate window
 A 30-day average as a gate input would seed by reading 30 days of facts.
 **Provisional default (recommended).** A constant of 24 hours (the gates' look-back and `conditions.replay_max` span);
-a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead.
+a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead. Built
+for funnels only: a gate's window has no cap, and by the ruling on Q-13449 gets none.
 **Settle by.** Roadmap 7.3 (calendar levels, windowed operators over the tree).
 
 ## Q-8117 — Several facts of one series in one batch
@@ -17816,6 +17857,233 @@ file is missing, and report an error only if no newer one took its place, in a c
 replaces the file between the listing and the read.
 **Settle by.** The next change to `verify`, or the next failure of the test.
 
+## Q-13406 — How long the commit times a gate replay reads are held (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A start seeded from the series directory holds no commit time at or below its seed. A gate replay from a
+checkpoint below it needs the time of every batch after the checkpoint: a timer is judged between the batches it fell
+due between, and its id names the last position before it (`spec.md` §6 Gates, Identity).
+**Provisional default (recommended).** The replay's read of the log, which gave the facts alone, gives the batches'
+commit times too, and they stay in the deliverer's index for the run, one position and time a batch. A start from the
+whole log holds them all already. The start itself reads nothing more. The read a consumer far behind makes beside the
+held records gives the index nothing, which would leave a gap in it.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_no_batch_above_the_seed`,
+`a_replay_over_a_seeded_start_gives_timer_transitions_under_their_first_ids_with_a_batch_above_the_seed`;
+`gate_replay/model.rs`
+`replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a_seal_a_release_and_a_compaction`.
+**Settle by.** The next change to what a seeded start holds in memory.
+
+## Q-13407 — A gate checkpoint in a released segment (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer stops with transitions unconfirmed, and the segment holding its checkpoint is compacted and
+released before it comes back. The commit times and the order of the batches after the checkpoint are no longer in the
+log, so the ids its transitions were first delivered with cannot be computed again. `spec.md` promised those ids with
+no limit, and the resume was counted `gates_reseeded` alone.
+**Provisional default (recommended).** It is beyond replay, as a resume beyond `conditions.replay_max` is: nothing is
+replayed, the gates are seeded at the take, the resync alone carries each state with `set_by` none, and the resume is
+counted `transitions_not_replayed`. A transition is never judged at a guessed commit time. A read that fails is not
+counted there: it says nothing about what the log holds.
+**Limit.** The model's resume (`model/src/gate/resume.rs`) knows no release, so this rule is held by assertions of the
+kvik tests, the property's own among them, and not by comparison with the model.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_checkpoint_in_a_released_segment_replays_nothing_and_is_counted`.
+**Settle by.** Before `compaction.enabled` is on by default, which release waits for.
+
+## Q-13408 — A batch of label changes alone moves a gate replay's frontier (lead)
+Lead, delivery; extends Q-1582. Open, given a default.
+**Scenario.** A label change is committed, then a hold completes. Live, the transition's `at` is the label's position.
+A label change is no record a consumer is sent, so the replay did not see it and gave the position before it.
+**Provisional default (recommended).** The replay judges the last position of every batch, whether or not a record is
+there, as an entry that changes no state (`Other`).
+**Limit.** An entry only a later release knows can take several positions. Live, the frontier is at the first of them;
+a replay whose batch ends with such an entry has it at the last. No release writes one yet.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_timer_after_a_label_change_is_replayed_under_its_first_id_over_a_seeded_start`,
+`a_timer_after_a_label_change_is_replayed_under_its_first_id_over_the_whole_kept_log`.
+**Settle by.** The first entry type that takes more than one position.
+
+## Q-13409 — Where a gate replay starts with no checkpoint in the cursor file (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer watches its first gate and the process is killed before its cursor file is written again. The
+replay began with no gate at the consumer's cursor, at the commit time of the cursor's batch, which a seeded start does
+not hold.
+**Provisional default (recommended).** It begins with no gate just before the first watch after the cursor, at that
+watch's commit time, as the run that took the watch did. The routing entry carries the time on every start, so nothing
+is read for it. The bound (`conditions.replay_max`) is measured from there, not from the cursor. With no such watch the
+gates are seeded at the take.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay.rs`
+`a_gate_watched_after_the_last_cursor_write_replays_after_a_kill_over_a_seeded_start`.
+**Settle by.** The next change to the gate block of the cursor file (`format.md` A.15).
+
+## Q-13410 — A gate that reads facts only the compacted files hold (lead)
+Lead, delivery. Open.
+**Scenario.** The gates' history reads the kept log alone, where delivery's other reads take in the compacted files. A
+replay from a checkpoint just above the released segments then judges short of facts, and gives transitions and ids
+other than those first delivered. Measured in three cases:
+- A window that reaches into them: a gate on a 120 s window starts `Unknown`, for want of coverage, where it was at a
+  level.
+- The look-back that seeds a gate at a watch after the checkpoint: a gate with a 15 s hold is seeded in another state,
+  and the hold it was first delivered completing is missing.
+- A reading with a future time, not yet in effect at the checkpoint: it never takes effect.
+
+Gates on a series' value watched before the checkpoint, over readings none of which is ahead of the clock, replayed
+under their first ids over 512 generated histories. Live judgement after the release reads the same history, so the
+transitions, their ids and the states a resync carries can all differ, not the ids alone.
+**Reach.** Any store with `compaction.enabled` on, which `log.release_after` (7 days by default) then follows. With
+`conditions.replay_max` raised to a week, a consumer away about six and a half days replays from a checkpoint close
+above the released segments, and a gate with a look-back or a window of a day reads below them. Live, a window wider
+than `log.release_after`, or a reading whose time is further ahead than that, reaches them with no restart. Both follow
+from the documented defaults and were not run.
+**Provisional default (recommended).** Left as it is, as it was before replays kept their ids, and `spec.md` §6 Gates,
+Resume names it as the limit of the promise. The change that settles it gives the gates' history the compacted files, as
+key lookups have them. Refusing such a replay instead would need the first commit time kept and how far back each gate
+reads. The property that replays over a release has no window gate, and releases only segments that none of these reads
+reaches.
+**Pinned by.** Nothing yet; the change that settles it adds the test.
+**Settle by.** A change of its own, next after the one that made replays keep their ids.
+
+## Q-13411 — Label changes counted as facts by the replay bound (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** `conditions.replay_max.facts` bounds the facts after the checkpoint. They are counted as the positions
+after it less those of the entries the deliverer holds, and it holds no label change (Q-9984), so each label change
+counts as a fact.
+**Provisional default (recommended).** Left as it is. The bound limits the work of a replay, a label change costs one
+read as a fact does, and an exact count would need a read of the log before the bound is judged.
+**Pinned by.** Nothing: no promise rests on it.
+**Settle by.** A store on which label changes make up a large part of the positions.
+
+## Q-13412 — The transitions of a consumer whose every gate was unwatched before a kill (lead)
+Lead, delivery. Open, given a default.
+**Scenario.** A consumer watches its first gate, is handed its first transition, unwatches the gate, and the process is
+killed before its cursor file is written. At the next take the consumer has no gate in force and its file has no gate
+cursor, so nothing is replayed: the transition, never confirmed, does not come again. With another gate still in force,
+or a gate cursor or checkpoint in the file, it does.
+**Provisional default (recommended).** Left as it is: the gate is gone, so no state of it is there to act on. Replaying
+where any watch lies after the cursor would close it.
+**Pinned by.** Nothing yet; the property of Q-13406 keeps one gate in force.
+**Settle by.** The next change to a consumer's first take (`gate_take`).
+
+## Q-13653 — How a gate checkpoint says which losses its states leave out (lead)
+Lead, format. A value gate resumed from a checkpoint written above a fact that a later start recorded lost kept the level
+the lost fact gave it, on the same boot and over any number of starts, and its consumer was sent no reset point:
+nothing in the checkpoint said whether its states stood on the fact.
+**Provisional default (recommended).** Block `0x31` holds `lost`, the number of distinct lost-range records that begin
+at or below its `through` and that its states leave out, in the four bytes that were reserved (`format.md` A.15), by the
+rule of a tree root (Q-13286) but for what live compacted files serve (Q-13655). It is the count over the records the
+writing process started with, not over the manifest at the time of the write. A start compares it for equality with the
+manifest's; a difference either way reseeds the consumer's gates. The new count reaches the file only once the consumer
+has confirmed the reset point.
+The body keeps its length, and a store with no recorded loss writes the bytes it wrote before.
+**Cost.** A build from before the field takes a block with a count other than zero as a torn one: it resumes from the
+state before that block, and from none, as with a lost cursor file, when the file holds no other. Two changes
+that leave the count equal are not seen, as in Q-13288.
+**Pinned by.** `kvik/tests/gates_lost.rs`; `log/src/cursor/tests.rs`
+`a_checkpoints_count_of_losses_is_the_u32_at_byte_28`; `kvik/src/durable/deliver/gate_losses.rs`
+`the_count_at_a_position_is_the_one_a_tree_root_holds`.
+**Settle by.** The freeze of the file formats.
+
+## Q-13654 — Which position a consumer forgets above when the count differs (lead)
+Lead, delivery. **Scenario.** A checkpoint counts one loss and two are recorded below it. The count does not say which
+is the new one.
+**Provisional default (recommended).** `forget_above` is the position before the first of all the losses that begin at
+or below the checkpoint and end at or below the cursor. The consumer forgets more than it must, back to an old loss
+at worst, which costs it memory of ids and no fact. A loss that ends after the cursor is left to the catch-up, which
+meets it.
+**Pinned by.** `gate_losses.rs` `forget_above_is_before_the_first_loss_the_catch_up_does_not_meet`; `gates_lost.rs`
+`a_second_loss_below_a_checkpoint_that_counts_one_is_told_of_once` and
+`a_loss_above_the_cursor_and_below_the_checkpoint_ends_the_hold_it_began`.
+**Settle by.** The first consumer for which forgetting too much is dear.
+
+## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
+Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates do
+not read (Q-13410). Or live compacted files serve its positions (Q-10445): a start that finds only the open segment
+left after a release records the released prefix as a lost range.
+**Provisional default (recommended).** The first two count all the same, and every gate of the consumer is reseeded
+once. A lost range does not say which series it held. Positions a live compacted file serves are not counted: their
+facts are still read, and a reseed, which reads the kept log alone, would take from a gate a state that still holds. A
+gate that stood on none of the lost facts keeps its state, but its `set_by` is none until it moves, and a hold in
+progress is seeded from history.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/model.rs`
+`a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate`; `gate_losses.rs`
+`a_loss_counts_from_its_first_position_no_live_compacted_file_serves`.
+**Settle by.** A lost-range record that names the series it held.
+
+## Q-13656 — A checkpoint from before the count, over a recorded loss (lead)
+Lead, delivery, format. **Scenario.** A store with a loss recorded below a consumer's checkpoint is opened by the first
+build that writes the count. The reserved field reads zero.
+**Provisional default (recommended).** Zero differs from the recorded number, so the gates are reseeded and the consumer
+told, once. It also mends the gates already standing on a lost fact.
+**Pinned by.** `gates_lost.rs` `a_checkpoint_from_before_the_count_reseeds_once`.
+**Settle by.** The freeze of the file formats.
+
+## Q-13657 — The transition a window gate gave when it replayed over a loss below its checkpoint (lead)
+Lead, delivery. **Scenario.** A window gate reads its window from the log, so a replay from a checkpoint above the loss
+found the window without the lost fact and gave a transition, 1 to 0, flagged `replayed`, with no reset point.
+**Provisional default (recommended).** Nothing is replayed: the resync at the reset point carries level 0, as at every
+other reset point (Q-2170). A consumer acts on state, never on a replayed transition.
+**Pinned by.** `gates_lost.rs`
+`a_window_gate_whose_checkpoint_is_above_a_loss_recorded_later_reseeds_from_what_is_left`.
+**Settle by.** With Q-13653.
+
+## Q-13658 — A loss below a checkpoint that no start has recorded (lead)
+Lead, delivery; follows Q-2172 and Q-13287. **Scenario.** A read, or the scan below a seeded start's seed, finds damage
+below a consumer's checkpoint while the store runs.
+**Provisional default (recommended).** The running gates keep what they judged, and the count in a checkpoint written
+meanwhile leaves the loss out, so the start that records it finds a difference, reseeds and tells the consumer. Until
+then the states may stand on the lost fact. A start records what it finds above the last sealed segment; damage in a
+sealed segment is found again by each start's scan and stayed unrecorded over five starts here, so a gate on it
+keeps its state for as long.
+**Pinned by.** Nothing yet for the loss found while running; `gates_lost.rs`
+`a_loss_recorded_below_the_seed_is_told_of_at_the_consumers_next_take_once` for the recorded one.
+**Settle by.** With Q-13287: the change that records a loss while the store runs.
+
+## Q-13659 — A condition funnel's latch that rests on a lost fact (lead)
+Lead, delivery. Open. **Scenario.** A condition funnel's confirmed state was given by a fact recorded lost later, below
+the consumer's cursor. The latch in the cursor file is that state.
+**Provisional default (recommended).** Left as it is. The resync that ends the resume evaluates the condition on the
+facts that are left and gives a transition when it differs from the latch, so the consumer acts on the right state; it
+is not sent a reset point unless it has gates.
+**Pinned by.** Nothing yet.
+**Settle by.** A report of a consumer that needed the reset point.
+
+## Q-13660 — What holds the rule for a loss below a gate checkpoint (lead)
+Lead, verification. **Scenario.** The model engine has no gate checkpoint, as Q-13407 says of a released one, so the
+differential tests cannot compare Q-13653's rule with it.
+**Provisional default (recommended).** A property's oracle holds it. It reads the lost ranges and the checkpoint's
+count from the files, works out whether the count differs and which reset point is owed, and compares every transition
+and every state sent with `judge` over the facts that are left, a reseed at a take being a reset at its position and
+instant. It damages only the segment not yet sealed, since a start records no other damage (Q-13658), and releases
+nothing (Q-13410).
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/lost.rs`
+`gates_resumed_over_losses_recorded_at_random_points_have_the_states_the_model_judges_from_what_is_left`.
+**Settle by.** A gate checkpoint in the model engine.
+
+## Q-13661 — A loss at the end of the log, or between a gate checkpoint and the cursor (lead)
+Lead, delivery. Open; from before Q-13653. **Scenario.** (a) The last batches of the log are lost with no reboot, above
+the consumer's cursor. The start that records them reads up to the last batch left, below the reset point's id, so
+the resync that ends the resume has no `forget_above`, and live delivery passes the reset point by. The consumer is told
+by a later start, or by a catch-up in that run, if its cursor is still below the id then. (b) A loss begins above the
+checkpoint and ends at or below the cursor. The replay reseeds there and the consumer gets the states in the resync
+that ends the resume, but no reset point, by the rule for a cursor past its id.
+**Provisional default (recommended).** Left as it is: no state sent stands on a lost fact in either case, and a consumer
+acts on state. What it may keep is what it noted of facts and transitions the log no longer holds.
+**Pinned by.** (a) `gate_replay/lost/tail.rs` `a_lost_tail_is_told_of_by_the_start_after_the_one_that_records_it`; both by
+the property of Q-13660.
+**Settle by.** The first consumer that must take back what it noted of a lost fact.
+
+## Q-13662 — Gate timers after a start whose log ends in a loss (lead)
+Lead, delivery. Open; from before Q-13653. **Scenario.** The log ends in a loss recorded with no reboot. The last batch
+left is below the mark, and a gate timer waits for the position the commit clock's floor names, so no hold or staleness
+falls due until the next batch commits. The resync that ends the resume is judged at the last commit time or the
+checkpoint's instant, whichever is later: a timer that fired after it, confirmed or not, fires again at that batch under
+its id, not flagged `replayed`.
+**Provisional default (recommended).** Left as it is here; a store that is written to leaves this state at its next batch.
+The fix would be to take the last position of a loss at the end of the log as read.
+**Pinned by.** `gate_replay/lost/tail.rs`
+`a_staleness_falling_due_after_a_start_over_a_lost_tail_waits_for_the_next_batch`; the repeat by the property of
+Q-13660.
+**Settle by.** The next change to the gate clock's floor.
+
 ## Q-13296 — Where the lag ends that a reader's new seed tells (lead)
 Lead, API. A `Tail` is open in a reader process whose reader stands at position 4. Positions 5 to 10 are committed and
 the segments are released through 6; the reader seeds again at 9. Positions 5 to 9 were never read by it, 10 was. The
@@ -18065,17 +18333,119 @@ definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
 ## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
 **Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
 look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
-meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
-minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
-follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
-hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
-over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
-ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
-the result.
-**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
-its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
-generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
-**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+meanwhile. Over a series with a reading a minute that held an emit back for 0.2 s, for 1 to 2 s with a hold of 12 hours,
+and for 27 s with a full window of 30 days as well. Nothing was wrong in the result. The cost was not each fact marking
+its unit of the window, as first written here, but mostly the head: each minute the window's start entered was read
+again as of the last fact applied (from the code and the rows, not counted).
+**Ruled (lead).** No window, hold or cadence the spec allows is refused; the cost goes.
+**So far.** The history is read once, a tick merges none of the window's middle, and the window is seeded once: 4 to
+20 ms over windows to 30 days and holds to 12 hours, but for a cadence of a second with a long hold (to 185 ms) and the
+corners listed in `docs/measurements/gate-seed-cost.md`, which has every figure. Every decision, hold and level is as
+before: `kvik/src/gates/seed_tests.rs` `a_gate_starts_and_goes_on_as_with_the_present_fold`.
+**Settled.** A `watch` with a window input, and a consumer's take after time away, are judged off the writer's lock: an
+emit waits for the watch entry's commit and for the result to be put in place, whatever the window, hold and cadence.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs` `an_emit_is_acknowledged_while_a_gate_is_being_judged` and
+`a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does`. What is left: Q-13803, Q-13804
+and, for a take after a long time away, Q-13806.
+**The old fold.** `kvik/src/wfold/present.rs`, built for tests alone, is the oracle of the property over the
+present fold. It goes, with its hooks, once Q-13799 is ruled: until then nothing else pins what a start gives when a
+series is redefined in its look-back.
+
+## Q-13798 — How many of a window's units have a merge of their own (lead)
+**Scenario.** A window's fold keeps the merge of the units between its edges. For the units its start enters next it
+keeps one merge each, from that unit on, so that a step drops one and merges nothing. When they run out the whole middle
+is merged again. More of them cost memory, counted against the window memory; fewer cost merges.
+**Provisional default (recommended).** 96: the 59 minutes of an hour just split, and 37 hours. A fold then holds about
+33 KB more (measured with a window of a year), the whole middle is merged again about every day and a half of the
+window's movement, and so about once in a look-back of 24 hours (inferred). A narrower window holds no more than its
+units.
+**Pinned by.** `kvik/src/wfold/tests/middle.rs` `a_minute_step_merges_a_bounded_number_of_units` and
+`the_middle_is_counted_in_the_folds_bytes`.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13799 — The parameters a look-back is judged under when they changed inside it (lead)
+**Scenario.** A series' staleness limit changes, and within its look-back a gate with a window input and a hold is
+watched on it. The model judges the whole look-back under the parameters at the watch. The durable backend judges it
+under those at the look-back's first evaluation, and from the watch on under those at the watch, so the two can report
+different start states: with readings half an hour apart and a limit raised from ten minutes to an hour just before the
+watch, the model starts at level 1 and the durable backend at level 0. From before Q-13449.
+**Ruled (lead).** The model's rule: a look-back is judged under the parameters at the watch, so that a gate's start is a
+function of the facts and one set of parameters. The durable backend does not follow it yet.
+**Pinned by.** `kvik/src/gates/seed_tests.rs`
+`a_limit_raised_inside_the_look_back_starts_a_gate_below_the_models_state`; the property there compares a history with a
+redefinition with the durable backend's rule before Q-13449 alone.
+**Settle by.** The 1.0 release; a change of what a start reports.
+
+## Q-13800 — A withdrawal of the live fact inside a look-back reads the log (lead)
+**Scenario.** Facts inside a look-back each replace the series' live fact, at its own `t`, by one of bad quality. The
+seed holds no older fact to fall back to and asks the history for the series' state, once for each such fact.
+**Provisional default (recommended).** Left as it is: a correction to bad of the very latest reading is rare, and the
+read is the one a live gate makes. The number of reads of a window's readings does not depend on the facts. Since
+Q-13449 a `watch` makes them off the writer's lock, so they lengthen the `watch` alone.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13801 — What a start judged off the writer's lock reads (lead)
+**Scenario.** A window of ten years is judged at a watch. The summary tree holds most of it in a few nodes, and the log
+or the chunks hold every fact.
+**Provisional default (recommended).** The facts, through a log reader of its own, as a judgement under the lock reads
+them. A gate reads the kept log alone (Q-13410): a middle from the tree would count facts of released segments, so the
+state would depend on what had been folded and a replay could give another one. A long window then costs its `watch`
+the read of its facts, not the writer.
+**Settle by.** Roadmap 7.3, with windows over the tree.
+
+## Q-13802 — What a consumer gets while a gate of its own starts (lead)
+**Scenario.** While a gate's start is judged, facts after the watch are committed and routed to the same consumer. The
+start transition goes before them (spec §4 Order), and a resync carries every gate's state.
+**Provisional default (recommended).** Deliveries above the watch, and every resync, wait until the gate is judged; the
+ones below it come. `watch` returns only then, so a consumer that awaits it sees no difference. During a take nothing is
+delivered before it returns. Other consumers and every emit go on.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs`
+`nothing_above_the_watch_is_handed_out_until_its_gate_is_judged` and `a_resync_waits_for_a_starting_gate`.
+**Settle by.** The 1.0 release; a change of what a consumer sees.
+
+## Q-13803 — A start that cannot be judged off the writer's lock (lead)
+**Scenario.** A segment is released while a start reads it, a read fails, or the call that judges the start is gone.
+**Provisional default (recommended).** The start is judged again under the writer's lock, as every start was before, so
+its result and its counters are the same; when its caller is gone, by the next call that takes batches. The same when
+more than 65,536 entries follow a start before it is judged, and for what still follows it after 16 rounds, so the
+memory and the wait are bounded.
+**Pinned by.** `kvik/src/durable/gates/start_tests.rs`
+`a_segment_released_during_a_start_falls_back_to_judging_under_the_lock` and
+`a_start_whose_caller_is_gone_is_judged_by_the_next_pump`; the two bounds, lowered under test, by
+`kvik/src/durable/gates/start_tests/kept.rs`
+`a_start_overtaken_by_more_items_than_are_kept_is_judged_under_the_lock` and
+`a_start_still_overtaken_after_its_rounds_is_ended_under_the_lock`.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13804 — The starts still judged under the writer's lock (lead)
+**Scenario.** A series is defined and joins an `Each` gate with a window and a hold; or a gate on a value with a hold is
+watched. The first is judged by the call that defines the series, the second by its `watch`, both under the lock.
+**Provisional default (recommended).** Left there: they cost less than a window's start did, and the calls that make
+them return as before. Measured with a hold of 12 hours: the definition holds an emit back for 44 ms with a cadence of a
+second; the gate on a value for 4 ms over a reading a minute and 56 ms over one a second. Both can go the same way as a
+window's start if that is too long.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13805 — The log reader of a gate's start (lead)
+**Scenario.** A start off the lock needs a log reader with a lease of its own. Opening one reads the log's directory
+and writes a lease file.
+**Provisional default (recommended).** One for each `watch` or take that has a start to judge, closed with it. One kept
+for the run would hold segments back from release while idle, unless something renewed its lease.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13806 — What a take after a long time away still costs (lead)
+**Scenario.** Thirty gates, each with a window and a hold of an hour on a series of its own with a reading a minute, and
+their consumer 23 hours away: 41,400 facts since its checkpoint. The take replays them off the writer's lock, in 3.5 s to
+the first delivery, and holds an emit back for 25 to 31 ms. An hour away costs 0.2 s and 4 ms, 6 hours 0.9 s and 8 ms
+(measured). Two causes. The take reads the facts after the checkpoint back and collects them under the deliverer's lock
+before its job begins. And each tick replayed reads the last hour of its window from the log again, because a block of
+readings is kept for one position.
+**Provisional default (recommended).** Left as it is for now. Both costs grow with the facts since the checkpoint, which
+`conditions.replay_max` bounds at 24 hours and 1,000,000 facts, so a store with many facts a day can lower it. To go
+further, the job's own reader would collect the facts, and a replay would keep its blocks across positions as a
+look-back does. A reseed has neither cost; the first catch-up after it, which every consumer makes, holds an emit back
+for about as long.
+**Settle by.** The 1.0 release; internal, so it can change after it.
 
 ## Q-13478 — What a check of one record may answer
 Lead, code. Open.

@@ -464,6 +464,10 @@ fn a_node_over_another_span_or_kind_is_declined() {
 #[test]
 fn a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset() {
     let p = gauge();
+    let whole = |f: &Fold| {
+        let last = f.units.len() - 1;
+        f.middle.span() == Some((f.units[1].start, f.units[last].start))
+    };
     for width in [10 * MINUTE, 12 * HOUR] {
         let mut now = hm(20, 20);
         let mut src = Noded::new(&p, Mask::Always);
@@ -472,21 +476,21 @@ fn a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset() {
         let check = |f: &mut Fold, src: &mut Noded, now, what| {
             let e = f.node(now, src);
             assert_eq!(e.node, oracle(&p, &src.store.all(), width, now), "{what}");
-            assert!(f.middle.is_some(), "{what}");
+            assert!(whole(f), "{what}");
         };
         check(&mut f, &mut src, now, "seed");
-        let (first, end) = (f.units[0].end, f.units.last().unwrap().start);
+        let (first, end) = (f.units[0].end, f.units.back().unwrap().start);
 
         // Touches in the first and last middle units and between them; the edge minutes leave the middle alone.
         for t in [first, now - width / 2, end - 1] {
             src.put(&mut f, t, g(1000.0));
-            assert!(f.middle.is_none(), "{t}");
+            assert!(!whole(&f), "{t}");
             now += 1;
             check(&mut f, &mut src, now, "a touch");
         }
         for t in [first - 1, end] {
             src.put(&mut f, t, g(2000.0));
-            assert!(f.middle.is_some(), "{t}");
+            assert!(whole(&f), "{t}");
             now += 1;
             check(&mut f, &mut src, now, "a touch at an edge");
         }
@@ -496,7 +500,7 @@ fn a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset() {
         check(&mut f, &mut src, now, "a crossing");
 
         f.reset();
-        assert!(f.middle.is_none());
+        assert_eq!(f.middle.span(), None);
         src.store.facts.remove(&(now - width / 2 - MINUTE));
         src.store.facts.insert(end - MINUTE - 1, g(-5.0));
         check(&mut f, &mut src, now, "a reset");

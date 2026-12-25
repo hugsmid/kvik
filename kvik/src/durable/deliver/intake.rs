@@ -23,6 +23,7 @@ impl Deliverer {
                 } => {
                     self.stats.corruptions += 1;
                     self.damaged.insert(file_id, region.start, region.end);
+                    self.gate_starts_void();
                 }
             }
         }
@@ -43,6 +44,7 @@ impl Deliverer {
         }
         self.take_pending(ctx);
         self.forget_latched();
+        self.gate_starts_due(ctx);
         self.gate_timers(ctx);
         self.keep_window_budget();
     }
@@ -204,7 +206,8 @@ impl Deliverer {
             generation: at.generation,
             sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
         };
-        let (facts, after) = match self.facts_between(at, end, ctx) {
+        // Its commit times are left out of the index, which would have a gap up to the batches it holds.
+        let recent::Span { facts, after, .. } = match self.facts_between(at, end, ctx) {
             Ok(f) => f,
             Err(e) => {
                 if e == Unread::Failed {
@@ -270,7 +273,7 @@ impl Deliverer {
             return Ok(());
         }
         let to = self.items_from;
-        let (facts, _) = match self.facts_between(at, to, ctx) {
+        let recent::Span { facts, commits, .. } = match self.facts_between(at, to, ctx) {
             Ok(f) => f,
             Err(e) => {
                 if e == Unread::Failed {
@@ -279,6 +282,8 @@ impl Deliverer {
                 return Err(e);
             }
         };
+        // The index holds every batch from the lowest it has to the head, those of `items_from` on among them.
+        self.index.take_commits(commits);
         for (p, e) in self.entries.range(at..to) {
             self.items.insert(*p, Rec::Entry(e.clone()));
         }
@@ -307,6 +312,7 @@ impl Deliverer {
             above,
         );
         self.recent.void(above);
+        self.gate_starts_void();
         self.folds.get_mut().clear();
         self.items.retain(|p, _| *p <= above);
         self.items_from = self.items_from.min(next(above));

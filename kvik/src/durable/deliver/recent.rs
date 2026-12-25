@@ -419,15 +419,15 @@ impl Deliverer {
     }
 
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
-    /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and the generation of
-    /// the first position kept from `to` on; an error when the log could not be read to `to` or no longer holds `at`.
-    /// The read starts in the segment that holds `at`, or at the log's start when none kept does (Q-13339).
+    /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and their batches; an
+    /// error when the log could not be read to `to` or no longer holds `at`. The read starts in the segment that holds
+    /// `at`, or at the log's start when none kept does (Q-13339).
     pub(super) fn facts_between(
         &self,
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Result<(Vec<ReadFact>, Option<u32>), Unread> {
+    ) -> Result<Span<ReadFact>, Unread> {
         self.slow.set(self.slow.get() + 1);
         let mut reader =
             crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
@@ -442,7 +442,7 @@ impl Deliverer {
         // A search that fails leaves the read of the whole log.
         let placed = reader.start_from(super::before(at)).unwrap_or(false);
         let read = read_positions(
-            &mut reader,
+            &mut parts(&mut reader),
             at,
             to,
             placed,
@@ -460,7 +460,11 @@ impl Deliverer {
             },
         );
         let _ = reader.close();
-        let (out, after) = read?;
+        let Span {
+            facts: out,
+            commits,
+            after,
+        } = read?;
         let mut keys: Vec<Key> = out
             .iter()
             .filter(|s| s.row.changed_at.is_some())
@@ -487,7 +491,11 @@ impl Deliverer {
                     (s, outranked, unchecked)
                 })
                 .collect();
-        Ok((facts, after))
+        Ok(Span {
+            facts,
+            commits,
+            after,
+        })
     }
 }
 
@@ -500,6 +508,16 @@ fn starts_above(first: LogPos, at: LogPos) -> bool {
 /// A fact read back, whether it was outranked when committed, and whether that is unchecked.
 pub(super) type ReadFact = (Stored, bool, bool);
 
+/// What a read of a span of positions gave.
+#[derive(Debug)]
+pub(super) struct Span<F> {
+    pub(super) facts: Vec<F>,
+    /// The last position and commit time of each batch with a position in the span, in order.
+    pub(super) commits: Vec<(LogPos, i64)>,
+    /// The generation of the first position kept from the span's end on.
+    pub(super) after: Option<u32>,
+}
+
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unread {
@@ -509,21 +527,31 @@ pub(super) enum Unread {
     Below,
 }
 
-/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`, and the
-/// generation of the first position kept from `to` on; an error if a part of the log could not be read before `to` was
-/// reached, or if `at` is compacted and the log holds none of its generation or only what is above it. `placed`: the
-/// reader starts in a kept segment that reaches down to `at`, so nothing above `at` tells that. A gap that no compacted
-/// file covers is damage, read past.
-fn read_positions(
+/// The log of `reader`, up to so many events at a time.
+fn parts(
     reader: &mut kvik_log::reader::LogReader,
+) -> impl FnMut(usize) -> Result<(Vec<ReadEvent>, bool), Unread> {
+    |size| {
+        let (read, more) = reader.refresh_some(size).map_err(|_| Unread::Failed)?;
+        Ok((read.events, more))
+    }
+}
+
+/// The facts with positions from `at` up to `to` (not included) and their batches, each invalid region met given to
+/// `region`; `part` gives up to so many events of the log at a time, with whether more follows. An error if a part of the
+/// log could not be read before `to` was reached, or if `at` is compacted and the log holds none of its generation or
+/// only what is above it. `placed`: the read starts in a kept segment that reaches down to `at`, so nothing above `at`
+/// tells that. A gap that no compacted file covers is damage, read past.
+fn read_positions(
+    part: &mut dyn FnMut(usize) -> Result<(Vec<ReadEvent>, bool), Unread>,
     at: LogPos,
     to: LogPos,
     placed: bool,
     compacted: &dyn Fn(LogPos) -> bool,
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<(Vec<Stored>, Option<u32>), Unread> {
+) -> Result<Span<Stored>, Unread> {
     // A placed read stops near `to`, not a whole part past it.
-    let part = match to.sequence.checked_sub(at.sequence) {
+    let size = match to.sequence.checked_sub(at.sequence) {
         Some(n) if placed && to.generation == at.generation => {
             usize::try_from(n).map_or(PART, |n| n.clamp(1, PART))
         }
@@ -533,11 +561,14 @@ fn read_positions(
     // generation is `met` before what is above it, or before the log's end.
     let gone = !placed && compacted(at);
     let mut met = false;
-    let mut out: Vec<Stored> = Vec::new();
-    let mut after: Option<u32> = None;
+    let mut out = Span {
+        facts: Vec::new(),
+        commits: Vec::new(),
+        after: None,
+    };
     loop {
-        let (u, more) = reader.refresh_some(part).map_err(|_| Unread::Failed)?;
-        for e in u.events {
+        let (events, more) = part(size)?;
+        for e in events {
             match e {
                 ReadEvent::Batch(b) => {
                     let above = b.first.generation > at.generation || starts_above(b.first, at);
@@ -546,14 +577,15 @@ fn read_positions(
                     }
                     met |= b.first.generation == at.generation;
                     if b.last >= to {
-                        after.get_or_insert(b.first.generation);
+                        out.after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok((out, after));
+                        return Ok(out);
                     }
                     if b.last < at {
                         continue;
                     }
+                    out.commits.push((b.last, b.commit_time));
                     let mut sequence = b.first.sequence;
                     for item in b.content.items {
                         let p = LogPos {
@@ -565,7 +597,7 @@ fn read_positions(
                             && p >= at
                             && p < to
                         {
-                            out.push(Stored {
+                            out.facts.push(Stored {
                                 position: p,
                                 received_at: b.content.received_at,
                                 row,
@@ -574,7 +606,8 @@ fn read_positions(
                     }
                 }
                 ReadEvent::Void { above, .. } => {
-                    out.retain(|s| s.position <= above);
+                    out.facts.retain(|s| s.position <= above);
+                    out.commits.retain(|(p, _)| *p <= above);
                 }
                 ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption {
@@ -586,7 +619,7 @@ fn read_positions(
             if gone && !met {
                 return Err(Unread::Below);
             }
-            return Ok((out, after));
+            return Ok(out);
         }
     }
 }
@@ -609,9 +642,63 @@ mod tests {
         assert!(super::starts_above(p(1, 2), p(1, 0)));
     }
 
+    use kvik_log::content::BatchContent;
     use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
+    use kvik_log::reader::{ReadBatch, VoidCause};
 
     use super::*;
+
+    #[test]
+    fn a_void_met_while_reading_takes_out_the_facts_and_the_commit_times_above_it() {
+        let pos = |sequence| LogPos {
+            generation: 0,
+            sequence,
+        };
+        let batch = |first: u64, commit_time: i64| {
+            let items = (first..first + 2)
+                .map(|p| Item::Fact(rec(1, p as i64, p).stored.row.clone()))
+                .collect();
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 64 * first,
+                first: pos(first),
+                last: pos(first + 1),
+                commit_time,
+                content: BatchContent {
+                    first_sequence: first,
+                    received_at: commit_time,
+                    items,
+                },
+            })
+        };
+        let void = ReadEvent::Void {
+            above: pos(2),
+            cause: VoidCause::Rewritten,
+        };
+        let mut parts = VecDeque::from([
+            vec![batch(1, 10), batch(3, 20), batch(5, 30)],
+            vec![void, batch(3, 40)],
+        ]);
+        let read = read_positions(
+            &mut |_| {
+                let events = parts.pop_front().unwrap();
+                Ok((events, !parts.is_empty()))
+            },
+            pos(1),
+            pos(9),
+            false,
+            &|_| false,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(read.commits, [(pos(2), 10), (pos(4), 40)]);
+        let facts: Vec<_> = read
+            .facts
+            .iter()
+            .map(|s| (s.position.sequence, s.received_at))
+            .collect();
+        assert_eq!(facts, [(1, 10), (2, 10), (3, 40), (4, 40)]);
+    }
 
     const S: i64 = 1_000_000_000;
     const SPAN: i64 = 10 * S;

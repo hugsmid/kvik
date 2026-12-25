@@ -19,6 +19,18 @@ use crate::gates::{Body, Core, Frontier, Item, Snapshot};
 
 type Key = (ConditionId, SeriesId);
 
+/// A gate item with its position and its batch's commit time.
+pub(super) type Row = (LogPos, Nanos, Item);
+
+/// Where a transition goes among what is queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Placed {
+    /// It was judged as the head reached it: nothing queued is above it.
+    Last,
+    /// It was judged after the head passed it (Q-13449).
+    ById,
+}
+
 /// The gate cursor (spec §6 Gates, Resume): a transition's id, or the frontier of a resync.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum GatePoint {
@@ -43,10 +55,10 @@ pub(super) struct GateRun {
     pub(super) deferred: VecDeque<(MTransition, bool)>,
     /// `deferred` was full: judging, queuing nothing, until a resync carries the states (design §4.3 Overflow;
     /// Q-2002).
-    quiet: bool,
+    pub(super) quiet: bool,
     /// The highest transition dropped while quiet and not yet covered by the gate cursor: the checkpoint stays before
     /// it until the resync ending the catch-up is confirmed (Q-1396, Q-2270).
-    dropped: Option<TransitionId>,
+    pub(super) dropped: Option<TransitionId>,
     /// The id each reseeded instance was set by: while its `set_by` is still that id it reports none (Q-1392), and
     /// a checkpoint flags it (Q-2160). Never pruned: a reseed id names the frontier it started at, so no later
     /// transition has it, and the held snapshot may be older than the core.
@@ -80,8 +92,15 @@ impl GateRun {
         }
     }
 
+    /// Between batches: the snapshot `held` takes is as of now.
+    pub(super) fn renew(&mut self) {
+        if self.held.is_none() {
+            self.pre = Some(self.core.snapshot());
+        }
+    }
+
     /// Before a judgement that may emit: the snapshot `held` takes at the next transition judged.
-    fn ready(&mut self) {
+    pub(super) fn ready(&mut self) {
         if self.held.is_none() && self.pre.is_none() {
             self.pre = Some(self.core.snapshot());
         }
@@ -143,7 +162,7 @@ pub(super) fn transition_delivery(
 
 /// Whether `t` goes before the queued delivery `p`: before a fact at a later position, after the fact at its own,
 /// at or before the position of any other delivery (spec §4 Order, §6 Identity; as the model backend orders them).
-fn before(t: &MTransition, p: &Pend) -> bool {
+pub(super) fn before(t: &MTransition, p: &Pend) -> bool {
     let at = log_pos(t.id.at);
     match p {
         Pend::Fact { rec, .. } => at < rec.stored.position,
@@ -229,31 +248,45 @@ impl Deliverer {
 
     /// A core for `name` with its gates in force started at `at`, committed at `commit`, by the seed rule (cond2
     /// design §3.3, reseed).
-    pub(super) fn reseeded(&mut self, name: &str, at: LogPos, commit: Nanos) -> Option<GateRun> {
+    fn reseeded(&mut self, name: &str, at: LogPos, commit: Nanos) -> GateRun {
         let gates = self.gates_in_force(name);
         let mut core = Core::new();
         let r = core.reseed(&gates, core_pos(at), commit, &self.history());
-        if r.is_err() {
-            self.stats.gate_errors += 1;
-            core = Core::new();
-        }
-        let mut run = GateRun::new(core);
-        run.failed = r.is_err();
-        if let Some(routes) = self.view.consumers.get(name) {
-            run.names = routes
-                .gates
-                .iter()
-                .map(|(id, g)| (*id, g.spec.name.clone()))
-                .collect();
-        }
+        self.reseeded_run(name, r.map(|()| core), !gates.is_empty())
+    }
+
+    /// The run of a reseeded core, or of an empty one where the reseed failed; `gated`: a gate was in force.
+    pub(super) fn reseeded_run(
+        &mut self,
+        name: &str,
+        core: Result<Core, crate::gates::CoreError>,
+        gated: bool,
+    ) -> GateRun {
+        let failed = core.is_err();
+        self.stats.gate_errors += u64::from(failed);
+        let mut run = GateRun::new(core.unwrap_or_default());
+        run.failed = failed;
+        run.names = self.gate_names_of(name);
         run.reseeded = run
             .core
             .states()
             .into_iter()
             .map(|(k, (_, set_by))| (k, set_by))
             .collect();
-        self.stats.gates_reseeded += u64::from(!gates.is_empty());
-        Some(run)
+        self.stats.gates_reseeded += u64::from(gated);
+        run
+    }
+
+    /// The names of the gates of `name` in force, by id.
+    pub(super) fn gate_names_of(&self, name: &str) -> BTreeMap<u32, String> {
+        self.view
+            .consumers
+            .get(name)
+            .map(|r| {
+                let gates = r.gates.iter();
+                gates.map(|(id, g)| (*id, g.spec.name.clone())).collect()
+            })
+            .unwrap_or_default()
     }
 
     /// At a take (`docs/api.md` `Store::consumer`): the first in this run replays from the checkpoint or reseeds
@@ -289,11 +322,9 @@ impl Deliverer {
             .consumers
             .get(name)
             .is_some_and(|rt| rt.gate_saved.is_some() || rt.checkpoint.is_some());
-        if (in_force || saved) && !has {
-            let run = self.gate_resume(name, ctx);
-            if let Some(rt) = self.consumers.get_mut(name) {
-                rt.gates = run;
-            }
+        if (in_force || saved) && !has && !self.gate_starting(name) {
+            let attach = self.attach(name, ctx);
+            self.gate_attach(name, attach);
         }
     }
 
@@ -311,7 +342,7 @@ impl Deliverer {
             && self
                 .consumers
                 .get(&r.consumer)
-                .is_some_and(|rt| rt.attached && rt.gates.is_none())
+                .is_some_and(|rt| rt.attached && rt.gates.is_none() && rt.gate_start.is_none())
         {
             // An empty core just before the watch: the resume point until a checkpoint is written (design §4.4).
             let empty = Snapshot::empty(Frontier {
@@ -330,22 +361,24 @@ impl Deliverer {
         if let Feed::Routing(r) = feed
             && let (RouteOp::Watch, Some(g)) = (r.op, &r.gate)
             && let Some(spec) = &g.spec
-            && let Some(run) = self
-                .consumers
-                .get_mut(&r.consumer)
-                .and_then(|rt| rt.gates.as_mut())
+            && let Some(rt) = self.consumers.get_mut(&r.consumer)
         {
-            run.names.insert(g.id, spec.name.clone());
+            if let Some(run) = rt.gates.as_mut() {
+                run.names.insert(g.id, spec.name.clone());
+            } else if let Some(start) = rt.gate_start.as_mut() {
+                start.names.insert(g.id, spec.name.clone());
+            }
         }
         if let Feed::Routing(_) = feed {
             *names = self.gate_names();
         }
         for name in names.iter() {
+            // One starting may come to read any series.
             let reads = |s| {
-                self.consumers
-                    .get(name)
-                    .and_then(|rt| rt.gates.as_ref())
-                    .is_some_and(|run| run.core.reads(s))
+                self.consumers.get(name).is_some_and(|rt| {
+                    rt.gate_start.is_some()
+                        || rt.gates.as_ref().is_some_and(|run| run.core.reads(s))
+                })
             };
             let body = match feed {
                 Feed::Fact(f, outranked) if reads(f.series) => Body::Fact {
@@ -376,26 +409,31 @@ impl Deliverer {
                 position: core_pos(p),
                 body,
             };
-            #[cfg(test)]
-            let fail = self.gate_fail_at == Some(p);
-            self.gate_call(name, (p, commit), |core, h| {
-                #[cfg(test)]
-                if fail {
-                    return Err(crate::gates::CoreError::Id(ConditionId(u32::MAX)));
-                }
-                core.apply_batch(commit, std::slice::from_ref(&item), h)
-            });
+            self.gate_feed(name, (p, commit, item));
         }
+    }
+
+    /// Judges one item for `name`, here and now.
+    pub(super) fn gate_judge(&mut self, name: &str, (p, commit, item): &Row, placed: Placed) {
+        #[cfg(test)]
+        let fail = self.gate_fail_at == Some(*p);
+        self.gate_call(name, (*p, *commit), placed, |core, h| {
+            #[cfg(test)]
+            if fail {
+                return Err(crate::gates::CoreError::Id(ConditionId(u32::MAX)));
+            }
+            core.apply_batch(*commit, std::slice::from_ref(item), h)
+        });
     }
 
     /// Before a batch's items: each run with nothing unconfirmed takes `pre` afresh, so the snapshot held for its
     /// next transition is at most a batch behind its judgement (design §4.3; a replay from it stays short, step 5).
     pub(super) fn gate_batch(&mut self) {
         for rt in self.consumers.values_mut().filter(|rt| rt.attached) {
-            if let Some(run) = rt.gates.as_mut()
-                && run.held.is_none()
+            if rt.gate_start.is_none()
+                && let Some(run) = rt.gates.as_mut()
             {
-                run.pre = Some(run.core.snapshot());
+                run.renew();
             }
         }
     }
@@ -406,18 +444,31 @@ impl Deliverer {
         if !self.gating() {
             return;
         }
-        let Some((f, p)) = self.floor(ctx) else {
+        let Some(floor) = self.gate_floor_now(ctx) else {
             return;
         };
+        for name in self.gate_names() {
+            self.gate_timers_of(&name, floor, Placed::Last);
+        }
+    }
+
+    /// The instant gate timers fire under now; none while a batch below it is not taken.
+    pub(super) fn gate_floor_now(&mut self, ctx: &Ctx<'_>) -> Option<Nanos> {
+        let (f, p) = self.floor(ctx)?;
         if self.head < p {
-            return;
+            return None;
         }
         self.gate_floor = Some(f);
-        let names = self.gate_names();
-        for name in names {
-            let at = (self.head, self.last_commit_time);
-            self.gate_call(&name, at, |core, h| core.advance(f, h));
+        Some(f)
+    }
+
+    /// Fires the timers of one consumer due by `floor`; none while its gates are being started.
+    pub(super) fn gate_timers_of(&mut self, name: &str, floor: Nanos, placed: Placed) {
+        if self.gate_starting(name) {
+            return;
         }
+        let at = (self.head, self.last_commit_time);
+        self.gate_call(name, at, placed, |core, h| core.advance(floor, h));
     }
 
     /// How long the `kvik-deliver` thread may wait before a gate timer is due (design §4.2 Wake).
@@ -426,6 +477,7 @@ impl Deliverer {
         let due = self
             .consumers
             .values()
+            .filter(|rt| rt.gate_start.is_none())
             .filter_map(|rt| rt.gates.as_ref()?.core.next_due())
             .min()?;
         let ns = u64::try_from(due.saturating_sub(floor)).unwrap_or(0);
@@ -436,13 +488,13 @@ impl Deliverer {
     pub(super) fn gating(&self) -> bool {
         self.consumers
             .values()
-            .any(|rt| rt.attached && rt.gates.is_some())
+            .any(|rt| rt.attached && (rt.gates.is_some() || rt.gate_start.is_some()))
     }
 
     pub(super) fn gate_names(&self) -> Vec<String> {
         self.consumers
             .iter()
-            .filter(|(_, rt)| rt.attached && rt.gates.is_some())
+            .filter(|(_, rt)| rt.attached && (rt.gates.is_some() || rt.gate_start.is_some()))
             .map(|(n, _)| n.clone())
             .collect()
     }
@@ -454,6 +506,7 @@ impl Deliverer {
         &mut self,
         name: &str,
         at: (LogPos, Nanos),
+        placed: Placed,
         f: impl FnOnce(
             &mut Core,
             &dyn crate::gates::History,
@@ -471,12 +524,12 @@ impl Deliverer {
                     rt.gates = Some(run);
                 }
                 for t in ts {
-                    self.gate_emit(name, t);
+                    self.gate_emit(name, t, placed);
                 }
             }
             Err(_) => {
                 self.stats.gate_errors += 1;
-                let mut fresh = self.reseeded(name, at.0, at.1).expect("a run");
+                let mut fresh = self.reseeded(name, at.0, at.1);
                 fresh.seen = run.seen;
                 fresh.names.extend(run.names);
                 fresh.outstanding = run.outstanding;
@@ -487,17 +540,25 @@ impl Deliverer {
                 fresh.restart = run.restart;
                 fresh.quiet = true;
                 fresh.failed = true;
+                // What is queued reaches the item, or the head for one judged after it.
+                let queued = match placed {
+                    Placed::Last => at.0,
+                    Placed::ById => at.0.max(self.head),
+                };
                 if let Some(rt) = self.consumers.get_mut(name) {
                     rt.gates = Some(fresh);
-                    rt.behind.get_or_insert(next(at.0));
+                    rt.behind.get_or_insert(next(queued));
                 }
             }
         }
     }
 
     /// A transition judged for `name`: queued live, deferred while it is behind, or counted while quiet.
-    fn gate_emit(&mut self, name: &str, t: MTransition) {
+    pub(super) fn gate_emit(&mut self, name: &str, t: MTransition, placed: Placed) {
         let capacity = self.capacity;
+        if placed == Placed::ById && self.gate_emit_late(name, &t) {
+            return;
+        }
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
@@ -670,7 +731,7 @@ fn push_outstanding(run: &mut GateRun, t: MTransition) {
 }
 
 /// Queues a live transition at its place by position among the deliveries not yet handed out.
-fn enqueue(rt: &mut super::Rt, t: MTransition, replayed: bool) {
+pub(super) fn enqueue(rt: &mut super::Rt, t: MTransition, replayed: bool) {
     let i = rt
         .queue
         .iter()

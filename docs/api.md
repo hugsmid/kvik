@@ -454,7 +454,8 @@ while let Some(d) = consumer.next().await {
     consumer.confirm(d.id).await?;            // advances the durable cursor
 }
 pub struct ResyncPart { pub cause: ResyncCause /* Resume | ResetPoint | GenerationChanged | CursorBehindLog | NoCursor */,
-    pub forget_above: Option<Position>,       // Some at a reset point: drop every position above it
+    pub forget_above: Option<Position>,       // Some at a reset point: drop every position above it; for a gate's
+                                              // consumer it may be below its own cursor (Gates)
     pub part: u32, pub last: bool,            // a resync is 1..n deliveries
     pub funnels: Vec<FunnelState> }           // at most 256 per part; empty unless it ends a resume or is NoCursor
 pub struct FunnelState { pub funnel: FunnelId, pub series: SeriesId, pub live: Live, pub condition: Option<ConditionState> }
@@ -559,8 +560,16 @@ consumer that watched and stopped before its first cursor write has no cursor fi
 start, so its start transitions never arrive and the resync carries their states. A reset point after the checkpoint (a recovery entry, a lost
 range) is met during the replay: the transitions before it are replayed, every instance is seeded again where it lies with no transition,
 and the replay goes on; the resync at the reset point carries `forget_above`, and the consumer forgets transition ids
-with `at` above it (Q-1140, Q-2170). The model backend replays without bound (Q-2085) and judges a reset point the
-same way.
+with `at` above it (Q-1140, Q-2170). A loss recorded at or below the checkpoint since it was written, on the same boot or
+another, is a reset point too, though the consumer's cursor is past it: nothing is replayed, the gates are rebuilt from
+the facts that are left, counted `gates_reseeded`, and a resync of cause `ResetPoint` (or the `Resume` that ends the
+resume, when nothing follows the cursor) comes before the facts after the cursor, with `forget_above` below the loss.
+Its position is the cursor, or the last batch left when the tail of the log is lost and that is lower. It comes again
+until it is confirmed, then not again (Q-13653 to Q-13658). On the durable backend a `watch` returns once its gate is
+judged, so its start transition is ready then, and a consumer's take once its gates are rebuilt. A window's look-back,
+and a take's replay or reseed, are judged beside the writer: emits and other consumers go on meanwhile, while this
+consumer's deliveries above the watch, and any resync, wait for it (Q-13449, Q-13802). The model backend replays without bound (Q-2085) and judges
+a reset point the same way.
 ```rust
 let id = consumer.watch("bathroom-humidity", Gate::levels(Input::value(humidity), [
         Level::above(70.0).clear(65.0).hold_up(Duration::from_secs(120)),
@@ -591,7 +600,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 | Inputs | `Input::value(series)` or, under `.each`, the series-free `Input::value_each()`; `Input::window(series, width, aggregate)` (series-free `window_each(width, aggregate)` under `.each`; naming a series and `.each` together is refused, `GateError::Selector`) with `.min_coverage(thousandths)` (0 to 1,000, default 500) and `.cadence(d)` (default 1 s). A series by id or by name; a name resolves when the routing entry commits. |
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
-| Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint) nothing is replayed, counted as `transitions_not_replayed`. |
+| Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). A judgement that reaches a fact in a released segment (a window, the look-back at a watch, a future fact not yet in effect) is made without it, live or replayed: the transitions, their ids and the states in `gates` can then differ (Q-13410). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint), or from a checkpoint in a released segment (Q-13407), nothing is replayed and the resync alone carries the states, `set_by` `None`, counted as `transitions_not_replayed`. |
 | Limits and errors | 4,096 gates per consumer, 65,536 per store. New errors: `ConsumerError::Gate(GateError)` with `GateError` { `Levels`, `Set`, `Deadband`, `Duration`, `Coverage`, `Selector`, `Pattern(PatternError)`, `Name`, `NameInUse`, `NoSuchGate`, `TooMany` } (Q-1581); `set_by` is `None` after a reseed (Q-1392). Constants `MAX_GATES_PER_CONSUMER`, `MAX_GATES_PER_STORE`, `MAX_GATE_LEVELS`, `MAX_GATE_MEMBERS`, `MAX_GATE_INSTANCES`, `MAX_GATE_NAME`, `MAX_GATE_DURATION`. |
 | Raw series | A consumer watching raw series receives at attach and after a restart each watched series' latest value with its event time; deliveries carry event time (built with the public API, conditions step 3, Q-1140). |
 
@@ -1149,10 +1158,10 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               evaluations without every fact they rest on, delivered or not */, regions_unread /* damaged regions a
 //               consumer's read of the log met beyond those the open passed over */, transitions_not_delivered
 //               /* gate and condition transitions judged during a catch-up and not delivered, below */, gates_reseeded /* starts whose gates
-//               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
-//               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
-//               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
-//               Q-1143 */, window_folds, window_units, window_bytes /* window folds held, funnels' and gates' */, window_reopens
+//               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` or
+//               from a checkpoint in a released segment */, checkpoint_mismatch /* checkpoint instances dropped or gates
+//               reseeded at a resume */, gate_errors /* gate judgements rebuilt after a failed read */, instances_refused
+//               /* series a full `Each` refused, Q-1143 */, window_folds, window_units, window_bytes /* window folds held, funnels' and gates' */, window_reopens
 //               /* reads of the deliverer's facts by funnel window evaluations (Q-9852) */, window_shed /* folds shed to stay within
 //               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are

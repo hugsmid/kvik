@@ -5,11 +5,14 @@ Q-8153. One `Each` window gate (60 s average, 1 s cadence) over 256 gauge series
 
 | Build | Path taken | Attach to first delivery |
 |---|---|---|
-| release, 4 cores, warm files | resync (the span is past the replay bound): every instance seeded at the head | 0.09 s |
+| release, 4 cores, warm files | resync at the end of the catch-up, in the run that watched | 0.17 to 0.18 s, three runs |
 
-The first delivery is the resume's resync, so this measures the seed of 256 window folds, not a replay of 24 h of
-ticks. Every instance reported `Unknown` there (the gauge's staleness leaves the minute window below its coverage);
-the run checks speed, not values. Measured with `kvik/tests/gate_window_measure.rs` (`--ignored --nocapture`).
+The consumer is taken again in the same run, so its gates were judged with each `emit` while it was away and the take
+neither replays nor seeds them: the time is that of the catch-up from its cursor. Judging a gate's start off the
+writer's lock (Q-13449) did not move it: the build before gave 0.16 to 0.19 s. Every instance reported `Unknown` there
+(the gauge's staleness leaves the minute window below its coverage); the run checks speed, not values. Measured with
+`kvik/tests/gate_window_measure.rs` (`--ignored --nocapture`). A first figure, 0.09 s, was taken on an earlier build
+and is not comparable.
 
-Warm files are the intended case: an attach follows a consumer's absence within a running store, whose files are
-resident. A cold-cache row was not measured.
+A take in a new run, by replay and by reseed, is in [gate-seed-cost.md](gate-seed-cost.md) for thirty gates, on a cold
+page cache too.

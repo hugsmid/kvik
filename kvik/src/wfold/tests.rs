@@ -8,6 +8,8 @@ use kvik_tree as kt;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
+mod middle;
+
 pub(super) const T0: Nanos = 1_800_000_000 * SECOND + 17 * SECOND;
 pub(super) const CAP: Nanos = 24 * HOUR;
 

@@ -1215,8 +1215,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   (0, 20), now 5,000)`, `02010000 000000001400000000000000 8813000000000000 0000000000000000`.
 - **Gate checkpoint**, block type `0x31` in a cursor file: a consumer's gates engine at a frontier, from which its
   judgement resumes (`spec.md` §6 Gates, Resume). Body, packed, little-endian: `through` (12 bytes, the last position
-  applied), `now` `i64` (the commit-clock instant reached), instance count `u32`, series count `u32`, reserved
-  `u32` zero; then each instance in `(gate, series)` order, strictly increasing: gate id `u32`, series id `u32`,
+  applied), `now` `i64` (the commit-clock instant reached), instance count `u32`, series count `u32`, `lost`
+  `u32`; then each instance in `(gate, series)` order, strictly increasing: gate id `u32`, series id `u32`,
   `set_by` (a gate point of tag 1 whose third byte, otherwise zero, is 1 when a reseed set the instance and no
   transition has moved it since: the id is the start id no delivery carried, and a resync reports none (Q-2160)),
   `crossed` `u16` (a bit per boundary), pending count `u8` (at most 16), state tag
@@ -1228,9 +1228,16 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   `i64` if bit 1, then if bit 0 the live fact: `t` `i64`, position 12 bytes, revision `u64` if bit 3, its value. A
   value is a tag `u8` then: 0 none, 1 an `f64`, finite, 2 a boolean byte 0 or 1, 3 a length `u8` and that many
   bytes of UTF-8 (a named state or text). Facts ahead of `now` are not held: they are read again from the log at a
-  restore. A body that breaks any of these rules, or has bytes left over, is invalid, and is read as a torn block
-  is (the end of the file), not as a version refusal; nothing is allocated from a count before it is checked against
-  the body. A write that carries a checkpoint appends `[0x31][0x30]` in one write
+  restore. `lost` is the number of distinct lost-range records (A.14) that begin at or below `through`, saturating,
+  and whose facts the state leaves out: those recorded when the process that wrote it started, counted as a tree
+  root's `lost` is (`format-tree.md` T.12) but for the positions live compacted files serve, which are not lost: a
+  range they serve whole is not counted, and one they serve in its lower part begins above it (Q-13655). A start that
+  finds another number recorded, more or fewer, does not resume from the checkpoint (`spec.md` §6 Gates, Resume;
+  Q-13653). It was reserved and written zero before: a zero over a recorded loss is a difference like any other
+  (Q-13656), and a build from before it reads a block with another value as a torn one and takes the state before it.
+  A body that breaks any of these rules, or has bytes left over, is invalid, and is read as a torn block is (the end
+  of the file), not as a version refusal; nothing is allocated from a count before it is checked against the body. A
+  write that carries a checkpoint appends `[0x31][0x30]` in one write
   and one `sync_data`. The file's state is the last valid `0x30` block **and** the last valid `0x31` block; a torn
   `0x31` leaves the previous pair, a torn `0x30` after a valid `0x31` leaves the new checkpoint under the previous
   cursor block (both are exact resume points). A `0x30` block with a gate cursor and no valid `0x31` before it is

@@ -9,7 +9,7 @@ use kvik_log::entries::{Entry, RouteOp, Routing, Selection, consumer_name_ok};
 
 use super::deliver::Hub;
 use super::routing::{add_change, emits_in, funnel_out};
-use super::{Emitted, Queued, Writer, lock};
+use super::{Emitted, LogAck, Queued, Writer, lock};
 use crate::backend::Error;
 use crate::consume::{Delivery, DeliveryId, Funnel, FunnelId, Select, Start};
 use crate::error::EmitError;
@@ -104,9 +104,10 @@ impl Writer {
         &self,
         d: &mut super::ingest::Decider,
         change: Routing,
-    ) -> Result<(), Error> {
-        self.commit_entry_held(d, Entry::Routing(Box::new(change)))?;
-        self.write_registry_file()
+    ) -> Result<LogAck, Error> {
+        let ack = self.commit_entry_held(d, Entry::Routing(Box::new(change)))?;
+        self.write_registry_file()?;
+        Ok(ack)
     }
 
     /// Writes the cursor files that are due; a failure turns the store read-only.
@@ -172,6 +173,7 @@ impl Writer {
         drop(d);
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
+        let mut starter = hub.starter(name);
         let r = hub.run(|dl, c| {
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
@@ -181,6 +183,8 @@ impl Writer {
         })?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeSetUp);
+        starter.judge(None);
+        drop(starter);
         self.flush(r)
     }
 

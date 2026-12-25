@@ -103,10 +103,11 @@ fn checkpoint() -> impl Strategy<Value = Checkpoint> {
     (
         pos(),
         any::<i64>(),
+        any::<u32>(),
         prop::collection::vec(instance(), 0..6),
         prop::collection::vec(series(), 0..6),
     )
-        .prop_map(|(through, now, mut instances, mut series)| {
+        .prop_map(|(through, now, lost, mut instances, mut series)| {
             instances.sort_by_key(|i| (i.gate, i.series));
             instances.dedup_by_key(|i| (i.gate, i.series));
             series.sort_by_key(|s| s.series);
@@ -114,6 +115,7 @@ fn checkpoint() -> impl Strategy<Value = Checkpoint> {
             Checkpoint {
                 through,
                 now,
+                lost,
                 instances,
                 series,
             }
@@ -159,6 +161,7 @@ proptest! {
         let body = encode_checkpoint(&Checkpoint {
             through: Position::default(),
             now: 0,
+            lost: 0,
             instances: Vec::new(),
             series: Vec::new(),
         })

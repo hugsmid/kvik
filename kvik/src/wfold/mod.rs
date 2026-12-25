@@ -4,6 +4,9 @@
 //! fold. Readings it does not hold come from a [`Source`]. Parameters are fixed at creation: a registry change of the
 //! series drops the fold.
 
+mod middle;
+#[cfg(test)]
+pub(crate) mod present;
 mod units;
 
 #[cfg(test)]
@@ -13,11 +16,18 @@ mod node_tests;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
+
 use crate::fold::{self, Reading};
+use kvik_model::registry::Timing;
 use kvik_model::summary::Params;
 use kvik_model::types::{HOUR, MINUTE, Nanos, QUARTER};
 use kvik_tree as kt;
-use units::{Coalesce, Unit, edit, minute_floor, minutes, node_bytes, reading_bytes};
+use middle::{Middle, Parts};
+#[cfg(test)]
+use present::SEED_UNITS;
+use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
 
 /// Widest narrow fold: the recent window's span.
 pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
@@ -26,8 +36,8 @@ pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
 /// an interval series is asked for an interval length where that is longer.
 pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
 
-/// Clean minutes a seed gathers before it merges them, so that a window of years never holds a node a minute.
-const SEED_UNITS: usize = 8 * 60;
+/// Readings behind an interval series' window that its fold keeps before it drops them together.
+const GONE: usize = 64;
 
 /// Where a fold gets readings it does not hold: current, not bad quality, strictly increasing `t`.
 pub(crate) trait Source {
@@ -74,10 +84,9 @@ pub(crate) struct Fold {
     partial: bool,
     /// Contiguous, from the minute holding the last start through the minute holding the last `now`; empty for an
     /// interval series.
-    units: Vec<Unit>,
-    /// The merge of the units between the first and the last; held only while they are clean, folded and coalesced,
-    /// and unchanged since (Q-12757).
-    middle: Option<kt::Node>,
+    units: VecDeque<Unit>,
+    /// The merge of the units between the first and the last; for an interval series, of its readings wholly inside.
+    middle: Middle,
     /// Readings at or after the units' end; for an interval series every reading from the last start's reach.
     ahead: Vec<Reading>,
     /// The last reading before the first unit, unless `before_dirty`.
@@ -88,6 +97,9 @@ pub(crate) struct Fold {
     seed_peak: usize,
     #[cfg(test)]
     unit_peak: usize,
+    /// The fold as it was before Q-13449, in place of this one: the oracle of the gates' tests.
+    #[cfg(test)]
+    present: Option<Box<present::Fold>>,
 }
 
 impl Fold {
@@ -102,8 +114,8 @@ impl Fold {
             coalesce: Coalesce::default(),
             seeded: false,
             partial: false,
-            units: Vec::new(),
-            middle: None,
+            units: VecDeque::new(),
+            middle: Middle::default(),
             ahead: Vec::new(),
             before: None,
             before_dirty: false,
@@ -112,6 +124,8 @@ impl Fold {
             seed_peak: 0,
             #[cfg(test)]
             unit_peak: 0,
+            #[cfg(test)]
+            present: present::on().then(|| Box::new(present::Fold::new(series, params, width))),
         }
     }
 
@@ -132,21 +146,24 @@ impl Fold {
     /// A fact of the series was taken, withdrawn or outranked at `t`: `r` is the reading now current there, `None`
     /// when no usable reading is.
     pub(crate) fn touched(&mut self, t: Nanos, r: Option<&Reading>) {
+        #[cfg(test)]
+        if let Some(p) = &mut self.present {
+            return p.touched(t, r);
+        }
         if !self.seeded {
             return;
         }
-        let (lo, hi) = match (self.units.first(), self.units.last()) {
+        let (lo, hi) = match (self.units.front(), self.units.back()) {
             (Some(a), Some(b)) => (a.start, b.end),
             _ => (Nanos::MIN, Nanos::MIN),
         };
         if self.interval() || t >= hi {
             edit(&mut self.ahead, t, r);
+            self.middle.touched(t);
         } else if t >= lo {
             let i = self.units.partition_point(|u| u.end <= t);
             self.units[i].edit(t, r);
-            if i > 0 && i + 1 < self.units.len() {
-                self.middle = None;
-            }
+            self.middle.touched(t);
         } else if !self.before_dirty {
             // only a later reading or a change of the held one can alter the last reading before `lo`.
             let held = self.before.as_ref().map(|b| b.0);
@@ -163,8 +180,8 @@ impl Fold {
     pub(crate) fn reset(&mut self) {
         self.seeded = false;
         self.partial = false;
-        self.units = Vec::new();
-        self.middle = None;
+        self.units = VecDeque::new();
+        self.middle.clear();
         self.ahead = Vec::new();
         self.before = None;
         self.before_dirty = false;
@@ -172,6 +189,10 @@ impl Fold {
 
     /// The §6 window `[now − width, now)` with credit limit `now`. `now` never decreases between calls.
     pub(crate) fn node(&mut self, now: Nanos, src: &mut dyn Source) -> Evaluated {
+        #[cfg(test)]
+        if let Some(p) = &mut self.present {
+            return p.node(now, src);
+        }
         debug_assert!(now >= self.last_now, "now never decreases");
         self.last_now = now;
         let start = now.saturating_sub(self.width);
@@ -217,9 +238,46 @@ impl Fold {
             self.ahead = held;
             self.seeded = true;
         }
-        let keep = self.ahead.partition_point(|(t, _)| *t < reach);
-        self.ahead.drain(..keep);
-        fold::interval_window(&self.params, &self.ahead, start, now, now)
+        let gone = self.ahead.partition_point(|(t, _)| *t < reach);
+        // Left in place until they are many, so that a wide window does not move every reading at each step.
+        if gone >= GONE || gone * 2 >= self.ahead.len() {
+            self.ahead.drain(..gone);
+        }
+        self.credit(start, now)
+    }
+
+    /// [`fold::interval_window`] of `[start, now)` at `now`: the readings an edge cuts credited one by one, as there,
+    /// the others from their merge.
+    fn credit(&mut self, start: Nanos, now: Nanos) -> kt::Node {
+        let Fold {
+            params,
+            np,
+            ahead,
+            middle,
+            ..
+        } = self;
+        let length = np.interval.expect("an interval series");
+        let head = fold::within(ahead, fold::reach(params, start), start);
+        let inside = fold::within(ahead, start, now);
+        let (whole, tail) =
+            inside.split_at(inside.partition_point(|(t, _)| t.saturating_add(length) <= now));
+        middle.pass(start);
+        let parts = Whole {
+            np,
+            readings: whole,
+        };
+        if !middle.follow(np, &parts) {
+            middle.rebuild(np, &parts);
+        }
+        let observed = params.timing == Timing::Observed;
+        let ready = |r: &&Reading| !observed || params.ready_at(r.0) <= now;
+        let mut n = kt::Node::empty(np.kind, start, start);
+        kt::credit_intervals(np, &mut n, head.iter().filter(ready), start, now);
+        let mut n = middle.after(np, n);
+        kt::credit_intervals(np, &mut n, tail.iter().filter(ready), start, now);
+        n.start = start;
+        n.end = now;
+        n
     }
 
     fn minute_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
@@ -228,86 +286,90 @@ impl Fold {
         if self.seeded {
             self.advance(lo, hi);
         } else {
-            let wide = !self.narrow();
-            let mut units: Vec<Unit> = Vec::new();
-            let mut before = None;
-            // `units[merged..]` may still hold minutes; `merged` lies on an hour's edge, so no hour is left split.
-            let mut merged = 1;
-            let mut at = lo;
-            #[cfg(test)]
-            let mut raw_held = 0;
-            let mut probe = wide.then(|| Probe::new(lo, hi));
-            while at < hi {
-                let to = at.saturating_add(SEED_SPAN).min(hi);
-                let found = probe.as_mut().and_then(|p| p.next_before(to, rd));
-                let to = found.as_ref().map_or(to, |n| n.start);
-                if to > at {
-                    let s = rd.read(at, to);
-                    if at == lo {
-                        before = s.before;
-                    }
-                    let first = units.is_empty();
-                    let mut chunk = minutes(at, to, &s.within);
-                    #[cfg(test)]
-                    {
-                        let held = raw_held + units::raw_readings(&chunk) + s.within.len();
-                        self.seed_peak = self.seed_peak.max(held);
-                        self.unit_peak = self.unit_peak.max(units.len() + chunk.len());
-                    }
-                    // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
-                    // minutes raw (Q-8240).
-                    if wide {
-                        for (i, u) in chunk.iter_mut().enumerate() {
-                            if !(first && i == 0) && u.end != hi {
-                                u.node(&self.np);
-                                u.raw = None;
-                            }
-                        }
-                    }
-                    #[cfg(test)]
-                    {
-                        raw_held += units::raw_readings(&chunk);
-                    }
-                    units.extend(chunk);
-                    at = to;
-                }
-                if let Some(n) = found {
-                    at = n.end;
-                    units.push(Unit::of_node(n));
-                }
-                if wide && at < hi && units.len() >= merged + SEED_UNITS {
-                    let mut tail = units.split_off(merged);
-                    units::coalesce(&self.np, self.coalesce, &mut tail);
-                    units.append(&mut tail);
-                    let hour = units.iter().rposition(|u| u.end - u.start == HOUR);
-                    merged = hour.map_or(merged, |i| i + 1);
-                }
-            }
-            self.units = units;
-            self.ahead = rd.read(hi, Nanos::MAX).within;
-            self.before = before;
-            self.before_dirty = false;
-            self.seeded = true;
+            self.seed(lo, hi, rd);
         }
-        self.reopen_head(lo, rd);
+        let reopened = self.reopen_head(lo, rd);
         if self.before_dirty {
             self.before = rd.read(lo, lo).before;
             self.before_dirty = false;
         }
-        if self.middle.is_none() {
-            self.settle_middle(rd);
-        }
+        self.settle(reopened, rd);
         self.evaluate(start, now)
     }
 
-    /// Reads and folds the units between the first and the last, coalesces them on a wide fold, and merges them.
-    fn settle_middle(&mut self, rd: &mut Reader<'_>) {
+    /// Reads `[lo, hi)` and what lies ahead: a wide fold's hours each into its node, the minutes short of one raw.
+    fn seed(&mut self, lo: Nanos, hi: Nanos, rd: &mut Reader<'_>) {
+        let wide = !self.narrow();
+        let mut units: VecDeque<Unit> = VecDeque::new();
+        let mut probe = wide.then(|| Probe::new(lo, hi));
+        let mut at = lo;
+        while at < hi {
+            // Up to an hour's edge, so that every later range is one hour or the tail short of it.
+            let edge = at.saturating_sub(at.rem_euclid(HOUR)).saturating_add(HOUR);
+            let end = if wide { edge.min(hi) } else { hi };
+            // One unit whatever it comes from, so that a source with few nodes leaves no more of them.
+            let mut hour = (wide && at != lo && end - at == HOUR && end != hi).then(Vec::new);
+            while at < end {
+                let found = probe.as_mut().and_then(|p| p.next_before(end, rd));
+                let to = found.as_ref().map_or(end, |n| n.start);
+                if to > at {
+                    let s = rd.read(at, to);
+                    if at == lo {
+                        self.before = s.before;
+                    }
+                    #[cfg(test)]
+                    {
+                        self.seed_peak = self
+                            .seed_peak
+                            .max(units::raw_readings(&units) + s.within.len());
+                    }
+                    match &mut hour {
+                        Some(h) => h.push(kt::fold(&self.np, at, to, &s.within)),
+                        None => units.extend(minutes(at, to, &s.within)),
+                    }
+                    at = to;
+                }
+                if let Some(n) = found {
+                    at = n.end;
+                    match &mut hour {
+                        Some(h) => h.push(n),
+                        None => units.push_back(Unit::of_node(n)),
+                    }
+                }
+            }
+            if let Some(h) = hour {
+                let n = kt::merge_all(&self.np, end - HOUR, h.iter());
+                units.push_back(Unit::of_node(n));
+            }
+            #[cfg(test)]
+            {
+                self.unit_peak = self.unit_peak.max(units.len());
+            }
+        }
+        self.units = units;
+        self.middle.clear();
+        self.ahead = rd.read(hi, Nanos::MAX).within;
+        self.before_dirty = false;
+        self.seeded = true;
+    }
+
+    /// Folds the units that entered the middle or were touched there, and brings its merge up to them.
+    fn settle(&mut self, reopened: bool, rd: &mut Reader<'_>) {
         let last = self.units.len() - 1;
         if last < 2 {
+            self.middle.clear();
+            return;
+        }
+        self.middle.pass(self.units[1].start);
+        let (from, to) = self.middle.span().unwrap_or((Nanos::MAX, Nanos::MIN));
+        if !reopened && from == self.units[1].start && to == self.units[last].start {
             return;
         }
         let narrow = self.narrow();
-        for u in &mut self.units[1..last] {
+        let lead = self.units.partition_point(|u| u.start < from).min(last);
+        let next = self.units.partition_point(|u| u.end <= to).max(lead);
+        for i in (1..lead).chain(next.max(1)..last) {
+            let u = &mut self.units[i];
             if u.dirty() && !narrow && u.end - u.start > MINUTE {
                 u.node = rd.node(u.start, u.end);
             }
@@ -319,22 +381,14 @@ impl Fold {
                 u.raw = None;
             }
         }
+        // Before coalescing, which could merge a unit already in the merge with one not.
+        let followed = self.middle.follow(&self.np, &Mid(&self.units));
         if !narrow {
-            let mut middle: Vec<Unit> = self.units.drain(1..last).collect();
-            units::coalesce(&self.np, self.coalesce, &mut middle);
-            self.units.splice(1..1, middle);
-            // `bytes()` counts units, not the room a seed from readings grew.
-            if self.units.capacity() > 2 * self.units.len() {
-                self.units.shrink_to_fit();
-            }
+            units::coalesce_ends(&self.np, self.coalesce, &mut self.units);
         }
-        let last = self.units.len() - 1;
-        let middle = &self.units[1..last];
-        self.middle = Some(kt::merge_all(
-            &self.np,
-            middle[0].start,
-            middle.iter().filter_map(|u| u.node.as_ref()),
-        ));
+        if !followed {
+            self.middle.rebuild(&self.np, &Mid(&self.units));
+        }
     }
 
     /// Moves the held span to `[lo, hi)`: units left behind give `before`, minutes entered take their readings from
@@ -356,33 +410,42 @@ impl Fold {
             self.before = Some(r.clone());
             self.before_dirty = false;
         }
-        let from = self.units.last().map_or(lo, |u| u.end);
-        if gone > 0 || from < hi {
-            self.middle = None;
-        }
+        let from = self.units.back().map_or(lo, |u| u.end);
         let k = self.ahead.partition_point(|(t, _)| *t < hi);
         let entered: Vec<Reading> = self.ahead.drain(..k).skip(below).collect();
         self.units.extend(minutes(from, hi, &entered));
     }
 
     /// The minute holding the start is raw: a node there, coalesced or dirty, is read again from `lo`, which also
-    /// refreshes `before`.
-    fn reopen_head(&mut self, lo: Nanos, rd: &mut Reader<'_>) {
+    /// refreshes `before`; whether it was.
+    fn reopen_head(&mut self, lo: Nanos, rd: &mut Reader<'_>) -> bool {
         let head = &self.units[0];
         if head.raw.is_some() {
-            return;
+            return false;
         }
         let end = head.end;
         let s = rd.read(lo, end);
         self.before = s.before;
         self.before_dirty = false;
-        self.units.splice(0..1, minutes(lo, end, &s.within));
-        self.middle = None;
+        self.units.pop_front();
+        for mut u in minutes(lo, end, &s.within).into_iter().rev() {
+            // The merge may hold these minutes from before they were coalesced, so nothing after this folds them.
+            if u.start != lo {
+                u.node(&self.np);
+                u.raw = None;
+            }
+            self.units.push_front(u);
+        }
+        true
     }
 
     fn evaluate(&self, start: Nanos, now: Nanos) -> kt::Node {
         let Fold {
-            np, units, before, ..
+            np,
+            units,
+            middle,
+            before,
+            ..
         } = self;
         let head_raw = units[0].raw.as_deref().expect("the head is raw");
         let prior = fold::before(head_raw, start).or(before.as_ref()).cloned();
@@ -395,11 +458,7 @@ impl Fold {
             let tail = &units[last];
             let tail_raw = tail.raw.as_deref().expect("the tail is raw");
             let tail = kt::fold(np, tail.start, now, fold::within(tail_raw, tail.start, now));
-            let body = match &self.middle {
-                Some(m) => kt::merge(np, &head, m),
-                None => head,
-            };
-            kt::merge(np, &body, &tail)
+            kt::merge(np, &middle.after(np, head), &tail)
         };
         let mut n = kt::with_stretches(np, core, prior.as_ref(), now);
         n.end = now;
@@ -408,9 +467,13 @@ impl Fold {
 
     /// About the bytes held (reading vectors by length), for the deliverer's budget.
     pub(crate) fn bytes(&self) -> usize {
+        #[cfg(test)]
+        if let Some(p) = &self.present {
+            return p.bytes();
+        }
         std::mem::size_of::<Fold>()
             + self.units.iter().map(Unit::bytes).sum::<usize>()
-            + self.middle.as_ref().map_or(0, node_bytes)
+            + self.middle.bytes()
             + self.ahead.iter().map(reading_bytes).sum::<usize>()
             + self.before.as_ref().map_or(0, reading_bytes)
     }
@@ -434,7 +497,67 @@ impl Fold {
 
     /// Units held, raw or as nodes.
     pub(crate) fn units_held(&self) -> usize {
+        #[cfg(test)]
+        if let Some(p) = &self.present {
+            return p.units_held();
+        }
         self.units.len()
+    }
+}
+
+/// The units between the first and the last, all folded.
+struct Mid<'a>(&'a VecDeque<Unit>);
+
+impl Parts for Mid<'_> {
+    fn len(&self) -> usize {
+        self.0.len() - 2
+    }
+
+    fn span(&self, i: usize) -> (Nanos, Nanos) {
+        let u = &self.0[i + 1];
+        (u.start, u.end)
+    }
+
+    fn node(&self, i: usize) -> Cow<'_, kt::Node> {
+        Cow::Borrowed(self.0[i + 1].node.as_ref().expect("folded above"))
+    }
+
+    fn young(&self) -> usize {
+        // From the last hour on, or all when there is none.
+        let last = self.0.len() - 1;
+        match units::after_hours(self.0, 1, last) {
+            after if units::is_hour(&self.0[after - 1]) => after - 2,
+            _ => self.len(),
+        }
+    }
+}
+
+/// Readings of an interval series wholly inside the window, each a unit at its `t`.
+struct Whole<'a> {
+    np: &'a kt::Params,
+    readings: &'a [Reading],
+}
+
+impl Parts for Whole<'_> {
+    fn len(&self) -> usize {
+        self.readings.len()
+    }
+
+    fn span(&self, i: usize) -> (Nanos, Nanos) {
+        let t = self.readings[i].0;
+        (t, t.saturating_add(1))
+    }
+
+    fn node(&self, i: usize) -> Cow<'_, kt::Node> {
+        let (start, end) = self.span(i);
+        let mut n = kt::Node::empty(self.np.kind, start, end);
+        let r = &self.readings[i..=i];
+        kt::credit_intervals(self.np, &mut n, r, start, Nanos::MAX);
+        Cow::Owned(n)
+    }
+
+    fn young(&self) -> usize {
+        self.readings.len() - self.readings.len().min(middle::FRONT) / 4
     }
 }
 
