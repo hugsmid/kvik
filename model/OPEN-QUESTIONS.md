@@ -15843,11 +15843,11 @@ reader has already seen.
 ## Q-13612 — A gate's history over a released prefix (lead)
 Lead, correctness. A gate that is watched anew, or that cannot replay from its checkpoint, starts from the history of its
 series. The deliverer read that history from the log alone, so a series whose newest fact lay in a released segment
-looked as if it had none, and the gate started without its state.
+looked as if it had none, or an older one was taken for it, and the gate started unknown or from the older value.
 **Provisional default (applied).** The history is read from the log above the compacted mark and from the compacted files
 at or below it. A call that reads history reads the manifest once, and opens only the files that may hold a fact it asks
-for. A file that cannot be read fails the read, which counts in
-`gate_errors` and leaves the gates without a state, as a log that cannot be read does; it is never an absent fact.
+for. A file that cannot be read fails the read, which counts in `gate_errors` and leaves the gates without a state, as a
+log that cannot be read does; it is never an absent fact.
 Alternative: the gate starts from the kept log and its first transition says that the state before it is not known.
 **Pinned by.** `released_start/gates.rs`.
 **Settle by.** The first release that can release log segments.
