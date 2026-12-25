@@ -132,7 +132,8 @@ fn a_funnel_window_past_its_limit_is_refused_by_the_durable_backend_only() {
     for b in BACKENDS {
         let (s, _clock) = store_on(b, "edge-funnel-wide");
         let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
-        let plain = block_on(s.define_series(plain("p/g/b"))).unwrap();
+        let sparse = plain("p/g/b").expected_interval(Duration::from_secs(61));
+        let plain = block_on(s.define_series(sparse)).unwrap();
         let c = take(&s, "c");
         let (day, most) = (Operator::rolling(Aggregate::Count, DAY), 400 * DAY);
         assert_eq!(
