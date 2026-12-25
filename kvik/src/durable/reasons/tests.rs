@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use kvik_log::directory::status::StatusFile;
 use kvik_log::directory::{Family, read_latest};
-use kvik_log::writer::StatusContent;
+use kvik_log::writer::{SealHook, StatusContent};
 
 use super::*;
 use crate::config::{CompactionConfig, DiskLow, LogConfig, StoreConfig, TreeConfig};
@@ -447,6 +447,10 @@ fn a_held_deliverer_or_loss_watch_does_not_block_the_hook_which_keeps_its_last_a
             .expect("the hook waited")
     };
     assert_eq!(ask(s.clone()), None, "no loss was ever read");
+    let hook = crate::durable::derived::Hook::over(s.clone());
+    assert_eq!(SealHook::status(&hook), None);
+    let last = hook.stop_status().expect("a clean stop goes unmarked");
+    assert_eq!((last.health, last.partial), (health::OK, true));
     lock(&s.last).losses = Some((
         s.seen(),
         Losses {

@@ -101,12 +101,12 @@ impl Directories {
         self.last_status(halted, synced, now, wall);
     }
 
-    /// Marks a clean stop in one more file, tried once: no other says that the writer shut down (Q-13677).
+    /// Marks a clean stop in one more file, after [`Directories::stop_status`] and tried once: no other says that the
+    /// writer shut down (Q-13677).
     pub(in crate::writer) fn clean_stop(&mut self, synced: Position, now: Duration, wall: i64) {
         if self.status.ended || self.refused.contains(&Family::Status) {
             return;
         }
-        self.backoff.remove(&Work::Status);
         if let Some(content) = self.call(|h| h.stop_status())
             && self.number_status().is_ok()
         {

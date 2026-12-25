@@ -109,6 +109,17 @@ fn a_torn_newest_file_fails_beside_a_valid_older_one() {
     assert!(e.contains("its last status file does not read"), "{e}");
 }
 
+#[test]
+fn a_file_under_another_ones_name_does_not_read() {
+    let f = shut();
+    write(&f.fs, &f, 40, MINUTE, stop::CLEAN, 5 * S).unwrap();
+    let (_, path) = directory::generations(&f.fs, &f.dir, Family::Status).remove(0);
+    f.fs.rename(&path, &path.with_file_name(Family::Status.file_name(41)))
+        .unwrap();
+    let e = reasons(&f).unwrap();
+    assert!(e.contains("its last status file does not read"), "{e}");
+}
+
 /// A writer that shuts down as the lock is looked at: its last file is there once the lock is free.
 #[derive(Debug)]
 struct StopsAtTheLook {
