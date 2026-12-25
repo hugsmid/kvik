@@ -18019,7 +18019,8 @@ fails with `Io`, "a compacted file could not be read over a released prefix", an
 from the manifest, still answers. The writer goes on; a reader already open is Q-13848's.
 **Narrowed by Q-13718.** A run writes a directory at once after a loss, and it serves a new reader. What is left:
 - From the loss until that directory a new reader is refused, as above. The call's search for the times of the facts left
-  is in between (Q-13850).
+  is in between (Q-13850). A store that keeps more sealed log than the reader's allowance refuses it as
+  `DirectoryUnavailable` then, beside a damaged file or not.
 - It is refused for as long as no directory can be written or taken: free space is below the critical mark, the removal
   of the voided ones keeps failing, the run ended its directories (Q-13849, or a lost file is back from its copy), or the
   generation is a restored one, whose registry file is not the whole registry (Q-9020).
@@ -18109,12 +18110,16 @@ Lead, durability. `lost` counts positions, not files, and two files of one run c
 series. One of them is recorded lost, and then the other, whose range lies inside the first's. The count does not grow, so
 a directory written between the two stays valid for a new reader and for the next start, with facts of the second file.
 The state existed before Q-13718 too, with both losses recorded across a restart.
+A second cause has no marker: `lost` counts the positions of `through`'s generation only, so in a restored generation the
+loss of a file wholly of an earlier one leaves every count as it is. No reader and no seeded start takes a directory there
+(Q-9020); lifting that rule has to mark such a loss too.
 **Provisional default (recommended).** The void marker (`format.md` A.18) is made durable before a loss is recorded whose
 first position is already lost; the writer then removes the directories and writes one judged without both files. A marker
 that cannot be made refuses the call as a failed write, with nothing recorded. An append that fails after the marker
 voids the directories for the rest of the run, since the record may be there all the same. Alternative: a count of the
 lost files beside the positions, which is a format change.
 `a_second_file_lost_under_the_same_positions_leaves_no_directory_with_its_entries`,
+`a_loss_under_lost_positions_whose_append_fails_ends_the_directories_of_the_run`,
 `a_crash_at_any_step_after_a_judged_loss_leaves_no_directory_counting_an_unjudged_one`.
 **Settle by.** The format freeze before 1.0.
 
@@ -18158,10 +18163,12 @@ cannot be read, or the call has made 1,024 rounds of at most 64 series each, the
 bound, until the store starts again from the whole kept log; the loss is recorded and the directory written all the
 same. So `latest_t` is never below that of the facts the writer held and has left (Q-13299), and is theirs where they can be read. The search costs, for
 each series of the lost file, the spans back to its newest fact left; for one with none, the index of every live file
-once. Until it ends no directory is written, and a second call waits. Alternative: keep the bound always, which costs
+once, of which the call keeps the series of the lost file alone. Until it ends no directory is written, and a second call waits. Alternative: keep the bound always, which costs
 nothing and leaves a `latest_t` that no fact has.
 `latest_t_and_the_reference_of_a_series_of_a_lost_file_are_those_of_the_facts_left`,
 `a_series_whose_other_file_cannot_be_read_keeps_its_bound_and_the_directory_is_written`,
+`a_listing_from_before_the_log_was_released_keeps_the_bound`, `a_log_whose_mark_is_behind_the_fold_keeps_the_bound`,
+`the_search_for_the_times_left_holds_nothing_of_the_series_the_lost_file_did_not`,
 `facts_folded_while_a_loss_is_judged_are_not_forgotten`, `the_work_of_a_recorded_loss_follows_the_series_of_the_file`.
 **Settle by.** The next review of a seeded start.
 

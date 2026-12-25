@@ -1653,7 +1653,8 @@ more, follow the last one's `through`, sealed or not (Q-12706, Q-12896), and oth
 a clean shutdown, after the last mark sync, through what the deliverer took, when more than 65,536 positions follow the
 last one's `through` or when the last one was written under another reset stamp (Q-12456; so the next start's seed is
 near the head, `spec.md` §3 Order of a start), and at once, at the last one's `through` too, when the entries were judged
-again after a file is recorded lost (Q-13718); so between writes they stay at most 32 MiB, and while a due write waits
+again after a file is recorded lost (Q-13718); so between writes they stay at most 32 MiB, but for a call that records
+a file lost, during which none is written until its search for the facts left ends (Q-13850), and while a due write waits
 for the mark sync (or for the deliverer to take the batches) at most 32 MiB plus the seals since. A start whose reset
 gave the mark a new stamp copies the series directory it kept under that stamp before the open returns, the write time
 (`created_at`) and the entries unchanged (Q-12707): a reader takes only a directory of the mark's stamp. None is copied
