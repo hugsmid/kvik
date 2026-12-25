@@ -173,10 +173,7 @@ fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded()
     let refusal = |p: &Pair, role: usize| {
         let f = p.file(role);
         let path = final_path(Path::new(DIR), f.generation, f.file_id);
-        format!(
-            "{} could not be read over a released prefix",
-            path.display()
-        )
+        format!("I/O on {path:?}: it could not be read over a released prefix")
     };
     p.damage(TWO);
     p.check(TWO);
