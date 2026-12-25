@@ -592,6 +592,9 @@ enum Damage {
     /// From this share, in 1/65,536, of the segment to its end.
     End(u16, Fill),
     Header,
+    /// The header and what follows it, up to this share of the batches: the seal still reads. In fixed cases only, as
+    /// a reader that kept the segment's index does not miss a batch it needs no fact of.
+    Head(u16),
     /// The whole file.
     Missing,
 }
@@ -721,7 +724,19 @@ fn check(damages: &[(usize, Damage)], ends: [u64; 2], part: usize) {
         match d {
             Damage::End(at, fill) => log.damage(n, len * u64::from(at) / 65_536, fill),
             Damage::Header if len >= 64 && shows => log.spoil_header(n),
-            Damage::Header => {}
+            Damage::Head(at) if len >= 64 && shows => {
+                let id = SegmentIdentity {
+                    store_id: STORE_ID,
+                    file_id: n.file_id,
+                    generation: n.generation,
+                };
+                let seal = scan(&log.bytes(n), &id, ScanLimit::End).unwrap().seal;
+                let batches = seal.map_or(len, |s| s.start) - 64;
+                let to = 65 + (batches - 1) * u64::from(at) / 65_535;
+                let ones = vec![0xff; to as usize];
+                log.fs.poke(&log_path(&n.to_string()), 0, &ones);
+            }
+            Damage::Header | Damage::Head(_) => {}
             Damage::Missing => log.remove(n),
         }
     }
@@ -780,6 +795,23 @@ fn lasts() -> [u64; 2] {
 fn the_last_two_segments_of_a_generation_damaged_whole_past_its_restored_end_lose_nothing() {
     let whole = Damage::End(0, Fill::Ones);
     check(&[(4, whole), (3, whole)], [5, 0], 1);
+}
+
+/// The middle one keeps its trailer.
+#[test]
+fn three_segments_of_an_older_generation_that_read_nothing_are_one_loss_to_a_lookup() {
+    let whole = Damage::End(0, Fill::Ones);
+    let middle = Damage::Head(u16::MAX);
+    check(&[(1, whole), (2, middle), (3, whole)], lasts(), 1);
+}
+
+/// The reader kept what it read of the segment before the damage.
+#[test]
+fn a_loss_at_the_head_of_an_older_segment_is_one_loss_to_a_lookup_that_kept_the_one_before_it() {
+    for at in [0, u16::MAX] {
+        let trailer = Damage::End(u16::MAX, Fill::Ones);
+        check(&[(1, trailer), (2, Damage::Head(at))], lasts(), 1);
+    }
 }
 
 proptest! {

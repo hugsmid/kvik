@@ -101,20 +101,15 @@ impl Fs for Failing {
     }
 }
 
-#[test]
-fn a_lookup_judges_a_kept_end_again_after_a_judgement_of_it_failed() {
-    let mut r = awaiting();
-    r.pass_seal_interval();
-    r.write_facts(1);
-    assert_eq!(r.mark().file_id, 3);
-    r.fs.remove_file(&r.segment(2).1).unwrap();
+/// A reader that cannot open the manifest while the flag is set.
+fn failing(r: &Rig) -> (LogReader, Arc<AtomicBool>) {
     let fail = Arc::new(AtomicBool::new(false));
     let fs = Failing {
         inner: r.fs.clone(),
         path: dir().join("MANIFEST"),
         fail: Arc::clone(&fail),
     };
-    let mut reader = LogReader::open(ReaderConfig::new(
+    let reader = LogReader::open(ReaderConfig::new(
         dir(),
         Arc::new(fs),
         r.clock.clone(),
@@ -122,6 +117,17 @@ fn a_lookup_judges_a_kept_end_again_after_a_judgement_of_it_failed() {
         [99; 16],
     ))
     .unwrap();
+    (reader, fail)
+}
+
+#[test]
+fn a_lookup_judges_a_kept_end_again_after_a_judgement_of_it_failed() {
+    let mut r = awaiting();
+    r.pass_seal_interval();
+    r.write_facts(1);
+    assert_eq!(r.mark().file_id, 3);
+    r.fs.remove_file(&r.segment(2).1).unwrap();
+    let (mut reader, fail) = failing(&r);
     let kept = without(&r.acked, (10, 11));
     assert_eq!(look_up(&mut reader, &[]), (kept.clone(), false));
     fail.store(true, Ordering::SeqCst);
@@ -167,6 +173,15 @@ fn damage_and_read(
         let spans = [&seen.spans[..], known].concat();
         let taken = look_up(reader, &spans);
         assert!(taken == (facts, true), "dead {dead:?} {seen:?}");
+    }
+    let mut reader = r.reader();
+    for k in 0..seen.spans.len() {
+        let mut less = seen.spans.clone();
+        less.remove(k);
+        assert!(
+            !look_up(&mut reader, &less).1,
+            "{k}: dead {dead:?} {seen:?}"
+        );
     }
     seen
 }
@@ -225,4 +240,82 @@ proptest! {
         };
         prop_assert_eq!(of_facts(then), of_facts(again.named()), "{:?} then {:?}", report, after);
     }
+}
+
+/// Segment 1, whose trailer is damaged, holds position 1, and position 2 is at the damaged head of segment 2: the
+/// reader that kept what it read of segment 1 before the damage is asked for the same spans as a new one.
+#[test]
+fn a_loss_at_the_head_of_a_segment_is_one_loss_to_a_lookup_that_kept_the_segment_before_it() {
+    let shapes: Vec<Shape> = vec![(vec![1], false), (vec![1], true), (vec![1], false)];
+    let header = Place {
+        length: Some(65),
+        ..place_of(1, true)
+    };
+    let end = Place {
+        at: u16::MAX,
+        fill: Fill::Zeros,
+        ..place_of(0, false)
+    };
+    check(&shapes, &[header, end], false, false);
+    // Neither batch of segment 2 reads; its trailer does.
+    let batches = Place {
+        length: Some(249),
+        ..header
+    };
+    check(&shapes, &[batches, end], false, false);
+    // Segment 2 is the mark's.
+    let shapes: Vec<Shape> = vec![(vec![1], true), (vec![1], false)];
+    check(&shapes, &[header, end], false, false);
+}
+
+#[test]
+fn a_lookup_that_cannot_judge_a_loss_at_the_head_of_a_segment_is_incomplete() {
+    let r = written(
+        &[(vec![1], false), (vec![1], true), (vec![1], false)],
+        false,
+    );
+    let (mut reader, fail) = failing(&r);
+    let every_lost = |_, _, _| true;
+    let mut whole = || {
+        let found = reader.lookup(&every(), &every_lost).unwrap();
+        found.complete.iter().all(|&c| c)
+    };
+    assert!(whole());
+    let end = layout(&r, 1).pop().unwrap().end;
+    damage(&r, 1, (end, u64::MAX), Fill::Zeros);
+    damage(&r, 2, (0, HEADER + 1), Fill::Ones);
+    fail.store(true, Ordering::SeqCst);
+    assert!(!whole());
+    fail.store(false, Ordering::SeqCst);
+    assert!(whole());
+}
+
+/// The middle one keeps its trailer.
+#[test]
+fn a_lookup_is_complete_with_the_spans_a_pass_named_over_three_segments_that_read_nothing() {
+    let shapes: Vec<Shape> = vec![
+        (vec![1], false),
+        (vec![1], false),
+        (vec![1], true),
+        (vec![1], false),
+    ];
+    let header = Place {
+        length: Some(249),
+        ..place_of(1, true)
+    };
+    let places = [header, place_of(0, true), place_of(2, true)];
+    check(&shapes, &places, false, false);
+}
+
+/// Segment 1 lost its seal and no position, segment 2 is whole.
+#[test]
+fn a_segment_that_reads_nothing_after_a_whole_one_is_lost_at_its_own_end_whatever_lies_before_them()
+{
+    let shapes: Vec<Shape> = vec![(vec![1], true); 4];
+    let seal = Place {
+        at: u16::MAX,
+        fill: Fill::Zeros,
+        ..place_of(0, false)
+    };
+    check(&shapes, &[seal, place_of(2, true)], false, false);
 }
