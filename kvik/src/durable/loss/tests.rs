@@ -75,7 +75,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
 }
 
 #[test]
-fn an_open_ended_region_is_closed_at_the_next_batch_of_the_part_and_its_report_kept_wide() {
+fn an_open_ended_region_and_its_report_end_before_the_next_batch_of_the_part() {
     let mut f = Finder::default();
     let found = f.apply(
         &[batch(1, 2), region(100, Some(2), None), batch(5, 1)],
@@ -83,8 +83,15 @@ fn an_open_ended_region_is_closed_at_the_next_batch_of_the_part_and_its_report_k
     );
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].closed, (at(3), at(4)));
-    assert_eq!(found[0].report.last, Some(Position::new(0, MARK.sequence)));
+    assert_eq!(found[0].report.last, Some(Position::new(0, 4)));
     assert_eq!((found[0].file_id, found[0].span), (1, (100, 164)));
+}
+
+#[test]
+fn an_open_ended_region_directly_before_the_next_batch_of_the_part_is_no_loss() {
+    let mut f = Finder::default();
+    let events = [batch(1, 2), region(200, Some(2), None), batch(3, 1)];
+    assert!(f.apply(&events, MARK).is_empty());
 }
 
 #[test]
@@ -239,13 +246,9 @@ fn closed_ranges_are_handed_out_once_per_reader_and_an_empty_one_or_a_region_met
     let (mut a, mut b) = (0, 0);
     latch.note(&[find(5, 6)]);
     assert_eq!(latch.closed_since(&mut a), vec![(at(5), at(6))]);
-    let mut f = Finder::default();
-    let empty = f.apply(
-        &[batch(1, 2), region(200, Some(2), None), batch(3, 1)],
-        MARK,
-    );
-    assert!(empty[0].closed.0 > empty[0].closed.1);
-    latch.note(&empty);
+    let mut empty = find(20, 20);
+    empty.closed = (at(20), at(19));
+    latch.note(&[empty]);
     latch.note(&[find(9, 9)]);
     assert_eq!(latch.closed_since(&mut a), vec![(at(9), at(9))]);
     latch.note(&[find(9, 9)]);
@@ -344,18 +347,10 @@ fn the_watchs_reports_taken_in_parts_equal_a_full_reads_and_it_keeps_no_segment_
 fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_closed_range() {
     let mut f = Finder::default();
     let latch = Latch::default();
-    let found = f.apply(
-        &[
-            batch(1, 2),
-            region(100, Some(2), None),
-            batch(5, 1),
-            batch(6, 2),
-        ],
-        at(7),
-    );
+    let found = f.apply(&[batch(1, 2), region(100, Some(2), None)], at(7));
     latch.note(&found);
-    assert_eq!(found[0].closed, (at(3), at(4)));
     assert_eq!(found[0].report.last, Some(Position::new(0, 7)));
+    assert!(f.apply(&[batch(5, 1), batch(6, 2)], at(7)).is_empty());
     let tail = ReadEvent::Corruption {
         file_id: 2,
         generation: 0,

@@ -769,6 +769,16 @@ pub(super) fn compare(
             w.kill();
         }
     }
+    compare_on(&w, order, later, start_back)
+}
+
+/// [`compare`] on the files `w`, its store shut, leaves.
+pub(super) fn compare_on(
+    w: &World,
+    order: ScanOrder,
+    later: &[(u32, i64, u8, u8, bool)],
+    start_back: i64,
+) -> Result<Reach, TestCaseError> {
     let at = w.clock.wall().0;
     let start_at = at.saturating_sub(start_back * S);
     let whole = observe(&w.fs, &w.dir, w.boot, at, true, order, later, start_at);
