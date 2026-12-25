@@ -297,6 +297,8 @@ struct Rt {
     /// `changes` at the confirmation of a resync carrying `forget_above`, until a write that covers it is synced:
     /// nothing further is delivered meanwhile.
     closing: Option<u64>,
+    /// The log could not sync the mark past its state, nor ever will: its file is not written again.
+    refused: bool,
     last_write: Option<i64>,
     /// The gate cursor the cursor file holds (field 4), for a consumer whose gates are not judged in this run.
     gate_saved: Option<kvik_log::cursor::GateCursor>,

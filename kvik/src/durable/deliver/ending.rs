@@ -96,7 +96,7 @@ impl Deliverer {
             return false;
         };
         if rt.closing.is_some() {
-            return writing;
+            return writing && !rt.refused;
         }
         let full = rt.gate.is_some() || rt.unconfirmed.len() >= self.capacity;
         if full && (!rt.queue.is_empty() || rt.behind.is_some()) {

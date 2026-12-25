@@ -199,6 +199,9 @@ impl Deliverer {
                 if matches!(e, CursorError::File(_)) {
                     self.failed = true;
                     self.wake_all = true;
+                } else if let Some(rt) = self.consumers.get_mut(&job.state.consumer) {
+                    rt.refused = true;
+                    self.changed(&job.state.consumer);
                 }
                 return Err(e);
             }
