@@ -7,6 +7,9 @@ use super::loss::{losses, three_batches};
 use super::rebuild::{bytes, damage_batch, found, names, now, restated, restatements, sha};
 use super::*;
 
+/// How often one start's clock moves by [`RETRY`].
+const MOVES: u32 = 55;
+
 /// Where a crash can leave the segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum At {
@@ -31,10 +34,11 @@ fn before_the_rebuild(base: &Rig, id: &[u8; 16]) -> usize {
     at.unwrap().saturating_sub(12)
 }
 
+/// The same files under a clock of its own: clones of one share its time.
 fn twin(base: &Rig) -> Rig {
     Rig {
         fs: base.fs.snapshot(),
-        clock: base.clock.clone(),
+        clock: ManualClock::new(base.clock.wall()),
         dir: base.dir.clone(),
     }
 }
@@ -80,8 +84,14 @@ fn crashed(base: &Rig, id: &[u8; 16], d: &FileDescription, old: &[u8], n: usize)
         assert_eq!(r.fs.read(&kept).unwrap(), old, "after {n}");
     }
     let w = r.open(Job::ReleaseOff);
+    // Under an hour in all, or a merge falls due beside the shutdown; ever slower, so that some are left for a back-off
+    // met late.
+    let (start, mut moved) = (Instant::now(), 0);
     r.until("rebuilt and compacted", || {
-        r.clock.advance(RETRY);
+        if moved < MOVES && start.elapsed() >= Duration::from_millis(8) * (moved * moved) {
+            r.clock.advance(RETRY);
+            moved += 1;
+        }
         restated(&r, id) == 1 && r.caught_up(id)
     });
     w.shutdown().unwrap();

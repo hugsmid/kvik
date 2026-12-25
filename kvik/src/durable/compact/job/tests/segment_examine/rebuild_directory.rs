@@ -20,8 +20,15 @@ enum Lost {
     Tail,
 }
 
-/// A store with a sealed segment of three batches or more between two others, every one listed, shut down.
+/// A store with a sealed segment of three batches or more between two others, every one listed, shut down; made again
+/// where the seal timer cut that segment short.
 fn between(name: &str) -> (Rig, [u8; 16], FileDescription) {
+    (0..20)
+        .find_map(|_| tried(name))
+        .expect("the timer cut every middle segment")
+}
+
+fn tried(name: &str) -> Option<(Rig, [u8; 16], FileDescription)> {
     let r = rig(name);
     let w = r.open(Job::ListOnly);
     let id = w.store_id;
@@ -37,9 +44,9 @@ fn between(name: &str) -> (Rig, [u8; 16], FileDescription) {
     let mut all: Vec<_> = c.live().map(|e| e.description.clone()).collect();
     all.sort_by_key(|d| d.file_id);
     let d = all.swap_remove(1);
-    assert!(batches(&r, id, &d).len() >= 3);
+    let whole = batches(&r, id, &d).len() >= 3;
     w.shutdown().unwrap();
-    (r, id, d)
+    whole.then_some((r, id, d))
 }
 
 /// Damages the batch at `at` of `d` and gives its positions.
