@@ -89,10 +89,6 @@ impl Compactor {
             // Q-7710: no run, retire or release follows in this process run (A1.3).
             return self.stop();
         }
-        if matches!(did, Ok(Did::KeptAside)) {
-            // Health names it by its new name; where the log cannot be listed, by the old one until the next look.
-            let _ = self.sealed_now();
-        }
         let again = match did {
             Ok(Did::Read | Did::Recorded(_) | Did::Unlinked(_) | Did::KeptAside) => Duration::ZERO,
             Ok(Did::Nothing | Did::Held(_) | Did::Faulted) | Err(_) => RETRY,
