@@ -78,6 +78,17 @@ impl VerifyRow {
         }
     }
 
+    /// Leaves the row ok whatever its own checks found, with that or `found` as the detail, and `why`: the file's bytes
+    /// are not the only holders of its facts (Q-13548).
+    pub(crate) fn excuse(&mut self, clause: &str, found: &str, why: &str) {
+        if self.result == ResultKind::Ok {
+            self.clause = clause.to_owned();
+            self.detail = found.to_owned();
+        }
+        self.result = ResultKind::Ok;
+        self.detail = format!("{}; {why}", self.detail);
+    }
+
     /// An error found before the row's current one, so it replaces it.
     pub(crate) fn fail_ahead(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
         self.result = ResultKind::Error;

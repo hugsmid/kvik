@@ -15,8 +15,33 @@ use derived::{check_chunk_indexes, check_derived, check_label_parts, check_tree_
 
 use super::{CompactedInfo, LogSegmentInfo, ResultKind, StoreSummary, VerifyRow};
 
+/// What `super::checks::holders` found, for a row's detail.
+fn held(files: Option<String>) -> String {
+    match files {
+        Some(files) => {
+            format!("its positions are in live compacted files or recorded as lost: {files}")
+        }
+        None => "its positions are all recorded as lost".to_owned(),
+    }
+}
+
+const WRONG_HASH: &str = "SHA-256 disagrees with MANIFEST 0x22 record";
+
+/// Notes each listed segment whose bytes are not those listed but whose positions are all held elsewhere. Before the
+/// checks across files, whose findings on the row stand: a gap before a segment is not in its listed range.
+fn excuse_held_segments(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
+    for seg in &summary.log_segments {
+        if let Some(files) = super::checks::damaged_but_held(summary, seg)
+            && let Some(row) = rows.get_mut(&seg.path)
+        {
+            row.excuse("A.14", WRONG_HASH, &held(files));
+        }
+    }
+}
+
 /// Runs all cross-file consistency checks and updates rows in place.
 pub(crate) fn verify(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
+    excuse_held_segments(rows, summary);
     check_log_continuity(rows, summary);
     check_mark_consistency(rows, summary);
     check_manifest_consistency(rows, summary);
@@ -245,16 +270,15 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
             manifest_kind::LOG_SEGMENT => {
                 manifest_kvl.insert((desc.generation, desc.file_id));
                 let rel = format!("log/{:08x}-{:016x}.kvl", desc.generation, desc.file_id);
+                let holders = || super::checks::holders(&man.catalogue, desc);
                 if let Some(seg) = local_kvl.get(&(desc.generation, desc.file_id)) {
                     if let Some(h) = seg.sha256
                         && h != desc.hash
                         && let Some(row) = rows.get_mut(&seg.path)
                     {
-                        row.fail(
-                            ResultKind::Error,
-                            "A.14",
-                            "SHA-256 disagrees with MANIFEST 0x22 record",
-                        );
+                        if holders().is_none() {
+                            row.fail(ResultKind::Error, "A.14", WRONG_HASH);
+                        }
                     } else if let (Some(first), Some(last)) =
                         (seg.first_sequence, seg.last_sequence)
                         && desc.range != Some(((seg.generation, first), (seg.generation, last)))
@@ -280,11 +304,17 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
                                 first.1, last.1
                             ),
                         ),
-                        None => r.fail(
-                            ResultKind::Error,
-                            "A.14",
-                            "listed as live on hot tier in MANIFEST but missing on disk",
-                        ),
+                        // Losses alone do not say why the file is gone (Q-13548).
+                        None => match holders().flatten() {
+                            Some(files) => {
+                                r.excuse("A.14", "missing on disk", &held(Some(files)));
+                            }
+                            None => r.fail(
+                                ResultKind::Error,
+                                "A.14",
+                                "listed as live on hot tier in MANIFEST but missing on disk",
+                            ),
+                        },
                     }
                     rows.entry(rel).or_insert(r);
                 }

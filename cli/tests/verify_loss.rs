@@ -564,6 +564,99 @@ fn a_missing_listed_segment_fails_when_losses_in_the_bucket_leave_a_position_out
     }
 }
 
+fn log_loss(first: u64, last: u64) -> LostRange {
+    LostRange {
+        identity: (0, first),
+        first: (0, first),
+        last: (0, last),
+        file_id: 1,
+        offset: 64,
+        length: 128,
+        cause: LossCause::Corruption,
+        boot_id: BOOT_ID,
+        id_floor: 1,
+        time_before: Some(T0),
+        time_after: Some(T0 + 60 * S),
+        extends: false,
+        stamp: None,
+        positions: None,
+    }
+}
+
+const KVL1: &str = "log/00000000-0000000000000001.kvl";
+const KVL2: &str = "log/00000000-0000000000000002.kvl";
+
+/// Flips a byte of the first batch of the segment `rel`.
+fn damage(g: &GoldenStore, rel: &str) {
+    let mut bytes = g.read(rel);
+    bytes[kvik_log::header::HEADER_LEN + 40] ^= 0xFF;
+    g.write(rel, &bytes);
+}
+
+/// Segment 1 holds positions 1 to 3 and live compacted file 1 the facts at 2 and 3; position 1 is recorded lost
+/// if `lost`.
+fn held_by_a_file(lost: bool) -> GoldenStore {
+    let g = GoldenStore::new();
+    if lost {
+        let mut man = g.read("MANIFEST");
+        let epoch = kvik_log::manifest::read_manifest(&man, &STORE_ID)
+            .unwrap()
+            .last_epoch()
+            + 1;
+        let body = ManBody::LostRange(log_loss(1, 1));
+        man.extend_from_slice(&ManRecord::new(epoch, 0, T0, body).encode().unwrap());
+        g.write("MANIFEST", &man);
+    }
+    g
+}
+
+#[test]
+fn a_damaged_or_missing_segment_whose_positions_are_held_elsewhere_is_a_note() {
+    let kvc = "00000000-0000000000000001.kvc";
+    for (gone, held) in [(false, true), (true, true), (false, false), (true, false)] {
+        let g = held_by_a_file(held);
+        if gone {
+            g.remove(KVL1);
+        } else {
+            damage(&g, KVL1);
+        }
+        let (out, ok) = verify(&g);
+        let (_, result, clause, detail) = find_row(&out, KVL1);
+        assert_eq!(result == "ok", held, "{out}");
+        assert_eq!(ok, held, "{out}");
+        assert_eq!(detail.contains(kvc), held, "{detail}");
+        if gone {
+            assert_eq!(clause, "A.14", "{out}");
+            assert!(detail.contains("missing on disk"), "{detail}");
+        }
+    }
+    // Recorded losses name every position of segment 2: its other bytes no longer matter.
+    let g = store_over(&[false; 4], 0, &[(4, 7)]);
+    damage(&g, KVL2);
+    let (out, ok) = verify(&g);
+    let (_, result, _, detail) = seg2_row(&out);
+    assert_eq!(result, "ok", "{out}");
+    assert!(detail.contains("all recorded as lost"), "{detail}");
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_damaged_segment_with_a_position_nothing_holds_is_an_error() {
+    for losses in [&[][..], &[(4, 6)], &[(4, 4)], &[(5, 7)]] {
+        let g = store_over(&[false; 4], 0, losses);
+        damage(&g, KVL2);
+        let (out, ok) = verify(&g);
+        assert_eq!(seg2_row(&out).1, "error", "{losses:?} {out}");
+        assert!(!ok, "{out}");
+    }
+    // Position 4 lies between the segments, outside the range listed for the second.
+    let g = store_over(&[true, false, false, false], 0, &[(5, 7)]);
+    damage(&g, KVL2);
+    let (out, ok) = verify(&g);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+    assert!(!ok, "{out}");
+}
+
 /// Maximal runs of damaged batches as position ranges.
 fn runs(damaged: &[bool]) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = Vec::new();

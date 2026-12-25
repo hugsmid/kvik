@@ -66,7 +66,8 @@ use chunk::*;
 use control::*;
 use derived::*;
 pub(crate) use loss::{
-    merged_bucket_losses, merged_log_ranges, resolve_loss_faults, torn_tail_covered,
+    damaged_but_held, holders, merged_bucket_losses, merged_log_ranges, resolve_loss_faults,
+    torn_tail_covered,
 };
 use segment::*;
 use tree::*;

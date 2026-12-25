@@ -17989,7 +17989,12 @@ clears the row, so `verify` would fail for ever over a loss the store has record
 where they touch, cover the segment's whole range. Any other missing listed file fails. A segment that had a damaged
 region recorded under cause 1 before it was lost fails still: cause 1 says what was wrong inside a file, not that the
 file is gone.
-Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verify_bucket_loss.rs`.
+A listed segment, missing or with other bytes than the manifest lists, passes as well once sound live compacted files hold
+every position that no loss names, as its facts are then safe without it (the rule by which its upload is given up,
+Q-13889); with other bytes, also where losses of any cause name them all. `verify` had no other end for such a store
+before the segment's release.
+Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`,
+`a_damaged_or_missing_segment_whose_positions_are_held_elsewhere_is_a_note`, `cli/tests/verify_bucket_loss.rs`.
 **Settle by.** The interface freeze before 1.0.
 
 ## Q-13549 — What `kvik restore` says of files the backup lost (lead)

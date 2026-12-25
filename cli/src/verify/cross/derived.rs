@@ -20,6 +20,8 @@ pub(super) fn check_derived(rows: &mut BTreeMap<String, VerifyRow>, summary: &St
                 .log_segments
                 .iter()
                 .find(|s| s.generation == sr.generation && s.file_id == sr.file_id && s.sealed)
+                // Damaged, and noted as that: the record is of what was sealed.
+                .filter(|s| crate::verify::checks::damaged_but_held(summary, s).is_none())
             {
                 let seq_match = seg.first_sequence == Some(sr.first_sequence)
                     && seg.last_sequence == Some(sr.last_sequence);
