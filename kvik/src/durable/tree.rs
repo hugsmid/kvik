@@ -4,6 +4,8 @@
 pub(crate) mod blocks;
 #[cfg(test)]
 mod bound_tests;
+#[cfg(test)]
+mod charge_tests;
 pub(crate) mod dirty;
 #[cfg(test)]
 mod drop_tests;

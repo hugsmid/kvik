@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
+use kvik_log::writer::share::MOST_CHARGED;
 use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
@@ -136,7 +137,8 @@ pub(crate) struct InHand {
     pub(crate) began: Duration,
     /// Steps it has run in.
     pub(crate) steps: u32,
-    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`] (M6).
+    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`] (M6); see
+    /// [`InHand::ran`].
     pub(crate) unit: Duration,
     stopping: bool,
     #[cfg(feature = "unstable-tree-gauges")]
@@ -159,6 +161,14 @@ impl InHand {
             stopping,
             #[cfg(feature = "unstable-tree-gauges")]
             gauge: super::super::gauge::Task::new(what, stopping),
+        }
+    }
+
+    /// Takes in a unit that took `took`. One over [`MOST_CHARGED`] spans a jump of the clock and says nothing of the
+    /// units to come (Q-13733).
+    pub(crate) fn ran(&mut self, took: Duration) {
+        if took <= MOST_CHARGED {
+            self.unit = self.unit.max(took);
         }
     }
 

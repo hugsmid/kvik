@@ -390,6 +390,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13725 | Q-1132, Q-13723 | An estimate over a summary that begins at a lower bound (lead's default, open) |
 | Q-13726 | §8 Restore; Q-13723 | The lower bound of a read in a store with an older generation (lead's default, open) |
 | Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
+| Q-13733 | Q-2550, Q-2650 | What a unit of tree work that spans a jump of the clock counts as (lead's default, open) |
+| Q-13734 | Q-2550, Q-13733 | A jump of the clock inside a unit of the clean shutdown itself (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -6774,6 +6776,7 @@ claim pairs it does not reach). A maintenance pass in hand is abandoned. A check
 stop on a reader already open and near the mark (Q-1950, Q-2580), runs unit by unit (its preparation, one series, its publication) and a unit
 is started only if a unit as long as the longest so far still ends within `CLOSE_WORK` (250 ms); otherwise the
 checkpoint is dropped with its temporary files. Whatever is left is found by the next start's scan, as after a crash.
+Q-13733 amends this: a unit of more than 2 s does not count as the longest.
 **Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
 `a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up`,
 `a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
@@ -7183,7 +7186,7 @@ more (gauges, one run each).
 **Decision.** The wait a step returns, from its start (the maintenance thread measures it from there), is
 `max(work, STEP_WORK) * 100 / duty`, where `work` is the step's measured work: a long unit is followed by a
 proportionally long rest, so the duty holds whatever the unit length. Pinned by a paced test with units of 20 times
-the budget (it took 104 % of the time before the change).
+the budget (it took 104 % of the time before the change). Q-13733 amends this: `work` is 2 s at most.
 
 ## Q-2641 — The fan-out gate against tree catch-up after a bulk load
 Open, raised by the builder with tree-memory step 7.
@@ -7209,7 +7212,8 @@ last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task 
 (600 ms, 1 % of a core; Q-2691); it waits until enough of that work leaves the window. A unit longer than the cap runs
 alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
 1 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (27 CPU-s)
-reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s).
+reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s). Q-13733
+amends this: a step counts as 2 s at most.
 **Settle by.** The reference machine run.
 
 ## Q-2651 — The backfill in bounded units
@@ -18349,3 +18353,21 @@ it can run out of segments though the position lies in one below the floor.
 the lookups above the floor. A time that a segment of the summary decides is still answered with no listing. Pinned as
 `position_at_below_the_floor_equals_the_listing`.
 **Settle by.** With Q-12938.
+
+## Q-13733 — What a unit of tree work that spans a jump of the clock counts as (lead)
+Lead, tree. A process frozen inside a unit (a paused container, a virtual machine's snapshot) measures the pause as
+work. The job then rested 20 times the pause, and a clean stop dropped its checkpoint, as no unit that long fits
+`CLOSE_WORK`.
+**Provisional default.** A step is charged 2 s at most (`MOST_CHARGED`, as Q-11655 has it for the maintenance share),
+for its rest and for the cap over a minute. A unit of more than 2 s leaves the task's longest unit as it was: counted as
+2 s it would still refuse the stop, whose budget is 250 ms, and hold the job at one step a minute. The cost: on a disk
+whose units really take more than 2 s, a stop may run one of them before it gives up. Pinned in
+`kvik/src/durable/tree/charge_tests.rs`.
+**Settle by.** The reference machine run.
+
+## Q-13734 — A jump of the clock inside a unit of the clean shutdown itself (lead)
+Lead, tree. The process can also be frozen in the stopping step.
+**Provisional default.** The stop's own budget is not charged by Q-13733: the unit that jumped uses it up and the
+checkpoint is dropped, unless that unit was its last. Otherwise a failing disk would leave the close without an end. The
+next start's scan catches up. Pinned as `a_stop_still_abandons_a_checkpoint_whose_own_unit_passes_close_work`.
+**Settle by.** With Q-13733.

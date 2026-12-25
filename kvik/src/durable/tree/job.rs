@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use kvik_log::manifest::LostRange;
+use kvik_log::writer::share::MOST_CHARGED;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
@@ -354,7 +355,7 @@ impl Job {
                 break;
             }
         }
-        let spent = budget.spent(self.work_now());
+        let spent = budget.spent(self.work_now()).min(MOST_CHARGED);
         if !spent.is_zero() {
             st.recent.push_back((now, spent));
         }
@@ -374,7 +375,7 @@ impl Job {
         let mut h = st.task.take().expect("a task in hand");
         let t0 = self.work_now();
         let out = self.unit(st, &mut h, now);
-        h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+        h.ran(self.work_now().saturating_sub(t0));
         match out {
             Ok(Unit::More) => {
                 st.task = Some(h);
@@ -434,7 +435,7 @@ impl Job {
             }
             let t0 = self.work_now();
             let out = self.unit(st, &mut h, now);
-            h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+            h.ran(self.work_now().saturating_sub(t0));
             match out {
                 Ok(Unit::More) => {}
                 Ok(Unit::Done) => {
