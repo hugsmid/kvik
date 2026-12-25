@@ -58,6 +58,7 @@ mod control;
 mod derived;
 mod loss;
 mod segment;
+mod stray;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -157,6 +158,14 @@ pub(crate) fn verify_file(
     summary: &mut StoreSummary,
 ) -> VerifyRow {
     let mut row = VerifyRow::ok(rel, kind.label());
+    if let Some(orig) = stray::sibling(fs, store, rel, &kind, summary) {
+        row.fail(
+            ResultKind::Warning,
+            "A.12",
+            format!("stray file: an identical copy of {orig}"),
+        );
+        return row;
+    }
     match kind {
         FileKind::Store => unreachable!(),
         FileKind::Lock

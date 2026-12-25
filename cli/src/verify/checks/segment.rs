@@ -22,12 +22,9 @@ pub(super) fn verify_log_segment(
             return;
         }
     };
-    if let Some(orig) = copy_of_sealed_segment(fs, store, &bytes, generation, file_id) {
-        row.fail(
-            ResultKind::Warning,
-            "A.12",
-            format!("byte copy of {orig}; a writer sets it aside, a reader reads the original"),
-        );
+    if let Some(detail) = stray::segment(fs, store, &bytes, (generation, file_id, sealed), summary)
+    {
+        row.fail(ResultKind::Warning, "A.12", detail);
         return;
     }
     let hdr = match check_header(
@@ -766,22 +763,4 @@ pub(super) fn map_body_error(e: BodyError, default: &'static str) -> (&'static s
         BodyError::Invalid(c) => (default, format!("invalid content: {c:?}")),
         BodyError::NonCanonical => (default, "non-canonical block content".to_owned()),
     }
-}
-
-/// format.md A.12 (Q-4162): a segment whose header names another sealed segment, with equal
-/// bytes and a header that agrees with its own name, is a copy, not a refusal.
-fn copy_of_sealed_segment(
-    fs: &dyn Fs,
-    store: &Path,
-    bytes: &[u8],
-    generation: u32,
-    file_id: u64,
-) -> Option<String> {
-    let h = FileHeader::decode(bytes.get(..HEADER_LEN)?)?;
-    if h.kind != hdr_kind::LOG_SEGMENT || (h.generation, h.file_id) == (generation, file_id) {
-        return None;
-    }
-    let orig = format!("log/{:08x}-{:016x}.kvl", h.generation, h.file_id);
-    let other = read_file(fs, &store.join(&orig), MAX_SEGMENT_FILE).ok()?;
-    (other == bytes).then_some(orig)
 }

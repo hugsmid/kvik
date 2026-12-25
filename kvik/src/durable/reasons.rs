@@ -160,6 +160,7 @@ impl Sources {
                 out.push(u);
             }
         }
+        out.extend(r.latch.stray_reasons());
         out.extend(losses.open);
         out.extend(lock(&r.acks).suspect_reason(&r.repair, r.env.clock.wall().0));
         out.extend(losses.error.map(|error| Reason::LossesUnknown { error }));
@@ -367,6 +368,7 @@ fn code(r: &Reason) -> Option<u16> {
         Reason::TreeBehind { .. } => reason::TREE_BEHIND,
         Reason::CompactionBehind { .. } => reason::COMPACTION_BEHIND,
         Reason::CompactedFileDamaged { .. } => reason::COMPACTED_FILE_DAMAGED,
+        Reason::StrayFile { .. } => reason::STRAY_FILE,
         Reason::Superseded { .. } => return None,
         Reason::Other { .. } | Reason::ClockSkew(_) => reason::OTHER,
     })

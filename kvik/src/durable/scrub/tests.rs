@@ -601,6 +601,36 @@ fn unlisted_counts_sealed_segments_no_record_names() {
 }
 
 #[test]
+fn unlisted_leaves_out_copies_which_are_named_as_strays() {
+    let mut r = Rig::new("unlisted-stray");
+    let store_id = [7; 16];
+    let new = kvik_log::store::NewStore {
+        store_id,
+        created_at: 0,
+        site_zone: "Etc/UTC".into(),
+        tzdata: "2026a".into(),
+        software: "test".into(),
+    };
+    kvik_log::store::StoreDir::open(Arc::new(r.fs.clone()), &r.dir, Some(&new)).unwrap();
+    r.add(seg(1), 100);
+    let segment = kvik_log::header::FileHeader::new(kind::LOG_SEGMENT, 1, 7, 0, store_id).encode();
+    for file_id in [7, 8] {
+        let f = r.fs.open(&r.path(seg(file_id)), OpenMode::CreateNew);
+        f.unwrap().write_at(&segment, 0).unwrap();
+    }
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 1);
+    let named = r.latch.stray_reasons();
+    let copy = r.path(seg(8));
+    let copy = copy.file_name().unwrap().to_str().unwrap();
+    assert!(
+        matches!(&named[..], [Reason::StrayFile { file }] if file.ends_with(copy)),
+        "{named:?}"
+    );
+}
+
+#[test]
 fn behind_is_how_far_the_next_due_time_is_past_now() {
     let mut r = Rig::new("behind");
     r.add(seg(1), 1_000);

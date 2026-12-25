@@ -118,6 +118,12 @@ pub enum Reason {
         /// How many sealed segments wait behind it.
         waiting: u64,
     },
+    /// An identical copy of a log segment under a further name: the store passes over it and never deletes it. Named
+    /// until the file is found gone (`format.md` A.12; Q-4162, Q-13694).
+    StrayFile {
+        /// Its path in the store directory, with `/` between the parts.
+        file: String,
+    },
     /// A reason from the log that this version does not name, in its debug form; degraded (Q-221 (d)).
     Other {
         /// The log's reason.
@@ -329,6 +335,7 @@ impl fmt::Display for Reason {
                 "segment {file_id} stops the listing; {waiting} sealed segments behind it are not backed up, compacted \
                  or released"
             ),
+            Reason::StrayFile { file } => write!(f, "stray copy of a log segment: {file}"),
             Reason::Other { reason } => write!(f, "log reason {reason}"),
             Reason::ManifestRebuilt { epoch, provisional } => {
                 let how = if *provisional { " provisionally" } else { "" };

@@ -10,10 +10,10 @@ use kvik_files::desc::{FileRef, kind};
 use kvik_files::release::{Clocks, Rules};
 use kvik_files::retire::{Facts, Kept, holders, retire_check};
 use kvik_log::fs::{OpenMode, read_dir_or_absent};
-use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST};
 
 use super::super::super::lock;
+use super::super::super::manifest::listing::sealed_by_catalogue;
 use super::super::super::release::{DeviceReadBack, leases_clear};
 use super::super::final_path;
 use super::super::run::DATA_DIR;
@@ -108,7 +108,7 @@ impl Compactor {
             return (Retired::Waiting(RETRY), None);
         }
         let lease_now = self.lease_now();
-        let Ok(local) = self.local_segments() else {
+        let Ok(local) = self.local_segments(c) else {
             return (Retired::Waiting(RETRY), None);
         };
         let written_at = self.written_at();
@@ -224,23 +224,19 @@ impl Compactor {
         }
     }
 
-    /// Sealed log segments present in the log directory; a listing that fails is an error, never none.
-    pub(super) fn local_segments(&self) -> std::io::Result<BTreeSet<FileRef>> {
-        Ok(read_dir_or_absent(&*self.fs, &self.dir.join(LOG_DIR))?
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|e| SegmentName::parse(&e.name))
-            .filter(|n| n.sealed)
-            .map(|n| FileRef {
-                kind: kind::LOG_SEGMENT,
-                file_id: n.file_id,
-            })
-            .collect())
-    }
-
-    /// As [`Self::local_segments`], `None` when the directory cannot be listed.
-    pub(super) fn listed_segments(&self) -> Option<BTreeSet<FileRef>> {
-        self.local_segments().ok()
+    /// The log's sealed segments present in its directory, no stray among them (format.md A.12); a listing that fails
+    /// is an error, never none.
+    pub(super) fn local_segments(&self, c: &Catalogue) -> std::io::Result<BTreeSet<FileRef>> {
+        let entries = read_dir_or_absent(&*self.fs, &self.dir.join(LOG_DIR))?.unwrap_or_default();
+        Ok(
+            sealed_by_catalogue(&*self.fs, &self.dir, self.store_id, c, entries)
+                .into_iter()
+                .map(|(_, file_id)| FileRef {
+                    kind: kind::LOG_SEGMENT,
+                    file_id,
+                })
+                .collect(),
+        )
     }
 
     /// The `written_at` of every record of the manifest, by epoch.

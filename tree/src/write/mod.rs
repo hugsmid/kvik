@@ -232,7 +232,7 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
+    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
     /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
     /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose count of lost ranges is
@@ -289,7 +289,7 @@ impl TreeFiles {
         };
         let mut kept: Vec<Root> = Vec::new();
         let mut refused: Vec<&String> = Vec::new();
-        for (_, name) in &roots {
+        for (seq, name) in &roots {
             if kept.len() == 2 {
                 break;
             }
@@ -297,7 +297,7 @@ impl TreeFiles {
                 .ok()
                 .and_then(|b| Root::decode(&b).ok());
             match r {
-                Some(r) if valid(&r) => kept.push(r),
+                Some(r) if r.seq == *seq && valid(&r) => kept.push(r),
                 _ => {
                     report.refused += 1;
                     refused.push(name);

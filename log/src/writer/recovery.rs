@@ -19,7 +19,7 @@ use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::manifest::{
     LossCause, LostRange, ManifestError, ManifestRead, RECORD_LOST_RANGE, encode_record,
-    extend_recorded, listed_segments, read_manifest,
+    extend_recorded, listed_segments, read_manifest, released_segments,
 };
 use crate::mark::{
     MARK_LEN, MarkSlot, ResetStamp, SLOT_OFFSETS, encode_mark_file, read_mark, read_slots,
@@ -111,6 +111,8 @@ pub struct StartReport {
     pub deleted: Vec<u64>,
     /// Segments handed over to be sealed again from step 1.
     pub to_seal: Vec<u64>,
+    /// Names under which an identical copy of another sealed segment lies: left where it is and out of the log (A.12).
+    pub strays: Vec<SegmentName>,
 }
 
 /// The state the writer resumes from.
@@ -800,6 +802,7 @@ pub(super) fn start(
         headers_rewritten: Vec::new(),
         deleted: Vec::new(),
         to_seal: Vec::new(),
+        strays: Vec::new(),
     };
     // Step 1: sync the log directory; read the manifest and the mark; scan every unsealed segment.
     let entries = match fs.read_dir(&log_dir) {
@@ -849,16 +852,25 @@ pub(super) fn start(
     sealed.sort();
     // A.12: a misnamed or newer-format segment is refused before any generation mismatch it would also raise.
     let listed = listed_segments(&manifest_bytes, &manifest);
+    let released = released_segments(&manifest_bytes, &manifest);
     let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
-        !listed.contains(&(n.generation, n.file_id))
+        let key = (n.generation, n.file_id);
+        !listed.contains(&key) || released.contains(&key)
     })?;
+    report.strays = sealed
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !check.keeps(n))
+        .collect();
     let mut segs = Vec::new();
     let mut max_id = 0u64;
     for e in entries.iter().filter(|e| !crate::fs::is_side_name(&e.name)) {
         let Some(name) = SegmentName::parse(&e.name) else {
             continue;
         };
-        generation.check(name.generation, name.sealed)?;
+        if !name.sealed || check.keeps(&name) {
+            generation.check(name.generation, name.sealed)?;
+        }
         max_id = max_id.max(name.file_id);
         if !name.sealed {
             segs.push(scan_segment(store, name, log_dir.join(&e.name), false)?);

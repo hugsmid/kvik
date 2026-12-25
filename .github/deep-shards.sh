@@ -83,6 +83,7 @@ kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
 kvik-differential-maintained kvik durable_differential compaction_release_damage_
 kvik-loss-open  kvik  durable_losses_open
+kvik-stray-copies kvik stray_copies_property
 kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
 kvik-edge-values kvik edge_values

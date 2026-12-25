@@ -1072,7 +1072,7 @@ impl DurableReader {
         if super::lost_file::spans(&e.description) {
             return Err(LostRefusal::RangeUnsupported);
         }
-        super::lost_file::check_read_only(fs, &self.dir, &c, &e.description, abandon)
+        super::lost_file::check_read_only(fs, &self.dir, self.store_id, &c, &e.description, abandon)
     }
 
     fn acks(&self) -> super::acks::Acks {

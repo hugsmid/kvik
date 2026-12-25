@@ -212,6 +212,13 @@ impl LogReader {
                     read_part(&mut scratch.bytes, &*f, from.offset, len, whole, head_held)
                         .map_err(io_err(&path))?;
                 }
+                // Nothing of a copy may become where the pass stands: the walk by file id meets it again (Q-12820).
+                if resumed.is_none()
+                    && file_id != mark.file_id
+                    && self.passes_over(n, &scratch.bytes)?
+                {
+                    continue;
+                }
                 if resumed.is_none()
                     && let Some(gap) = self.gap_before(view, n, &scratch.bytes)?
                 {
@@ -471,7 +478,7 @@ impl LogReader {
         };
         // Recovery deletes only segments holding no batch in use (Q-951), so one gone below the mark is missing, unless
         // recorded losses hold all of it (Q-13146).
-        if self.open_segment(last.segment)?.is_none()
+        if !self.stands(last.segment.file_id, last.segment.generation)?
             && !self.lost_up_to_next(view.recent.range(keep..), last.segment, above, mark)?
         {
             return Err(ReaderError::SegmentMissing {

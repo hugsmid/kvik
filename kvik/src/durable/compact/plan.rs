@@ -2,7 +2,7 @@
 //! C(g), up to `run_bytes`, never skipping one. A listed segment absent from `log/` is a candidate without a seal, so
 //! it stalls the planner rather than being passed (Q-1522).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -77,11 +77,11 @@ pub(crate) fn candidates(
     dir: &Path,
     store_id: &[u8; 16],
 ) -> io::Result<Vec<Candidate>> {
-    let listed = listed(fs, dir, store_id)?;
+    let (listed, unreleased) = listed(fs, dir, store_id)?;
     let log = dir.join(LOG_DIR);
-    let keys = listed.keys().copied().collect();
-    let mut names =
-        super::super::manifest::listing::sealed_in_log_listed(fs, dir, *store_id, &keys)?;
+    let sealed =
+        super::super::manifest::listing::sealed_in_log_listed(fs, dir, *store_id, &unreleased)?;
+    let mut names = sealed.kept;
     names.extend(listed.keys());
     Ok(names
         .into_iter()
@@ -95,7 +95,10 @@ pub(crate) fn candidates(
             Candidate {
                 generation,
                 file_id,
-                seal: read_trailer(fs, &path),
+                // A stray under a released name is not the segment (format.md A.12).
+                seal: (!sealed.strays.contains(&(generation, file_id)))
+                    .then(|| read_trailer(fs, &path))
+                    .flatten(),
                 path,
                 listed: listed.contains_key(&(generation, file_id)),
                 range: listed.get(&(generation, file_id)).copied().flatten(),
@@ -108,22 +111,32 @@ pub(crate) fn candidates(
 /// Each listed segment's generation and `file_id`, with its first and last sequence where its description gives them.
 type Listed = BTreeMap<(u32, u64), Option<(u64, u64)>>;
 
-/// The segments the manifest lists, each with the sequence range its `0x22` description gives.
-fn listed(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> io::Result<Listed> {
+/// The segments the manifest lists, each with the sequence range its `0x22` description gives, and those of them no
+/// record releases.
+fn listed(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+) -> io::Result<(Listed, BTreeSet<(u32, u64)>)> {
     let f = match fs.open(&dir.join(MANIFEST), OpenMode::Read) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
     };
     let bytes = kvik_log::manifest::read_open(&*f)?;
-    let mut out: Listed = read_manifest(&bytes, store_id)
-        .map(|read| listed_segments(&bytes, &read))
+    let read = read_manifest(&bytes, store_id).ok();
+    let mut out: Listed = read
+        .as_ref()
+        .map(|read| listed_segments(&bytes, read))
         .unwrap_or_default()
         .into_iter()
         .map(|k| (k, None))
         .collect();
+    let unreleased = read
+        .map(|read| super::super::manifest::listing::listed_unreleased(&bytes, &read))
+        .unwrap_or_default();
     let Ok(image) = kvik_files::image::read(&bytes, store_id) else {
-        return Ok(out);
+        return Ok((out, unreleased));
     };
     for r in image.records() {
         let Body::Sealed(descs) = &r.body else {
@@ -138,7 +151,7 @@ fn listed(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> io::Result<Listed> {
             }
         }
     }
-    Ok(out)
+    Ok((out, unreleased))
 }
 
 /// The next run: `done` holds C(g) per generation; a run takes at least one segment and stops once its inputs reach

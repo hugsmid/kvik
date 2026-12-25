@@ -49,6 +49,8 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Copies of a log segment the latest look at the log directory found, by the name they lie under (Q-13694).
+    strays: std::collections::BTreeSet<(u32, u64)>,
     /// Rung at each new mark, while a backup is attached: its thread repairs the file.
     bell: Option<Arc<Bell>>,
     /// Times the marks; without one they are of time zero.
@@ -305,6 +307,30 @@ impl Latch {
                     error,
                 },
             )
+            .collect()
+    }
+
+    /// Replaces the strays by those a look at the whole log directory found.
+    pub(crate) fn set_strays(&self, strays: std::collections::BTreeSet<(u32, u64)>) {
+        self.lock().strays = strays;
+    }
+
+    /// One reason a stray file, in name order.
+    pub(crate) fn stray_reasons(&self) -> Vec<crate::health::Reason> {
+        self.lock()
+            .strays
+            .iter()
+            .map(|&(generation, file_id)| crate::health::Reason::StrayFile {
+                file: format!(
+                    "{}/{}",
+                    kvik_log::store::LOG_DIR,
+                    kvik_log::name::SegmentName {
+                        generation,
+                        file_id,
+                        sealed: true,
+                    }
+                ),
+            })
             .collect()
     }
 

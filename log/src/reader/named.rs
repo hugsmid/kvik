@@ -5,10 +5,10 @@ use std::collections::HashSet;
 
 use super::files::read_at_full;
 use super::{LogReader, ReaderError};
-use crate::fs::OpenMode;
+use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::name::SegmentName;
-use crate::sealed_check::{Named, is_own, judge, listed_on_disk, named_by};
+use crate::sealed_check::{Named, OnDisk, is_own, judge, named_by};
 
 /// Why nothing is taken from a sealed segment.
 #[derive(Debug)]
@@ -51,11 +51,9 @@ impl LogReader {
             }
         }
         let fs = &*self.cfg.fs;
-        let listed = |n: &SegmentName| {
-            listed_on_disk(fs, &self.cfg.dir, &self.store_id).contains(&(n.generation, n.file_id))
-        };
+        let manifest = OnDisk::beside(fs, &self.log_dir, &self.store_id);
         let path = self.log_dir.join(n.to_string());
-        let judged = judge(fs, &self.store_id, &n, &path, header.as_ref(), &listed);
+        let judged = judge(fs, &self.store_id, &n, &path, header.as_ref(), &manifest);
         match (judged, header) {
             (Named::Refused(e), _) => Err(e.into()),
             (Named::Copy, Some(h)) => {
@@ -64,6 +62,41 @@ impl LogReader {
             }
             (judged, _) => Ok(judged),
         }
+    }
+
+    /// Whether what stands under the name of segment `file_id` is that segment, readable or not: something is there,
+    /// and it is no copy of another.
+    pub(super) fn stands(&self, file_id: u64, generation: u32) -> Result<bool, ReaderError> {
+        let Some((n, f)) = self.probe(file_id, generation)? else {
+            return Ok(false);
+        };
+        Ok(!self.holds_copy(n, &*f))
+    }
+
+    /// Whether `f`, open under the name `n`, is known to be a copy of another segment.
+    fn holds_copy(&self, n: SegmentName, f: &dyn FsFile) -> bool {
+        let mut head = [0u8; HEADER_LEN];
+        n.sealed
+            && read_at_full(f, &mut head, 0)
+                .is_ok_and(|got| matches!(self.named(n, &head[..got]), Ok(Named::Copy)))
+    }
+
+    /// Leaves one name a file id in `names`, sorted by it: the first that is no copy, as an id is never used twice
+    /// (A.12), so one of several is astray. No file is read where each id has one name.
+    pub(super) fn one_name_an_id(&self, names: Vec<SegmentName>) -> Vec<SegmentName> {
+        let mut out: Vec<SegmentName> = Vec::with_capacity(names.len());
+        for of_id in names.chunk_by(|a, b| a.file_id == b.file_id) {
+            let own = match of_id {
+                [_] => None,
+                _ => of_id.iter().find(|n| {
+                    let path = self.log_dir.join(n.to_string());
+                    let open = || self.cfg.fs.open(&path, OpenMode::Read);
+                    !n.sealed || !open().is_ok_and(|f| self.holds_copy(**n, &*f))
+                }),
+            };
+            out.push(*own.unwrap_or(&of_id[0]));
+        }
+        out
     }
 
     /// `read` of the segment a listing names `name`. A copy of a segment with the same file id in another generation
@@ -150,10 +183,16 @@ impl LogReader {
                 .is_some_and(|h| h.store_id == self.store_id && named_by(&h) == original)
     }
 
-    /// The original of the copy `n`, if both have one file id.
+    /// The original of the copy `n`, if both have one file id; not one the held manifest names released and that is
+    /// gone, which a listing without the copy would not name either.
     fn hidden_by(&self, n: SegmentName) -> Option<SegmentName> {
+        let released = |o: &SegmentName| {
+            let p = self.manifest.released.as_ref();
+            p.is_some_and(|p| p.segments.contains(&(o.generation, o.file_id)))
+                && matches!(self.stands(o.file_id, o.generation), Ok(false))
+        };
         self.verified
             .copy_of(n)
-            .filter(|original| original.file_id == n.file_id)
+            .filter(|original| original.file_id == n.file_id && !released(original))
     }
 }

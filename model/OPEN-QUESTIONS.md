@@ -8427,6 +8427,12 @@ from the compacted files and drop the log's there, but the log reader's lookups 
 read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
 `lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041. The empty
 probe of `search_back` asks the log above C(g) only (Q-12942).
+Not done for `lookup_at`: once a fact's segment is released, `live` of its series can answer `NotAvailable` ("segment 3
+was released", or a segment "cannot be read" while a higher one of the prefix is still local) in every reader until a
+new fact comes, when the series directory's state holds only the fact's position. No fact is lost: `facts` gives it.
+`kvik/tests/stray_copies_property.rs` compares `live` only while neither side gives that answer, so there a fault that
+gave it would pass; the exception goes when this is built. `kvik/tests/stray_copies.rs` compares every `live` answer on
+histories that do not meet it.
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -8493,10 +8499,11 @@ its own item, such a segment is left to the segment's own checks: unlisted, it d
 Lead, format. Partly settled by the lead's ruling.
 An identical copy of an unlisted sealed segment under a further name is set aside by the writer, and a reader reads
 through the original, so both see every fact and no loss; a copy that differs from its namesake, or whose namesake
-is itself misnamed, refuses the open as misnamed (A.12). **Open.** The health warning the ruling asks for needs a
-reason in `api.md` Health. **Provisional default (recommended).** `segment_duplicate { file_id }`, degraded, cleared
-when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161's path exists.
-**Settle by.** The next change to `api.md` Health.
+is itself misnamed, refuses the open as misnamed (A.12). A copy outlives its original: once that is released, the hash
+a manifest record gives for it tells the copy (Q-13688). The health warning the ruling asks for is
+`Reason::StrayFile { file }`, degraded, which names the file's path as two copies may share a file id (Q-13694).
+**Open.** A differing copy goes to §8 Corrupt block once Q-4161's path exists.
+**Settle by.** The item that builds sealed-segment self-repair.
 
 ## Q-4163 — Readings before the first whole UTC day
 Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
@@ -16018,7 +16025,9 @@ id, shows only the copy.
 place. Any other copy is left out, and the gap its name leaves is judged as for an absent segment. Pinned as
 `a_copy_under_the_marks_name_is_incomplete_not_left_out`,
 `a_copy_over_a_segment_a_lookup_took_a_fact_from_leaves_its_lookups_incomplete` and
-`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh that meets a copy still refuses it.
+`a_copy_that_hides_its_original_in_another_generation_is_read_through_it`. A refresh passes a copy over
+as a lookup does, but under the mark's name, where it fails (`log/src/reader/tests/copies.rs`). Of several names with
+one file id a listing keeps the first that is no copy, so a copy hides no segment of another generation.
 A reader remembers the byte comparison, not the verdict: each call reads the header under a remembered copy's name
 again, and one that no longer names the original is met as new
 (`a_copy_put_right_is_read_again_by_the_reader_that_met_it`).
@@ -18288,6 +18297,107 @@ or return, had no name in `kvik`: `fail_nth` could not be called from outside.
 **Settled.** `env` exports the three, and they are part of the promise with `MemFs`; `MemOp` is `#[non_exhaustive]`. Behind
 `unstable`, a program could not test its own use of a store against a full disk or a failed sync on a default build.
 Test: `kvik/tests/public_shapes.rs`.
+
+## Q-13688 — A copy of a segment that is gone with no hash recorded (lead)
+Durability. A copy of a sealed segment is told by its bytes while the original is present, and by the SHA-256 a manifest
+record gives for the original once it is released. A manifest rebuilt without those records, or one that does not read,
+gives none: that the header names a segment once released proves nothing of the rest of the file.
+**Provisional default (recommended).** The file is refused as misnamed, as before. The hashes of listed, published,
+restored, released and restated (`0x24` outcome 6) segments count, and only while the original is present under its name
+or recorded released: a live segment that was renamed is refused by both names, so that the error says where its bytes
+are, and putting the file back loses nothing.
+Tests: `log/src/sealed_check/tests.rs` `a_copy_of_an_absent_segment_with_no_recorded_hash_is_refused`,
+`a_changed_copy_of_a_released_segment_is_refused`,
+`a_live_listed_segment_under_another_name_is_refused_until_its_release_is_recorded`; `log/src/manifest/hashes.rs`.
+**Settle by.** The format freeze, with Q-4162.
+
+## Q-13689 — A copy that matches the record while its original does not (lead)
+Durability. The original was damaged, or rebuilt in place over its losses, after the copy was made. The copy's bytes
+differ from the original's, and its hash is one the manifest gives for that segment.
+**Provisional default (recommended).** It is a copy and is passed over: it holds nothing the store does not know of, and
+the original is judged by its own checks. It is not used to repair the original.
+Test: `a_copy_with_the_recorded_hash_of_an_original_since_damaged_is_a_copy`.
+**Settle by.** The next change to self-repair's sources.
+
+## Q-13690 — A released segment put back under its own name (lead)
+Durability. Its header agrees with its name, so it is no copy of another. The writer checks and releases it again
+(Q-7102): it is no stray, health does not name it, and the writer **unlinks the file** at its next release turn, so a
+file put back this way is deleted, though its bytes are those of a segment. Until then a reader that starts at the log's
+beginning takes it for the lowest segment, with a gap above it where the other released segments were.
+**Provisional default (recommended).** Unchanged, the unlink included: it passes the same release check of the files that
+hold the segment's facts as the first one did. The refresh answers `Released`, never a silent gap or a hole. Taking the
+gap for a released prefix would hide a release that overtakes a reader between two segments.
+Test: `log/src/reader/tests/copies.rs`
+`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `kvik/tests/stray_copies.rs`
+`a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`.
+**Settle by.** The next change to release holds.
+
+## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
+Durability. A start issues ids above every name in the directory, copies included. A copy that arrives while the writer
+runs may take the next id's sealed name; the seal of the segment of that id renames over it.
+The listing remembers what it judged by name and length, so a segment as long as the copy it replaced counts as the
+stray until another segment is sealed or the store starts again: it is listed and compacted later, and readers serve it.
+**Provisional default (recommended).** Accepted: the writer cannot foresee the file, and what is replaced is a copy. A
+start that finishes such a seal does the same.
+`kvik/tests/stray_copies_property.rs` puts no copy there.
+**Settle by.** The format freeze.
+
+## Q-13692 — A sealed segment's bytes under an unsealed name (lead)
+Durability. A copy named `<generation>-<file_id>.open` is not covered by the rule for sealed names.
+**Provisional default (recommended).** Unchanged: an unsealed segment is judged by its scan (spec §3 Recovery), and one
+of a later generation refuses the start, also beside a copy under the same sealed name.
+Test: `log/tests/stray_copies.rs`
+`an_open_segment_of_a_later_generation_beside_a_copy_of_its_name_still_refuses_the_start`.
+**Settle by.** The format freeze.
+
+## Q-13693 — File ids a copy makes the writer skip (lead)
+Durability. A start beside a copy at a high file id issues ids above it, so the ids between are never used. Once the
+segments below the skip are released, a reader from the log's start met a gap whose named segments do not run up to the
+next one (Q-7555, form a) and reported a hole the store without the copy does not have.
+**Provisional default (recommended).** The gap is a released prefix also when the released segments' descriptions give
+ranges that hold every position of it. Positions none of them held stay a hole.
+Tests: `log/src/reader/tests/copies.rs`
+`file_ids_skipped_for_a_copy_make_no_hole_once_the_segments_below_them_are_released`,
+`a_segment_gone_without_a_record_above_a_released_prefix_is_still_a_hole`.
+**Settle by.** The next change to how a reader judges a gap.
+
+## Q-13694 — How soon a stray file shows in health (lead)
+API. Health does no file reading of its own, so it says what the last look at the log directory found.
+**Provisional default (recommended).** A start sets the strays. The listing after a seal, a settle and the scheduled
+check's hourly count replace them, each only when it could judge the whole directory: a copy put or removed while the
+store runs shows at the next of these, at the latest at the next start. A `Reader` names none: it passes a copy over
+without listing the directory, and the store's own health and `kvik verify` name it.
+Tests: `kvik/tests/stray_copies.rs` `a_stray_is_named_in_health_until_it_is_removed_and_is_never_deleted`,
+`the_listing_after_a_seal_names_a_copy_put_while_the_store_runs`.
+**Settle by.** The next change to `api.md` Health.
+
+## Q-13695 — Copies of the store's other files (lead)
+Durability. A copy of a compacted file, chunk index, tree part, tree root, registry file or derived file under a further
+name refused no open. A copy of an older tree root under a higher `seq` was taken for the newest: reads stayed correct,
+but the tree went back to it.
+**Provisional default (recommended).** A root is used only under the name its `seq` gives. The clean-up of these kinds
+stays as it is, and may delete such a copy: the store rebuilds them or finds them by record, and the rule that kvik
+never deletes a stray file covers log segments.
+Tests: `kvik/tests/stray_copies.rs` `a_copy_of_a_compacted_tree_registry_or_derived_file_refuses_nothing`;
+`tree/src/write/tests.rs` `a_copy_of_an_older_root_under_a_higher_name_is_never_the_newest`.
+**Settle by.** The format freeze.
+
+## Q-13696 — What `kvik verify` says of a copy of a label part or a derived file (lead)
+API. `verify` warns of a copy of a segment, compacted file, chunk index, tree part, tree root or registry file, and names
+the original from the copy's header. The name of a label part (A.19) also holds two positions its header does not, so
+its original cannot be named that way.
+**Provisional default (recommended).** A copy of a label part or of a derived file stays an error, as a header that
+disagrees with its name. The store writes no label parts yet, and rebuilds derived files.
+**Settle by.** The item that writes label parts.
+
+## Q-13697 — What a copy at a very high file id costs a reader (lead)
+Speed. A start issues ids above a copy's (Q-13693), and a reader's lookup looks once by name for each id between the lowest
+segment listed and the mark's (RC-19), and its search for the segment that holds a position tries absent ids too. A copy
+thousands of ids up costs a reader that many failed opens; one near the top of the id range would keep it busy for
+good. Copies made by hand or by a sync tool take a near id, or an id some segment had.
+**Provisional default (recommended).** Unchanged. A bound would take the ids to look for from the manifest's segments and
+the listing.
+**Settle by.** The format freeze.
 
 ## Q-13698 — A reader's tree stretch kept across a reset (lead)
 An engine fault, wrong answers, found with Q-12961.

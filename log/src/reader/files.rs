@@ -173,8 +173,7 @@ impl LogReader {
             .filter_map(|e| SegmentName::parse(&e.name))
             .collect();
         v.sort_by_key(|n| (n.file_id, n.sealed));
-        v.dedup_by_key(|n| n.file_id);
-        Ok(v)
+        Ok(self.one_name_an_id(v))
     }
 
     /// Opens a segment by name under either extension ([`LogReader::probe`]); `None` if it is gone.

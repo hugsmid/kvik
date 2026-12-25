@@ -5,10 +5,9 @@ mod swap_rig;
 
 use std::collections::BTreeMap;
 
-use kvik_log::FormatError;
 use kvik_log::body::END_MARKER_LEN;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
-use kvik_log::reader::{LogReader, ReadEvent, ReaderError, Wanted};
+use kvik_log::reader::{LogReader, ReadEvent, Wanted};
 use kvik_log::scan::{ScanLimit, scan};
 use proptest::prelude::*;
 use swap_rig::*;

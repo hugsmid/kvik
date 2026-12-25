@@ -78,7 +78,11 @@ impl Rig {
         let fs: Arc<dyn Fs> = Arc::new(self.fs.clone());
         let dir = Path::new(dir);
         let id = read_descriptor(&*fs, dir).unwrap().store_id;
-        let sealed = || crate::durable::manifest::listing::sealed_in_log(&*fs, dir, id).unwrap();
+        let sealed = || {
+            crate::durable::manifest::listing::sealed_in_log(&*fs, dir, id)
+                .unwrap()
+                .kept
+        };
         let listed = || {
             let b = fs
                 .open(
@@ -113,7 +117,7 @@ impl Rig {
         let dir = Path::new(dir);
         let id = read_descriptor(&self.fs, dir).unwrap().store_id;
         let sealed = crate::durable::manifest::listing::sealed_in_log(&self.fs, dir, id).unwrap();
-        covers(&self.fs, dir, id, &sealed, target)
+        covers(&self.fs, dir, id, &sealed.kept, target)
     }
 
     /// Uploads every sealed segment and record of the closed store in `dir` to `sink`, as a backup would.
@@ -570,6 +574,7 @@ fn a_restored_store_keeps_each_carried_file_scoped_loss() {
     let id = read_descriptor(&*fs, Path::new(SRC)).unwrap().store_id;
     let (g, file_id) = *crate::durable::manifest::listing::sealed_in_log(&*fs, Path::new(SRC), id)
         .unwrap()
+        .kept
         .first()
         .unwrap();
     let s = r.open(SRC).unwrap();

@@ -327,7 +327,13 @@ impl Writer {
         };
         fs.sync_dir(&self.dir.join(LOG_DIR)).map_err(failed)?;
         fs.sync_dir(&self.dir.join(DATA_DIR)).map_err(failed)?;
-        Ok(listed(fs, &self.dir, m.appender().catalogue(), g)?)
+        Ok(listed(
+            fs,
+            &self.dir,
+            self.store_id,
+            m.appender().catalogue(),
+            g,
+        )?)
     }
 
     fn file_len(&self, d: &FileDescription) -> u64 {
@@ -379,13 +385,14 @@ fn desc_generation(d: &FileDescription) -> u32 {
 fn listed(
     fs: &dyn kvik_log::fs::Fs,
     dir: &std::path::Path,
+    store_id: [u8; 16],
     c: &Catalogue,
     g: u32,
 ) -> Result<(BTreeSet<FileRef>, BTreeSet<FileRef>), LostRefusal> {
     let failed = |e: io::Error| LostRefusal::ListingFailed {
         error: e.to_string(),
     };
-    let local = super::release_executor::local_sealed(fs, dir, g)
+    let local = super::release_executor::local_sealed(fs, dir, store_id, c, g)
         .map_err(failed)?
         .into_iter()
         .map(|file_id| FileRef {
@@ -433,12 +440,13 @@ fn abandons(
 pub(crate) fn check_read_only(
     fs: &dyn kvik_log::fs::Fs,
     dir: &std::path::Path,
+    store_id: [u8; 16],
     c: &Catalogue,
     desc: &FileDescription,
     abandon: bool,
 ) -> Result<Abandoned, LostRefusal> {
     let range = desc.range.ok_or(LostRefusal::RangeUnsupported)?;
-    let (local, on_disk) = listed(fs, dir, c, desc_generation(desc))?;
+    let (local, on_disk) = listed(fs, dir, store_id, c, desc_generation(desc))?;
     abandons(
         c,
         desc.file_ref(),

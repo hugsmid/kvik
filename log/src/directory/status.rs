@@ -103,6 +103,8 @@ pub mod reason {
     pub const FILES_REFUSED: u16 = 21;
     /// The manifest nears the length a reader refuses.
     pub const MANIFEST_LONG: u16 = 22;
+    /// A copy of a log segment lies under a further name.
+    pub const STRAY_FILE: u16 = 24;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }

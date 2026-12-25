@@ -132,9 +132,10 @@ fn a_log_listing_that_fails_is_an_error_from_the_local_segments_not_none() {
         0,
         std::io::ErrorKind::PermissionDenied,
     );
-    assert!(job.local_segments().is_err());
+    let none = kvik_files::catalogue::Catalogue::new();
+    assert!(job.local_segments(&none).is_err());
     assert!(
-        job.local_segments().is_ok(),
+        job.local_segments(&none).is_ok(),
         "control: the fault fires once"
     );
 }

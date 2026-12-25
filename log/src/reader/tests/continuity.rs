@@ -40,7 +40,7 @@ fn manifest(fs: &MemFs) -> Vec<u8> {
 }
 
 /// Appends a record of `record_type` with field list `fields`, one epoch above the last.
-fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
+pub(super) fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
     let bytes = manifest(fs);
     let epoch = read_manifest(&bytes, &STORE).unwrap().last_epoch() + 1;
     let mut body = Vec::new();
@@ -61,7 +61,7 @@ fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
 }
 
 /// A log segment's A.14 file description.
-fn description(n: SegmentName) -> Vec<u8> {
+pub(super) fn description(n: SegmentName) -> Vec<u8> {
     let mut b = vec![0u8; 80];
     b[0] = 1;
     b[2] = 1;
