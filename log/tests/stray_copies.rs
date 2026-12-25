@@ -354,6 +354,45 @@ fn a_running_writer_keeps_every_file_put_at_its_next_names() {
     assert_eq!(listed, r.sealed());
 }
 
+/// With the `.open` gone the file would refuse every start from then on.
+#[test]
+fn a_start_that_removes_an_unused_segment_keeps_the_file_beside_it_aside() {
+    let all = foreign(&stopped());
+    for (what, bytes) in all {
+        for blocked in [false, true] {
+            let mut r = stopped();
+            let n = next_name(&r);
+            let open = SegmentName { sealed: false, ..n };
+            put(&r, n, &bytes);
+            r.cfg.segment_size *= 2;
+            if blocked {
+                let denied = std::io::ErrorKind::PermissionDenied;
+                r.fs.fail_nth(FaultOp::Rename, ".aside-", 0, denied);
+            }
+            let strays = start(&mut r);
+            let report = r.w.as_ref().unwrap().start_report().clone();
+            assert_eq!(r.w.as_ref().unwrap().fault(), None, "{what}");
+            if blocked {
+                assert_eq!((strays, report.aside), (vec![n], vec![]), "{what}");
+                assert!(names(&r).contains(&open) && names(&r).contains(&n));
+                let now = r.clock.monotonic();
+                r.w.as_mut().unwrap().shutdown(now).unwrap();
+                r.w = None;
+                start(&mut r);
+            } else {
+                let kept = aside_name(&n.to_string(), 0);
+                assert_eq!((strays, report.aside), (vec![], vec![kept]), "{what}");
+                assert_eq!(report.deleted, [n.file_id], "{what}");
+            }
+            assert!(!names(&r).contains(&open) && !names(&r).contains(&n));
+            assert_eq!(aside(&r, n, 0).as_ref(), Some(&bytes), "{what}");
+            ingest(&mut r, 100, 2_000_000);
+            r.settle();
+            assert_eq!(start(&mut r), [], "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_cannot_be_moved_holds_its_seal_back_and_no_commit() {
     let mut r = stopped();

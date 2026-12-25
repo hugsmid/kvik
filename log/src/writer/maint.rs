@@ -133,7 +133,16 @@ fn create_inner(
     let no_space = |e: &io::Error| e.kind() == io::ErrorKind::StorageFull;
     // A crash after this removal leaves no segment ahead, which recovery handles as an unfinished creation.
     if let Some(d) = &req.discard {
-        match fs.remove_file(d) {
+        let sealed = d.with_extension("kvl");
+        // As at a start (`remove_unused`); one that cannot be moved leaves both files for the next start.
+        let kept = is_gone(fs, &sealed)
+            || match keep_aside(fs, &req.log_dir, &sealed, halt) {
+                Ok(_) => true,
+                Err(SealError::Blocked(_)) => false,
+                Err(SealError::Fault(f)) => return Err(CreateError::Fault(f)),
+                Err(SealError::Halted) => return Err(CreateError::Halted),
+            };
+        match if kept { fs.remove_file(d) } else { Ok(()) } {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(CreateError::Fault(fault(FaultOp::Create, d, &e))),

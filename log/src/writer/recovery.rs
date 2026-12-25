@@ -30,6 +30,7 @@ use crate::scan::{
 };
 use crate::store::{LEASES_DIR, MANIFEST, MARK, StoreDir, StoreError};
 
+use super::aside::remove_unused;
 use super::generation::{Gen, SealedScan, scan_sealed};
 use super::maint::{AheadSegment, CreateError, SealJob, SegmentRequest, create_segment};
 use super::{Fault, FaultOp, Halt, OpenSegment, StartOptions, WriterConfig};
@@ -1054,14 +1055,9 @@ pub(super) fn start(
         && sourced.highest < generation.first
     {
         for &i in &to_delete {
-            if let Err(e) = fs.remove_file(&segs[i].path) {
-                return Ok(read_only(
-                    fault(FaultOp::Write, &segs[i].path, &e),
-                    report,
-                    halt,
-                ));
+            if let Err(f) = remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+                return Ok(read_only(f, report, halt));
             }
-            report.deleted.push(segs[i].id.file_id);
         }
         let mut intervals = HashMap::new();
         let mut floor = sealed_scan.id_floor;
@@ -1315,10 +1311,9 @@ pub(super) fn start(
         return ro(fault(FaultOp::Sync, &log_dir, &e), report);
     }
     for &i in to_delete.iter().filter(|i| !p.unused_dirty.contains(i)) {
-        if let Err(e) = fs.remove_file(&segs[i].path) {
-            return ro(fault(FaultOp::Write, &segs[i].path, &e), report);
+        if let Err(f) = remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+            return ro(f, report);
         }
-        report.deleted.push(segs[i].id.file_id);
     }
 
     // The id floor: the mark's highest series id, and every id defined or used in the kept log.
@@ -1647,10 +1642,15 @@ pub(super) fn start(
             });
         }
         for &i in &p.unused_dirty {
-            if let Err(e) = fs.remove_file(&segs[i].path) {
-                return ro(fault(FaultOp::Write, &segs[i].path, &e), report);
+            match remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+                Ok(true) => {}
+                // One that holds bytes must go before the mark passes it.
+                Ok(false) => {
+                    let busy = io::ErrorKind::ResourceBusy.into();
+                    return ro(fault(FaultOp::Write, &segs[i].path, &busy), report);
+                }
+                Err(f) => return ro(f, report),
             }
-            report.deleted.push(segs[i].id.file_id);
         }
         // Step 6: the mark, updated in place (or created), synced with the directory.
         let (entry_file, entry_end) = match &new_open {
@@ -1836,13 +1836,11 @@ pub(super) fn start(
     if let (Some(a), Some(o)) = (&ahead, &open)
         && a.id.file_id <= o.id.file_id
     {
-        let path = a.path.clone();
-        let id = a.id.file_id;
+        let (path, id) = (a.path.clone(), a.id);
         ahead = None;
-        if let Err(e) = fs.remove_file(&path) {
-            return ro(fault(FaultOp::Write, &path, &e), report);
+        if let Err(f) = remove_unused(&*fs, &path, &id, &mut report, halt) {
+            return ro(f, report);
         }
-        report.deleted.push(id);
     }
     Ok(Resume {
         mark: mark_file,

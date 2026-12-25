@@ -313,6 +313,38 @@ fn a_store_that_turns_read_only_during_the_move_gets_no_further_operation() {
 }
 
 #[test]
+fn a_file_beside_an_unused_segment_that_is_replaced_is_kept_aside_and_left_when_it_cannot_be() {
+    for blocked in [false, true] {
+        let fs = MemFs::new();
+        let bytes = sealed_bytes(7, 9);
+        let request = |file_id, discard| SegmentRequest {
+            id: SegmentIdentity {
+                store_id: [7; 16],
+                file_id,
+                generation: 0,
+            },
+            log_dir: LOG.into(),
+            len: 8 << 10,
+            created_at: 0,
+            discard,
+        };
+        create_segment(&fs, &request(3, None), &Halt::default()).unwrap();
+        put(&fs, &at(3, true), &bytes);
+        if blocked {
+            let denied = io::ErrorKind::PermissionDenied;
+            fs.fail_nth(FaultOp::Rename, ".aside-", 0, denied);
+        }
+        let discard = Some(at(3, false));
+        create_segment(&fs, &request(4, discard), &Halt::default()).unwrap();
+        let there = [at(3, false), at(3, true), aside(3, 0)].map(|p| fs.read(&p).is_some());
+        assert_eq!(there, [blocked, blocked, !blocked]);
+        let kept = if blocked { at(3, true) } else { aside(3, 0) };
+        assert_eq!(fs.read(&kept), Some(bytes));
+        assert!(fs.read(&at(4, false)).is_some());
+    }
+}
+
+#[test]
 fn a_seal_with_its_name_free_makes_the_same_file_operations_as_before() {
     let fs = MemFs::new();
     let job = job(&fs, 7, 2);
