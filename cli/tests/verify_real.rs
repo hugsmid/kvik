@@ -291,6 +291,23 @@ fn a_temporary_file_has_a_row_only_if_it_is_still_there_after_the_walk() {
     assert!(ok && row_of(&out, &path).is_none(), "{out}");
 }
 
+#[test]
+fn a_temporary_file_that_cannot_be_opened_keeps_its_row() {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.shut();
+    let path = f.dir.join("derived/disk-samples.tmp");
+    put(&f, &(path.clone(), b"half".to_vec()));
+    let mut env = f.env.clone();
+    env.fs = Arc::new(common::Recording::denying(env.fs.clone(), path.clone()));
+    let (out, done) = f.run_both("verify --no-lease --format csv", env);
+    let row = row_of(&out, &path).unwrap_or_else(|| panic!("no row: {out}"));
+    assert!(
+        done.is_err() && row.contains(",temp,warning,A.12,"),
+        "{out}"
+    );
+}
+
 /// A sound writer removes these with nothing in their place (Q-13600).
 #[test]
 fn a_series_directory_or_a_group_file_gone_with_no_newer_one_has_no_row() {

@@ -346,6 +346,7 @@ pub struct Recording {
     inner: Arc<dyn Fs>,
     hold: Option<Arc<FillHold>>,
     swaps: Arc<Mutex<Vec<Swap>>>,
+    denied: Option<PathBuf>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -370,6 +371,7 @@ impl Recording {
             inner,
             hold: None,
             swaps: Arc::default(),
+            denied: None,
             log: Arc::default(),
         }
     }
@@ -378,6 +380,14 @@ impl Recording {
     pub fn swapping(inner: Arc<dyn Fs>, swaps: Vec<Swap>) -> Self {
         Recording {
             swaps: Arc::new(Mutex::new(swaps)),
+            ..Recording::new(inner)
+        }
+    }
+
+    /// [`Recording::new`] that may not open `denied`.
+    pub fn denying(inner: Arc<dyn Fs>, denied: PathBuf) -> Self {
+        Recording {
+            denied: Some(denied),
             ..Recording::new(inner)
         }
     }
@@ -399,6 +409,9 @@ impl Fs for Recording {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         if mode != OpenMode::Read {
             self.note("open for writing", path);
+        }
+        if self.denied.as_deref() == Some(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
         let inner = self.inner.open(path, mode)?;
         Ok(Box::new(RecordingFile {
