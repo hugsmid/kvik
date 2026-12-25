@@ -268,7 +268,7 @@ impl LogReader {
     }
 
     /// The last sequence of generation `g` released as of the manifest this reader took in.
-    fn released_through(&self, g: u32) -> u64 {
+    pub(super) fn released_through(&self, g: u32) -> u64 {
         let through = self.manifest.released.as_ref().and_then(|p| p.through);
         through.map_or(0, |p| within(g, p))
     }

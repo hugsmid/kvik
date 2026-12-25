@@ -880,11 +880,10 @@ impl LogReader {
         if let Some(Reached::Unsealed(tail)) = read
             && until.is_past(n)
         {
+            // Kept whatever the answer: the next lookup asks again.
+            map.end = Some(tail);
             match self.tail_lost(n, tail, &until, map.to_mark) {
-                Ok(lost) => {
-                    map.end = Some(tail);
-                    lost_end = lost;
-                }
+                Ok(lost) => lost_end = lost,
                 Err(_) => read = None,
             }
         }

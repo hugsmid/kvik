@@ -209,39 +209,44 @@ fn restart_after_released_reads_on_from_the_prefix_and_keeps_a_cut_held_before_i
 #[test]
 fn the_lost_end_of_the_lowest_segment_starts_after_the_released_prefix_and_ends_before_its_recorded_loss()
  {
-    let (fs, all, spans) = stopped();
-    let released = spans[&all[0].file_id].1;
-    record_released_through(&fs, &[(all[0], released)]);
-    fs.remove_file(&segment_path(all[0])).unwrap();
-    let (first, last) = spans[&all[1].file_id];
-    assert_eq!(first, released + 1);
-    let recorded = first + (last - first) / 2;
-    assert!(recorded > first);
-    record_lost(&fs, all[1].file_id, recorded, last);
-    let f = fs.open(&segment_path(all[1]), OpenMode::ReadWrite).unwrap();
-    let len = f.len().unwrap();
-    f.write_at(&vec![0xff; len as usize], 0).unwrap();
+    for whole in [false, true] {
+        let (fs, all, spans) = stopped();
+        let released = spans[&all[0].file_id].1;
+        record_released_through(&fs, &[(all[0], released)]);
+        fs.remove_file(&segment_path(all[0])).unwrap();
+        let file = all[1].file_id;
+        let (first, last) = spans[&file];
+        assert_eq!(first, released + 1);
+        let recorded = if whole {
+            first
+        } else {
+            first + (last - first) / 2
+        };
+        record_lost(&fs, file, recorded, last);
+        let f = fs.open(&segment_path(all[1]), OpenMode::ReadWrite).unwrap();
+        let len = f.len().unwrap();
+        f.write_at(&vec![0xff; len as usize], 0).unwrap();
 
-    let events = reader(&fs, 99).refresh().unwrap().events;
-    assert_eq!(holes(&events), []);
-    let lost: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            ReadEvent::Corruption {
-                file_id,
-                region,
-                through,
-                ..
-            } => Some((*file_id, region.last_sequence_before, *through)),
-            _ => None,
-        })
-        .collect();
-    let want = (all[1].file_id, Some(released), Some(recorded - 1));
-    assert_eq!(lost, [want]);
-    let mut r = reader(&fs, 100);
-    assert!(!complete(&mut r));
-    let file = all[1].file_id;
-    let taken = |f, _, _| f == file;
-    let got = r.lookup_within(&wanted(), &taken, Within::default());
-    assert!(got.unwrap().complete.iter().all(|&c| c));
+        let events = reader(&fs, 99).refresh().unwrap().events;
+        assert_eq!(holes(&events), []);
+        let lost: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ReadEvent::Corruption {
+                    file_id,
+                    region,
+                    through,
+                    ..
+                } => Some((*file_id, region.last_sequence_before, *through)),
+                _ => None,
+            })
+            .collect();
+        let want = (file, Some(released), Some(recorded - 1));
+        assert_eq!(lost, if whole { vec![] } else { vec![want] });
+        let mut r = reader(&fs, 100);
+        assert_eq!(complete(&mut r), whole);
+        let taken = |f, _, _| f == file;
+        let got = r.lookup_within(&wanted(), &taken, Within::default());
+        assert!(got.unwrap().complete.iter().all(|&c| c));
+    }
 }

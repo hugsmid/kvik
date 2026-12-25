@@ -309,7 +309,7 @@ impl LogReader {
             }
             let Some((prev, f)) = self.segment_before(n, names.as_deref(), until)? else {
                 break if names.is_none() {
-                    self.below_recorded(n)
+                    self.released_through(g)
                 } else {
                     0
                 };
@@ -446,16 +446,6 @@ impl LogReader {
         (above < last).then_some((above, last))
     }
 
-    /// The last sequence below the losses recorded in segment `n`, or 0 with none.
-    fn below_recorded(&self, n: SegmentName) -> u64 {
-        self.lost
-            .iter()
-            .filter(|r| r.first.0 == n.generation && r.file_id == n.file_id)
-            .map(|r| r.first.1.saturating_sub(1))
-            .min()
-            .unwrap_or(0)
-    }
-
     /// [`LogReader::take_tail`] for segment `n` of the mark's generation, before the mark's own.
     pub(super) fn take_open_end(
         &self,
@@ -471,11 +461,14 @@ impl LogReader {
         } else {
             0
         };
-        let held = match tail.held {
-            None if met == 0 => self.below_recorded(n),
-            held => held.unwrap_or(0).max(met),
+        let held = tail.held.unwrap_or(0).max(met);
+        // Released positions are not lost; only the first segment read can lie next to them.
+        let known = if held == 0 {
+            self.released_through(n.generation)
+        } else {
+            held
         };
-        let last = held.max(tail.reported(n, view.to_mark));
+        let last = known.max(tail.reported(n, view.to_mark));
         let Some(end) = self.open_end(n, last, until, None)? else {
             return Ok(());
         };
