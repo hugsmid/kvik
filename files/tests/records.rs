@@ -425,6 +425,7 @@ fn restore_with_file_losses() -> Record {
             }],
             file_losses: vec![file_loss(5), file_loss(6)],
             file_loss_acks: vec![((0, 4), 6)],
+            log_loss_acks: Vec::new(),
             drill: false,
         }
         .to_body(),

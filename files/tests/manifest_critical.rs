@@ -780,6 +780,7 @@ fn records_naming(d: &FileDescription) -> Vec<(&'static str, Refuses, Body)> {
         }],
         file_losses: vec![],
         file_loss_acks: vec![],
+        log_loss_acks: Vec::new(),
         drill: false,
     };
     let mut v = vec![

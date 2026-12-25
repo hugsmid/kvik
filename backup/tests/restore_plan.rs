@@ -283,6 +283,7 @@ fn read_record(end: RecordPosition, files: &[(FileDescription, u64)]) -> Restore
     RestoreRecord {
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,

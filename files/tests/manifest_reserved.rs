@@ -110,6 +110,7 @@ fn restore(epoch: u64) -> Record {
         files: vec![],
         file_losses: vec![],
         file_loss_acks: vec![],
+        log_loss_acks: Vec::new(),
         drill: false,
     };
     Record::new(epoch, 1, T0, r.to_body())

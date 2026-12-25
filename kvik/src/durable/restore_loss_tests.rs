@@ -332,3 +332,44 @@ fn a_segment_under_a_carried_loss_is_fetched_when_its_object_answers_again() {
         l.gone
     );
 }
+
+/// The losses the unseen alerts of `s` name.
+fn alerting(s: &Store) -> Vec<Position> {
+    let mut v: Vec<_> = s
+        .attention()
+        .into_iter()
+        .filter_map(|a| match a {
+            crate::Alert::Corruption(c) => c.loss,
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Q-13863: an alert seen stays seen in the store restored from it, and one not seen alerts there.
+#[test]
+fn a_restore_of_a_restored_store_alerts_of_the_losses_not_seen_in_its_source_alone() {
+    for seen in [true, false] {
+        let l = lossy();
+        let s = l.r.open(MID).unwrap();
+        let named = alerting(&s);
+        assert!(!named.is_empty());
+        if seen {
+            block_on(s.acknowledge_losses(&named)).unwrap();
+            assert_eq!(alerting(&s), []);
+        }
+        shut(s);
+        let (s, d) = restored_again(&l);
+        let want = if seen { Vec::new() } else { named };
+        assert_eq!(alerting(&s), want, "{seen}: the source");
+        assert_eq!(alerting(&d), want, "{seen}: the restored store");
+        shut(s);
+        shut(d);
+        l.r.upload(DST, &l.sink);
+        restore_paused(&l.r, "third", l.sink.clone());
+        let t = l.r.open("third").unwrap();
+        assert_eq!(alerting(&t), want, "{seen}: restored from that one");
+        shut(t);
+    }
+}

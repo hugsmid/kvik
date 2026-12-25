@@ -1115,6 +1115,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   generation in the bucket that no record read names, their count `u64`; `0x8002` an earlier last-uploaded marker
   checked in place of the latest (A.17): 0 its generation `u32`, 4 reserved, 8 the sequence of the marker checked
   `u64`, 16 the count of later markers passed over `u64`. One that is repeated or of another length is read as absent.
+  `0x8003`, ignorable, repeated: the identity (position) of a field 6 range whose corruption the source names seen
+  (`0x24` field 5), in strictly ascending order; applying the record names it seen in the restored catalogue (Q-13863).
+  One of another length or naming no field 6 range is passed over; field 12 does not repeat what it carries.
   In every range first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or
   in a nested lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is
   refused so, field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read,

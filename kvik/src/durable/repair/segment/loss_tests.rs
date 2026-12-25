@@ -20,6 +20,7 @@ use super::*;
 use crate::durable::compact::gap::Gaps;
 use crate::durable::manifest::{self, Slot};
 use crate::durable::repair::copy::CopyAnswer;
+use crate::durable::repair::copy::CopyOracle;
 use kvik_log::header::HEADER_LEN;
 
 pub(super) const ID: SegmentIdentity = SegmentIdentity {

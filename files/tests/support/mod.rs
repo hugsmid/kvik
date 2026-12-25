@@ -351,6 +351,7 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
                     files,
                     file_losses,
                     file_loss_acks: Vec::new(),
+                    log_loss_acks: Vec::new(),
                     drill,
                 }
             },

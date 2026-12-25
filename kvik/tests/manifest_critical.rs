@@ -275,6 +275,7 @@ fn restore_part(i: u8) -> Vec<u8> {
         files: vec![],
         file_losses: vec![],
         file_loss_acks: vec![],
+        log_loss_acks: Vec::new(),
         drill: false,
     }
     .to_body();

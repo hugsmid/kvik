@@ -18201,3 +18201,11 @@ a loss closed by then stays in `losses()` with its whole range, as every closed 
 it finds it there (`a_restored_or_closed_loss_that_is_served_whole_stays_listed_with_its_whole_range`). One still open
 then is left out (Q-10445) while its alert names it, until the file is damaged again.
 **Settle by.** The repair of a segment from its copy.
+
+## Q-13863 — A seen alert of a lost range across a restore of a restored store (lead)
+Lead, format. A restore record carries the seen findings of file-scoped losses (`0x25` field 15) and none of a lost range
+of the log, so a store restored from a restored one alerted again of losses the operator had seen (`spec.md` §8 Attention).
+**Provisional default (recommended).** `0x25` field `0x8003`, repeated, names the carried ranges seen. It is ignorable: an
+earlier build passes over it and alerts again, as it does today, where a critical field would make it refuse the store.
+Pinned by `a_restore_of_a_restored_store_alerts_of_the_losses_not_seen_in_its_source_alone`.
+**Settle by.** The format freeze.

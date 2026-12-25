@@ -46,6 +46,7 @@ fn restore_body() -> Body {
         }],
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         drill: false,
     }
     .to_body()

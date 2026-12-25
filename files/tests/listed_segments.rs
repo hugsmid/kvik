@@ -77,6 +77,7 @@ fn listed_segments_counts_the_segments_a_restore_record_lists_set_aside_ones_inc
     let restore = RestoreRecord {
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         generation: 2,
         stamp: ResetStamp {
             sequence: 1,

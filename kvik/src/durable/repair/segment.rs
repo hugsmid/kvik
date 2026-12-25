@@ -16,7 +16,7 @@ use kvik_log::scan::{InvalidRegion, ScanLimit, scan};
 use kvik_log::writer::share::{Background, Next};
 use kvik_log::writer::{DESCRIBE_RETRY_INTERVAL, DESCRIBE_RETRY_MAX};
 
-use super::copy::{Attachment, CopyOracle, Oracle};
+use super::copy::{Attachment, Oracle};
 use super::driver::{RepairDriver, SeriesSpans};
 use crate::durable::loss::Latch;
 use crate::durable::release::DeviceReadBack;

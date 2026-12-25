@@ -520,6 +520,8 @@ impl Catalogue {
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);
         }
+        let log_seen = rr.log_loss_acks.iter().map(|id| Corruption::Loss(*id));
+        self.seen.extend(log_seen);
         for a in &rr.acknowledgements {
             self.record_ack(epoch, a, None, None);
         }
