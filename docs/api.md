@@ -1428,6 +1428,7 @@ pub trait Fs: Send + Sync {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;               // DirEntry { name: String, len: u64, is_dir: bool }
     fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;             // AlreadyExists where `to` is there, and nothing moves; by default a look for `to`, then rename (Q-13839)
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     fn space(&self, path: &Path) -> io::Result<Space>;                         // Space { free, total }; Err = free space unknown, no mark applies; total 0 = unknown, low mark is disk_low_bytes

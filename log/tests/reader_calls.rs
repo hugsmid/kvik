@@ -182,6 +182,11 @@ impl Fs for CountFs {
         self.n.write();
         self.inner.rename(from, to)
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.n.call();
+        self.n.write();
+        self.inner.rename_new(from, to)
+    }
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
         self.n.call();
         self.n.write();
