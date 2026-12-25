@@ -562,7 +562,8 @@ impl Pair {
             && self.damaged.iter().any(|&role| {
                 let f = self.file(role);
                 let path = final_path(Path::new(DIR), f.generation, f.file_id);
-                e.contains(&*path.to_string_lossy())
+                // As the error gives it: quoted, with the separators of Windows escaped.
+                e.contains(&format!("{path:?}"))
             })
     }
 
