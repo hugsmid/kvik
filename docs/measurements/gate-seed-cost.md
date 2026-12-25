@@ -1,0 +1,160 @@
+# What a gate's start costs the writer
+
+Q-13449. A `watch` judges the look-back of its hold (twice the hold, 24 hours at most) before it returns, and the
+writer takes no other call meanwhile. Each figure is the longest `emit` of a second thread that emits throughout one
+`watch`, in milliseconds, **before → after** the change, but in the table of thirty gates; the time of the `watch`
+itself is 0.1 to 0.4 ms more. The gate is an average over its window against one level.
+
+Method: `kvik/tests/gate_seed_measure.rs` (`--release`, `--ignored --nocapture --test-threads=1`), the least of three
+runs, one run where it is long. A shared 4-core virtual machine, 16 GB; so read a difference of a millisecond or two as
+none. About 3 ms of every figure is the commit of the watch entry itself, which a gate over an empty series pays too.
+"-" was not run; the runs before the change were cut short where one row took minutes.
+
+What changed: a window's history is read in blocks, each fact once; a seed reads the look-back's facts once and lays
+them over the history as of the look-back's start; the merge of a window's middle is kept from one evaluation to the
+next; a seed folds a whole hour into one node; and the gate goes on with the fold its seed leaves, rather than seed the
+window again. Every decision, hold and level is as before.
+
+## Windows to 30 days over 25 hours of readings, one a minute
+
+| Window | Cadence | No hold | Hold 10 min | Hold 30 min | Hold 1 h | Hold 6 h | Hold 12 h |
+|---|---|---|---|---|---|---|---|
+| 15 min | 1 s | 6.3 → 4.1 | 17.2 → 6.2 | 28.7 → 9.7 | 37.7 → 15.0 | 206 → 68.3 | 428 → 134 |
+| 15 min | 1 min | 5.6 → 4.4 | 10.5 → 4.4 | 12.0 → 4.3 | 11.1 → 4.5 | 14.0 → 6.3 | 18.9 → 8.9 |
+| 15 min | 1 h | 5.8 → 4.0 | 10.6 → 4.2 | 9.4 → 4.3 | 9.6 → 4.3 | 11.3 → 5.5 | 17.6 → 6.8 |
+| 1 h | 1 s | 6.9 → 4.1 | 46.8 → 6.6 | 116 → 10.1 | 233 → 15.8 | 1,365 → 73.6 | 2,106 → 140 |
+| 1 h | 1 min | 6.7 → 4.9 | 38.3 → 5.0 | 102 → 4.7 | 178 → 5.2 | 873 → 8.2 | 1,253 → 10.7 |
+| 1 h | 1 h | 6.9 → 4.9 | 37.3 → 4.7 | 97.8 → 4.9 | 207 → 5.0 | 991 → 6.6 | 1,644 → 9.4 |
+| 1 day | 1 s | 14.5 → 5.4 | 77.1 → 7.8 | 152 → 11.9 | 313 → 18.6 | 1,763 → 81.8 | 2,458 → 110 |
+| 1 day | 1 min | 14.6 → 5.3 | 45.9 → 6.0 | 116 → 6.1 | 261 → 6.5 | 997 → 8.9 | 1,525 → 9.7 |
+| 1 day | 1 h | 12.7 → 6.0 | 55.5 → 3.8 | 105 → 6.3 | 216 → 6.1 | 1,044 → 8.0 | 1,691 → 8.4 |
+| 7 days | 1 s | 42.4 → 5.9 | 152 → 6.9 | 278 → 8.7 | 523 → 11.9 | 2,729 → 41.7 | 4,314 → 66.7 |
+| 7 days | 1 min | 48.9 → 6.4 | 110 → 6.0 | 166 → 6.7 | 254 → 6.6 | 985 → 8.0 | 1,423 → 9.8 |
+| 7 days | 1 h | 44.4 → 6.3 | 112 → 6.9 | 182 → 6.4 | 243 → 6.5 | 1,108 → 7.6 | 1,742 → 8.6 |
+| 30 days | 1 s | 150 → 6.4 | 511 → 7.8 | 699 → 9.4 | 1,054 → 13.6 | 5,102 → 42.1 | 12,197 → 66.6 |
+| 30 days | 1 min | 110 → 7.0 | 241 → 7.0 | 297 → 6.9 | 369 → 6.9 | 882 → 8.6 | 1,229 → 10.3 |
+| 30 days | 1 h | 113 → 7.0 | 239 → 7.5 | 282 → 7.2 | 351 → 7.5 | 1,013 → 8.0 | 1,224 → 8.9 |
+
+## The same over an empty series
+
+| Window | Cadence | No hold | Hold 10 min | Hold 30 min | Hold 1 h | Hold 6 h | Hold 12 h |
+|---|---|---|---|---|---|---|---|
+| 15 min | 1 s | 6.0 → 4.2 | 6.7 → 4.8 | 11.9 → 6.0 | 16.2 → 7.6 | 71.0 → 25.1 | 127 → 44.3 |
+| 15 min | 1 min | 5.6 → 4.8 | 5.5 → 5.5 | 5.0 → 4.7 | 6.0 → 5.2 | 7.1 → 5.2 | 8.2 → 6.0 |
+| 15 min | 1 h | 5.5 → 4.4 | 5.8 → 4.5 | 5.1 → 4.6 | 5.2 → 4.3 | 5.2 → 4.5 | 6.0 → 4.6 |
+| 1 h | 1 s | 5.2 → 4.5 | 10.1 → 5.1 | 20.2 → 6.5 | 29.9 → 8.2 | 142 → 26.5 | 312 → 45.3 |
+| 1 h | 1 min | 6.6 → 5.1 | 6.5 → 5.1 | 6.6 → 5.1 | 6.9 → 5.1 | 9.9 → 6.3 | 14.4 → 7.1 |
+| 1 h | 1 h | 6.3 → 5.1 | 6.6 → 5.1 | 6.7 → 5.0 | 7.0 → 4.9 | 5.8 → 4.9 | 7.4 → 5.4 |
+| 1 day | 1 s | 6.9 → 5.3 | 15.4 → 5.8 | 26.8 → 7.5 | 55.3 → 9.0 | 274 → 26.8 | 553 → 48.2 |
+| 1 day | 1 min | 7.6 → 5.2 | 8.8 → 5.4 | 8.8 → 5.9 | 9.5 → 6.0 | 15.4 → 6.4 | 19.4 → 6.1 |
+| 1 day | 1 h | 7.9 → 5.6 | 8.2 → 5.5 | 8.8 → 5.5 | 8.2 → 6.2 | 8.6 → 6.0 | 8.9 → 6.7 |
+| 7 days | 1 s | 10.4 → 5.6 | 40.5 → 6.7 | 99.4 → 7.2 | 182 → 10.3 | 1,188 → 27.8 | 2,275 → 49.2 |
+| 7 days | 1 min | 10.7 → 5.8 | 12.2 → 6.3 | 15.0 → 6.5 | 17.0 → 6.1 | 32.2 → 6.9 | 54.2 → 7.9 |
+| 7 days | 1 h | 10.3 → 5.9 | 13.1 → 6.4 | 12.5 → 5.9 | 12.6 → 6.0 | 14.0 → 7.2 | 15.4 → 7.1 |
+| 30 days | 1 s | 20.1 → 6.5 | 132 → 7.7 | 344 → 8.4 | 660 → 10.4 | - → 29.3 | - → 50.8 |
+| 30 days | 1 min | 12.4 → 6.2 | 21.5 → 7.1 | 23.1 → 6.8 | 28.0 → 6.8 | 74.8 → 7.8 | 135 → 9.2 |
+| 30 days | 1 h | 12.9 → 6.9 | 19.3 → 7.3 | 19.6 → 6.5 | 19.6 → 7.4 | 24.2 → 7.2 | 26.7 → 7.6 |
+
+## Over 30 days of readings, one a minute
+
+Before, a window's seed read each of its days through to the end of the history, so its cost grew with the square of
+the window.
+
+| Window | Cadence | No hold | Hold 10 min | Hold 30 min | Hold 1 h | Hold 6 h | Hold 12 h |
+|---|---|---|---|---|---|---|---|
+| 15 min | 1 s | 6.4 → 6.2 | - → 8.3 | - → 12.3 | 34.7 → 19.7 | - → 70.8 | 281 → 138 |
+| 15 min | 1 min | 7.2 → 6.3 | - → 6.1 | - → 6.6 | 13.4 → 7.4 | - → 8.7 | 24.2 → 11.4 |
+| 15 min | 1 h | 6.5 → 6.8 | - → 6.1 | - → 6.9 | 12.1 → 6.9 | - → 7.8 | 18.5 → 10.5 |
+| 1 h | 1 s | 8.1 → 6.1 | - → 8.5 | - → 12.0 | 577 → 17.6 | - → 73.6 | 5,064 → 141 |
+| 1 h | 1 min | 6.7 → 6.7 | - → 7.0 | - → 7.0 | 337 → 7.9 | - → 10.6 | 3,562 → 14.1 |
+| 1 h | 1 h | 8.3 → 6.8 | - → 7.1 | - → 7.0 | 323 → 7.5 | - → 10.1 | 3,364 → 12.8 |
+| 1 day | 1 s | 15.0 → 7.9 | - → 10.1 | - → 13.7 | 456 → 19.8 | - → 78.9 | 4,934 → 152 |
+| 1 day | 1 min | 14.5 → 7.5 | - → 8.1 | - → 8.0 | 392 → 8.4 | - → 11.1 | 3,958 → 14.6 |
+| 1 day | 1 h | 15.9 → 8.2 | - → 8.3 | - → 9.4 | 382 → 8.2 | - → 10.4 | 4,733 → 13.0 |
+| 7 days | 1 s | 131 → 9.0 | - → 11.3 | - → 16.4 | 1,620 → 22.1 | - → 87.8 | 12,554 → 162 |
+| 7 days | 1 min | 127 → 9.5 | - → 9.5 | - → 9.9 | 934 → 10.2 | - → 12.7 | 8,490 → 17.9 |
+| 7 days | 1 h | 151 → 10.0 | - → 10.1 | - → 9.6 | 1,111 → 9.7 | - → 12.3 | 9,454 → 15.2 |
+| 30 days | 1 s | 1,728 → 14.9 | - → 17.7 | - → 22.9 | 6,656 → 29.8 | - → 100 | 42,735 → 185 |
+| 30 days | 1 min | 1,848 → 14.6 | - → 14.9 | - → 15.3 | 6,506 → 15.7 | - → 18.8 | 26,534 → 22.6 |
+| 30 days | 1 h | 1,697 → 15.3 | - → 15.6 | - → 15.8 | 5,282 → 15.3 | - → 17.5 | 28,191 → 19.8 |
+
+## Over 30 days of readings on a disk
+
+Sealed, and the history in chunks. A `watch` with a window and a hold of an hour on a cold page cache: 396 → 14.5 ms.
+
+| Window | Cadence | No hold | Hold 1 h | Hold 12 h |
+|---|---|---|---|---|
+| 15 min | 1 min | 8.1 → 5.3 | 13.7 → 7.1 | 25.7 → 12.0 |
+| 1 h | 1 min | 5.4 → 4.9 | 371 → 5.6 | 4,367 → 13.4 |
+| 1 day | 1 min | 14.0 → 8.2 | 420 → 8.8 | 4,308 → 13.5 |
+| 7 days | 1 min | 130 → 8.9 | 910 → 8.9 | 7,814 → 15.8 |
+| 30 days | 1 min | 1,876 → 14.3 | 5,293 → 15.3 | 26,316 → 21.3 |
+
+## A year and ten years
+
+Over an empty series, then over 25 hours of readings:
+
+| Window | Cadence | No hold | Hold 1 h | Hold 12 h |
+|---|---|---|---|---|
+| 365 days | 1 min | 100 → 5.9 | 323 → 6.4 | 1,804 → 9.3 |
+| 3,650 days | 1 min | 972 → 38.5 | 4,597 → 37.7 | 26,512 → 44.5 |
+
+| Window | Cadence | No hold | Hold 1 h | Hold 12 h |
+|---|---|---|---|---|
+| 365 days | 1 min | 1,315 → 8.6 | 2,891 → 9.0 | 5,791 → 11.8 |
+| 3,650 days | 1 min | 13,238 → 41.2 | - → 45.1 | - → 47.9 |
+
+Over 365 days of readings, one a minute. Before, the 365-day window with no hold had not finished when its run was
+stopped after 15 minutes, loading included.
+
+| Window | Cadence | No hold | Hold 1 h | Hold 12 h |
+|---|---|---|---|---|
+| 1 h | 1 min | 24.8 → 23.5 | 2,451 → 24.4 | - → 31.2 |
+| 365 days | 1 min | - → 115 | - → 113 | - → 126 |
+| 3,650 days | 1 min | - → 171 | - → 168 | - → 171 |
+
+## Thirty gates
+
+A window of an hour, a hold of an hour, a cadence of a minute, over 25 hours of readings. "Thirty
+watches" is the time of all of them, one after another; an `emit` can come between two. "Start" is the longest `emit`
+from the consumer's take to its first delivery. One run each.
+
+| Store | Series | Path | Thirty watches, ms | Start, ms |
+|---|---|---|---|---|
+| in memory | 30 | replay | 10,516 → 157 | 6,726 → 202 |
+| in memory | 30 | reseed | 12,359 → 162 | 12,574 → 90 |
+| in memory | 1 | replay | 7,024 → 124 | 133 → 11 |
+| in memory | 1 | reseed | 6,673 → 136 | 7,960 → 22 |
+| on a disk, cold | 30 | replay | 7,897 → 177 | 4,070 → 233 |
+| on a disk, cold | 30 | reseed | 7,723 → 207 | 8,977 → 98 |
+| on a disk, cold | 1 | replay | 4,380 → 135 | 100 → 13 |
+| on a disk, cold | 1 | reseed | 4,294 → 110 | 4,293 → 24 |
+
+## Where the time went
+
+No sampling profiler was at hand: the split is from timers in the code and counts of its reads.
+
+- **Before.** Q-13449 first put the cost of a hold down to each replayed fact marking its unit of the window for a new
+  read. Mostly it is not that but the head: each time the window's start enters a minute of an hour already merged, that
+  hour's readings are read again, as of the last fact applied, so no read served the next one. Each took the facts of a
+  day or more, about 1 ms for 1,500, once for each minute of the look-back that has a fact. A window of 15 minutes or
+  less keeps its readings and has no such read, which is why its rows were low (inferred from the rows and the time of a
+  read, not counted).
+- **After**, 30 days of readings and a window as long: about 3 ms of commit and 3 ms reading the log, timed on a build
+  shortly before the last one; the rest of the 15 ms with no hold is mostly folding the window (inferred). Each fact of
+  the look-back adds about 5 µs (8 ms at 1,440 of them, inferred from the rows). A tick takes about 1.5 to 2 µs over
+  readings (inferred from the rows at a cadence of a second).
+
+## What is left above 20 ms
+
+The aim is 20 ms at most for windows to 30 days, holds to 12 hours and cadences from a second to an hour. Still over it:
+
+- a cadence of a second with a hold of 6 hours or more, at every width: 25 to 185 ms, the look-back's 43,200 and 86,400
+  ticks;
+- a cadence of a second over a full history: a hold of an hour with a window of 7 days (22 ms) or 30 (30 ms), and of half
+  an hour with one of 30 days (23 ms);
+- a cadence of a minute, a full window of 30 days and a hold of 12 hours: 23 ms, 21 ms on the disk;
+- beyond that range, a full window of a year: 113 to 126 ms, and of ten years over it: 168 to 171 ms; any gate over a
+  year of readings: 24 to 31 ms; a window of ten years over little or nothing: 38 to 48 ms.
+
+What remains is judging under the writer's lock at all.

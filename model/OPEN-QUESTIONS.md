@@ -334,6 +334,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13660 | §6 Gates, Resume | What holds the rule for a loss below a gate checkpoint (provisional, lead) |
 | Q-13661 | §4 Resync; §6 Gates, Resume | A loss at the end of the log, or between a gate checkpoint and the cursor (open, lead) |
 | Q-13662 | §6 Gates, Clock and Resume | Gate timers after a start whose log ends in a loss (open, lead) |
+| Q-13798 | Q-13449; live-54 §3.5 | How many of a window's units have a merge of their own for the head, and their bytes (provisional, lead) |
+| Q-13799 | §6 Gates, Transitions (Seed); Q-8217 | The parameters a look-back is judged under when they changed inside it (open, lead) |
+| Q-13800 | §6 Gates, Transitions (Seed); Q-13449 | A withdrawal of the live fact inside a look-back reads the log (provisional, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -6321,8 +6324,9 @@ decision scanned the whole log per read, twice per gate at every reseed, under t
 **Decision (provisional).** A read takes the series' facts at or before `through` through the segment indexes
 (`format.md` A.8; a segment without one is scanned) and judges them by the double's own rules (`Replay`), so the two
 cannot differ; the gate differential checks it end to end. One read per series and position serves a whole core
-call, so a reseed reads each watched series once for all its gates. A read that cannot read every place that may
-hold the series fails (Q-1881). Cost: memory and I/O proportional to the series' facts, not the log's; bounded in
+call, so a reseed reads each watched series once for all its gates; not inside a seed, where the position read through
+moved with each fact, until Q-13449 had a seed read as of its look-back's start alone. A read that cannot read every
+place that may hold the series fails (Q-1881). Cost: memory and I/O proportional to the series' facts, not the log's; bounded in
 time by Q-2295. The bounded read of Q-1880 (from `commit_at(T − 2L)`, with the series' state there from the
 summaries) is a merge condition on cond2 step 5, which builds it with replay.
 **Pinned by.** `kvik/tests/consumer_properties.rs` `gate_deliveries_follow_the_model_without_restarts`;
@@ -8945,6 +8949,10 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1882 | cond2 step 4 | Decided by the lead, provisional: either; the real read takes the cheaper |
 | Q-2000 | cond2 step 5 | Superseded by Q-2080 |
 | Q-2001 | cond2 step 5 | Decided at review, provisional: one indexed read per series per core call; the bounded read with replay, before step 5 merges |
+| Q-13449 | 1.0 | Ruled by the lead: nothing is refused, the cost goes; the reads and the ticks done, judging off the writer's lock left |
+| Q-13798 | 1.0 | Provisional: 96 units with a merge of their own, about 33 KB a wide fold |
+| Q-13799 | 1.0 | Open, for the lead: the model's parameters at the start, or the durable backend's at the look-back's first evaluation |
+| Q-13800 | with what is left of Q-13449 | Provisional: left as it is |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -11861,7 +11869,8 @@ property's floor.
 ## Q-8112 — The width cap for a funnel operator and a gate window
 A 30-day average as a gate input would seed by reading 30 days of facts.
 **Provisional default (recommended).** A constant of 24 hours (the gates' look-back and `conditions.replay_max` span);
-a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead.
+a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead. Built
+for funnels only: a gate's window has no cap, and by the ruling on Q-13449 gets none.
 **Settle by.** Roadmap 7.3 (calendar levels, windowed operators over the tree).
 
 ## Q-8117 — Several facts of one series in one batch
@@ -15682,14 +15691,47 @@ definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
 ## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
 **Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
 look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
-meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
-minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
-follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
-hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
-over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
-ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
-the result.
-**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
-its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
-generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
+meanwhile. Over a series with a reading a minute that held an emit back for 0.2 s, for 1 to 2 s with a hold of 12 hours,
+and for 27 s with a full window of 30 days as well. Nothing was wrong in the result. The cost was not each fact marking
+its unit of the window, as first written here, but mostly the head: each minute the window's start entered was read
+again as of the last fact applied (from the code and the rows, not counted).
+**Ruled (lead).** No window, hold or cadence the spec allows is refused; the cost goes.
+**So far.** The history is read once, a tick merges none of the window's middle, and the window is seeded once: 4 to
+20 ms over windows to 30 days and holds to 12 hours, but for a cadence of a second with a long hold (to 185 ms) and the
+corners listed in `docs/measurements/gate-seed-cost.md`, which has every figure. Every decision, hold and level is as
+before: `kvik/src/gates/seed_tests.rs` `a_gate_starts_and_goes_on_as_with_the_present_fold`. The generated gates of
+`kvik/tests/edge_values.rs` keep a cadence of an hour at least for a window of more than a day.
+**Left.** Judging a look-back off the writer's lock, for the corners still above 20 ms.
 **Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13798 — How many of a window's units have a merge of their own (lead)
+**Scenario.** A window's fold keeps the merge of the units between its edges. For the units its start enters next it
+keeps one merge each, from that unit on, so that a step drops one and merges nothing. When they run out the whole middle
+is merged again. More of them cost memory, counted against the window memory; fewer cost merges.
+**Provisional default (recommended).** 96: the 59 minutes of an hour just split, and 37 hours. A fold then holds about
+33 KB more (measured with a window of a year), the whole middle is merged again about every day and a half of the
+window's movement, and so about once in a look-back of 24 hours (inferred). A narrower window holds no more than its
+units.
+**Pinned by.** `kvik/src/wfold/tests/middle.rs` `a_minute_step_merges_a_bounded_number_of_units` and
+`the_middle_is_counted_in_the_folds_bytes`.
+**Settle by.** The 1.0 release; internal, so it can change after it.
+
+## Q-13799 — The parameters a look-back is judged under when they changed inside it (lead)
+**Scenario.** A series' staleness limit changes, and within its look-back a gate with a window input and a hold is
+watched on it. The model judges the whole look-back under the parameters at the watch. The durable backend judges it
+under those at the look-back's first evaluation, and from the watch on under those at the watch, so the two can report
+different start states: with readings half an hour apart and a limit raised from ten minutes to an hour just before the
+watch, the model starts at level 1 and the durable backend at level 0. From before Q-13449.
+**Provisional default.** Left as each is. The model's rule is the recommended one: a gate's start is then a function of
+the facts and one set of parameters.
+**Pinned by.** `kvik/src/gates/seed_tests.rs`
+`a_limit_raised_inside_the_look_back_starts_a_gate_below_the_models_state`; the property there compares a history with a
+redefinition with the durable backend's rule before Q-13449 alone.
+**Settle by.** The 1.0 release; a change of what a start reports.
+
+## Q-13800 — A withdrawal of the live fact inside a look-back reads the log (lead)
+**Scenario.** Facts inside a look-back each replace the series' live fact, at its own `t`, by one of bad quality. The
+seed holds no older fact to fall back to and asks the history for the series' state, once for each such fact.
+**Provisional default (recommended).** Left as it is: a correction to bad of the very latest reading is rare, and the
+read is the one a live gate makes. The number of reads of a window's readings does not depend on the facts.
+**Settle by.** With what is left of Q-13449.
