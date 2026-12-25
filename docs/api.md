@@ -187,7 +187,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); also a start with no series directory past a segment that is gone or cannot be opened and that no compacted file stands in for, `file` naming it (Q-13021); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
@@ -419,6 +419,12 @@ enum Live { Value(Fact), None, Unknown }
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
   When a reset point lies between the cursor and the head, its `forget_above` is the lowest of theirs (Q-10448).
+  A consumer whose next position is in a hole of the log gets it too: at once where the compacted files hold the
+  positions (Q-13016), else after an hour's wait (`repair.copy_wait`) in which nothing settled what they are
+  (Q-13017). During the wait it is handed nothing, and other consumers go on. Once the positions are recorded lost, it
+  gets a `ResetPoint` resync and the facts after them.
+- `ResetPoint` with `forget_above: None`: a range the consumer had passed was recorded lost while the store runs, one
+  for ranges recorded together. Nothing is to be forgotten; a query no longer finds the facts it was handed there.
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -436,7 +442,8 @@ enum Live { Value(Fact), None, Unknown }
   commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
-  consumer receives no resync and starts after that position, unless that position is below the kept log: it then
+  consumer receives no resync and starts after that position, unless that position is below the kept log or in a hole
+  the compacted files serve: it then
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
@@ -1091,11 +1098,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `identity`; an identity in `absorbed` acknowledges nothing. When the loss reports cannot be read (the
   mark or the manifest unreadable), `losses()` returns those the process already holds and health is at least
   `Degraded` with `LossesUnknown`, never `Ok` (spec §11 Health, Q-201). A sealed segment that disappears with no
-  manifest record naming its removal is a loss only where a reader of the process had read from it: that reader's
-  next call fails, and so does every later one until the store, or the reader process, is restarted
-  (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query). A reader that had not,
-  a reader process opened later and the next start pass over it, and its positions are reported by none of them
-  (Q-951; the limit stands until the removal records of roadmap 6.3b). The store's loss watch passes over such a
+  manifest record naming its removal fails the next call of a reader that had read from it, and every later one until
+  the store, or the reader process, is restarted
+  (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query; Q-951, Q-13254). A
+  reader that had not, a reader process opened later and the next start pass over it. What it held that nothing else
+  holds is a `DataLost` once two looks at the device at least 10 s apart agree that it is gone (Q-13018); until that
+  loss is recorded, a query that reaches the log is `NotAvailable`, whatever its series and times (Q-13020). The store's loss watch passes over such a
   segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333); so does a reader that
   had read from it, the store's own included, at its next call: its queries read every fact and live state is as
   before the removal, and `health()` does not say `LossesUnknown` for it (Q-11596, Q-11661, Q-11662, Q-11920). A
@@ -1152,7 +1160,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
+  start until the file is repaired; the positions no batch of it and no other file holds are a `DataLost` beside it, once
+  recorded (Q-13018). A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
   `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced or released; one
@@ -1161,7 +1170,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
-  between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
+  between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). It also names a segment that has stopped the delivery
+  reader or a consumer's catch-up for a minute, until one goes past it. `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
   `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the batch-sync duration estimate it

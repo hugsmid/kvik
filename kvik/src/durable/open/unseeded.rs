@@ -55,7 +55,10 @@ pub(super) fn compacted(
         && !released::covers(&*env.fs, dir, store_id, through)
     {
         return Err(OpenError::RegistryMissing {
-            file: dir.join(kvik_log::store::LOG_DIR),
+            file: match skipped.last() {
+                Some(&(g, f)) => super::super::release_executor::segment_path(dir, g, f),
+                None => dir.join(kvik_log::store::LOG_DIR),
+            },
             series: 0,
         });
     }

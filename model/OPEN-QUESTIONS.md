@@ -366,9 +366,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13246 | §8 Corrupt block; Q-221 | Which segments are never examined for a hole (lead's default, open) |
 | Q-13247 | `format.md` A.14 `0x23`; Q-13019 | When the loss of a file that is gone counts as recorded (lead's default, open) |
 | Q-13248 | §7 Readers; Q-13020 | Tests that pinned a hole at the bottom of the log as none (lead's default, open) |
+| Q-13249 | §4 Resync | What the deliverer drops after its reader starts again (lead's default, open) |
 | Q-13250 | §3 Recovery; Q-937, Q-12742 | A damaged region past a segment's last batch that held no position (lead's default, open) |
 | Q-13251 | §3 Recovery; Q-12742 | Tests that pinned a loss at a segment's end as reported to the mark (lead's default, open) |
 | Q-13252 | §8 Corrupt block; Q-12736, Q-13018 | A test of the check on a store without the chunk job (lead's default, open) |
+| Q-13253 | §4 Overflow; `api.md` Live sessions | What live consumers and sessions do at a hole below the head (lead's default, open) |
+| Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -10175,7 +10178,7 @@ repair.
 **Settled.** `fill` probes the missing id under the two neighbours' generations, then under each generation between them (Q-7537).
 
 ## Q-7515 — What the store does with a log reader's `Hole`
-Lead, durability. Open.
+Lead, durability. Settled (Q-13016 to Q-13018).
 The log reader now reports an unexplained hole between segments as `ReadEvent::Hole` (RC-8). The store's loss latch does not take it yet: tests pin that a removed segment with no record is passed over with no loss (Q-951), and that stays until removal records exist.
 **Provisional default (recommended).** Every store consumer ignores `Hole`; the latch takes it once removals are recorded.
 **Measured with every consumer ignoring it.** Segment 2 of four, harmed while the store was closed. Its body zeroed, no
@@ -10183,9 +10186,10 @@ compaction: history lacks its fact without an error, no loss, a consumer catchin
 zeroed, compacted: history is whole, health `Ok`, the consumer skips the fact untold. The file gone, no compaction:
 history is `NotAvailable` for good, health `Ok`, no loss, the consumer skips it untold. The file gone, compacted: history
 is whole, health `SegmentUnreadable`, and the consumer gets nothing, live facts included.
-**Settled in part.** Every reader of the store that meets a hole notes it in the latch, apart from the losses, and the
-examination decides what it is (Q-13018, Q-13246); a lookup names the hole it met. The deliverer still passes over it.
-**Settle by.** The deliverer's part.
+**Settled.** Every reader of the store that meets a hole notes it in the latch, apart from the losses, and the
+examination decides what it is (Q-13018, Q-13246); a lookup names the hole it met. The deliverer
+takes one that the compacted files serve as a released prefix (Q-13016) and has a consumer wait at any other (Q-13017).
+**Settle by.** Settled.
 
 ## Q-7516 — Continuity across a generation change (answers Q-7462)
 Lead, durability. Settled (Q-7536, Q-7537).
@@ -15630,6 +15634,13 @@ pinned the same are changed with them: `a_lowest_segment_a_read_took_nothing_fro
 `a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
 **Settle by.** Review.
 
+## Q-13249 — What the deliverer drops after its reader starts again (lead)
+Lead, durability. To pass a segment that is gone, the deliverer replaces its log reader with one started after it, which
+may return batches that were taken before.
+**Provisional default (recommended).** Batches that end at or below the last position read are dropped, with the voids
+and the damaged regions counted before; the first batch above it ends that.
+**Settle by.** Review.
+
 ## Q-13250 — A damaged region past a segment's last batch that held no position (lead)
 Lead, durability. A segment without a trailer ends in bytes that do not read, and the next segment begins at the position
 after its last batch: the region lost nothing. The read learns that only at the next batch, once the region is a find.
@@ -15653,3 +15664,21 @@ segment (Q-12736).
 **Provisional default (recommended).** The test attaches a backup, with which health names the segment before the
 decision and after it; its other assertions stand.
 **Settle by.** Review.
+
+## Q-13253 — What live consumers and sessions do at a hole below the head (lead)
+Lead, API. A hole that the writer's own reads pass lies below batches already at hand for the consumers and sessions that
+are live.
+**Provisional default (recommended).** A live consumer turns to catch-up from the hole's first position, and so waits
+there or passes it as any other does (Q-13016, Q-13017). A live session on the tail shared by the sessions of a reader is
+told that it lagged, goes on above the hole, and is told of the gap when the loss is recorded; one that reads the log for
+itself ends its round with the error until the loss is recorded, or lags over a hole the compacted files serve. A session
+that waited would hold up a tail that others share, and it has the lag to go by, where a consumer has only its position.
+**Settle by.** Review.
+
+## Q-13254 — A reader that took a fact from a segment that is then gone and recorded lost (lead)
+Lead, reads. Once a lookup has taken a fact from a segment, a later one that needs it stays incomplete while it is gone
+(Q-1066, Q-12696), also after its positions are recorded lost: in the running store too, the series it held are
+`NotAvailable` until the reader is opened again. A segment damaged in place reads again once its loss is recorded.
+**Provisional default.** As it stands; a recorded loss that holds every position of the segment should let it go.
+**Settle by.** The next change to how a lookup keeps what it read.
+

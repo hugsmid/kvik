@@ -136,7 +136,8 @@ fn a_start_past_a_segment_the_compacted_files_do_not_cover_refuses_with_registry
     r.fs.fail_opens(Some(&failed.to_string()));
     let got = Writer::open(&r.config).map(|_| ());
     assert!(
-        matches!(got, Err(crate::error::OpenError::RegistryMissing { .. })),
+        matches!(&got, Err(crate::error::OpenError::RegistryMissing { file, .. })
+            if file.ends_with(failed.to_string())),
         "{got:?}"
     );
 }
