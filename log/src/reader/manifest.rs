@@ -483,6 +483,8 @@ mod tests {
             write(&fs, &changed);
             assert_eq!(added(&fs, &now, &held, id), None, "a changed record");
         }
+        write(&fs, &bytes);
+        assert_eq!(added(&fs, &now, &now, id), Some(Vec::new()));
         let mut later = now.clone();
         later.epoch += 1;
         assert_eq!(added(&fs, &now, &later, id), None, "a later epoch");

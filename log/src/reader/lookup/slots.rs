@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::ops::Bound::{Excluded, Unbounded};
 
 use super::seal::Seal;
 use super::*;
@@ -14,6 +15,8 @@ use crate::reader::spans::SealedSpans;
 
 /// How many ids between two segments of an older generation, or in a gap, are tried by name.
 pub(super) const TRIED: usize = 4096;
+/// The most forgotten names a lookup tries: 4,096 took 13 ms.
+const AWAY_TRIED: usize = 128;
 
 /// The summary, with what its keeper knows beside it.
 #[derive(Debug)]
@@ -379,21 +382,39 @@ impl LogReader {
         Ok(Step::Stands)
     }
 
-    /// Whether a segment whose slot was forgotten is there again, by name (Q-13864): each is found once. One released
-    /// since is not looked for, and the manifest, as held then, says so.
+    /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864): each is found once, and
+    /// [`AWAY_TRIED`] are tried a call, in turn. One released since is not looked for, and the manifest, as held then,
+    /// says so.
     fn one_is_back(&mut self) -> bool {
-        let mut away = std::mem::take(&mut self.caches.away);
-        if away.is_empty() {
+        if self.caches.away.is_empty() {
             return false;
         }
         let _ = self.take_manifest();
-        let released = self.manifest.released.as_ref();
-        let slot = |id| self.caches.spans().and_then(|s| s.slot_of(id));
-        away.retain(|n| slot(n.1).is_none() && released.is_none_or(|r| !r.segments.contains(n)));
-        let before = away.len();
-        away.retain(|&(generation, id)| !matches!(self.probe(id, generation), Ok(Some(_))));
-        let back = away.len() < before;
-        self.caches.away = away;
+        let (away, after) = (&self.caches.away, self.caches.away_after);
+        let next = away.range((Excluded(after), Unbounded));
+        let turn = next.chain(away.range(..=after)).take(AWAY_TRIED);
+        let mut back = false;
+        for n in turn.copied().collect::<Vec<_>>() {
+            self.caches.away_after = n;
+            let (generation, file_id) = n;
+            let released = self.manifest.released.as_ref();
+            let known = self.caches.spans().and_then(|s| s.slot_of(file_id));
+            let there = || {
+                let sealed = true;
+                let name = SegmentName {
+                    generation,
+                    file_id,
+                    sealed,
+                };
+                matches!(self.open_sealed(name), Ok(Some(_)))
+            };
+            if known.is_some() || released.is_some_and(|r| r.segments.contains(&n)) {
+                self.caches.away.remove(&n);
+            } else if there() {
+                self.caches.away.remove(&n);
+                back = true;
+            }
+        }
         back
     }
 

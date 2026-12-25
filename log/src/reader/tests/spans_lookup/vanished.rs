@@ -265,3 +265,38 @@ fn position_at_past_a_segment_gone_is_never_an_earlier_one() {
         assert!(above.complete && above.position.is_some());
     }
 }
+
+/// Q-13864: 128 names a lookup are tried, each in its turn.
+#[test]
+fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back()
+ {
+    const MANY: u64 = 300;
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    look(&mut r, &[all_of(9)]);
+    let (bytes, needs) = (w.fs.read(&w.path(all[0])).unwrap(), times_of(&w, all[0]));
+    remove(&w, &all[..1]);
+    assert_eq!(look(&mut r, &needs).vanished, 1);
+    let none = [all_of(9)];
+    seen.take();
+    look(&mut r, &none);
+    let usual = seen.take().0 - 1;
+    r.caches.away.extend((0..MANY).map(|k| (0, 1_000_000 + k)));
+    // The one that is back is the last whose turn comes.
+    r.caches.away_after = (0, all[0].file_id);
+    put_back(&w, all[0], &bytes);
+    for tried in [128, 128] {
+        assert!(look(&mut r, &needs).facts.is_empty());
+        assert_eq!(seen.take().0, usual + tried);
+    }
+    let got = look(&mut r, &needs);
+    assert!(whole(&got) && !got.facts.is_empty());
+    seen.take();
+    look(&mut r, &none);
+    assert_eq!(
+        (r.caches.away.len() as u64, seen.take().0),
+        (MANY, usual + 128)
+    );
+}
