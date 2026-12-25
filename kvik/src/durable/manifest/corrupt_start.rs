@@ -14,6 +14,7 @@ use kvik_files::rebuild::{
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::manifest::{ManifestError, read_manifest};
 use kvik_log::mark::read_mark;
+use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST, MARK};
 
 use super::local_scan::scan;
@@ -68,7 +69,13 @@ pub(crate) fn rebuild_if_corrupt(
         source,
     };
     let files = scan(fs, dir, store_id).map_err(|e| io_err(dir, e))?;
-    if image.is_none_or(|i| unrestated_input(&i, &files)) {
+    // Q-13861: with only a torn tail, a segment the scan leaves out for its damage is met by the log's start, as at a
+    // plain restart. Under a corrupt record it counts as gone.
+    let met = match torn {
+        true => segments_by_name(fs, dir).map_err(|e| io_err(dir, e))?,
+        false => BTreeSet::new(),
+    };
+    if image.is_none_or(|i| unrestated_input(&i, &files, &met)) {
         return Err(OpenError::Corrupt { file: path });
     }
     // Q-8640: a torn tail is the log start's to truncate, once truncating it leaves every row accounted for.
@@ -117,12 +124,13 @@ pub(crate) fn rebuild_if_corrupt(
 /// valid residence record and no valid record's file restating it, or is an input of a valid record's file and listed nowhere, or is an input of a local
 /// compacted file no valid record names, may hold rows only the lost records accounted for; a final rebuild would
 /// drop them (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
-fn unrestated_input(image: &Image, files: &[LocalFile]) -> bool {
+/// A segment in `met` is not gone.
+fn unrestated_input(image: &Image, files: &[LocalFile], met: &BTreeSet<FileRef>) -> bool {
     let Ok(old) = Catalogue::replay_valid(image.records()) else {
         return true;
     };
     let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();
-    let gone = |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s);
+    let gone = |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s) && !met.contains(s);
     let restated: BTreeSet<FileRef> = old
         .files()
         .flat_map(|e| e.description.inputs.iter().copied())
@@ -153,6 +161,22 @@ fn unrestated_input(image: &Image, files: &[LocalFile]) -> bool {
             && e.description.inputs.iter().any(gone)
     });
     listed_unreleased || named_input_unlisted || unnamed_input_gone || unlisted_file_loss
+}
+
+/// The segments with a file in `log/`, readable or not.
+fn segments_by_name(fs: &dyn Fs, dir: &Path) -> io::Result<BTreeSet<FileRef>> {
+    let names = match fs.read_dir(&dir.join(LOG_DIR)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        r => r?,
+    };
+    Ok(names
+        .iter()
+        .filter_map(|e| SegmentName::parse(&e.name))
+        .map(|n| FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: n.file_id,
+        })
+        .collect())
 }
 
 fn read(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {

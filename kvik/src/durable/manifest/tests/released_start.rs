@@ -735,6 +735,7 @@ mod image;
 #[cfg(test)]
 mod keys;
 mod lease_scan;
+mod listed_loss;
 mod live_charts;
 mod live_reseed;
 mod live_rows;

@@ -17078,3 +17078,13 @@ set back does not keep the storage suspect until then
 (`losses_a_restore_carried_do_not_make_its_storage_suspect_and_new_ones_do`,
 `a_corruption_dated_ahead_of_the_clock_counts_no_longer_than_the_window`).
 **Settle by.** Settled.
+
+## Q-13861 — A torn manifest tail beside a damaged segment (lead)
+Lead, durability. A sealed segment that no longer verifies stays in `log/`, its loss reported, and a restart opens. The
+start took it for a segment that is gone (Q-8510) when the manifest's last record was also torn, and refused every time.
+**Provisional default (recommended).** With only a torn tail, a segment whose file is in `log/` is not gone: the tail is
+dropped (`spec.md` §3 step 4) and the start is the one a kill just before that record gives. As there, a compacted file
+that only the torn record named is removed, also over an input that is damaged since. A segment with no file, and a corrupt
+record beside a damaged segment, are refused as before (`a_kill_at_each_manifest_append_beside_a_damaged_segment_starts_as_with_the_record_never_begun`,
+`a_torn_tail_beside_a_listed_segment_with_no_file_still_refuses`).
+**Settle by.** The next change to the start over a manifest that does not read whole.
