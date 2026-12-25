@@ -305,8 +305,13 @@ fn a_part_the_listing_hides_is_a_lagging_listing_and_not_an_unfinished_restore()
 
 /// Reseals `body` as record `epoch` of generation 1.
 fn reseal(objects: &mut Objects, epoch: u64, body: Body) {
+    reseal_after(objects, epoch - 1, epoch, body);
+}
+
+/// [`reseal`] with `previous` as the record before it.
+fn reseal_after(objects: &mut Objects, previous: u64, epoch: u64, body: Body) {
     let k = record(epoch);
-    let plain = uploaded(epoch - 1, &Record::new(epoch, 1, 100, body));
+    let plain = uploaded(previous, &Record::new(epoch, 1, 100, body));
     objects.insert(k.clone(), TestEnvelope::new(KEY).seal(&k, &plain).unwrap());
 }
 
@@ -387,6 +392,27 @@ fn a_missing_a_repeated_part_and_mixed_stamps_in_the_bucket_are_refused() {
                 }
             }
         }
+    }
+}
+
+/// No restore writes such a run, so it is not an unfinished one to pass over.
+#[test]
+fn first_parts_that_name_another_record_before_them_are_not_an_unfinished_restore() {
+    let c = clean();
+    let mut objects = c.after.clone();
+    objects.remove(&marker());
+    objects.remove(&record(N));
+    let p = prepare(&sink(&objects), cfg(PlanMode::Full)).unwrap();
+    assert_eq!(p.record.source_generation, 0);
+    for (epoch, previous) in [(1, 1), (2, 0), (3, 1)] {
+        let mut o = objects.clone();
+        let b = body(&o, epoch);
+        reseal_after(&mut o, previous, epoch, b);
+        let r = prepare(&sink(&o), cfg(PlanMode::Full));
+        assert!(
+            matches!(r, Err(RestoreError::MarkerMissing { generation: 1 })),
+            "{epoch} after {previous}: {r:?}"
+        );
     }
 }
 

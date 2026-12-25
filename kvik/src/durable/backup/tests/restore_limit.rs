@@ -34,23 +34,18 @@ fn a_backup_near_the_restore_limit_is_said_in_health_before_a_restore_fails() {
         near(&s) == Some((bytes, 1))
     });
 
-    // Three quarters of 4 n is 3 n.
-    let n = bytes / 3 + 1;
-    limit(&s, 4 * n);
-    assert!(bytes < 3 * n);
-    assert_eq!(near(&s), None, "just below three quarters");
+    // The limit three quarters of which, rounded up, are `b`.
+    let of = |b: u64| b / 3 * 4 + b % 3;
+    limit(&s, of(bytes + 1));
+    assert_eq!(near(&s), None, "a byte below three quarters");
     assert!(matches!(s.health(), crate::Health::Ok));
-    let n = bytes / 3;
-    limit(&s, 4 * n);
-    assert_eq!(near(&s), Some((bytes, 4 * n)), "from three quarters on");
+    let most = of(bytes);
+    limit(&s, most);
+    assert_eq!(near(&s), Some((bytes, most)), "from three quarters on");
     assert!(s.health().needs_attention());
-    let text = Reason::RestoreLimitNear {
-        bytes,
-        limit: 4 * n,
-    }
-    .to_string();
+    let text = Reason::RestoreLimitNear { bytes, limit: most }.to_string();
     assert!(
-        text.contains("too large to restore") && text.contains(&format!("over {} bytes", 4 * n)),
+        text.contains("too large to restore") && text.contains(&format!("over {most} bytes")),
         "{text}"
     );
 
@@ -58,7 +53,7 @@ fn a_backup_near_the_restore_limit_is_said_in_health_before_a_restore_fails() {
     let restored = r.restore("restored", sink.clone());
     assert!(restored.is_ok(), "{restored:?}");
     let written = r.fs.read(&Path::new("restored").join(kvik_files::MANIFEST));
-    assert!(written.unwrap().len() as u64 <= bytes && bytes < 4 * n);
+    assert!(written.unwrap().len() as u64 <= bytes && bytes < most);
     shut(s);
 }
 

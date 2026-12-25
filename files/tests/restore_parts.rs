@@ -284,9 +284,19 @@ fn the_appender_writes_no_part_on_its_own_and_goes_on() {
 
 #[test]
 fn a_run_carried_in_part_only_is_refused() {
-    let mut rs = records(three());
-    rs[0].old_epoch = Some(1);
-    assert!(Catalogue::replay(&rs).is_err());
+    for carried in [&[1][..], &[3], &[2, 3], &[1, 2]] {
+        let mut rs = records(three());
+        for r in &mut rs {
+            r.old_epoch = carried.contains(&r.epoch).then_some(r.epoch);
+        }
+        assert_eq!(
+            Catalogue::replay(&rs),
+            Err(CatalogueError::Restore(RecordError::Invalid(
+                "a restore record carried in part"
+            ))),
+            "{carried:?}"
+        );
+    }
 }
 
 #[test]
