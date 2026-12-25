@@ -86,8 +86,11 @@ fn a_file_is_not_listed_again_while_the_void_marker_cannot_be_made_durable() {
     let epoch = quarantine_epoch(&l.w, &l.f).unwrap();
     l.source.set(Answer::Copy);
     assert!(matches!(step(&l.w), CopyStep::Fetched { .. }));
+    // `kvik-maint` syncs the marker too once the fold is given up, and would spend a single fault.
     let fail = |r: &Rig| {
-        r.fs.fail_nth(FaultOp::Sync, "series.void", 0, std::io::ErrorKind::Other);
+        for _ in 0..10_000 {
+            r.fs.fail_nth(FaultOp::Sync, "series.void", 0, std::io::ErrorKind::Other);
+        }
     };
     fail(&l.r);
     assert!(matches!(step(&l.w), CopyStep::Waiting { .. }));
@@ -102,6 +105,7 @@ fn a_file_is_not_listed_again_while_the_void_marker_cannot_be_made_durable() {
     let w = Writer::open(&run.config).unwrap();
     assert!(records(&run).is_lost_file(l.f.file_ref()));
     w.shutdown().unwrap();
+    run.fs.restart();
     let w = Writer::open(&run.config).unwrap();
     assert!(!records(&run).is_lost_file(l.f.file_ref()));
     w.shutdown().unwrap();
