@@ -48,7 +48,7 @@ fn the_directory_of_an_unseeded_start_over_a_released_prefix_never_hides_a_relea
 fn a_resend_after_a_seeded_start_on_that_directory_is_a_duplicate() {
     let (_, w, ids) = on_its_directory("live-directory-resend", 3, false);
     for (t, id) in ids.iter().enumerate() {
-        let text = Value::Text(format!("QUIET-{t}").into());
+        let text = Value::Text(format!("QUIET-{t}"));
         let resent = Reading::new(*id, Timestamp(t as i64), text);
         let Emitted::Ready(ack) = w.emit(&[resent], Intent::Normal, true).unwrap() else {
             panic!("series {t} recorded again");

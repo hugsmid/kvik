@@ -2,7 +2,6 @@
 //! it in under the manifest writer.
 
 use kvik_backup::repair::Looked;
-use kvik_chunk::file::FileError;
 
 use super::super::manifest::Slot;
 use super::*;
@@ -107,6 +106,7 @@ impl Repairer {
                 self.answered(f);
                 match self.write_copy(&desc, &bytes) {
                     Ok(Written::Whole(tmp)) => {
+                        let newest = self.made.newest(&desc, &bytes[..]).ok().map(Arc::new);
                         self.tries(f, |t| {
                             t.failures = 0;
                             t.swap_at = now;
@@ -115,6 +115,7 @@ impl Repairer {
                                 epoch,
                                 path: tmp_path(&self.dir, &desc),
                                 tmp,
+                                newest,
                             });
                         });
                         CopyStep::Fetched { file: f }
@@ -303,17 +304,12 @@ impl Repairer {
         {
             return Swap::Refused(format!("the manifest cannot list the file again: {e}"));
         }
+        if lost.is_some() && p.newest.is_none() {
+            return Swap::Refused("the copy's index is not valid".into());
+        }
         if lost.is_some() && voided.is_none() {
             return Swap::Void;
         }
-        // Before a name on disk changes: a file whose index does not read is not listed again (Q-13257).
-        let newest = match lost.map(|_| self.made.newest(&desc, &p.path)).transpose() {
-            Ok(n) => n,
-            Err(FileError::Io(e)) => {
-                return Swap::Later(format!("the copy's index could not be read: {e}"));
-            }
-            Err(e) => return Swap::Refused(format!("the copy's index is not valid: {e}")),
-        };
         let n = final_path(&self.dir, desc.generation, desc.file_id);
         let data = self.dir.join(DATA_DIR);
         // Q-13023: a file that is gone leaves nothing to keep.
@@ -343,7 +339,7 @@ impl Repairer {
         if let Err(e) = fs.sync_dir(&data) {
             return restart("the copy's name could not be synced", e.to_string());
         }
-        let recorded = match voided.zip(newest) {
+        let recorded = match voided.zip(p.newest.clone()) {
             Some((v, n)) => lost::list_again(&mut d, &self.latch, v, (&desc, n), p.epoch, wall),
             None => d.append(clearing(f, p.epoch, OUTCOME_FROM_COPY), wall),
         };

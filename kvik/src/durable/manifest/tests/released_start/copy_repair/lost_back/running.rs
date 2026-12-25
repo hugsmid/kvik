@@ -9,6 +9,7 @@ use super::super::start::link_and_replace;
 use super::*;
 use crate::durable::live;
 use crate::durable::pause::{Hooked, Point};
+use crate::error::EmitError;
 use crate::read::Live;
 
 /// Past the window of facts kept in memory for the duplicate check.
@@ -235,23 +236,28 @@ fn a_resend_right_after_the_record_that_lists_the_file_is_a_duplicate() {
     l.w.shutdown().unwrap();
 }
 
+/// Stopped before its record, the listing leaves the decisions to memory; a record that fails ends them, as any write
+/// failure does.
 #[test]
 fn a_listing_that_fails_changes_no_decision() {
+    let other = std::io::ErrorKind::Other;
     let l = opened_while_lost("back-running-fails", None);
     l.source.set(Answer::Copy);
     assert!(matches!(step(&l.w), CopyStep::Fetched { .. }));
-    let copy = tmp(&l.r, &l.f);
-    let name = copy.file_name().unwrap().to_str().unwrap();
-    l.r.fs
-        .fail_nth(FaultOp::Read, name, 0, std::io::ErrorKind::Other);
+    l.r.fs.fail_nth(FaultOp::Sync, "series.void", 0, other);
     assert!(matches!(step(&l.w), CopyStep::Waiting { .. }));
     assert!(records(&l.r).is_lost_file(l.f.file_ref()));
     assert_eq!(put(&l.w, l.main, 0, "SEG-0"), 1, "as while it is lost");
     assert_eq!(l.slow_path(), 0);
+
     l.r.clock.advance(COPY_WAIT);
-    l.swap();
-    assert_eq!(put(&l.w, l.quiet, 5, "QUIET"), 0);
-    l.w.shutdown().unwrap();
+    l.r.fs.fail_nth(FaultOp::Write, MANIFEST, 0, other);
+    let s = step(&l.w);
+    assert!(matches!(s, CopyStep::Refused { .. }), "{s:?}");
+    assert!(records(&l.r).is_lost_file(l.f.file_ref()));
+    let resent = Reading::new(l.quiet, Timestamp(5), Value::Text("QUIET".into()));
+    let refused = l.w.emit(&[resent], Intent::Normal, true);
+    assert!(matches!(refused, Err(EmitError::ReadOnly(_))));
 }
 
 #[test]

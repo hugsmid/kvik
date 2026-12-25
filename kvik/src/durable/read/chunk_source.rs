@@ -538,31 +538,29 @@ fn open_live(
     f: &LiveFile,
 ) -> Result<(PathBuf, Opened), (PathBuf, FileError)> {
     let path = final_path(dir, f.generation, f.file_id);
+    let file = fs
+        .open(&path, OpenMode::Read)
+        .map_err(|e| (path.clone(), FileError::Io(e)))?;
+    let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
     let id = Identity {
         store_id,
         generation: f.generation,
         file_id: f.file_id,
     };
-    match open_at(fs, &path, &id) {
-        Ok(cf) => Ok((path, cf)),
-        Err(e) => Err((path, FileError::Io(e))),
-    }
+    Ok((path, CompactedFile::open(At(file, len), &id, None)))
 }
 
-fn open_at(fs: &dyn Fs, path: &Path, id: &Identity) -> io::Result<Opened> {
+/// The file at `path` as a compacted file is read from it.
+pub(crate) fn source_at(fs: &dyn Fs, path: &Path) -> Result<impl ReadAt, FileError> {
     let file = fs.open(path, OpenMode::Read)?;
     let len = file.len()?;
-    Ok(CompactedFile::open(At(file, len), id, None))
+    Ok(At(file, len))
 }
 
-/// The greatest `t` of each series of the compacted file `id` at `path`, listed or not, from its index.
-pub(crate) fn newest_at(
-    fs: &dyn Fs,
-    path: &Path,
-    id: &Identity,
-) -> Result<BTreeMap<u32, i64>, FileError> {
+/// The greatest `t` of each series of the compacted file `id`, listed or not, from its index.
+pub(crate) fn newest_of(src: impl ReadAt, id: &Identity) -> Result<BTreeMap<u32, i64>, FileError> {
     let mut out = BTreeMap::new();
-    raise(&mut out, open_at(fs, path, id)??.index()?);
+    raise(&mut out, CompactedFile::open(src, id, None)?.index()?);
     Ok(out)
 }
 

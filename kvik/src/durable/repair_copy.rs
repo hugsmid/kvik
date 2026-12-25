@@ -19,7 +19,7 @@ use kvik_log::fs::{FileIdentity, Fs, OpenMode};
 
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
-use super::loss::Latch;
+use super::loss::{Latch, Newest};
 use super::manifest::StoreManifest;
 use super::release::DeviceReadBack;
 use super::repair::driver::RepairDriver;
@@ -104,6 +104,9 @@ struct Pending {
     epoch: u64,
     path: std::path::PathBuf,
     tmp: FileIdentity,
+    /// The greatest `t` of each of its series, none where its index is not valid: kept, as a swap reads no compacted
+    /// file under the job's lock (Q-13257).
+    newest: Option<Arc<Newest>>,
 }
 
 struct State {

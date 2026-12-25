@@ -1,14 +1,14 @@
 //! A file recorded lost whose copy answers after all (Q-12876): the swap on its retired name, the record that lists
 //! it again, and the closing record of outcome 1 (`spec.md` §8 Self-repair, `format.md` A.14 and A.18).
 
-use kvik_chunk::file::{FileError, Identity};
+use kvik_chunk::file::{FileError, Identity, ReadAt};
 use kvik_files::catalogue::RestoredLoss;
 use kvik_files::record::{OUTCOME_RESTORED, Publish};
 
 use super::super::loss::Newest;
 use super::super::loss::stage::Held;
 use super::super::manifest::DriveError;
-use super::super::read::chunk_source::newest_at;
+use super::super::read::chunk_source::{newest_of, source_at};
 use super::super::repair::driver::close_with;
 use super::super::tree::{Dirty, Relisted};
 use super::*;
@@ -50,15 +50,19 @@ impl MadeWithout {
         Ok(Voided(self))
     }
 
-    /// The greatest `t` of each series of file `desc`, whose clean copy is at `path`: what the running duplicate check
-    /// is told before the file is listed again (Q-13257).
-    pub(super) fn newest(&self, desc: &FileDescription, path: &Path) -> Result<Newest, FileError> {
+    /// The greatest `t` of each series of file `desc`, whose clean copy is `src`: what the running duplicate check is
+    /// told before the file is listed again (Q-13257).
+    pub(super) fn newest(
+        &self,
+        desc: &FileDescription,
+        src: impl ReadAt,
+    ) -> Result<Newest, FileError> {
         let id = Identity {
             store_id: self.store_id,
             generation: desc.generation,
             file_id: desc.file_id,
         };
-        newest_at(&*self.fs, path, &id)
+        newest_of(src, &id)
     }
 }
 
@@ -72,7 +76,7 @@ pub(super) fn list_again(
     m: &mut StoreManifest,
     latch: &Latch,
     voided: &Voided<'_>,
-    (desc, newest): (&FileDescription, Newest),
+    (desc, newest): (&FileDescription, Arc<Newest>),
     epoch: u64,
     wall: i64,
 ) -> Result<u64, DriveError> {
@@ -109,13 +113,13 @@ pub(super) fn roll_forward(
     }
     // Its index unread or the directories not voided, the file stays a candidate: its copy is asked for again.
     let n = final_path(&made.dir, desc.generation, desc.file_id);
-    let Ok(newest) = made.newest(desc, &n) else {
+    let Ok(newest) = source_at(&*made.fs, &n).and_then(|src| made.newest(desc, src)) else {
         return Ok(());
     };
     let Ok(voided) = made.void_directories() else {
         return Ok(());
     };
-    list_again(m, latch, &voided, (desc, newest), epoch, wall)
+    list_again(m, latch, &voided, (desc, Arc::new(newest)), epoch, wall)
         .map(|_| ())
         .map_err(io::Error::other)
 }

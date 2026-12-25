@@ -168,9 +168,9 @@ impl Latch {
 
     /// Tells the writer's decisions, before the record that lists a file again, that the file may hold a fact of each
     /// series of `newest` up to its `t` (Q-13257).
-    pub(crate) fn claim(&self, newest: Newest) {
+    pub(crate) fn claim(&self, newest: Arc<Newest>) {
         self.lock().claims.push(Claim {
-            newest: Arc::new(newest),
+            newest,
             taken: false,
             settled: false,
         });
