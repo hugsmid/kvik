@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 
-use kvik_files::release::Rules;
+use kvik_files::release::{Held, Rules};
 use kvik_log::lease::LeaseTable;
 use kvik_log::writer::SYNC_BURST;
 use kvik_tree::root::Root;
@@ -79,7 +79,8 @@ pub(super) fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
 }
 
 /// Runs the releaser to rest with the process `days` old on the monotonic clock, the reader reading the latest
-/// between rounds so its lease moves past the release records; returns the segments released.
+/// between rounds so its lease moves past the release records; returns the segments released. The first waits for the
+/// registry file over it, which `kvik-maint` writes within a series interval of the seal (Q-10480).
 pub(super) fn release(rig: &ChunkRig, days: u64) -> u64 {
     let rules = Rules {
         release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
@@ -89,14 +90,22 @@ pub(super) fn release(rig: &ChunkRig, days: u64) -> u64 {
     let mut rel = Releaser::new(Monotonic(0), rules);
     let mut leases = LeaseTable::new(boot);
     for round in 0..4 {
-        release_round(rig, &mut rel, &mut leases, days + round);
+        let mut tries = 0;
+        while release_round(rig, &mut rel, &mut leases, days + round) == Did::Held(Held::NoSeed)
+            && rel.stats().released_segments == 0
+        {
+            tries += 1;
+            assert!(tries < 10_000, "no registry file over the first segment");
+            rig.clock.advance(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(3));
+        }
         rig.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     }
-    let s = rel.stats();
-    s.released_segments
+    rel.stats().released_segments
 }
 
-fn release_round(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, days: u64) {
+/// Steps the releaser until it rests; returns why.
+fn release_round(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, days: u64) -> Did {
     let slot = rig
         .w
         .manifest
@@ -117,11 +126,12 @@ fn release_round(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, da
         budget: 1 << 20,
     };
     for _ in 0..1_000_000 {
-        match rel.step(&mut *d, &x, leases).unwrap() {
-            Did::Nothing | Did::Held(_) => break,
-            _ => {}
+        let did = rel.step(&mut *d, &x, leases).unwrap();
+        if matches!(did, Did::Nothing | Did::Held(_)) {
+            return did;
         }
     }
+    panic!("the releaser does not rest");
 }
 
 #[test]
