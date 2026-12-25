@@ -10,7 +10,7 @@ use common::block_on;
 use common::durable::note;
 use common::world::World;
 use kvik::env::Fs;
-use kvik::{DeliveryKind, Funnel, Kind, Position, Select, SeriesSpec, Start, Store};
+use kvik::{DeliveryKind, Funnel, Kind, Position, ResyncCause, Select, SeriesSpec, Start, Store};
 
 fn segs(w: &World) -> Vec<(PathBuf, Vec<u8>)> {
     w.fs.paths()
@@ -138,8 +138,10 @@ fn history(harm: Harm) -> Run {
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     let mut got = Vec::new();
     // At positions that are gone the consumer waits until their loss is recorded.
+    let mut resumed = false;
     for _ in 0..4_000 {
         while let Some(d) = c.try_next().unwrap() {
+            resumed |= matches!(&d.kind, DeliveryKind::Resync(r) if r.cause == ResyncCause::Resume);
             match &d.kind {
                 DeliveryKind::Fact(f) => got.push(Got::Fact(f.position, format!("{:?}", f.value))),
                 DeliveryKind::Resync(r) => got.push(Got::Resync {
@@ -150,7 +152,7 @@ fn history(harm: Harm) -> Run {
             }
             block_on(c.confirm(d.id)).unwrap();
         }
-        if got.iter().any(|g| matches!(g, Got::Fact(p, _) if *p > k)) {
+        if resumed {
             break;
         }
         w.clock.advance(Duration::from_millis(500));
