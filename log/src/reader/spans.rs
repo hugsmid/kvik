@@ -262,6 +262,16 @@ impl SealedSpans {
         }
     }
 
+    /// The names of its slots alone.
+    pub(super) fn into_names(self) -> Self {
+        SealedSpans {
+            extents: self.extents,
+            gone: self.gone,
+            live_from: self.live_from,
+            ..Self::within(0)
+        }
+    }
+
     /// How many slots there are, those that left included.
     pub(super) fn slots(&self) -> u32 {
         self.extents.last().map_or(0, |e| e.slot + e.count)

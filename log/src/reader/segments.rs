@@ -54,6 +54,11 @@ impl Gone {
         self.set().contains(&(generation, file_id))
     }
 
+    /// Forgets that a segment put back was absent.
+    pub(super) fn is_back(&self, of: (u32, u64)) {
+        self.set().remove(&of);
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.set().len()

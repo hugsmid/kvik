@@ -564,6 +564,34 @@ fn through(
     check(&mut h, &mut lives, ALL)
 }
 
+/// Calls, by the index of a fact, each with what is added to its commit time.
+type Times = Vec<(u16, i64)>;
+
+/// As [`through`], with [`check_as_of`] at the times given after each step.
+fn through_as_of(
+    ops: Vec<(Op, Option<Ask>, Times)>,
+    (spans_cap, block_len): (usize, Option<u32>),
+) -> Result<(), TestCaseError> {
+    let mut h = History::new();
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    lives[0].r.caches.limit_spans(spans_cap);
+    lives[0].r.caches.shorten_blocks(block_len);
+    for (op, ask, times) in ops {
+        h = h.apply(op);
+        for (k, beside) in times {
+            let at = pick(k, &h.facts).committed + beside;
+            check_as_of(&mut h, &mut lives, at)?;
+        }
+        if let Some(ask) = ask {
+            check(&mut h, &mut lives, ask)?;
+        }
+    }
+    for at in [i64::MIN, i64::MAX] {
+        check_as_of(&mut h, &mut lives, at)?;
+    }
+    Ok(())
+}
+
 fn history(ops: Vec<(Op, Option<Ask>)>) {
     for block_len in [None, Some(2)] {
         through(ops.clone(), 4 << 20, (4 << 20, block_len)).unwrap();
@@ -645,6 +673,49 @@ fn a_segment_gone_just_above_a_released_prefix_leaves_with_it() {
     }
 }
 
+/// Q-13864: it was found back by a [`LogReader::position_at`], which builds no summary, and was gone again when a lookup
+/// built one.
+#[test]
+fn a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back() {
+    let one = |upto| {
+        Some(Ask {
+            series: 1,
+            upto,
+            ..ALL
+        })
+    };
+    for block_len in [None, Some(2)] {
+        let ops = vec![
+            (Op::Remove(0), one(Some(0)), vec![]),
+            (Op::Release(1), None, vec![]),
+            (Op::Remove(0), None, vec![(0, 0)]),
+            (Op::Return(0), None, vec![(0, 0)]),
+            (Op::Remove(0), None, vec![]),
+            (Op::Seal, one(None), vec![]),
+            (Op::Return(0), one(None), vec![]),
+        ];
+        through_as_of(ops, (4 << 20, block_len)).unwrap();
+    }
+}
+
+/// Q-13864: no lookup met that the lowest was gone before another, back, had the summary built again.
+#[test]
+fn a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back() {
+    let at = |k| {
+        Some(Ask {
+            times: Some((k, k)),
+            ..ALL
+        })
+    };
+    history(vec![
+        (Op::Seal, at(800)),
+        (Op::Remove(0), None),
+        (Op::Remove(1), at(1_500)),
+        (Op::Return(1), at(1_500)),
+        (Op::Return(0), Some(ALL)),
+    ]);
+}
+
 proptest! {
     #[test]
     fn a_lookup_through_the_spans_equals_the_walk(
@@ -662,25 +733,8 @@ proptest! {
             (op(), prop::option::weighted(0.4, ask()), prop::collection::vec((any::<u16>(), -2i64..3), 0..4)),
             1..16,
         ),
-        (spans_cap, block_len) in spans(),
+        spans in spans(),
     ) {
-        let mut h = History::new();
-        let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
-        lives[0].r.caches.limit_spans(spans_cap);
-        lives[0].r.caches.shorten_blocks(block_len);
-        for (op, ask, times) in ops {
-            h = h.apply(op);
-            for (k, beside) in times {
-                // The commit time of its call, or near it.
-                let at = pick(k, &h.facts).committed + beside;
-                check_as_of(&mut h, &mut lives, at)?;
-            }
-            if let Some(ask) = ask {
-                check(&mut h, &mut lives, ask)?;
-            }
-        }
-        for at in [i64::MIN, i64::MAX] {
-            check_as_of(&mut h, &mut lives, at)?;
-        }
+        through_as_of(ops, spans)?;
     }
 }

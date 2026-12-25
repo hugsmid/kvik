@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::plan::meets;
-use super::slots::Slots;
+use super::slots::{Slots, TRIED};
 use super::*;
 use crate::reader::spans::{Pushed, SPANS_BYTES, Sealed as Summarised, SealedSpans};
 
@@ -67,8 +67,8 @@ pub(in crate::reader) struct Caches {
     /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
     /// this reader incomplete (Q-951, Q-1066).
     pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
-    /// Segments, by generation and file id, whose slot was forgotten with no record of why: one that is back is a segment
-    /// the summary lacks (Q-13864). The highest [`TRIED`], as far as they are too many.
+    /// Segments, by generation and file id, whose slot was forgotten with no record of why, until the summary holds them
+    /// again: one that is back is a segment it lacks (Q-13864). The highest [`TRIED`], as far as they are too many.
     pub(in crate::reader) away: std::collections::BTreeSet<(u32, u64)>,
     /// The one of them tried last.
     pub(in crate::reader) away_after: (u32, u64),
@@ -78,6 +78,8 @@ pub(in crate::reader) struct Caches {
     /// The summary, once built, and whether the last plan was made with it.
     pub(super) slots: Option<Slots>,
     pub(super) by_slots: bool,
+    /// The segments of the summary dropped last, until another is built: those that one lacks are `away`.
+    pub(super) before: Option<SealedSpans>,
     /// The summary did not fit in its bytes: lookups walk every index until the stamp or the generation changes
     /// (Q-12829).
     pub(in crate::reader) given_up: bool,
@@ -119,6 +121,7 @@ impl Default for Caches {
             away_after: (0, 0),
             listed: None,
             slots: None,
+            before: None,
             by_slots: false,
             given_up: false,
             vanished: 0,
@@ -183,7 +186,7 @@ impl Caches {
             let freed: usize = self.maps.values().map(|c| c.bytes).sum();
             self.maps.clear();
             self.bytes -= freed;
-            self.slots = None;
+            (self.slots, self.before) = (None, None);
             self.given_up = false;
             self.under = now;
         }
@@ -350,7 +353,8 @@ impl Caches {
         let Some(mut slots) = self.slots.take() else {
             return false;
         };
-        let all = self.cap + self.spans_cap;
+        let before = self.before.as_ref().map_or(0, SealedSpans::bytes);
+        let all = (self.cap + self.spans_cap).saturating_sub(before);
         let done = change(&mut slots.spans, &mut |room| {
             let Some(left) = all.checked_sub(room.saturating_add(more)) else {
                 return false;
@@ -381,7 +385,34 @@ impl Caches {
     /// Drops the summary, if there is one. A segment it held may have gone unnoticed, or one may have been missing from
     /// it (Q-12936).
     pub(in crate::reader) fn drop_slots(&mut self) {
-        self.vanished += u64::from(self.slots.take().is_some());
+        if let Some(slots) = self.slots.take() {
+            self.vanished += 1;
+            self.before.get_or_insert_with(|| slots.spans.into_names());
+        }
+    }
+
+    /// Notes segments that left with no record of why.
+    pub(super) fn note_away(&mut self, names: impl IntoIterator<Item = SegmentName>) {
+        for n in names {
+            self.away.insert((n.generation, n.file_id));
+            if self.away.len() > TRIED {
+                self.away.pop_first();
+            }
+        }
+    }
+
+    /// Settles, for a summary just built, which segments known before it lacks.
+    pub(super) fn settle_away(&mut self) {
+        let Some(slots) = &self.slots else {
+            return;
+        };
+        let held = |id| slots.spans.slot_of(id).is_some();
+        self.away.retain(|&(_, id)| !held(id));
+        if let Some(before) = self.before.take() {
+            let names = before.present().filter_map(|k| before.name(k));
+            let lacks: Vec<_> = names.filter(|n| !held(n.file_id)).collect();
+            self.note_away(lacks);
+        }
     }
 
     /// `room`: what the summary holds while it changes; it is out of [`Caches::slots`] then.

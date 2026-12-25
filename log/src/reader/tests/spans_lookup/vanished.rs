@@ -128,6 +128,36 @@ fn a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it() {
     }
 }
 
+/// Q-13864: it was the last, recorded losses covered its positions, and the summary was built again without it.
+#[test]
+fn a_segment_that_is_back_above_the_last_one_of_the_summary_is_read() {
+    let lost = |_, _, _| true;
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let mut r = w.reader();
+    look(&mut r, &[all_of(9)]);
+    let without = |r: &mut LogReader, k: usize| {
+        let needs = times_of(&w, all[k]);
+        let bytes = w.fs.read(&w.path(all[k])).unwrap();
+        remove(&w, &all[k..=k]);
+        assert!(r.lookup(&needs, &lost).unwrap().facts.is_empty());
+        (needs, bytes)
+    };
+    let (needs, last) = without(&mut r, 5);
+    let (low, first) = without(&mut r, 0);
+    put_back(&w, all[0], &first);
+    assert!(!r.lookup(&low, &lost).unwrap().facts.is_empty());
+    let spans = r.caches.spans().unwrap();
+    assert_eq!(spans.name(spans.slots() - 1), Some(all[4]));
+    put_back(&w, all[5], &last);
+    for _ in 0..2 {
+        let got = r.lookup(&needs, &lost).unwrap();
+        assert!(whole(&got) && !got.facts.is_empty());
+    }
+    assert_eq!(r.caches.spans().unwrap().slots(), 6);
+}
+
 /// Q-12942: a caller that asks only above its positions is answered, and one that does not still learns that it is gone.
 #[test]
 fn a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted() {

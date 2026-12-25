@@ -18231,12 +18231,18 @@ Lead, reads. A reader's summary forgets a segment that vanished with no record o
 lowest, those below it were released since, or recorded losses covered its positions), nothing looked for it again: once it was
 back, the reader answered `complete` without its facts until it was opened again, while a new reader had them.
 **Provisional default (recommended).** The reader keeps the names of the segments it forgot, the highest 4,096 of them, and tries
-128 of them by name, in turn, whenever it brings the summary up to the mark: one that is there has the summary built again. So
+128 of them by name, in turn, whenever it brings the summary up to the mark: one that is there has the summary built again. A
+name is kept until a summary holds the segment, which may be gone again before one is built; and where a summary is built again,
+the segments that the one before it held and it lacks are kept too, as no lookup may have met that they were gone. So
 one of 4,096 is found within 32 lookups; to try them all at each took 13 ms a lookup, 128 take 0.1 ms. A reader that has
 forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
-`a_lookup_through_the_spans_equals_the_walk`).
-**Left.** A summary built while the segment was away never held it. With no gap to say so, that reader still answers without it
-until its summary is built again. Nothing in the engine puts a segment back yet; what first does must have running readers
-build their summaries again, or name the segment to them.
+`a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
+`a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
+`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`, `a_lookup_through_the_spans_equals_the_walk`,
+`position_at_through_the_spans_equals_the_listing`).
+**Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
+generation, was never held by one. With no gap to say so, that reader still answers without it until its summary is built again.
+Nothing in the engine puts a segment back yet; what first does must have running readers build their summaries again, or name
+the segment to them.
 **Settle by.** The repair of a segment from its copy.

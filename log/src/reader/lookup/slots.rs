@@ -205,6 +205,7 @@ impl LogReader {
         if let Some(slots) = &mut self.caches.slots {
             (slots.unexplained, slots.adrift) = (unexplained, adrift);
         }
+        self.caches.settle_away();
     }
 
     /// Whether `base`, that of the lowest segment `n` of its generation, says that nothing is missing before it, or
@@ -320,8 +321,8 @@ impl LogReader {
             return Ok(Step::Again);
         };
         // A copy has no slot, or the original's: one put right since is a segment the summary lacks.
-        if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back() {
-            // Neither is found twice, so where building it again fails the next lookup is to build it.
+        if self.copies_put_right(last.file_id, mark.file_id) || self.one_is_back(last) {
+            // Where building it again fails, the next lookup is to build it.
             self.caches.drop_slots();
             return Ok(Step::Again);
         }
@@ -384,10 +385,11 @@ impl LogReader {
         Ok(Step::Stands)
     }
 
-    /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864): each is found once, and
-    /// [`AWAY_TRIED`] are tried a call, in turn. One released since is not looked for, and the manifest, as held then,
-    /// says so.
-    fn one_is_back(&mut self) -> bool {
+    /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864); [`AWAY_TRIED`] are tried a
+    /// call, in turn. It stays one to try until the summary holds it: it may leave again before that is built. One above
+    /// the slot of `last` is left to be met by name. One released since is not looked for, and the manifest, as held
+    /// then, says so.
+    fn one_is_back(&mut self, last: SegmentName) -> bool {
         if self.caches.away.is_empty() {
             return false;
         }
@@ -401,20 +403,24 @@ impl LogReader {
             let (generation, file_id) = n;
             let released = self.manifest.released.as_ref();
             let known = self.caches.spans().and_then(|s| s.slot_of(file_id));
-            let there = || {
-                let sealed = true;
-                let name = SegmentName {
-                    generation,
-                    file_id,
-                    sealed,
-                };
-                matches!(self.open_sealed(name), Ok(Some(_)))
+            if known.is_some()
+                || self.past.is_some_and(|past| n <= past)
+                || released.is_some_and(|r| r.segments.contains(&n))
+            {
+                self.caches.away.remove(&n);
+                continue;
+            }
+            let name = SegmentName {
+                generation,
+                file_id,
+                sealed: true,
             };
-            if known.is_some() || released.is_some_and(|r| r.segments.contains(&n)) {
-                self.caches.away.remove(&n);
-            } else if there() {
-                self.caches.away.remove(&n);
-                back = true;
+            // A copy put right is met as one ([`LogReader::copies_put_right`]).
+            if self.verified.copy_of(name).is_none()
+                && matches!(self.open_sealed(name), Ok(Some(_)))
+            {
+                self.gone.is_back(n);
+                back |= file_id <= last.file_id;
             }
         }
         back
