@@ -38,7 +38,9 @@ fn settle(job: &mut Compactor, target: &mut Target) {
     for _ in 0..10_000 {
         match job.settle_step(target) {
             SettleStep::Reached => return,
-            SettleStep::More | SettleStep::Idle => {}
+            SettleStep::More => {}
+            // The store's own lister holds the manifest slot.
+            SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
             SettleStep::Failed(e) => panic!("{e}"),
         }
     }
