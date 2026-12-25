@@ -1429,8 +1429,9 @@ only, boxed `Send` futures):
   checked in their place; `unnamed_files` counts the files of the generation read that no record names and the restore
   left out (Q-613). `lost` holds one range for each log segment the bucket no longer holds, or holds damaged, in log
   order: their facts are not in the restored store. It is what this restore lost: a loss the source had recorded, or one
-  the restored store records later, is in `losses()` and not here (Q-13549). Freshness is not authenticated: a bucket put back to an earlier state restores that state, with
-  nothing in the bucket to tell, so compare `last_commit` with the time expected (`SECURITY.md`).
+  the restored store records later, is in `losses()` and not here (Q-13549). Freshness is not authenticated: a bucket
+  put back to an earlier state restores that state, with nothing in the bucket to tell, so compare `last_commit` with
+  the time expected (`SECURITY.md`).
 - **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
   go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore.report`
   has `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
