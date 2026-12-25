@@ -13,10 +13,14 @@ fn log_losses(r: &Rig) -> Vec<LostRange> {
         .collect()
 }
 
-/// Three listed segments, the middle one's first batch damaged and recorded lost by a run, then two empty records;
-/// with that segment's path and its bytes before the damage.
-fn recorded(name: &str) -> (Rig, SeriesId, LostRange, (std::path::PathBuf, Vec<u8>)) {
-    let (mut r, w, id) = sealed_store(name, 3);
+/// Three listed segments, the middle one's first batch, its only one or not with `part`, damaged and recorded lost by a
+/// run, then two empty records; with that segment's path and its bytes before the damage.
+fn recorded(name: &str, part: bool) -> (Rig, SeriesId, LostRange, (std::path::PathBuf, Vec<u8>)) {
+    let (mut r, w, id) = sealed_store(name, 1);
+    if part {
+        emit(&w, id, 5, "MORE");
+    }
+    (1..3).for_each(|k| seal_one(&r, &w, id, k));
     w.shutdown().unwrap();
     drop(w);
     r.config.compaction = crate::config::CompactionConfig::default().enabled(false);
@@ -44,6 +48,7 @@ fn recorded(name: &str) -> (Rig, SeriesId, LostRange, (std::path::PathBuf, Vec<u
     };
     let bytes = r.fs.read(&p).unwrap();
     let s = kvik_log::scan::scan(&bytes, &identity, kvik_log::scan::ScanLimit::End).unwrap();
+    assert_eq!(s.batches.len() > 1, part);
     r.fs.poke(&p, s.batches[0].offset as usize, &[0; 16]);
     w.reader().unwrap().with(|_, _| Ok(())).unwrap();
     until("the loss recorded", || {
@@ -81,7 +86,7 @@ fn corrupt(r: &Rig, f: impl Fn(&Body) -> bool) {
 #[test]
 fn a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss() {
     for own in [false, true] {
-        let (r, id, before, (path, whole)) = recorded(&format!("listed-loss-{own}"));
+        let (r, id, before, (path, whole)) = recorded(&format!("listed-loss-{own}"), false);
         let rows = everything(&r, id);
         let last = std::cell::Cell::new(true);
         corrupt(&r, |b| match b {
@@ -92,7 +97,15 @@ fn a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss() {
         let manifest = manifest_bytes(&r.fs, &r.dir);
         for _ in 0..2 {
             let e = Writer::open(&r.config).err();
-            assert!(matches!(e, Some(OpenError::Corrupt { .. })), "{own}: {e:?}");
+            let Some(OpenError::CorruptBesideDamaged {
+                segment,
+                lost_whole,
+                ..
+            }) = e
+            else {
+                panic!("{own}: {e:?}");
+            };
+            assert_eq!((&segment, lost_whole), (&path, !own), "{own}");
             assert_eq!(manifest_bytes(&r.fs, &r.dir), manifest, "{own}");
         }
         if !own {
@@ -104,6 +117,44 @@ fn a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss() {
         assert_eq!(log_losses(&r), [], "the whole segment lost nothing");
         assert_eq!(everything(&r, id).len(), rows.len() + 1);
     }
+}
+
+/// Each step that the refusal names opens the store with the rows it had, and it names the second only where that works.
+#[test]
+fn a_start_refused_beside_a_damaged_segment_names_it_and_the_steps_that_open_the_store() {
+    for (part, remove) in [(true, false), (true, true), (false, false), (false, true)] {
+        let what = format!("part {part}, remove {remove}");
+        let (r, id, _, (path, bytes)) = recorded(&format!("steps-{part}-{remove}"), part);
+        let rows = everything(&r, id).len();
+        corrupt_first_empty(&r);
+        let told = Writer::open(&r.config).err().unwrap().to_string();
+        assert!(told.contains(&format!("{path:?}")), "{what}: {told}");
+        assert_eq!(told.contains("move its file away"), !part, "{told}");
+        if remove {
+            r.fs.remove_file(&path).unwrap();
+        } else {
+            r.fs.poke(&path, 0, &bytes);
+        }
+        let opened = Writer::open(&r.config);
+        if part && remove {
+            // Nothing is left to name but the manifest.
+            let e = opened.err();
+            assert!(
+                matches!(e, Some(OpenError::Corrupt { .. })),
+                "{what}: {e:?}"
+            );
+            continue;
+        }
+        opened.unwrap().shutdown().unwrap();
+        let back = usize::from(!remove);
+        assert_eq!(everything(&r, id).len(), rows + back, "{what}");
+    }
+}
+
+/// Spoils the first of the two empty records of [`recorded`].
+fn corrupt_first_empty(r: &Rig) {
+    let last = std::cell::Cell::new(true);
+    corrupt(r, |b| matches!(b, Body::Empty) && !last.replace(false));
 }
 
 /// The losses after the rebuild the start refuses, made here.

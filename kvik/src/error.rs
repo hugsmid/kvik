@@ -214,6 +214,21 @@ pub enum OpenError {
         /// The file.
         file: PathBuf,
     },
+    /// A record of the manifest is corrupt, and it is not rebuilt while a log segment that it accounts for is damaged:
+    /// the rebuild could drop what the segment holds. Put the segment's bytes back from a copy, or, with `lost_whole`,
+    /// move its file out of `log/`; then open the store again.
+    #[error(
+        "{file:?} is corrupt and is not rebuilt while the segment {segment:?} is damaged: put the segment's bytes back{}",
+        if *.lost_whole { ", or move its file away, as recorded losses hold all of it" } else { " from a copy" }
+    )]
+    CorruptBesideDamaged {
+        /// The manifest.
+        file: PathBuf,
+        /// The damaged segment, the first of them.
+        segment: PathBuf,
+        /// Recorded losses hold every position of the segment.
+        lost_whole: bool,
+    },
     /// A reader could not read the mark.
     #[error("mark unreadable")]
     MarkUnreadable,

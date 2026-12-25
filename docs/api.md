@@ -210,6 +210,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file },
+    CorruptBesideDamaged { file, segment, lost_whole },   // a corrupt manifest record and a damaged segment (Self-repair): put the segment's bytes back, or, with lost_whole, move its file out of log/
     MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
@@ -1246,7 +1247,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   corruption's alert never changes `Health`; repeated corruption is also `Reason::StorageSuspect`, degraded, while
   `repair.suspect_after` is crossed (Q-247). `acknowledge_losses` does not close a loss in stage 1 (Q-248). `acknowledge_losses` also marks as seen the corruption each loss came from; for a loss recorded from
   a listed segment that is the segment's finding, which alerts for both (Q-12744). A corrupt manifest record with
-  no copy is rebuilt from the local files and reported as `ManifestRebuilt` until `acknowledge_manifest_rebuild`,
+  no copy is rebuilt from the local files, unless rows could be dropped that only the lost record accounts for. A listed
+  segment that is damaged is the ordinary case (Q-12745): the open fails with `CorruptBesideDamaged { file, segment,
+  lost_whole }`, changes nothing, and names the segment. Two steps open the store. Put the segment's bytes back from a
+  copy; or, where `lost_whole` says that recorded losses hold every position of the segment, move its file out of `log/`,
+  and the losses stay listed. A segment that is gone altogether refuses with `Corrupt { file }` naming `MANIFEST`: put its
+  file back. A last record that is only torn is dropped, and the store opens (Q-13861). A rebuild is reported as `ManifestRebuilt` until `acknowledge_manifest_rebuild`,
   which is refused while read-only and in a drill as `acknowledge_losses` is, and whose torn acknowledgement record is
   given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
   second acknowledgement writes nothing. With no copy source configured a rebuild at a writer's open is final, and no

@@ -15475,7 +15475,9 @@ or the manifest are restored. The rebuild behind the refusal carries a valid `0x
 corrupt record, it would state no loss for the positions, so the refusal is what keeps them from being dropped
 silently. **Provisional default (recommended).** Refuse, as today. Later: the scan tells a present, damaged segment
 from an absent one, and the rebuild records the positions no valid batch holds with cause unknown before the refusal
-is lifted. Pinned by `a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss`. **Settle by.** The
+is lifted. The refusal names the segment and the steps that open the store: its bytes put back, or its file moved away
+where recorded losses hold all of it. Pinned by `a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss`
+and `a_start_refused_beside_a_damaged_segment_names_it_and_the_steps_that_open_the_store`. **Settle by.** The
 rebuild of a damaged segment in place.
 
 ## Q-12170 — The step's skip of a loss closed after it read the losses
