@@ -18,6 +18,7 @@ use crate::series::ValueType;
 use crate::time::TimeRange;
 use kvik_files::catalogue::Tier;
 use kvik_files::tier::{CopyVerified, DeepCopy};
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_tree::root::Root;
 use std::sync::atomic::Ordering;
 
@@ -104,10 +105,12 @@ pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
 }
 
-/// Waits until this run's series directory is on disk, so that a reader opened next continues it.
+/// Waits until this run's series directory is on disk, so that a reader opened next continues it: that of the seal
+/// before may have been written so late that the next is due only [`SERIES_INTERVAL`] later.
 fn directory_written(r: &Rig) {
+    r.clock.advance(SERIES_INTERVAL);
     until("a series directory", || {
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(1));
         let next = reader(r);
         next.with_latest(|_| Ok(())).unwrap();
         next.seeded()
