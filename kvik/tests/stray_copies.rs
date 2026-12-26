@@ -162,9 +162,10 @@ fn a_stray_is_named_in_health_until_it_is_removed_and_is_never_deleted() {
     assert_eq!(r.named_strays(), [""; 0]);
     r.close();
     let copy = r.copy(original, r.top() + 1);
+    let want = [format!("log/{copy}")];
     r.reopen();
     let named = |r: &Rig| {
-        assert_eq!(r.named_strays(), [format!("log/{copy}")]);
+        assert_eq!(r.named_strays(), want);
         assert!(r.store().health().needs_attention());
         r.copies_unchanged();
     };
