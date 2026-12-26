@@ -260,6 +260,7 @@ impl Deliverer {
         Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env,
             dir,
             clocks,

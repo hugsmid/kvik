@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use kvik_log::fs::{Fs, MemFs};
 use crate::backend::Error;
 use crate::config::{LogConfig, MarkSync, StoreConfig};
 use crate::consume::{Condition, DeliveryId, Funnel, Select, Start};
-use crate::durable::pause::{Hold, Point};
+use crate::durable::pause::{Call, Hold, Point};
 use crate::durable::tests::wait;
 use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock};
@@ -245,5 +245,72 @@ fn timers_are_waited_for_until_both_clocks_have_passed_their_bound() {
         });
         assert_eq!(got, owed, "{mono} ns monotonic, {now} ns by the clock");
     }
+    w.shutdown().unwrap_err();
+}
+
+/// Has the first thread to reach `point` record a reading, if `committed`, and then fail a log sync.
+fn fault_at(r: &Arc<Rig>, w: &Arc<Writer>, id: SeriesId, point: Point, committed: bool) -> Call {
+    let once = AtomicBool::new(false);
+    let (rig, w) = (r.clone(), w.clone());
+    Call::new(&r.config.dir, point, move || {
+        if once.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if committed {
+            rig.emit(&w, id);
+        }
+        rig.fs
+            .fail_nth(kvik_log::fs::FaultOp::Sync, "/log/", 0, ErrorKind::Other);
+        let reading = Reading::new(id, rig.clock.wall(), Value::F64(2.0));
+        if let Ok(Emitted::Queued(q)) = w.emit(&[reading], Intent::Normal, true) {
+            wait(q).unwrap_err();
+        }
+        assert!(w.fault().is_some());
+    })
+}
+
+#[test]
+fn a_fault_during_a_poll_ends_the_consumer_after_the_batch_before_it_and_wakes_it() {
+    for committed in [true, false] {
+        let r = Arc::new(rig(&format!("mid-poll-{committed}")));
+        let (w, id) = r.open();
+        two(&w, id);
+        let thread = Hold::new(&r.config.dir, Point::DeliverThread);
+        let hook = fault_at(&r, &w, id, Point::TurnBegun, committed);
+        let woken = Arc::<Woken>::default();
+        let got = w.poll_delivery("facts", Some(&Waker::from(woken.clone())));
+        assert!(matches!(got, Ok(None)), "{committed}: {got:?}");
+        drop(hook);
+        drop(thread);
+        let t = Instant::now();
+        while woken.0.load(Ordering::SeqCst) == 0 {
+            assert!(t.elapsed() < Duration::from_secs(20), "it waits for ever");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if committed {
+            assert!(w.poll_delivery("facts", None).unwrap().is_some());
+        }
+        assert!(ended(&w, "facts").is_some());
+        w.shutdown().unwrap_err();
+    }
+}
+
+#[test]
+fn a_fault_during_a_catch_up_s_read_ends_the_consumer_after_the_batch_before_it() {
+    let r = Arc::new(rig("mid-read"));
+    let (w, id) = r.open();
+    two(&w, id);
+    r.emit(&w, id);
+    let thread = Hold::new(&r.config.dir, Point::DeliverThread);
+    let start = Start::Time(crate::Timestamp(0));
+    w.take_consumer("late", start, &Select::None).unwrap();
+    w.route("late", &Funnel::facts(Select::Ids(vec![id])))
+        .unwrap();
+    let hook = fault_at(&r, &w, id, Point::CatchUpRead, true);
+    let got = w.poll_delivery("late", None);
+    assert!(matches!(got, Ok(Some(_))), "{got:?}");
+    assert!(w.fault().is_some(), "nothing was read from the log");
+    assert!(ended(&w, "late").is_some());
+    drop((hook, thread));
     w.shutdown().unwrap_err();
 }

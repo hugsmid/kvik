@@ -75,6 +75,7 @@ fn a_consumer_behind_the_log_forgets_above_the_lowest_reset_point_it_has_not_pas
     let ctx = Ctx {
         watch: None,
         bound: None,
+        fault: None,
         env: &env,
         dir: Path::new(dir),
         clocks: &clocks,

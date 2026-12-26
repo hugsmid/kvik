@@ -39,7 +39,7 @@ impl Hub {
     /// A pass of the `kvik-deliver` thread over a store with a fault: every consumer waiting is woken when it is first
     /// `seen`, and later each one nothing is owed any more.
     pub(super) fn watch_fault(&self, d: &mut Deliverer, seen: &mut bool, ctx: &Ctx<'_>) {
-        let faulted = self.fault().is_some();
+        let faulted = ctx.fault.is_some();
         d.note_fault(faulted, ctx);
         d.wake_all |= faulted && !*seen;
         *seen = faulted;

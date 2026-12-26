@@ -308,7 +308,7 @@ impl Writer {
 
     /// A poll in one turn of the deliverer, `read` being the read of the log the turn before asked for. On a store with
     /// a fault, a consumer nothing is ready for and nothing owed is refused with it (Q-13321). With nothing ready,
-    /// `waker` is registered in the same turn, so that a fault set from then on wakes it.
+    /// `waker` is registered in the same turn, so that a fault set since the turn began wakes it.
     fn poll_step(
         &self,
         hub: &Hub,
@@ -318,7 +318,7 @@ impl Writer {
         waker: Option<&Waker>,
         c: &Ctx<'_>,
     ) -> Result<Polled, Error> {
-        let fault = hub.fault().map(|f| self.fault_of(&f));
+        let fault = c.fault.map(|f| self.fault_of(f));
         if dl.cursor_failed() && dl.is_bound(name) {
             return Err(fault.map_or_else(
                 || Error::ReadOnly("a cursor file write failed".into()),
@@ -326,9 +326,14 @@ impl Writer {
             ));
         }
         dl.note_fault(fault.is_some(), c);
-        if fault.is_some() && read.is_none() {
-            // Also for a consumer whose poll stops before its timers: what is owed is judged once they have run.
-            dl.tick(c);
+        if fault.is_some() {
+            if read.is_none() {
+                // Also for a consumer whose poll stops before its timers: what is owed is judged once they have run.
+                dl.tick(c);
+            } else {
+                // Batches committed during the read come before the end too.
+                dl.pump(c);
+            }
         }
         let polled = dl.poll(name, read, waker.is_some(), c)?;
         if let Polled::Nothing = polled {

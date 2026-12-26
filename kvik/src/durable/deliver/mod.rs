@@ -75,7 +75,7 @@ use kvik_log::entries::Entry;
 use kvik_log::reader::{
     LogReader, ReadBatch, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError, Update,
 };
-use kvik_log::writer::{Position as LogPos, Watch};
+use kvik_log::writer::{Fault as LogFault, Position as LogPos, Watch};
 use kvik_model::condition::{ConditionState as MState, Runner};
 
 use self::doubt::Doubted;
@@ -124,6 +124,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) watch: Option<&'a Watch>,
     /// How far the turn takes batches; `None` without a writer, for all that are read.
     pub(crate) bound: Option<Bound>,
+    /// The store's fault as the turn began. One set since is judged by a later turn, which has the batches before it.
+    pub(crate) fault: Option<&'a LogFault>,
     pub(crate) env: &'a Env,
     pub(crate) dir: &'a Path,
     /// The writer's window clock and live staleness instants.

@@ -238,6 +238,8 @@ impl Hub {
     pub(crate) fn run_quiet<R>(&self, f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> R) -> R {
         let watch = self.watch();
         let mut d = lock(&self.deliverer);
+        // Before the bound, which then has every batch durable before the fault.
+        let fault = self.fault();
         // The clocks are read once the deliverer is held: a call that waited for it acts at the time after the wait,
         // never at one from before it (a condition runner created in the past would fire early). The acknowledgements
         // are taken after them.
@@ -251,6 +253,7 @@ impl Hub {
         let ctx = Ctx {
             watch: watch.as_ref(),
             bound,
+            fault: fault.as_ref(),
             env: &self.env,
             dir: &self.dir,
             clocks: &self.clocks,
@@ -258,6 +261,8 @@ impl Hub {
             wall,
             mono,
         };
+        #[cfg(test)]
+        crate::durable::pause::at(&self.dir, crate::durable::pause::Point::TurnBegun);
         let r = f(&mut d, &ctx);
         if std::mem::take(&mut d.ticked) {
             *lock(&self.last_tick) = Instant::now();

@@ -19171,7 +19171,8 @@ under that overload a delivery comes later: 5.3 s after its emit in place of 3.2
 **Amended.** Since an emit no longer waits for the deliverer, a batch could be committed while a turn ran and be taken as
 of the turn's clocks, read before the commit: its fact lay in the future, and a condition it met fired up to a second
 later, with the cause `Timer`. A turn now takes the batches durable as it read the clocks and no later one: it reads the position before
-and after them, again while it moved, so that no timer runs past a batch acknowledged before it. A consumer started
+and after them, again while it moved, so that no timer runs past a batch acknowledged before it. It judges by the store's fault as read before that
+position, so that a consumer gets the batches durable before the fault and then its end (Q-13321). A consumer started
 now thus starts before a batch committed while it was being set up, the two calls overlapping. Pinned as
 `a_batch_committed_while_a_turn_runs_is_taken_as_of_its_own_acknowledgement`.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.

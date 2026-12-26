@@ -29,6 +29,8 @@ pub(crate) enum Point {
     TakeSetUp,
     /// In a turn of the deliverer, under its lock, between the reads of the turn's bound and of its clocks.
     TurnClocks,
+    /// In a turn of the deliverer, under its lock, once what it judges by is read.
+    TurnBegun,
     /// In the `kvik-deliver` thread's loop, before it runs the deliverer.
     DeliverThread,
     /// In the `kvik-deliver` thread's loop, once it has decided to read acknowledged batches back.

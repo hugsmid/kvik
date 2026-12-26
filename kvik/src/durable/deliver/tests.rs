@@ -336,6 +336,7 @@ mod bounded {
         let ctx = Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -419,6 +420,7 @@ mod bounded {
         let ctx = Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -468,6 +470,7 @@ mod bounded {
         d.pump(&Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -541,6 +544,7 @@ mod bounded {
         let ctx = Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -1079,6 +1083,7 @@ impl Deliverer {
         let ctx = Ctx {
             watch: None,
             bound: None,
+            fault: None,
             env,
             dir,
             clocks: &clocks,
