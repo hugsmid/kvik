@@ -38,8 +38,8 @@ fn emit(w: &mut World, v: u8) {
 }
 
 /// A store shut cleanly with a sealed segment, whose last batch ends at the position returned, and four batches of
-/// facts at least after it; that last batch is then damaged.
-fn damaged_at_a_segments_end() -> (World, u64) {
+/// facts at least after it.
+fn with_a_sealed_segment() -> (World, u64) {
     let mut w = World::new();
     emit(&mut w, 1);
     w.step(&Step::Seal);
@@ -52,6 +52,12 @@ fn damaged_at_a_segments_end() -> (World, u64) {
     let end = all.iter().filter(|b| b.0 == first).map(|b| b.1).max();
     let end = end.unwrap();
     assert!(end > u64::from(SERIES) && all.last().unwrap().1 >= end + 4);
+    (w, end)
+}
+
+/// [`with_a_sealed_segment`], that last batch then damaged.
+fn damaged_at_a_segments_end() -> (World, u64) {
+    let (w, end) = with_a_sealed_segment();
     damage_at(&w, end);
     (w, end)
 }
@@ -107,4 +113,20 @@ fn a_loss_at_a_sealed_segments_end_and_a_recorded_one_after_it_are_reported_by_e
         [false, true]
     );
     w.shut();
+}
+
+/// The scan below a seed stops at the seed's batch, so it meets no batch after that one when it is damaged.
+#[test]
+fn a_seed_on_the_damaged_last_batch_of_its_segment_loses_only_that_batch() {
+    let (w, end) = with_a_sealed_segment();
+    let all = batches(&w.env, &w.dir);
+    let k = all.iter().position(|b| b.1 == end).unwrap();
+    write_directory(&w.env, &w.dir, k);
+    damage_at(&w, end);
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let r = compare_on(&w, order, &[(1, 2, 5, 1, false)], 30)
+            .unwrap_or_else(|e| panic!("{order:?}: {e}"));
+        assert!(!r.seeded, "{order:?}");
+        assert_eq!(r.found_before, order == ScanOrder::BeforeOpen, "{order:?}");
+    }
 }

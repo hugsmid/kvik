@@ -121,9 +121,9 @@ pub(crate) fn scan_below(
             Ok(r) => r,
             Err(e) => break Err(e),
         };
-        let mut found = finder.apply(&u.events, u.state.durable);
-        // The start's pass reads above the seed and reports what it finds there up to the next batch, where this
-        // reader stops (Q-937).
+        // This reader stops at the seed, so a region no batch follows ends there at the latest; what begins above the
+        // seed is the start's pass's to report (Q-937).
+        let mut found = finder.apply(&u.events, u.state.durable.min(through));
         found.retain(|f| {
             f.report.first.is_some_and(|p| p <= at)
                 && !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1)
