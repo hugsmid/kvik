@@ -1,6 +1,8 @@
 //! Cursor file writes (`spec.md` §4 Consumer state; `format.md` A.15), in three parts: what to write is taken under
 //! the deliverer's lock, the file is written with no lock held, and the outcome is noted under the lock again. A
 //! consumer has at most one write at a time, since a write goes at the offset the one before it ended at.
+//!
+//! No waker runs on a thread that holds a [`Slot`]: one that polls in place may confirm, and wait for that slot.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -117,6 +119,11 @@ impl Rt {
         self.dirty = true;
         self.changes += 1;
     }
+
+    /// Whether the cursor file was written less than a second ago, so that no timed write is due.
+    pub(super) fn rests(&self, ctx: &Ctx<'_>) -> bool {
+        self.last_write.is_some_and(|t| ctx.mono - t < SECOND)
+    }
 }
 
 impl Deliverer {
@@ -142,7 +149,7 @@ impl Deliverer {
         if !rt.dirty && !fresh {
             return Ok(Step::Done(true));
         }
-        if due == Due::Timed && (busy || rt.last_write.is_some_and(|t| ctx.mono - t < SECOND)) {
+        if due == Due::Timed && (busy || rt.rests(ctx)) {
             return Ok(Step::Done(false));
         }
         if busy {
@@ -367,23 +374,22 @@ impl Hub {
         )
     }
 
-    /// Writes the file with no lock held, then runs `after` with the outcome in the turn that notes it. A failed write
-    /// is the store's fault.
-    fn write<R>(
-        &self,
-        (job, slot): Held<'_>,
-        after: impl FnOnce(&mut Deliverer, &Ctx<'_>, Result<bool, CursorError>) -> R,
-    ) -> R {
+    /// Writes the file with no lock held, notes the outcome, and wakes who that concerns. A failed write is the store's
+    /// fault.
+    fn write(&self, (job, slot): Held<'_>) -> Result<bool, CursorError> {
         let watch = self.watch();
         let wrote = job.write(watch.as_ref(), self.env(), self.dir());
-        let r = self.run(|d, c| {
+        let r = self.run_quiet(|d, _| {
             let r = d.cursor_done(job, wrote);
             if let Err(CursorError::File(e)) = &r {
                 self.failed(e);
             }
-            after(d, c, r)
+            // In the turn that notes it: a consumer another thread wakes from here on finds no write running, and does
+            // not wait for the end of this one.
+            drop(slot);
+            r
         });
-        drop(slot);
+        self.wake();
         r
     }
 
@@ -399,11 +405,11 @@ impl Hub {
         loop {
             match step {
                 Step::Done(written) => return Ok(written),
-                Step::Write(held) => return self.write(held, |_, _, r| r),
+                Step::Write(held) => return self.write(held),
                 Step::Busy => {
                     waiter.get_or_insert_with(|| self.writes().waiter(name));
                     self.writes().wait(|s| !s.writing.contains_key(name));
-                    step = self.run(|d, c| self.begin(d, name, Due::Now, c))?;
+                    step = self.run_quiet(|d, c| self.begin(d, name, Due::Now, c))?;
                 }
             }
         }
@@ -431,14 +437,15 @@ impl Hub {
         })
     }
 
-    /// Makes the timed writes due from `first` on, one consumer at a time, each taken in the turn that notes the one
-    /// before it.
+    /// Makes the timed writes due from `first` on, one consumer at a time, each begun once those the one before it
+    /// concerns are woken.
     pub(super) fn write_due(&self, first: Option<Held<'_>>) {
         let mut next = first;
         while let Some(held) = next {
             let name = held.1.name.clone();
             // One the log refused concerns that consumer alone; a failed file ends all writes ([`Deliverer::failed`]).
-            next = self.write(held, |d, c, _| self.next_due(d, Some(&name), c));
+            let _ = self.write(held);
+            next = self.run_quiet(|d, c| self.next_due(d, Some(&name), c));
         }
     }
 

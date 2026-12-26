@@ -315,11 +315,12 @@ impl Hub {
     /// Takes the batches acknowledged and runs the timers due, then makes the cursor file writes due. One another
     /// thread was making already is waited for, so that on return all those due are made.
     pub(crate) fn tick(&self) {
-        let (running, first) = self.run(|d, c| {
+        self.run(|d, c| {
             d.pump(c);
             d.tick(c);
-            (self.writes.running(), self.next_due(d, None, c))
         });
+        let (running, first) =
+            self.run_quiet(|d, c| (self.writes.running(), self.next_due(d, None, c)));
         self.write_due(first);
         self.writes.wait_for(&running);
     }
@@ -352,19 +353,23 @@ impl Hub {
         })
     }
 
-    /// Runs `f`, which changes consumer `name`, and makes the cursor file write it leaves due.
+    /// Runs `f`, which changes consumer `name`, and makes the cursor file write it leaves due, begun once the wakers
+    /// have run.
     fn change(
         &self,
         name: &str,
         f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> Result<Option<Due>, Error>,
     ) -> Result<Result<bool, CursorError>, Error> {
-        let begun = self.run(|d, c| {
+        let due = self.run(|d, c| {
             let due = f(d, c)?;
-            Ok::<_, Error>(due.map(|due| (due, self.begin(d, name, due, c))))
+            // Spares most confirmations the second turn.
+            let rests = due == Some(Due::Timed) && d.consumers[name].rests(c);
+            Ok::<_, Error>(due.filter(|_| !rests))
         })?;
-        let Some((due, first)) = begun else {
+        let Some(due) = due else {
             return Ok(Ok(true));
         };
+        let first = self.run_quiet(|d, c| self.begin(d, name, due, c));
         let wrote = self.finish(name, first);
         Ok(wrote.map(|w| w || due == Due::Timed))
     }
@@ -480,7 +485,7 @@ impl Hub {
                     crate::durable::pause::at(&hub.dir, crate::durable::pause::Point::DeliverRead);
                     read_at = Instant::now();
                     sealed = now_sealed;
-                    let (first, next) = hub.run(|d, c| {
+                    hub.run(|d, c| {
                         d.pump(c);
                         // Not when the pump made a run an emit owed.
                         if due && !d.ticked {
@@ -488,8 +493,9 @@ impl Hub {
                         }
                         d.retry_reads();
                         hub.watch_fault(d, &mut faulted, c);
-                        (hub.next_due(d, None, c), d.gate_wait())
                     });
+                    let (first, next) =
+                        hub.run_quiet(|d, c| (hub.next_due(d, None, c), d.gate_wait()));
                     // A gate timer due before the next second wakes the thread for it (spec §6 Gates, Clock).
                     wait = next.filter(|_| timers);
                     hub.write_due(first);

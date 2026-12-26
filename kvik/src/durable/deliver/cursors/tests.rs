@@ -6,7 +6,7 @@ use std::time::Duration;
 use kvik_log::cursor::Checkpoint;
 use kvik_log::fs::FaultOp;
 
-use super::{Due, Step};
+use super::{Deliverer, Due, Step};
 use crate::backend::Error;
 use crate::config::{LogConfig, MarkSync, StoreConfig};
 use crate::consume::{Condition, Delivery, DeliveryId, DeliveryKind, Funnel, Select, Start};
@@ -249,3 +249,5 @@ fn a_consumer_the_log_refuses_a_mark_sync_keeps_no_other_from_its_timed_write() 
         w.shutdown().unwrap_err();
     }
 }
+
+mod wakes;
