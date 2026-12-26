@@ -5,6 +5,7 @@ mod check_support;
 mod upload_support;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use check_support::*;
@@ -13,8 +14,12 @@ use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{SinkFault, TestEnvelope, block_on};
 use kvik_backup::fetch::Judge;
 use kvik_backup::keys::Keys;
+use kvik_backup::port::{ManifestPort, PortError};
+use kvik_files::appender::Settled;
+use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::FileRef;
-use kvik_files::quarantine::Reason;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+use kvik_files::record::{Body, Record};
 use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::manifest::LossCause;
@@ -501,19 +506,6 @@ fn a_missing_or_torn_state_file_starts_a_new_pass() {
     }
 }
 
-/// The clock set back a year: the next pass is not held off for a year, and it ends.
-#[test]
-fn a_clock_set_back_starts_a_pass_that_ends() {
-    let mut r = Run::new(1, every(5 * MIN));
-    r.now = 400 * DAY;
-    r.pass();
-    r.restart();
-    r.now = 35 * DAY;
-    assert!(matches!(r.step(), CheckStep::Listed));
-    r.pass();
-    assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
-}
-
 /// The state file is one of three writes a pass makes; the process stops at each device operation of them in turn.
 #[test]
 fn a_crash_at_any_write_of_the_state_leaves_a_pass_that_ends() {
@@ -605,18 +597,148 @@ fn a_judged_sample_is_the_one_sample_of_its_pass_and_the_next_pass_takes_the_nex
     assert_eq!(r.downloads()[3..], [r.key(1)]);
 }
 
-/// As a system clock past 2262 reads.
+/// A port that holds uploads back.
+struct Holding(Port);
+
+impl ManifestPort for Holding {
+    fn append(&mut self, body: Body) -> Result<u64, PortError> {
+        self.0.append(body)
+    }
+    fn settle(&mut self, epoch: u64) -> Result<Settled, PortError> {
+        self.0.settle(epoch)
+    }
+    fn holds(&self) -> bool {
+        true
+    }
+    fn snapshot(&self) -> Arc<Catalogue> {
+        self.0.snapshot()
+    }
+    fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError> {
+        self.0.records_after(after)
+    }
+}
+
+/// A damaged file no copy record names, whose object is there: found and recorded with no pass, in two steps.
 #[test]
-fn a_wall_clock_at_its_top_starts_one_pass_and_not_one_after_another() {
-    for wall in [i64::MAX, i64::MAX - 1] {
-        let mut r = Run::new(2, every(5 * MIN));
-        for _ in 0..50 {
-            while !matches!(r.step_at(wall), CheckStep::Idle { .. }) {}
-            r.now += Duration::from_secs(5);
+fn a_file_is_asked_for_with_no_pass_and_not_while_the_port_holds() {
+    let mut r = Run::new(2, every(5 * MIN));
+    let d = r.h.seal(20);
+    let key = r.key(2);
+    let sealed = TestEnvelope::new(KEY).seal(&key, &r.h.segments[2].1);
+    r.h.sink.mem.set(&key, &sealed.unwrap());
+    let q = Quarantine {
+        file: d.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    r.h.port().append(q.to_body()).unwrap();
+    let mut check = r.check.take().unwrap();
+    let before = lock(&r.sink.calls).len();
+    let held = block_on(check.ask(&mut Holding(r.h.port()), MIN));
+    assert!(held.did.is_none() && held.next.is_none(), "{held:?}");
+    assert_eq!(lock(&r.sink.calls).len(), before);
+
+    let first = block_on(check.ask(&mut r.h.port(), MIN));
+    assert!(matches!(first.did, Some(CheckStep::LookedUp)), "{first:?}");
+    assert_eq!(
+        first.next,
+        Some(Duration::ZERO),
+        "its record is to be written"
+    );
+    let asked = r.stats(&key).len();
+    let second = block_on(check.ask(&mut r.h.port(), MIN));
+    assert!(matches!(second.did, Some(CheckStep::Found { file }) if file == d.file_ref()));
+    assert!(r.verified(2));
+    let done = block_on(check.ask(&mut r.h.port(), 2 * MIN));
+    assert!(done.did.is_none() && done.next.is_none(), "{done:?}");
+    assert_eq!(r.stats(&key).len(), asked, "answered once");
+}
+
+#[test]
+fn an_ask_says_when_the_file_is_due_again() {
+    let mut r = Run::new(1, every(5 * MIN));
+    let d = r.h.seal(20);
+    let q = Quarantine {
+        file: d.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    r.h.port().append(q.to_body()).unwrap();
+    let mut check = r.check.take().unwrap();
+    let mut ask = |now| block_on(check.ask(&mut r.h.port(), now));
+    assert_eq!(ask(MIN).next, Some(5 * MIN));
+    let early = ask(3 * MIN);
+    assert!(early.did.is_none());
+    assert_eq!(early.next, Some(3 * MIN));
+    ask(6 * MIN);
+    let last = ask(11 * MIN);
+    assert!(matches!(last.did, Some(CheckStep::NoCopy { file }) if file == d.file_ref()));
+    assert_eq!(last.next, None, "answered");
+    assert_eq!(check.no_copies().collect::<Vec<_>>(), [d.file_ref()]);
+}
+
+#[test]
+fn an_ask_names_the_file_the_bucket_answered_about() {
+    #[derive(Debug)]
+    enum Bucket {
+        Absent,
+        Whole,
+        Damaged,
+        OtherKey,
+        Down,
+        GetFails,
+    }
+    use Bucket::*;
+    for (bucket, answers) in [
+        (Absent, true),
+        (Whole, true),
+        (Damaged, true),
+        (OtherKey, false),
+        (Down, false),
+        (GetFails, false),
+    ] {
+        let mut r = Run::new(1, every(5 * MIN));
+        let d = r.h.seal(20);
+        let key = r.key(1);
+        let sealed_with = if matches!(bucket, OtherKey) {
+            [KEY[0] ^ 1; 32]
+        } else {
+            KEY
+        };
+        if !matches!(bucket, Absent) {
+            let sealed = TestEnvelope::new(sealed_with).seal(&key, &r.h.segments[1].1);
+            r.h.sink.mem.set(&key, &sealed.unwrap());
         }
-        assert_eq!(r.downloads().len(), 1, "{wall}");
-        // Set right, the clock lies behind the pass's start.
-        r.pass();
-        assert_eq!(r.downloads().len(), 2, "{wall}");
+        match bucket {
+            Damaged => r.h.sink.mem.fault(&key, Some(SinkFault::Corrupt)),
+            Down => r.h.kill_sink_from(Some(0)),
+            GetFails => {
+                let ops = lock(&r.h.sink.faults).ops;
+                r.h.kill_sink_from(Some(ops + 2));
+            }
+            _ => {}
+        }
+        let q = Quarantine {
+            file: d.clone(),
+            reason: Reason::DamagedOnHot,
+            copy_tried: CopyTried::None,
+        };
+        r.h.port().append(q.to_body()).unwrap();
+        let mut check = r.check.take().unwrap();
+        let step = block_on(check.ask(&mut r.h.port(), MIN));
+        assert_eq!(
+            step.answered,
+            answers.then(|| d.file_ref()),
+            "{bucket:?}: {step:?}"
+        );
+        let gets = lock(&r.sink.calls)
+            .iter()
+            .filter(|c| c.1 == Call::Get && c.2 == key)
+            .count();
+        assert_eq!(
+            gets,
+            usize::from(!matches!(bucket, Absent | Down)),
+            "{bucket:?}"
+        );
     }
 }

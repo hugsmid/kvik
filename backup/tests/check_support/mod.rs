@@ -166,6 +166,9 @@ impl Run {
         let evicted = &self.evicted;
         let local = |f: FileRef| !evicted.contains(&f);
         let check = self.check.as_mut().unwrap();
+        if let Some(s) = block_on(check.ask(&mut self.h.port(), self.now)).did {
+            return s;
+        }
         block_on(check.step(&mut self.h.port(), self.now, wall, &local))
     }
 
@@ -216,6 +219,11 @@ impl Run {
         let calls = lock(&self.sink.calls);
         let gets = calls.iter().filter(|c| c.1 == Call::Get);
         gets.map(|c| c.2.clone()).collect()
+    }
+
+    pub fn lists(&self) -> usize {
+        let calls = lock(&self.sink.calls);
+        calls.iter().filter(|c| c.1 == Call::List).count()
     }
 
     pub fn snapshot(&self) -> Catalogue {

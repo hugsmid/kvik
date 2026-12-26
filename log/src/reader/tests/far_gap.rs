@@ -1,6 +1,8 @@
 //! A store whose ids skip more names than a pass looks for (Q-13159): a run of creations the disk refused leaves one.
 
+use super::continuity::record_released;
 use super::parts_and_lookup::{fact, names, reader, store};
+use super::spans_lookup::{Seen, Watching};
 use super::*;
 use crate::name::SegmentName;
 use crate::reader::segments::MAX_PROBES;
@@ -42,7 +44,18 @@ fn restarted(fs: &Arc<MemFs>) -> Log {
 fn far() -> Far {
     let (fs, log) = store(60);
     log.shutdown().unwrap();
-    let below = *names(&fs).last().unwrap();
+    let (below, log) = gap_after(&fs);
+    put_in(&log, 60..180);
+    log.shutdown().unwrap();
+    let all = names(&fs);
+    let above = *all.iter().find(|n| n.file_id > below.file_id).unwrap();
+    assert!(above.file_id > below.file_id + GAP, "{all:?}");
+    Far { fs, below, above }
+}
+
+/// Starts the log of `fs` again `GAP` ids past its last segment, which it returns too.
+fn gap_after(fs: &Arc<MemFs>) -> (SegmentName, Log) {
+    let below = *names(fs).last().unwrap();
     // What a creation cut short leaves: the next start removes it, and its id is spent.
     let burnt = SegmentName {
         file_id: below.file_id + GAP,
@@ -51,13 +64,7 @@ fn far() -> Far {
     };
     let path = Path::new("s").join(LOG_DIR).join(burnt.to_string());
     fs.open(&path, crate::fs::OpenMode::CreateNew).unwrap();
-    let log = restarted(&fs);
-    put_in(&log, 60..180);
-    log.shutdown().unwrap();
-    let all = names(&fs);
-    let above = *all.iter().find(|n| n.file_id > below.file_id).unwrap();
-    assert!(above.file_id > below.file_id + GAP, "{all:?}");
-    Far { fs, below, above }
+    (below, restarted(fs))
 }
 
 fn facts_of(events: &[ReadEvent]) -> usize {
@@ -185,6 +192,49 @@ fn a_listed_segment_gone_beside_a_far_gap_is_still_missing() {
     }
 }
 
+#[test]
+fn a_summary_from_below_a_far_gap_goes_on_over_it_without_looking_for_each_name() {
+    let (fs, log) = store(60);
+    log.shutdown().unwrap();
+    let seen = Arc::new(Seen::default());
+    let watching = Arc::new(Watching {
+        inner: fs.clone(),
+        seen: seen.clone(),
+    });
+    let clock = Arc::new(SystemClock::default());
+    let mut r = LogReader::open(ReaderConfig::new(
+        "s",
+        watching,
+        clock,
+        Some([2; 16]),
+        [78; 16],
+    ))
+    .unwrap();
+    let wanted = [Wanted {
+        series_id: 4,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let mut look = |calls: usize| {
+        r.refresh().unwrap();
+        seen.take();
+        let got = r.lookup(&wanted, &|_, _, _| false).unwrap();
+        assert!(got.complete[0]);
+        assert_eq!(got.facts.len(), calls);
+        assert_eq!(got.vanished, 0, "the summary is not built again");
+        seen.take().0
+    };
+    look(60);
+    let (_, log) = gap_after(&fs);
+    // The segment above the gap is open at the first two, then sealed with others after it.
+    for (calls, facts) in [(60..61, 61), (61..62, 62), (62..180, 180), (180..181, 181)] {
+        put_in(&log, calls);
+        let opens = look(facts);
+        assert!(opens < 100, "{facts} calls: {opens} opens");
+    }
+    log.shutdown().unwrap();
+}
+
 /// Only a search that meets more absent names than the limit lists the directory, and once a call.
 #[test]
 fn a_lookup_at_positions_takes_no_listing_unless_too_many_names_are_absent() {
@@ -223,4 +273,49 @@ fn a_lookup_at_positions_takes_no_listing_unless_too_many_names_are_absent() {
     let got = r.lookup_at(&below, &|_, _, _| false).unwrap();
     assert!(got.complete.iter().all(|c| *c));
     assert_eq!(got.facts.len(), below.len());
+}
+
+/// Past a far gap no name is looked for but those listed, so one that left is judged only if the reader asks for it: a
+/// fact was taken from it, or the manifest names it released.
+#[test]
+fn a_segment_that_left_past_a_far_gap_is_judged_by_a_summary_from_below_it() {
+    let wanted = |series_id| {
+        [Wanted {
+            series_id,
+            from: i64::MIN,
+            to: i64::MAX,
+        }]
+    };
+    for (took, released) in [(true, false), (false, true), (false, false)] {
+        let (fs, log) = store(60);
+        log.shutdown().unwrap();
+        let mut r = reader(&fs, 79);
+        assert!(r.lookup(&wanted(4), &|_, _, _| false).unwrap().complete[0]);
+        let (below, log) = gap_after(&fs);
+        let mut next = 60;
+        while r.read_mark().unwrap().file_id <= below.file_id {
+            put_in(&log, next..next + 1);
+            next += 1;
+        }
+        r.refresh().unwrap();
+        r.lookup(&wanted(if took { 4 } else { 99 }), &|_, _, _| false)
+            .unwrap();
+        put_in(&log, next..180);
+        log.shutdown().unwrap();
+        let all = names(&fs);
+        let gone = *all.iter().find(|n| n.file_id > below.file_id).unwrap();
+        assert!(gone.sealed);
+        if released {
+            record_released(&fs, &[gone]);
+        }
+        fs.remove_file(&Path::new("s").join(LOG_DIR).join(gone.to_string()))
+            .unwrap();
+        // Recorded losses cover every gap, so that only the segment itself counts.
+        let got = r.lookup(&wanted(4), &|_, _, _| true);
+        match got {
+            Err(ReaderError::Released { .. }) => assert!(released, "{took}"),
+            Ok(l) => assert_eq!((released, l.complete[0]), (false, !took)),
+            Err(e) => panic!("{took} {released}: {e:?}"),
+        }
+    }
 }

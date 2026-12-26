@@ -171,7 +171,7 @@ pub struct Rules {
 }
 
 /// The live files whose range meets `range`: what may hold its positions.
-pub(crate) fn live_meeting(
+pub fn live_meeting(
     c: &Catalogue,
     range: (RecordPosition, RecordPosition),
 ) -> impl Iterator<Item = &FileEntry> {
@@ -180,6 +180,79 @@ pub(crate) fn live_meeting(
             .range
             .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
     })
+}
+
+/// What holds a compacted segment's positions besides the segment.
+struct Holders<'a> {
+    /// The live compacted files whose range meets it: the run's outputs, or a merge of them.
+    live: Vec<&'a FileEntry>,
+    /// The retired files a file-scoped loss meeting it names.
+    lost: Vec<FileRef>,
+}
+
+/// Items 1 and 2 for a segment of `range`: inside C(g), no live holder in `damaged`, and the generation's counts
+/// conserved.
+fn holders<'a>(
+    c: &'a Catalogue,
+    range: (RecordPosition, RecordPosition),
+    damaged: &crate::damage::Damaged,
+    expected_positions: u64,
+) -> Result<Holders<'a>, Held> {
+    let g = range.1.0;
+    if compacted_through(c).get(&g).is_none_or(|t| *t < range.1.1) {
+        return Err(Held::NotCompacted);
+    }
+    let live: Vec<_> = live_meeting(c, range)
+        .filter(|h| h.description.kind == kind::COMPACTED)
+        .collect();
+    // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
+    let lost: Vec<FileRef> = c
+        .lost_files()
+        .filter(|l| {
+            l.record.first <= range.1
+                && range.0 <= l.record.last
+                && c.file(l.file).is_some_and(|e| !e.is_live())
+        })
+        .map(|l| l.file)
+        .collect();
+    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395); the first
+    // exception is a retired lost file (Q-7636).
+    if live.is_empty() && lost.is_empty() {
+        return Err(Held::NotCompacted);
+    }
+    if let Some(h) = live
+        .iter()
+        .find(|h| damaged.contains(&h.description.file_ref()))
+    {
+        return Err(Held::HolderNotLive(h.description.file_ref()));
+    }
+    let held: u64 = c
+        .live()
+        .filter_map(|h| c.layout(h.description.file_ref()))
+        .flat_map(|l| {
+            l.positions
+                .iter()
+                .filter(|(pg, _)| *pg == g)
+                .map(|(_, n)| *n)
+        })
+        .sum();
+    if held != expected_positions {
+        return Err(Held::CountsNotConserved);
+    }
+    Ok(Holders { live, lost })
+}
+
+/// The live compacted files that hold every fact of the listed segment of `range`, so that damage to it loses nothing
+/// (I-16); `None` where they do not. A file recorded lost holds nothing.
+pub fn covering(
+    c: &Catalogue,
+    range: (RecordPosition, RecordPosition),
+    damaged: &crate::damage::Damaged,
+) -> Option<Vec<FileRef>> {
+    let h = holders(c, range, damaged, expected_positions(c, range.1.0)).ok()?;
+    h.lost
+        .is_empty()
+        .then(|| h.live.iter().map(|e| e.description.file_ref()).collect())
 }
 
 /// 6.1's check, with backup design 3.3's rows when `f.backup` is `Some`.
@@ -211,50 +284,7 @@ pub fn release_check(
         return Err(Held::NotCompacted);
     };
     let last_sequence = range.1.1;
-    if compacted_through(c)
-        .get(&g)
-        .is_none_or(|t| *t < last_sequence)
-    {
-        return Err(Held::NotCompacted);
-    }
-    // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
-    let live: Vec<_> = live_meeting(c, range)
-        .filter(|h| h.description.kind == kind::COMPACTED)
-        .collect();
-    // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
-    let lost: Vec<FileRef> = c
-        .lost_files()
-        .filter(|l| {
-            l.record.first <= range.1
-                && range.0 <= l.record.last
-                && c.file(l.file).is_some_and(|e| !e.is_live())
-        })
-        .map(|l| l.file)
-        .collect();
-    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395); the first
-    // exception is a retired lost file (Q-7636).
-    if live.is_empty() && lost.is_empty() {
-        return Err(Held::NotCompacted);
-    }
-    if let Some(h) = live
-        .iter()
-        .find(|h| f.damaged.contains(&h.description.file_ref()))
-    {
-        return Err(Held::HolderNotLive(h.description.file_ref()));
-    }
-    let held: u64 = c
-        .live()
-        .filter_map(|h| c.layout(h.description.file_ref()))
-        .flat_map(|l| {
-            l.positions
-                .iter()
-                .filter(|(pg, _)| *pg == g)
-                .map(|(_, n)| *n)
-        })
-        .sum();
-    if held != f.expected_positions {
-        return Err(Held::CountsNotConserved);
-    }
+    let Holders { live, lost } = holders(c, range, f.damaged, f.expected_positions)?;
     let mut origin = f.last_commit;
     for h in &live {
         let r = h.description.file_ref();
@@ -407,7 +437,7 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
     };
     c.files()
         .filter(|f| f.description.kind == kind::LOG_SEGMENT && f.description.generation == g)
-        .filter(|f| f.retired.is_none())
+        .filter(|f| f.is_live())
         .filter_map(|f| f.description.range)
         .filter(|(_, b)| b.1 <= through)
         .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))

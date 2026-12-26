@@ -8,6 +8,7 @@ use super::super::loss::stage::Held;
 use super::super::loss::{Reports, StepError};
 use super::super::manifest::{Busy, DriveError, Driver};
 use super::super::repair::driver::close_with;
+use super::super::tree::{Dirty, Relisted};
 use super::*;
 use crate::health::LossReport;
 
@@ -28,16 +29,41 @@ pub(super) fn relist_check(
     m.check_append(relist(desc), wall)
 }
 
+/// What is made from the rows of files and was made without those of a lost one (Q-12881).
+#[derive(Clone, Debug)]
+pub(crate) struct MadeWithout {
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) fold: Arc<super::super::derived::SeriesFold>,
+    pub(crate) dirty: Arc<Dirty>,
+}
+
+impl MadeWithout {
+    /// No series directory is written from here on, nor is one on disk trusted. The fold first: a directory made from
+    /// it before is then covered by the marker, and none is made after the marker is removed with those it covers.
+    pub(super) fn void_directories(&self) -> io::Result<Voided<'_>> {
+        self.fold.give_up();
+        kvik_log::directory::mark_series_void(&*self.fs, &self.dir)?;
+        Ok(Voided(self))
+    }
+}
+
+/// The series directories are void: a file may be listed again.
+pub(super) struct Voided<'a>(&'a MadeWithout);
+
 /// Lists `desc` again, its copy in place, then clears finding `epoch` by outcome 5 and lets the file serve; the
 /// epoch of the last record. In this order a start between the two still finds the finding its kept file names.
 pub(super) fn list_again(
     m: &mut StoreManifest,
     latch: &Latch,
+    voided: &Voided<'_>,
     desc: &FileDescription,
     epoch: u64,
     wall: i64,
 ) -> Result<u64, DriveError> {
-    m.append(relist(desc), wall)?;
+    let listed = m.append(relist(desc), wall)?;
+    let owed = Relisted::of(m.appender().catalogue(), desc.file_ref(), listed);
+    voided.0.dirty.relist([owed]);
     let e = m.append(clearing(desc.file_ref(), epoch, OUTCOME_FROM_COPY), wall)?;
     latch.mark_back((desc.generation, desc.file_id));
     Ok(e)
@@ -49,6 +75,7 @@ pub(super) fn list_again(
 pub(super) fn roll_forward(
     m: &mut StoreManifest,
     latch: &Latch,
+    made: &MadeWithout,
     desc: &FileDescription,
     epoch: u64,
     (swapped, clean): (bool, bool),
@@ -58,7 +85,11 @@ pub(super) fn roll_forward(
     if !(swapped && clean && open) || relist_check(m, desc, wall).is_err() {
         return Ok(());
     }
-    list_again(m, latch, desc, epoch, wall)
+    // Not voided, the file stays a candidate: its copy is asked for again.
+    let Ok(voided) = made.void_directories() else {
+        return Ok(());
+    };
+    list_again(m, latch, &voided, desc, epoch, wall)
         .map(|_| ())
         .map_err(io::Error::other)
 }
@@ -136,7 +167,7 @@ impl Shared {
     fn answers(&self, f: FileRef) -> bool {
         let s = self.lock();
         let t = s.files.get(&f);
-        s.source.is_some() && t.is_some_and(|t| t.answered && t.out.is_none())
+        s.source.is_some() && t.is_some_and(|t| t.answered == Some(true) && t.out.is_none())
     }
 
     /// When this run last judged the copy of one of `files` lost in the bucket.

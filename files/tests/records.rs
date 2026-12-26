@@ -202,7 +202,7 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
     let b = raw(
         record_type::QUARANTINE,
         0,
-        &[(1, vec![1; 12]), (300, vec![2])],
+        &[(1, vec![1; 12]), (0x8001, vec![2])],
     );
     let mut r = decode_block(&b).unwrap();
     r.old_epoch = Some(2);
@@ -425,6 +425,7 @@ fn restore_with_file_losses() -> Record {
             }],
             file_losses: vec![file_loss(5), file_loss(6)],
             file_loss_acks: vec![((0, 4), 6)],
+            log_loss_acks: Vec::new(),
             drill: false,
         }
         .to_body(),

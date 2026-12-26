@@ -348,6 +348,36 @@ fn a_full_disk_idles_the_check_and_marks_nothing() {
     assert!(r.handle.stats(r.clock.wall()).error.is_none());
 }
 
+/// Q-11994: the copy is swapped in as the confirming read opens the file, which so reads the old one.
+#[test]
+fn a_check_that_held_the_old_file_does_not_mark_the_repaired_one() {
+    let mut r = Rig::new("repaired-between");
+    let key = compacted(1);
+    r.add(key, 3 * PIECE);
+    r.damage(key);
+    let fs = crate::durable::repair_copy::fake::Between::new(r.fs.clone());
+    let mut s = Scrub::new(Parts {
+        fs: Arc::new(fs.clone()),
+        dir: r.dir.clone(),
+        clock: Arc::new(r.clock.clone()),
+        period: r.period,
+        source: Box::new(r.cat.clone()),
+        latch: r.latch.clone(),
+        handle: r.handle.clone(),
+    });
+    while r.fs.cache_drops(&r.path(key)) < 1 {
+        s.step();
+    }
+    let latch = r.latch.clone();
+    let repaired = move || latch.unmark_damaged((key.generation, key.file_id));
+    fs.at_open(r.path(key), 0, repaired);
+    r.run(&mut s, 100);
+    assert!(fs.ran());
+    assert!(r.latch.damaged().is_empty());
+    assert_eq!(r.handle.stats(r.clock.wall()).findings, 0);
+    assert!(s.pending.is_empty());
+}
+
 #[test]
 fn a_file_retired_while_it_is_read_is_not_marked() {
     let mut r = Rig::new("retired");

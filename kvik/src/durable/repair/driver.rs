@@ -5,19 +5,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::FileRef;
 
-use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED};
+use kvik_files::record::{
+    AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED, OUTCOME_RESTORED,
+};
+use kvik_log::manifest::RecordPosition;
 
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
 use super::copy::{Attachment, CopyAnswer, CopyOracle, Oracle};
+use super::segment::loss::{LostSpan, Range};
 use crate::health::{LossKind, LossReport, LossState, ResendRequest};
-use crate::{Position, Timestamp};
+use crate::{Position, SeriesId, Timestamp};
+
+/// Each series with its span of `t` (`ResendRequest.series`).
+pub(crate) type SeriesSpans = Arc<Vec<(SeriesId, Timestamp, Timestamp)>>;
+
+/// A segment's range and the series it held.
+type SegmentSeries = ((Position, Position), SeriesSpans);
 
 /// The driver's state: identities `repair_done` ended, held in memory only (2.4), and what A1.4's oracle reads.
 #[derive(Debug)]
 pub(crate) struct RepairDriver {
     done: Mutex<BTreeSet<Position>>,
+    /// By loss identity, of the segments this process examined (Q-10258).
+    series: Mutex<BTreeMap<Position, SegmentSeries>>,
     attached: Arc<crate::durable::backup::Gauge>,
     has_backup: AtomicBool,
 }
@@ -26,6 +39,7 @@ impl RepairDriver {
     pub(crate) fn new(attached: Arc<crate::durable::backup::Gauge>) -> Self {
         Self {
             done: Mutex::new(BTreeSet::new()),
+            series: Mutex::default(),
             attached,
             has_backup: AtomicBool::new(false),
         }
@@ -34,42 +48,89 @@ impl RepairDriver {
     /// Reads A1.4's "the store has a backup" from the catalogue; it only ever turns on (Q-11565).
     pub(crate) fn note_catalogue(&self, c: &Catalogue) {
         if Attachment::of(c, false).has_backup {
-            self.has_backup.store(true, Ordering::SeqCst);
+            self.note_copy();
         }
+    }
+
+    /// Notes that a copy is being recorded: the store has a backup.
+    pub(crate) fn note_copy(&self) {
+        self.has_backup.store(true, Ordering::SeqCst);
+    }
+
+    /// Brings the copy answers up to `c` and to the files `judged` in this run.
+    pub(crate) fn refresh(&self, c: &Catalogue, judged: Vec<FileRef>) {
+        self.attached.answers.refresh(c, judged);
+    }
+
+    /// Whether a copy of damaged file `f` may still come (`spec.md` §8 Self-repair).
+    pub(crate) fn copy_answer(&self, f: FileRef) -> CopyAnswer {
+        Oracle {
+            attachment: Attachment {
+                attached: self.attached.attached.load(Ordering::SeqCst),
+                has_backup: self.has_backup.load(Ordering::SeqCst),
+            },
+            answers: &self.attached.answers,
+        }
+        .answer(f, 0)
     }
 
     /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
         let answers = &self.attached.answers;
-        let a = Oracle {
-            attachment: Attachment {
-                attached: self.attached.attached.load(Ordering::SeqCst),
-                has_backup: self.has_backup.load(Ordering::SeqCst),
-            },
-            answers,
-        };
-        let guarded = l
-            .file_id
-            .is_some_and(|f| a.answer(answers.file_of(l.identity, f), 0) == CopyAnswer::MayCome);
+        let guarded = l.file_id.is_some_and(|f| {
+            self.copy_answer(answers.file_of(l.identity, f)) == CopyAnswer::MayCome
+        });
         (guarded, lock(&self.done).contains(&l.identity))
     }
 
-    /// Drops `repair_done`'s note for every identity `l` stands for once its closing record is written (Q-12005).
+    /// Drops `repair_done`'s note and the series of every identity `l` stands for once its closing record is written
+    /// (Q-12005, Q-12171).
     pub(crate) fn forget(&self, l: &LossReport) {
         self.forget_all(&identities(l));
     }
 
     /// `forget`, for the identities themselves.
     pub(crate) fn forget_all(&self, identities: &[Position]) {
-        let mut done = lock(&self.done);
+        let (mut done, mut series) = (lock(&self.done), lock(&self.series));
         for id in identities {
             done.remove(id);
+            series.remove(id);
         }
     }
 
     /// Whether the application ended `identity`'s stage 2 and no closing record has been written since.
     pub(crate) fn noted(&self, identity: Position) -> bool {
         lock(&self.done).contains(&identity)
+    }
+
+    /// Notes what a segment of `range` held under every open loss of `c` that `spans` of it stand in.
+    pub(crate) fn note_series(
+        &self,
+        c: &Catalogue,
+        range: Range,
+        spans: &[LostSpan],
+        held: &SeriesSpans,
+    ) {
+        let position = |p: RecordPosition| Position::new(p.0, p.1);
+        let g = range.0.0;
+        let mut series = lock(&self.series);
+        for l in c.losses().filter(|l| !l.acknowledged) {
+            let (a, z) = l.extent();
+            if spans.iter().any(|s| a <= (g, s.last) && (g, s.first) <= z) {
+                let range = (position(range.0), position(range.1));
+                series.insert(position(l.identity()), (range, held.clone()));
+            }
+        }
+    }
+
+    /// The series `l` may have held; `None`, every series, unless one examined segment holds its whole range.
+    fn series(&self, l: &LossReport) -> Option<Vec<(SeriesId, Timestamp, Timestamp)>> {
+        let series = lock(&self.series);
+        std::iter::once(&l.identity)
+            .chain(&l.absorbed)
+            .filter_map(|id| series.get(id))
+            .find(|((a, z), _)| Some(*a) <= l.first && l.last <= Some(*z))
+            .map(|(_, s)| s.to_vec())
     }
 
     /// Notes that the application ended `identity`'s stage 2.
@@ -110,7 +171,7 @@ pub(crate) fn requests(
                     received_after: l.commit_time_before,
                     received_before: l.commit_time_after,
                     until,
-                    series: None,
+                    series: driver.series(l),
                 })
             }
             _ => None,
@@ -171,6 +232,26 @@ pub(crate) fn close_with(
         n += 1;
     }
     Ok(n)
+}
+
+/// The identities of `l` whose part a closing record already ends, as a step cut short between two of its records
+/// leaves them (Q-12170). Outcome 1 is left out: a record above it can void it.
+pub(crate) fn standing(c: &Catalogue, l: &LossReport) -> BTreeSet<Position> {
+    let at = |p: RecordPosition| Position::new(p.0, p.1);
+    let ends = |id: &Position| {
+        let latest = c.closings().filter(|(i, _)| at(*i) == *id).last();
+        c.losses()
+            .any(|x| at(x.identity()) == *id && x.acknowledged)
+            && latest.is_some_and(|(_, k)| {
+                k.outcome != OUTCOME_RESTORED
+                    && Some(at(k.first)) <= l.first
+                    && l.last <= Some(at(k.last))
+            })
+    };
+    std::iter::once(l.identity)
+        .chain(l.absorbed.iter().copied())
+        .filter(ends)
+        .collect()
 }
 
 /// How many closing records each identity has in `c`.

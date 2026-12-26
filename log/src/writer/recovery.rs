@@ -19,7 +19,7 @@ use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::manifest::{
     LossCause, LostRange, ManifestError, ManifestRead, RECORD_LOST_RANGE, encode_record,
-    listed_segments, read_manifest,
+    extend_recorded, listed_segments, read_manifest,
 };
 use crate::mark::{
     MARK_LEN, MarkSlot, ResetStamp, SLOT_OFFSETS, encode_mark_file, read_mark, read_slots,
@@ -1906,40 +1906,10 @@ fn record_loss(
     wall: i64,
     path: &std::path::Path,
 ) -> Result<bool, Fault> {
-    let recorded: Vec<&LostRange> = m.lost_ranges().chain(written.iter()).collect();
-    let span = |identity: (u32, u64)| {
-        recorded
-            .iter()
-            .filter(|x| x.identity == identity)
-            .map(|x| (x.first, x.last))
-            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
-    };
-    // Positions, not bare sequences: a restore records losses of earlier generations here (Q-261).
-    let overlapped: BTreeSet<(u32, u64)> = recorded
-        .iter()
-        .filter(|r| r.first <= l.last && l.first <= r.last)
-        .map(|r| r.identity)
-        .collect();
-    let mut rec = l.clone();
-    // Recorded already, or one record under the lowest identity it overlaps, spanning every loss it bridges
-    // (Q-1102, as Q-940).
-    if let Some(&lowest) = overlapped.first() {
-        if span(lowest).is_some_and(|(lo, hi)| lo <= l.first && l.last <= hi) {
-            return Ok(true);
-        }
-        // Each end takes the commit time of the range or record that sets it (Q-1102).
-        for r in recorded.iter().filter(|r| overlapped.contains(&r.identity)) {
-            if r.first < rec.first {
-                rec.first = r.first;
-                rec.time_before = r.time_before;
-            }
-            if r.last > rec.last {
-                rec.last = r.last;
-                rec.time_after = r.time_after;
-            }
-        }
-        rec.identity = lowest;
-        rec.extends = true;
+    // Recorded already, or one record spanning every loss it bridges (Q-1102, as Q-940).
+    let (rec, held) = extend_recorded(m.lost_ranges().chain(written.iter()), l);
+    if held {
+        return Ok(true);
     }
     // A lease may name any epoch: with none left above it, the start stays read-only rather than wrapping.
     *epoch = epoch.checked_add(1).ok_or_else(|| {

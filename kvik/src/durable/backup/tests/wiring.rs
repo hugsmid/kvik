@@ -12,13 +12,19 @@ fn public(on: bool) -> impl Fn(StoreConfig) -> StoreConfig {
     }
 }
 
+/// Waits until every position committed at the call is sealed; with compaction off none is listed, which
+/// [`Rig::seal`] waits for. The log seals on real time, so the last batch may be sealed before the call, and no
+/// further seal then comes (Q-9010).
 fn seal_now(r: &Rig, s: &Store) {
-    let before = s.stats().log.sealed_segments;
+    let target = w(s).log().as_ref().unwrap().stats().durable;
     r.clock.advance(Duration::from_secs(1));
-    until("no segment sealed", || {
-        s.tick().unwrap();
-        s.stats().log.sealed_segments > before
-    });
+    until(
+        "the positions committed at the call were never sealed",
+        || {
+            s.tick().unwrap();
+            r.sealed_through(SRC, target)
+        },
+    );
 }
 
 /// The `file_id` of each sealed segment on disk, ascending.

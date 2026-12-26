@@ -78,6 +78,38 @@ impl ManifestWitness {
             .min(f.len()?);
         Ok(Some(read_tail(f, 0, end)?))
     }
+
+    /// The bytes this witness's manifest holds past the one `held` witnessed, read from `f`; `None` where they
+    /// cannot be told apart from those `held` covers, so the manifest is to be read whole: `f` does not extend both, or
+    /// `held` witnessed no record or a later one (Q-7093, Q-13481), or `f` was cut short meanwhile.
+    pub fn added_since(
+        &self,
+        held: &ManifestWitness,
+        f: &dyn FsFile,
+        identity: Option<FileIdentity>,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        let (Some((from, first)), Some((at, last))) = (&held.last, &self.last) else {
+            return Ok(None);
+        };
+        if held.epoch > self.epoch
+            || !held.extended_by(f, identity)?
+            || !self.extended_by(f, identity)?
+        {
+            return Ok(None);
+        }
+        // The same record, its padding cut or not (Q-4475).
+        if at == from {
+            return Ok(Some(Vec::new()));
+        }
+        // Q-7510: past the held record's padding, which `held` may have been cut inside.
+        let start = from + aligned_len(first) as u64;
+        let end = (at + last.len() as u64).min(f.len()?);
+        if *at < start || end < start {
+            return Ok(None);
+        }
+        let added = read_tail(f, start, end)?;
+        Ok((added.len() as u64 == end - start).then_some(added))
+    }
 }
 
 /// Whether the manifest at `path` has moved since `w`: gone, another file, without the witnessed last record at its
@@ -331,9 +363,8 @@ mod tests {
         assert!(moved(&fs, &w).unwrap());
     }
 
-    // Q-7510: a witness cut inside its record's padding (Q-4475).
-    #[test]
-    fn a_record_appended_after_a_witness_cut_in_padding_has_moved() {
+    /// A lost-range record, whose block has padding.
+    fn padded(epoch: u64) -> Vec<u8> {
         use crate::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
         let l = LostRange {
             identity: (0, 4),
@@ -351,13 +382,129 @@ mod tests {
             extends: false,
             stamp: None,
         };
+        let rec = encode_record(RECORD_LOST_RANGE, epoch, 0, 1, Some(&l));
+        assert!(unpadded_len(&rec) < rec.len(), "the record has padding");
+        rec
+    }
+
+    /// The witness of the last of `records`, laid end to end after `head` bytes, that record cut to `cut` bytes.
+    fn witness_of(head: usize, records: &[Vec<u8>], cut: usize, inode: u64) -> ManifestWitness {
+        let (last, before) = records.split_last().unwrap();
+        ManifestWitness {
+            identity: Some(FileIdentity { device: 1, inode }),
+            last: Some(((head + before.concat().len()) as u64, last[..cut].to_vec())),
+            epoch: 1 + records.len() as u64,
+        }
+    }
+
+    fn added(
+        fs: &MemFs,
+        now: &ManifestWitness,
+        held: &ManifestWitness,
+        identity: Option<FileIdentity>,
+    ) -> Option<Vec<u8>> {
+        let f = fs.open(Path::new(M), OpenMode::Read).unwrap();
+        now.added_since(held, &*f, identity).unwrap()
+    }
+
+    #[test]
+    fn the_bytes_added_since_a_witness_start_at_the_aligned_end_of_its_record() {
+        let head = encode_initial([2; 16], 0);
+        let records: Vec<_> = (2..5).map(padded).collect();
+        let whole = padded(2).len();
+        let fs = MemFs::new();
+        for held_cut in unpadded_len(&records[0])..=whole {
+            let held = witness_of(head.len(), &records[..1], held_cut, 7);
+            for n in 1..=3 {
+                for cut in unpadded_len(&records[0])..=whole {
+                    let now = witness_of(head.len(), &records[..n], cut, 7);
+                    let end = head.len() + (n - 1) * whole + cut;
+                    let mut bytes = [head.clone(), records[..n].concat()].concat();
+                    bytes.truncate(end.max(head.len() + held_cut));
+                    write(&fs, &bytes);
+                    let want = bytes.get(head.len() + whole..end).unwrap_or_default();
+                    let got = added(&fs, &now, &held, now.identity);
+                    assert_eq!(got.as_deref(), Some(want), "{held_cut} {n} {cut}");
+                }
+            }
+        }
+    }
+
+    /// A file that was as many bytes longer when its length was asked for.
+    #[derive(Debug)]
+    struct CutSince(Box<dyn FsFile>, u64);
+
+    impl FsFile for CutSince {
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+            self.0.read_at(buf, offset)
+        }
+        fn write_at(&self, buf: &[u8], offset: u64) -> std::io::Result<()> {
+            self.0.write_at(buf, offset)
+        }
+        fn sync_data(&self) -> std::io::Result<()> {
+            self.0.sync_data()
+        }
+        fn sync_all(&self) -> std::io::Result<()> {
+            self.0.sync_all()
+        }
+        fn set_len(&self, len: u64) -> std::io::Result<()> {
+            self.0.set_len(len)
+        }
+        fn len(&self) -> std::io::Result<u64> {
+            Ok(self.0.len()? + self.1)
+        }
+        fn try_lock_exclusive(&self) -> std::io::Result<bool> {
+            self.0.try_lock_exclusive()
+        }
+    }
+
+    #[test]
+    fn no_bytes_are_given_since_a_witness_the_file_does_not_extend() {
+        let head = encode_initial([2; 16], 0);
+        let records: Vec<_> = (2..5).map(padded).collect();
+        let len = records[0].len();
+        let of = |n| witness_of(head.len(), &records[..n], len, 7);
+        let (held, now) = (of(1), of(3));
+        let id = now.identity;
+        let fs = MemFs::new();
+        let bytes = [head.clone(), records.concat()].concat();
+        write(&fs, &bytes);
+        assert_eq!(added(&fs, &now, &held, id), Some(records[1..].concat()));
+        assert_eq!(added(&fs, &now, &held, None), Some(records[1..].concat()));
+        assert_eq!(added(&fs, &now, &ManifestWitness::default(), id), None);
+        assert_eq!(added(&fs, &ManifestWitness::default(), &held, id), None);
+        assert_eq!(added(&fs, &held, &now, id), None, "an earlier manifest");
+        let moved = witness_of(head.len(), &records[..1], len, 8);
+        assert_eq!(added(&fs, &now, &moved, id), None, "another file");
+        assert_eq!(added(&fs, &moved, &held, id), None, "another file");
+        for at in [head.len(), head.len() + 2 * len] {
+            let mut changed = bytes.clone();
+            changed[at + BLOCK_HEADER_LEN] ^= 1;
+            write(&fs, &changed);
+            assert_eq!(added(&fs, &now, &held, id), None, "a changed record");
+        }
+        write(&fs, &bytes);
+        assert_eq!(added(&fs, &now, &now, id), Some(Vec::new()));
+        let mut later = now.clone();
+        later.epoch += 1;
+        assert_eq!(added(&fs, &now, &later, id), None, "a later epoch");
+        // Cut inside the last record's padding after its length was taken.
+        write(&fs, &bytes[..bytes.len() - len + unpadded_len(&records[2])]);
+        let f = CutSince(fs.open(Path::new(M), OpenMode::Read).unwrap(), len as u64);
+        assert_eq!(now.added_since(&held, &f, id).unwrap(), None, "cut short");
+        write(&fs, &bytes[..bytes.len() - len]);
+        assert_eq!(added(&fs, &now, &held, id), None, "a shorter file");
+    }
+
+    // Q-7510: a witness cut inside its record's padding (Q-4475).
+    #[test]
+    fn a_record_appended_after_a_witness_cut_in_padding_has_moved() {
         let fs = MemFs::new();
         let mut bytes = encode_initial([2; 16], 0);
         let at = bytes.len() as u64;
-        let rec = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&l));
+        let rec = padded(2);
         bytes.extend_from_slice(&rec);
         let unpadded = unpadded_len(&rec);
-        assert!(unpadded < rec.len(), "the record has padding");
         let mut next = bytes.clone();
         next.extend(encode_record(RECORD_EMPTY, 3, 0, 0, None));
         for cut in unpadded..=rec.len() {

@@ -2,9 +2,13 @@
 
 use super::executor::{appender, compacted, everything, later, present, releaser, step};
 use super::*;
+use crate::durable::read::view::View;
+use crate::durable::reader::DurableReader;
 use crate::durable::release_executor::Did;
 use crate::error::QueryError;
-use kvik_log::reader::{LogReader, ReaderConfig as LogReaderConfig, ReaderError};
+use kvik_log::reader::{
+    LogReader, ReaderConfig as LogReaderConfig, ReaderError, Wanted, WantedAt, Within,
+};
 
 fn log_reader(r: &Rig, id: u8) -> LogReader {
     LogReader::open(LogReaderConfig::new(
@@ -61,7 +65,9 @@ fn drop_leases(r: &Rig) {
 
 #[test]
 fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no_loss() {
-    let (r, id, descs, _) = compacted("rc18-stalled-cut");
+    let (r, w, id) = sealed_store("rc18-stalled-cut", 3);
+    let names = sealed_names(&r);
+    let descs: Vec<_> = names.iter().map(|n| describe(&r, w.store_id, n)).collect();
     // The lowest segment's facts: positions 1 to 3, event times 0 and 1.
     let wanted: Vec<_> = (1..=3)
         .flat_map(|sequence| {
@@ -79,11 +85,18 @@ fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no
         .unwrap()
         .store_id;
     let hour = Duration::from_secs(3_600);
-    let reader =
-        crate::durable::reader::DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap();
+    let reader = DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap();
     reader.refresh().unwrap();
+    // Older than the compaction, so it reads the log for the positions the release takes.
     let cut = reader.snapshot().unwrap();
-    assert!(!reader.lookup_at(&cut, &wanted).unwrap().is_empty());
+    let before = reader.lookup_at(&cut, &wanted).unwrap();
+    assert!(!before.is_empty());
+    compact_and_release(&r, &w, 2, false);
+    w.shutdown().unwrap();
+    drop(w);
+    let compacted = durable_reader(&r);
+    compacted.refresh().unwrap();
+    let served = compacted.snapshot().unwrap();
     // Stopped past its lease's hour: the lease no longer holds the unlink.
     drop_leases(&r);
     let did = release_all(&r);
@@ -101,13 +114,15 @@ fn a_stalled_cut_whose_segment_was_released_ends_with_cut_expired_and_reports_no
     }];
     let got = reader.lookup_at(&cut, &last);
     assert!(matches!(got, Err(QueryError::CutExpired)), "{got:?}");
+    // Q-12874: a cut that knows the compacted files reads these positions from them.
+    assert_eq!(compacted.lookup_at(&served, &wanted).unwrap(), before);
     reader.find_losses().unwrap();
     assert_eq!(lost_count(&r, &store_id), 0);
 }
 
-fn durable_reader(r: &Rig) -> crate::durable::reader::DurableReader {
+fn durable_reader(r: &Rig) -> DurableReader {
     let hour = Duration::from_secs(3_600);
-    crate::durable::reader::DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap()
+    DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap()
 }
 
 #[test]
@@ -167,4 +182,156 @@ fn every_reader_kind_reads_the_same_rows_across_a_release() {
             .any(|e| matches!(e, kvik_log::reader::ReadEvent::Corruption { .. }))
     );
     assert!(u.events.len() < read_before && !u.events.is_empty());
+}
+
+/// Every read a view answers from the log, each `true` if it was answered; none but `CutExpired` may end one. An
+/// answer holds the lowest segment's facts, or its last position.
+fn answers(reader: &DurableReader, v: &View, id: SeriesId, low: &FileDescription) -> [bool; 6] {
+    let (first, last) = low.range.unwrap();
+    let position = kvik_log::writer::Position {
+        generation: first.0,
+        sequence: last.1,
+    };
+    let all = [Wanted {
+        series_id: id.0,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let end = |e| match e {
+        QueryError::CutExpired => false,
+        e => panic!("{e:?}"),
+    };
+    let holds = |got: Result<Vec<kvik_log::reader::FoundFact>, QueryError>| match got {
+        Ok(facts) => {
+            assert!(facts.iter().any(|f| f.position <= position), "{facts:?}");
+            true
+        }
+        Err(e) => end(e),
+    };
+    let within = Within::default();
+    let at = crate::durable::reader::facts::at_view(reader, v, id, Timestamp(0), view());
+    let key = [0, 1].map(|t| WantedAt {
+        series_id: id.0,
+        t,
+        position,
+    });
+    [
+        holds(reader.lookup(v, &all)),
+        holds(
+            reader
+                .lookup_within(v, &all, within)
+                .map(|(f, _)| f.unwrap()),
+        ),
+        holds(reader.log_within(v, &all, within).map(|(f, _)| f.unwrap())),
+        at.map_or_else(end, |f| {
+            assert_eq!(f.unwrap().t, Timestamp(0));
+            true
+        }),
+        reader.lookup_at(v, &key).map_or_else(end, |f| {
+            assert!(!f.is_empty());
+            true
+        }),
+        // Before anything was committed: in what was released, for all the kept log says.
+        reader.position_at(v, 0).map_or_else(end, |p| {
+            assert_eq!(p, kvik_log::writer::Position::default());
+            true
+        }),
+    ]
+}
+
+fn view() -> crate::read::View {
+    crate::read::View::Current
+}
+
+/// A view taken before its segments were compacted, whose lease went; `newer` views then meet the release first, on
+/// the same lookups' reader; `built`: that reader held its summary before the release.
+fn old_view(name: &str, built: bool, newer: bool) {
+    let (r, w, id) = sealed_store(name, 3);
+    let reader = durable_reader(&r);
+    let old = reader.snapshot().unwrap();
+    let low = describe(&r, w.store_id, &sealed_names(&r)[0]);
+    if built {
+        assert_eq!(answers(&reader, &old, id, &low), [true; 6]);
+    }
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    if newer {
+        let v = reader.snapshot().unwrap();
+        assert!(v.cut().epoch > old.cut().epoch);
+        let all = [Wanted {
+            series_id: id.0,
+            from: i64::MIN,
+            to: i64::MAX,
+        }];
+        assert!(reader.lookup(&v, &all).unwrap().len() >= 6);
+        assert_eq!(
+            reader.position_at(&v, 0).unwrap(),
+            kvik_log::writer::Position::default()
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(answers(&reader, &old, id, &low), [false; 6]);
+    }
+    w.shutdown().unwrap();
+}
+
+/// Q-12937: not even once a later lookup has let the released segments go, and whatever the reader knew of them.
+#[test]
+fn a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments() {
+    old_view("old-view", true, false);
+    old_view("old-view-after-a-newer", true, true);
+    old_view("old-view-first-lookup", false, false);
+    old_view("old-view-first-lookup-after-a-newer", false, true);
+}
+
+/// A reader meets a segment named released before it had it in its summary: a view that knows of the release is
+/// answered by one lookup more, and by one alone from then on (Q-12837).
+#[test]
+fn a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again() {
+    let all = |id: SeriesId| {
+        [Wanted {
+            series_id: id.0,
+            from: i64::MIN,
+            to: i64::MAX,
+        }]
+    };
+    type Reads = fn(&DurableReader, &View, &[Wanted]) -> usize;
+    let reads: [Reads; 4] = [
+        |r, v, all| r.lookup(v, all).unwrap().len(),
+        |r, v, all| {
+            let got = r.lookup_within(v, all, Within::default()).unwrap().0;
+            got.unwrap().len()
+        },
+        // The log alone: what is above the release.
+        |r, v, all| {
+            let got = r.log_within(v, all, Within::default()).unwrap().0;
+            got.unwrap().len() + 3
+        },
+        |r, v, _| {
+            let at = r.position_at(v, i64::MAX).unwrap();
+            assert_eq!(at, v.cut().durable);
+            8
+        },
+    ];
+    for (k, read) in reads.into_iter().enumerate() {
+        let (r, w, id) = sealed_store(&format!("looks-up-again-{k}"), 1);
+        let reader = durable_reader(&r);
+        let v = reader.snapshot().unwrap();
+        assert_eq!(reader.lookup(&v, &all(id)).unwrap().len(), 2);
+        drop(v);
+        for k in 1..4 {
+            seal_one(&r, &w, id, k);
+        }
+        let gone = compact_and_release(&r, &w, 2, true);
+        unlink(&r, &gone);
+        let v = reader.snapshot().unwrap();
+        let mut taken = [2, 1].map(|most| {
+            let before = reader.lookups();
+            let facts = read(&reader, &v, &all(id));
+            (facts, reader.lookups() - before, most)
+        });
+        taken.sort_unstable();
+        assert_eq!(taken, [(8, 1, 1), (8, 2, 2)], "read {k}");
+        w.shutdown().unwrap();
+    }
 }

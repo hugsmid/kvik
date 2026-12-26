@@ -62,6 +62,47 @@ fn a_whole_file_that_does_not_open_is_no_lost_range_and_goes_up_again() {
     shut(s);
 }
 
+/// The threshold passes between the two objects' third lookups, so the file that does not open is judged and queued
+/// while the other object is not judged yet.
+#[test]
+fn a_file_that_does_not_open_does_not_stop_the_check_of_the_rest() {
+    let r = Rig::new();
+    let s = open(&r);
+    let sink = attached(&r, &s);
+    let (a, b) = {
+        let c = catalogue(&s);
+        let of = segments(&c);
+        (of[0].description.clone(), of[1].description.clone())
+    };
+    let [of_a, of_b] = [&a, &b].map(|d| keys(&s).file(d, 0));
+    let before = [&of_a, &of_b].map(|k| sink.count(Op::Stat, k));
+    for k in [&of_a, &of_b] {
+        sink.mem.remove(k);
+    }
+    r.fs.fail_opens(Some(&name(&b)));
+    r.clock.advance(30 * DAY);
+    let looked = |n| {
+        until("no lookup of both", || {
+            sink.count(Op::Stat, &of_a) == before[0] + n
+                && sink.count(Op::Stat, &of_b) == before[1] + n
+        });
+    };
+    looked(1);
+    r.clock.advance(MIN);
+    looked(2);
+    sink.hold(Op::Stat, &of_a);
+    r.clock.advance(MIN);
+    sink.wait_held();
+    r.clock.advance(10 * MIN);
+    sink.free();
+    until("the rest was never judged", || findings(&r).len() == 2);
+    let lost = |d: &FileDescription| (d.file_ref(), Found::LostInBucket);
+    assert_eq!(findings(&r), [lost(&b), lost(&a)]);
+    r.fs.fail_opens(None);
+    wait_idle(&s);
+    shut(s);
+}
+
 #[test]
 fn a_removed_file_lost_in_the_bucket_is_a_lost_range_of_cause_3() {
     let r = Rig::new();
@@ -122,8 +163,11 @@ fn an_upload_that_meets_other_content_stalls_the_rest_only_until_the_check_finds
     });
     sink.wait_held();
     sink.mem.set(&key, b"another writer's bytes");
-    sink.free();
+    // The next upload step asks for the object first, finds it taken and ends the stall.
+    sink.hold(Op::Stat, &key);
+    sink.free_only(Op::Put);
     until("never stalled", || backup_reason(&s).is_some());
+    sink.free();
     let a = block_on(s.define_series(gauge("site/c/power"))).unwrap();
     emit(&s, a, 1_000, 1.0);
     r.seal(&s, SRC);

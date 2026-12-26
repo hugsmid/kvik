@@ -110,6 +110,21 @@ pub struct RestoreReport {
     /// Files of the generation read that are in the bucket and that no record names, which the restore left out
     /// (Q-613).
     pub unnamed_files: u64,
+    /// The ranges the bucket no longer holds, in log order: facts of the source that are not in the restored store
+    /// (Q-13549). Losses the source had recorded itself are not among them, nor those the restored store records later.
+    pub lost: Vec<RestoreLoss>,
+}
+
+/// A log segment a restore could not fetch and recorded lost (spec §8 Restore, Failures and end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RestoreLoss {
+    /// The segment.
+    pub file_id: u64,
+    /// Its first position.
+    pub first: Position,
+    /// Its last position.
+    pub last: Position,
 }
 
 /// The latest last-uploaded marker of a bucket did not open and an earlier one was checked (Q-614).

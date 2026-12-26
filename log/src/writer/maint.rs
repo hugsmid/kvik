@@ -23,8 +23,9 @@ use crate::segment::{SealSummary, SealedFile, encode_seal_streamed};
 
 use super::{Fault, FaultOp, Halt};
 
-/// Bytes written per call while zero-filling a new segment.
-const FILL_CHUNK: usize = 1 << 20;
+/// Bytes written per call while zero-filling a new segment. Longer writes leave the file cached in large folios
+/// where the file system uses them, and every later small batch write then walks all the buffers of its folio.
+const FILL_CHUNK: usize = 64 << 10;
 /// Bytes read per call while a seal computes `file_crc32c`.
 const SEAL_READ: usize = 1 << 20;
 
@@ -536,9 +537,169 @@ fn describe_inner(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
-    use crate::fs::MemFs;
+    use crate::fs::{DirEntry, FaultOp as MemOp, MemFs, Space};
     use crate::scan::{ScanLimit, scan};
+    use crate::segment::SegmentImage;
+
+    fn new_segment(len: u64) -> SegmentRequest {
+        SegmentRequest {
+            id: SegmentIdentity {
+                store_id: [0x5a; 16],
+                file_id: 3,
+                generation: 2,
+            },
+            log_dir: PathBuf::from("store/log"),
+            len,
+            created_at: 1_767_225_600_000_000_000,
+            discard: None,
+        }
+    }
+
+    #[test]
+    fn a_new_segment_is_filled_in_writes_of_at_most_64_kib_and_holds_the_same_bytes() {
+        for len in [4096, 64 << 10, (64 << 10) + 4096, (1 << 20) + 8, 4 << 20] {
+            let fs = MemFs::new();
+            let req = new_segment(len);
+            create_segment(&fs, &req, &Halt::default()).unwrap();
+            let ops = fs.ops();
+            assert!(ops.iter().all(|o| o.ok));
+            let (create, rest) = ops.split_first().unwrap();
+            assert_eq!((create.op, &create.path), (MemOp::Create, &req.path()));
+            let (fill, end) = rest.split_at(rest.len() - 2);
+            let mut at = 0;
+            for o in fill {
+                assert_eq!(
+                    (o.op, &o.path, o.offset),
+                    (MemOp::Write, &req.path(), at),
+                    "{len}"
+                );
+                assert!((1..=64 << 10).contains(&o.len), "{} of {len}", o.len);
+                at += o.len;
+            }
+            assert_eq!(at, len);
+            assert_eq!((end[0].op, &end[0].path), (MemOp::Sync, &req.path()));
+            assert_eq!((end[1].op, &end[1].path), (MemOp::SyncDir, &req.log_dir));
+            let want = SegmentImage::create_ahead(req.id, req.created_at, len).unwrap();
+            assert!(
+                fs.read(&req.path()).unwrap() == want.bytes(),
+                "the bytes of {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fill_that_runs_out_of_space_part_way_deletes_the_partial_file() {
+        let fs = MemFs::new();
+        fs.set_free_space(100 << 10);
+        let (req, halt) = (new_segment(256 << 10), Halt::default());
+        let r = create_segment(&fs, &req, &halt);
+        assert!(
+            matches!(r, Err(CreateError::NoSpace { made: true })),
+            "{r:?}"
+        );
+        assert!(fs.ops().iter().any(|o| o.op == MemOp::Write && o.ok));
+        assert!(fs.read(&req.path()).is_none());
+        assert!(!halt.is_set());
+    }
+
+    /// Records a halt in `halt` once `left` writes have succeeded; only what a creation calls is there.
+    #[derive(Clone, Debug)]
+    struct Halting {
+        fs: MemFs,
+        halt: Arc<Halt>,
+        left: Arc<AtomicUsize>,
+    }
+
+    impl Fs for Halting {
+        fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+            let file = self.fs.open(path, mode)?;
+            Ok(Box::new(HaltingFile(file, self.clone())))
+        }
+        fn create_dir_all(&self, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn read_dir(&self, _: &Path) -> io::Result<Vec<DirEntry>> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.fs.remove_file(path)
+        }
+        fn sync_dir(&self, path: &Path) -> io::Result<()> {
+            self.fs.sync_dir(path)
+        }
+        fn space(&self, path: &Path) -> io::Result<Space> {
+            self.fs.space(path)
+        }
+    }
+
+    #[derive(Debug)]
+    struct HaltingFile(Box<dyn FsFile>, Halting);
+
+    impl FsFile for HaltingFile {
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+            self.0.read_at(buf, offset)
+        }
+        fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+            self.0.write_at(buf, offset)?;
+            if self.1.left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                let e = io::Error::other("a fault on another thread");
+                self.1
+                    .halt
+                    .set(fault(FaultOp::Write, Path::new("MARK"), &e));
+            }
+            Ok(())
+        }
+        fn sync_data(&self) -> io::Result<()> {
+            unreachable!("a new segment's length is synced with its data")
+        }
+        fn sync_all(&self) -> io::Result<()> {
+            self.0.sync_all()
+        }
+        fn set_len(&self, len: u64) -> io::Result<()> {
+            self.0.set_len(len)
+        }
+        fn len(&self) -> io::Result<u64> {
+            self.0.len()
+        }
+        fn try_lock_exclusive(&self) -> io::Result<bool> {
+            self.0.try_lock_exclusive()
+        }
+    }
+
+    #[test]
+    fn a_new_segment_is_synced_with_its_metadata() {
+        let fs = Halting {
+            fs: MemFs::new(),
+            halt: Arc::default(),
+            left: Arc::new(AtomicUsize::new(usize::MAX)),
+        };
+        create_segment(&fs, &new_segment(256 << 10), &fs.halt).unwrap();
+        let syncs = fs.fs.ops().iter().filter(|o| o.op == MemOp::Sync).count();
+        assert_eq!(syncs, 1);
+    }
+
+    #[test]
+    fn a_halt_set_during_the_fill_stops_before_the_next_write() {
+        for k in 1..=4 {
+            let fs = Halting {
+                fs: MemFs::new(),
+                halt: Arc::default(),
+                left: Arc::new(AtomicUsize::new(k)),
+            };
+            let r = create_segment(&fs, &new_segment(256 << 10), &fs.halt);
+            assert!(matches!(r, Err(CreateError::Halted)), "{r:?}");
+            let ops: Vec<_> = fs.fs.ops().iter().map(|o| o.op).collect();
+            assert_eq!(ops[0], MemOp::Create);
+            assert_eq!(ops[1..], vec![MemOp::Write; k]);
+        }
+    }
 
     /// A file that refuses reads of more than 1 MiB.
     #[derive(Debug)]

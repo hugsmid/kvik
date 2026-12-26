@@ -26,6 +26,8 @@ mod clock;
 mod compact;
 mod completion;
 mod consumers;
+#[cfg(test)]
+mod default_store_tests;
 mod deliver;
 mod derived;
 mod drill;
@@ -75,6 +77,8 @@ mod release;
 pub(crate) mod release_executor;
 pub(crate) mod repair;
 mod repair_copy;
+#[cfg(test)]
+mod repair_matrix;
 pub(crate) mod restore;
 mod routing;
 mod saved;
@@ -398,6 +402,8 @@ pub(crate) struct Writer {
     lists_segments: bool,
     /// The repair from a verified copy's state in this run (restore-83 2.4).
     copy: Arc<repair_copy::Shared>,
+    /// What a file listed again voids or owes (Q-12881).
+    made: repair_copy::MadeWithout,
 }
 
 /// What a restored store reports: the latest restore, and what the restores set aside.
@@ -567,8 +573,8 @@ fn interval_of(info: &SeriesInfo, t: Timestamp) -> Result<(Timestamp, Timestamp)
             ..
         } => {
             let (d, phase) = (
-                i128::from(convert::dur_nanos(d)?),
-                i128::from(convert::dur_nanos(phase)?),
+                i128::from(convert::dur_nanos(d, "kind")?),
+                i128::from(convert::dur_nanos(phase, "kind")?),
             );
             let start = (i128::from(t.0) - phase).div_euclid(d) * d + phase;
             let outside = || Error::InvalidQuery("interval outside the time range".into());

@@ -214,6 +214,21 @@ pub enum OpenError {
         /// The file.
         file: PathBuf,
     },
+    /// A record of the manifest is corrupt, and it is not rebuilt while a log segment that it accounts for is damaged:
+    /// the rebuild could drop what the segment holds. Put the segment's bytes back from a copy, or, with `lost_whole`,
+    /// move its file out of `log/`; then open the store again.
+    #[error(
+        "{file:?} is corrupt and is not rebuilt while the segment {segment:?} is damaged: put the segment's bytes back{}",
+        if *.lost_whole { ", or move its file away, as recorded losses hold all of it" } else { " from a copy" }
+    )]
+    CorruptBesideDamaged {
+        /// The manifest.
+        file: PathBuf,
+        /// The damaged segment, the first of them.
+        segment: PathBuf,
+        /// Recorded losses hold every position of the segment.
+        lost_whole: bool,
+    },
     /// A reader could not read the mark.
     #[error("mark unreadable")]
     MarkUnreadable,
@@ -592,6 +607,20 @@ pub enum BackupError {
     /// The restore directory holds files and no restore record.
     #[error("the restore directory is not empty")]
     NotEmpty,
+    /// The directory holds a full restore whose store has been opened for writing since; nothing was changed.
+    #[error(
+        "the directory holds a restored store (generation {generation}) that has been in service since; nothing was changed"
+    )]
+    InService {
+        /// The generation the restore started.
+        generation: u32,
+    },
+    /// The restore directory lies inside another store's; nothing was created (Q-13560).
+    #[error("the restore directory lies inside the store in {}", .store.display())]
+    InsideStore {
+        /// The directory of that store.
+        store: PathBuf,
+    },
     /// The bucket holds no store.
     #[error("the bucket holds no store")]
     NoStore,

@@ -10,7 +10,7 @@ use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
 use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileRef, kind};
+use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::{
     Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, open_log_loss, release_check,
@@ -24,6 +24,11 @@ use kvik_log::store::{LEASES_DIR, LOG_DIR};
 
 use super::release::{DeviceReadBack, Started, leases_clear};
 use crate::env::Monotonic;
+
+/// The segments one residence record names at most. Each record waits for every reader's lease to pass it, up to an
+/// hour, so this bounds the release rate: at the largest default segment it keeps up with the maintenance `io_rate`
+/// (Q-12875).
+pub(crate) const MAX_RECORD_SEGMENTS: usize = 256;
 
 /// What the executor has done and why it waits (spec §7 Release statistics).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,7 +77,7 @@ pub(crate) enum Did {
     Nothing,
     /// A piece of a device read-back.
     Read,
-    /// A residence record for the segment was appended.
+    /// A residence record was appended whose lowest segment is this one.
     Recorded((u32, u64)),
     /// The segment was unlinked.
     Unlinked((u32, u64)),
@@ -107,6 +112,13 @@ impl Records for Appender {
             .map_err(io::Error::other)
     }
     fn fault(&mut self, _: &Path, _: &io::Error) {}
+}
+
+/// What every segment's check in one step shares.
+struct State {
+    held: bool,
+    expected_positions: u64,
+    seed_through: Option<u64>,
 }
 
 /// See the module documentation.
@@ -147,6 +159,18 @@ impl Releaser {
     /// Holders whose device read-back did not match, with the compared hash, since the last call (Q-7083).
     pub(crate) fn take_mismatches(&mut self) -> Vec<(FileRef, [u8; 32])> {
         std::mem::take(&mut self.mismatched)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_for_test(&self) -> Option<FileRef> {
+        self.reading.as_ref().map(|(f, _, _)| *f)
+    }
+
+    /// Drops what was read of `f`, whose file was replaced.
+    pub(crate) fn forget(&mut self, f: FileRef) {
+        self.reading.take_if(|(g, _, _)| *g == f);
+        self.mismatched.retain(|(g, _)| *g != f);
+        self.evidence.device.retain(|(g, _), _| *g != f);
     }
 
     /// One step: a piece of a read-back, or one check and the action it licenses. `leases` is the compactor's one
@@ -208,7 +232,8 @@ impl Releaser {
             file_id: id,
         };
         let recorded = a.catalogue().released().get(&seg).copied();
-        let check = self.check(a.catalogue(), a.holds(), x, &local, id);
+        let st = self.state(a, x);
+        let check = self.check(a.catalogue(), &st, x, &local, id);
         self.stats.awaiting_bytes = awaiting(a.catalogue(), x, &local, g);
         let release = match check {
             Ok(r) => r,
@@ -226,14 +251,10 @@ impl Releaser {
             }
         };
         let Some(epoch) = recorded else {
-            let desc = a
-                .catalogue()
-                .file(seg)
-                .map(|f| f.description.clone())
-                .ok_or_else(|| io::Error::other("a checked segment left the catalogue"))?;
+            let segments = self.releasable(a.catalogue(), &st, x, local)?;
             m.append(
                 Residence {
-                    segments: vec![desc],
+                    segments,
                     // The check passed under the backup rows (3.3), so the copy is deep.
                     residence: if x.backup.is_some() {
                         RELEASED_DEEP
@@ -265,10 +286,48 @@ impl Releaser {
         self.unlink(m, x, release)
     }
 
+    fn state(&self, a: &Appender, x: &Inputs) -> State {
+        let g = a.catalogue().generation();
+        State {
+            held: a.holds(),
+            expected_positions: expected_positions(a.catalogue(), g),
+            seed_through: seed_through(x, g),
+        }
+    }
+
+    /// The segments one record may name, ascending from the lowest of `local`: each passes the check as if those
+    /// below it were gone. The unlinks go in the same order, each on a check of its own (X-1).
+    fn releasable(
+        &self,
+        c: &Catalogue,
+        st: &State,
+        x: &Inputs,
+        mut local: BTreeSet<u64>,
+    ) -> io::Result<Vec<FileDescription>> {
+        let mut out = Vec::new();
+        while let Some(&id) = local.first()
+            && out.len() < MAX_RECORD_SEGMENTS
+        {
+            let seg = FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: id,
+            };
+            if c.released().contains_key(&seg) || self.check(c, st, x, &local, id).is_err() {
+                break;
+            }
+            let f = c
+                .file(seg)
+                .ok_or_else(|| io::Error::other("a checked segment left the catalogue"))?;
+            out.push(f.description.clone());
+            local.remove(&id);
+        }
+        Ok(out)
+    }
+
     fn check(
         &self,
         c: &Catalogue,
-        held: bool,
+        st: &State,
         x: &Inputs,
         local: &BTreeSet<u64>,
         id: u64,
@@ -285,11 +344,11 @@ impl Releaser {
             last_commit: last_commit(x, g, id),
             local,
             written_at: &self.written_at,
-            expected_positions: expected_positions(c, g),
+            expected_positions: st.expected_positions,
             damaged: x.damaged,
-            manifest_held: held,
+            manifest_held: st.held,
             open_loss,
-            seed_through: seed_through(x, g),
+            seed_through: st.seed_through,
             backup: x.backup,
             has_labels: has_labels(x, g, id),
             labels_through: None,

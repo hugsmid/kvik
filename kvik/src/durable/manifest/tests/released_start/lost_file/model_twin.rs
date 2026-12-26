@@ -462,11 +462,10 @@ fn a_file_with_every_source_present_is_refused_with_and_without_the_flag_as_the_
 
 /// Series b is defined after segment 0 is sealed, so the run's definitions file D meets its data file X's range. Every
 /// segment is unlinked and D is merged by hand into M: M is live, healthy, of another run and meets X's range.
-#[test]
-fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_as_in_the_model() {
+fn healthy_file_over(name: &str) -> (Rig, FileDescription, FileDescription, FileDescription) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
-    let r = rig("twin-file-holds", true);
+    let r = rig(name, true);
     let w = Writer::open(&r.config).unwrap();
     let a = define(&w);
     for k in 0..3 {
@@ -489,8 +488,13 @@ fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_
     unlink(&r, &released);
     let mut outs = live_compacted(&Writer::open(&r.config).unwrap());
     outs.sort_by_key(|d| d.range);
-    let (defs, data) = (outs[0].clone(), outs[1].clone());
-    let merged = engine_copy(&r, &defs, defs.file_id + 100);
+    let merged = engine_copy(&r, &outs[0], outs[0].file_id + 100);
+    (r, outs.remove(1), merged, released[0].clone())
+}
+
+#[test]
+fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_as_in_the_model() {
+    let (r, data, merged, released) = healthy_file_over("twin-file-holds");
 
     let consumer = ConsumerDecl {
         id: ConsumerId(1),
@@ -523,7 +527,7 @@ fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_
     let mmerged = model_copy(&mut m, mdefs);
 
     let roles = roles(&[&merged], &[mmerged], &["the merge output"]);
-    let engine = engine_side(&r, &data, &released[0], &roles);
+    let engine = engine_side(&r, &data, &released, &roles);
     let model = model_side(m, mdata, FileId(0), &roles);
     let holds = Outcome::Refused("FileHolds", "the merge output");
     assert_eq!(
@@ -535,4 +539,30 @@ fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_
         )
     );
     assert_eq!(engine, model);
+}
+
+/// M is whole on the local disk, whatever became of its copy in the bucket.
+#[test]
+fn a_file_of_another_run_with_only_a_bucket_finding_holds_the_range_too() {
+    for (reason, holds) in [
+        (Reason::LostInBucket, true),
+        (Reason::DamagedInDeep, true),
+        (Reason::DamagedOnCold, false),
+    ] {
+        let (r, data, merged, _) = healthy_file_over(&format!("bucket-holds-{reason:?}"));
+        let q = Quarantine {
+            file: merged.clone(),
+            reason,
+            copy_tried: CopyTried::Deep,
+        };
+        appender(&r).append(q.to_body(), 15).unwrap();
+        let w = Writer::open(&r.config).unwrap();
+        damage(&r, &data);
+        let got = w.lost_check(call(&data).file, false);
+        let held = Err(LostRefusal::FileHolds {
+            file_id: merged.file_id,
+        });
+        assert_eq!(got == held, holds, "{reason:?}: {got:?}");
+        w.shutdown().unwrap();
+    }
 }

@@ -111,7 +111,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-835 | §3 Order of a start, §11 Health | How much of a start may be deferred past `open` |
 | Q-836 | §3 Recovery rule 2, §7 Readers, §11 Health | Facts a damaged recovery entry voided read again as live |
 | Q-871 | `format.md` A.12 Creation and Open | Store directory entries a stop or a power loss can undo |
-| Q-937 | §3 Recovery rule 2; `api.md` Health | A damaged last batch of a sealed segment reported as lost to the head of the log |
 | Q-811 | `format-compacted.md` B.1, B.2 | Format details settled while writing the compacted segment's layout |
 | Q-872 | §7 Manifest step 4; `format.md` A.14 | The epochs a rebuild takes above a corrupt span with no later record |
 | Q-990 | `format.md` A common rules (Scan bound) | A batch kept after damage, with its content kept (decided by the lead) |
@@ -263,7 +262,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-982 | §3 Group commit, Sealing | What spends the sync budget: batch syncs only, counted at the start of their turn |
 | Q-983 | §3 Group commit, §13 Sync rate and SSD wear; `design.md` Budgets | The device-time term of the budget against the latency of loads above it (OWNER) |
 | Q-984 | §3 Group commit; `kvik_log::LogStats` | The sync-time estimate and `sync_interval` under the budget |
-| Q-985 | §3 Group commit | The burst of the sync budget: four batch syncs |
+| Q-985 | §3 Group commit | The burst of the sync budget: eight batch syncs |
+| Q-13703 | §3 Group commit | Whether a burst of eight is enough for staggered loads just under a slow device's rate (lead) |
+| Q-13704 | §3 Group commit | How many batch syncs run closely after a stall begins (lead) |
 | Q-880 | §2.1 Labels | The label rules and limits as a promise (OWNER) |
 | Q-881 | §2.1 Labels | Reserved label keys (OWNER) |
 | Q-884 | §2.1 Labels; `api.md` Labels | Labels in a definition are initial only (OWNER) |
@@ -358,9 +359,20 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12330 | §11 Health; Q-11596, Q-11661, Q-11920 | A carried pin that a served removed segment makes queries fail (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
-| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (settled: one step is charged at most two seconds) |
+| Q-12696 | §7 Readers; Q-951, Q-1066 | Which lookups fail once a segment a reader took facts from has vanished (ruled by the lead) |
+| Q-12697 | §7 Readers; Q-12696 | A reader's first lookup and the budgets of its reads (ruled by the lead) |
+| Q-12836 | §7 Readers; `format.md` A.8 | The index of a sealed segment that is rewritten (ruled by the lead) |
+| Q-12837 | §7 Readers; Q-9400, Q-12937 | Who decides what a released segment means for a lookup (ruled by the lead) |
 | Q-12886 | §3 Group commit; `api.md` Writing | The sync budget sets the rate of a backlog sent one reading a call (provisional: leave the budget) |
 | Q-12887 | §4 Overflow | One lock for every consumer of the deliverer (provisional: leave it) |
+| Q-12936 | §7 Readers; Q-1066, Q-12696 | Two passes of one read, and a segment that vanished between them (lead's default, open) |
+| Q-12937 | §7 Readers; Q-9400 | A chosen segment that was released (lead's default, open) |
+| Q-12938 | §2.3 As-of time; §7 Readers | `position_at` and the summary of sealed segments (lead's default, open) |
+| Q-12939 | §7 Readers; `format.md` A.8; Q-12826 | An index the summary does not trust, elsewhere (lead's default, open) |
+| Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
+| Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
+| Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
 | Q-13286 | §5.6; `format-tree.md` T.12 | How a tree root says which losses its nodes leave out (provisional) |
 | Q-13287 | §5.6, §3 Corrupt block | A loss no start has recorded, and the tree (provisional) |
 | Q-13288 | §5.6; `format-tree.md` T.12 | Two changes to the lost ranges that leave their count equal (provisional) |
@@ -1915,15 +1927,18 @@ has installed them (set-aside ones included; they stay local) and reported at ev
 is; the record keeps carrying the earlier generations' reports.
 
 ## Q-292 — A restore record larger than one block
-Recorded by roadmap 8.3a, which laid out the restore record. To be settled by roadmap 8.3, before a store can list that many files.
+Recorded by roadmap 8.3a, which laid out the restore record. To be settled by the first release after 1.0, before a
+store can list that many files.
 **Scenario.** A restore record lists every file it restores from (§8 Generations), and log segments are never
 retired by compaction (§7), so the list only grows: each listed log segment takes 128 bytes (field header, tier,
-copy size and hash, file description), so the 16 MiB block body holds about 130,000. A store that seals a segment
-every hour reaches that in about fifteen years; compacted files and their inputs make it sooner. The record can
-then not be written and the restore cannot proceed.
+copy size and hash, file description), so the 16 MiB block body holds at most 131,071. With the log kept, a store that
+seals 288 segments a day reaches that at about 455 days, and one that seals a segment every hour in about fifteen
+years; compacted files and their inputs make it sooner. The record can then not be written and the restore cannot
+proceed.
 **Model.** Not modelled; the model's restore record holds no file list.
 **Needed.** A form for a longer list: several `0x25` records of one restore, each naming the same stamp, read as
-one; or a list of log segments by ranges of ids. Until then such a record fails to encode (`EncodeError::BodyTooLong`).
+one; or a list of log segments by ranges of ids. Critical field 19 of `0x25` is kept for the first (`format.md` A.14;
+Q-13540). Until then such a record fails to encode (`EncodeError::BodyTooLong`).
 
 ## Q-294 — Where the model's restore differs from the plan
 Recorded by roadmap 8.3a, whose plan is tested against the model (`kvik/tests/restore_plan_model.rs`). To be settled
@@ -2034,7 +2049,7 @@ below the bound. macOS before and after:
 **Superseded** (2026-11-18) by Q-980: the two-clock grid, its half-interval spacing after any log sync and the
 stored lateness accepted "at the bound" are gone with the schedule they paced. The sync budget refills by time, so a
 late wake or a stall leaves the refill in the budget and stores no delay; the rate bound is kept (any window holds at
-most its length over the least interval, plus four, batch syncs). `cadence.rs` is replaced by the scenarios of
+most its length over the least interval, plus eight, batch syncs). `cadence.rs` is replaced by the scenarios of
 `log/tests/pacing.rs` (`late_wakes_and_stalled_turns_delay_no_later_call`,
 `a_timed_seal_delays_only_a_call_arriving_during_its_sync_and_by_no_more_than_it`,
 `a_spent_budget_holds_arrivals_for_the_next_refill_and_they_form_one_batch`,
@@ -2660,7 +2675,7 @@ showed no regression against the fixed 10 ms rows beyond their run-to-run spread
 all met on that machine: one writer of 2,000-reading batches ran at about twice the fixed rate but far below bound 0,
 since its sync of about 0.5 ms keeps the interval near 4 ms; the owner's ruling did not depend on them.
 **Since.** Q-980 keeps the floor and its default and keeps the bound the ruling was given on: batch syncs run at
-most 1/`sync_interval_floor` per second over time. It adds a burst of four batch syncs to any window (Q-985), which
+most 1/`sync_interval_floor` per second over time. It adds a burst of eight batch syncs to any window (Q-985), which
 the ruling did not cover (Q-983), and makes the floor a store key, as the ruling's remedy needs (Q-981).
 
 ## Q-711 — New fields in the log crate's `WriterConfig` and `LogStats`
@@ -3313,19 +3328,32 @@ directories (directories exist by their files), so the loss of the store directo
 parent's sync is pinned by the operations, not by a power loss.
 
 ## Q-937 — A damaged last batch of a sealed segment reported as lost to the head of the log
-Recorded by the design that reconciles the durable fixes with bounded decision history (by reading, not run).
+Settled; an engine fault, in `kvik/src/durable/loss/finder.rs` and `kvik/src/durable/scan.rs`.
 **Scenario.** Segment 1 is sealed with batches A and B; segment 2 is open with C and D, all acknowledged. B is
-damaged. A sealed segment is scanned bounded, so the region gives `first_sequence_after: None`, and the finder
-ends the range at the mark's last position: the report runs from B's first position to D's last. The durable
-fixes' decider takes that range (at a start as well) and forgets C and D, which are intact; their replays are
-recorded again.
-**Now.** The public report is built as before, wide bound included. The range a process removes from the index that
-answers its queries is the closed one (Q-938), so no query rests on the bound. The writer's loss watch reads the log
-in parts and ends the wide range at the last position of the part it met the region in; a reader process refreshes
-whole and ends it at the mark. So `losses()` in the two can differ in `last` for one such loss, after a long gap
-between polls and at a start that reads more than one part. Ending the report at the next batch read removes both.
-**Needed.** Whether the report ends at the next batch read (`first − 1`), as the closed range does; proposed test
-`damage_to_the_last_batch_of_a_sealed_segment_loses_only_that_batch`. A separate item.
+damaged. No batch follows it in its segment, so the region gives `first_sequence_after: None`, and the finder ended the
+range at the mark's last position, or at the end of the part the watch met it in: B to D, though C and D are intact.
+**Finding.** The wide range also hid the loss. With C damaged as well and recorded, a start from the whole log reported
+one loss from B to D, not recorded; a seeded start folded B's range into C's, took it for the recorded one and reported
+C alone, so B was in no report. `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` met it in 1 of 300 seeds
+at 64 cases, and with that seed in 10 runs of 12.
+**Decided.** The report ends before the next batch the read returns, in whatever segment (`spec.md` §3 Recovery rule 2,
+"to the next valid batch"), as the closed range does (Q-938); at the tail it ends at the mark, as before. A region that
+lost no position gives no report. The scan below a seed stops at the seed's batch and so cannot see where a region after
+it ends: it notes no loss that begins above the seed, since the start's own pass reads on from the seed and reports
+those. A region it meets with no batch after it, the seed's own batch damaged, ends at the seed's position at the latest.
+**Limit.** With the scan in the background, damage that lands after the pass has read the bytes and before the scan does
+is met by the scan alone. Where the loss begins above the seed, `losses()` does not report it in that run and health is
+degraded by the region counted (`LocalDataUnreadable`); the next start reports it. This is the accepted limit of
+`spec.md` §3 Recovery rule 2 for bytes the writer's process has already read. A loss that begins at or below the seed is
+reported, up to the seed at the latest where no batch follows it.
+Tests: `damage_to_the_last_batch_of_a_sealed_segment_loses_only_that_batch`,
+`a_loss_at_a_sealed_segments_end_and_a_recorded_one_after_it_are_reported_by_every_start`,
+`a_seed_on_the_damaged_last_batch_of_its_segment_loses_only_that_batch`
+(`kvik/src/durable/seed/tests/segment_end.rs`),
+`an_open_ended_region_and_its_report_end_before_the_next_batch_of_the_part`,
+`damage_to_the_last_batch_of_two_sealed_segments_is_two_losses_and_a_replay_is_recorded`;
+`a_loss_found_while_open_decides_as_a_restart_over_it_does` now compares where the loss ends too.
+**Settle by.** Settled.
 
 ## Q-990 — A batch kept after damage, with its content kept
 Decided by the lead when the scan-bound rulings (Q-651) met the scan that keeps the content its checks decode (the
@@ -3455,7 +3483,7 @@ dropped the rate bound for callers that arrive further apart than one sync time,
 and 800 at 1.1 ms made 800 (the adaptive rule: 500 and 113), with the slow-device caps and the eighth of device time
 gone too.
 **Decided (lead).** A promise beats the latency target. Group commit on a sync budget, a token bucket: it holds
-four batch syncs (Q-985), is full at the start and refills at one per interval, the adaptive interval of Q-712 and
+eight batch syncs (Q-985), is full at the start and refills at one per interval, the adaptive interval of Q-712 and
 Q-713 unchanged. With no log sync in flight, a batch is synced at once while the budget holds a sync, and otherwise
 as soon as its refill reaches one; calls that arrive meanwhile queue, and the next batch sync takes all of them (up
 to `max_batch_bytes`). A call is acknowledged only once the sync covering it has returned and the mark has moved,
@@ -3463,7 +3491,7 @@ with the Q-630 mark sync for the first batch of each segment, the forced mark sy
 and the timed mark sync unchanged (it was not the bottleneck: one a second). The budget is counted in billionths of
 a sync, refilled by elapsed time at the interval in force, rounded down, and the wait for the next sync rounded up,
 so the refill has reached a whole sync when the wait ends (`log/src/writer/pacing.rs` `Budget`). So any window holds
-at most its length over the least interval, plus four, batch syncs; a writer under the budget's rate waits for no
+at most its length over the least interval, plus eight, batch syncs; a writer under the budget's rate waits for no
 timer; a late wake or a stall leaves its refill in the budget and stores no delay. Durability, the format, the mark
 protocol and recovery do not change; the reference model has no timing. The Q-310 schedule goes (that entry's note).
 **Tests.** `log/tests/pacing.rs`: the writer against a reference schedule of the rule on generated arrival patterns
@@ -3510,9 +3538,9 @@ Recorded by the flush-pacing change. For the owner.
 1/`sync_interval_floor` per second over time (500 at the default), 1/`min_sync_interval` (100) on a device whose
 sync takes 1.25 ms or more, and at most about an eighth of the device's time in between. On the writer core, 4,000
 staggered calls a second at a 0.13 ms sync make 504 batch syncs in a second (500 plus the burst), 800 at 1.1 ms make
-118 (113 plus the burst), 1,000 at 5 ms make 104. Slow devices keep the fixed schedule's 100 a second at 1.25, 5 and
-10 ms.
-**What remains.** (1) The stated bound gains a burst: any window holds up to four batch syncs more than its length
+118 (113 plus the burst), 1,000 at 5 ms make 104, all with the burst of four of the time; with eight the same loads
+make 508, 122 and 108 (simulated). Slow devices keep the fixed schedule's 100 a second at 1.25, 5 and 10 ms.
+**What remains.** (1) The stated bound gains a burst: any window holds up to eight batch syncs more than its length
 over the interval (Q-985), which the Q-710 ruling did not cover. (2) The cost of the `8 × d` term to loads above the
 budget's rate. Under the budget a lone writer that waits for each acknowledgement, or several such writers, run at one
 sync per interval, so on a fast device they get the adaptive rule's latency back, not the sync time. Commit latency
@@ -3538,7 +3566,11 @@ a second; the costs are the device time (on the NVMe target a 1.1 ms sync every 
 sustained load, against an eighth) and the slow-device caps (a 1.25 ms device up to 800 syncs a second against 100,
 2 ms up to 500, 5 ms up to 200; 10 ms and above unchanged), at 4 KiB or more a sync. (c) A smaller multiplier, between
 the two (Q-712's sweep: 4 halved the wait and ran about 1.7 times the syncs of 8). (d) A larger burst, which helps
-only a burst of closed-loop calls, not a steady one.
+only a burst of closed-loop calls, not a steady one, and staggered loads just under the rate: for those it was raised
+from four to eight (Q-985).
+**Since (23 December 2026).** With a burst of eight 75 staggered 1 Hz series are seldom held at a sync of 2 ms: write
+p99 9.6 to 4.3 ms, with batch syncs a day up 1.4 % (Q-985). Loads above the rate gain nothing: at 150 series the p99
+stayed near 12 ms, and 1,000 calls a second still make 100 batch syncs a second (simulated). The choice above stands for them.
 **For now.** (a), the lead's decision, kept at gate 4.9 (Q-11539). Settle by roadmap 10.1, on the run on the Linux
 NVMe target, which should include a staggered open-loop load between 400 and 2,000 calls a second and report batch
 syncs a second.
@@ -3553,20 +3585,32 @@ interval stays at `min_sync_interval`). `sync_interval` (the interval in force) 
 `fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval` (Q-3230), `a_failed_sync_leaves_the_estimate_alone`,
 `only_the_batch_sync_is_timed_not_the_batch_write_or_the_mark_update`, `log_start_times_batch_syncs_on_its_clock`.
 
-## Q-985 — The burst of the sync budget: four batch syncs
+## Q-985 — The burst of the sync budget: eight batch syncs
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
 **Scenario.** A token bucket needs a depth. One sync would delay any load just under the rate at its first jitter
 and give a quiet period's first few calls a wait; a deep bucket would let the device be held in back-to-back syncs
 after every quiet spell and loosen the window bound.
-**Decided.** Four (`kvik_log::writer::SYNC_BURST`, a constant, not a key). It is the excess over the rate in any
-window, a constant (four syncs, 16 KiB at 4 KiB a sync), not a rate; after a quiet period it covers the first call
-synced alone, the batch of calls that arrived during that sync and two more short clusters (several adapters
-reporting on the same second) without a wait; it holds the device at most four syncs back to back (about 4.4 ms on
-the NVMe target) before the rate applies; and a closed-loop writer above the rate reaches it after four syncs.
+**Decided.** Eight (`kvik_log::writer::SYNC_BURST`, a constant, not a key). It is the excess over the rate in any
+window, a constant (eight syncs, 32 KiB at 4 KiB a sync), not a rate; after a quiet period it covers the first call
+synced alone, the batch of calls that arrived during that sync and six more short clusters (several adapters
+reporting on the same second) without a wait; it holds the device about eight syncs back to back (about 8.8 ms on
+the NVMe target) before the rate applies; and a closed-loop writer above the rate reaches it after about eight syncs.
+**Amended (23 December 2026): eight in place of four.** A sync of 1.25 ms or more puts the interval at 10 ms, so the
+budget refills at 100 a second. 75 staggered 1 Hz series need about 72: the mean fits, but readings that fell close
+together emptied a budget of four, and the next waited up to 10 ms and then for its own sync. Measured with every sync
+made to last 2 ms, over 30 s, burst of four against eight: write p99 9.6 and 4.3 ms; holds 4.7 a second of 3.8 ms each
+and 0.08 of 2.5 ms; batch syncs a day 6.19 and 6.27 million (+1.4 %). At 1,000 calls a second both sustain 100 batch
+syncs a second (simulated). Above 100 calls a second a larger burst gains nothing (Q-983). The change
+itself against its base, three 30 s runs a side in alternation: p99 9.73 to 9.85 ms against 4.65 to 4.79 ms, holds
+4.7 against 0.1 a second, batch syncs +1.8 %. How often the load is still held depends on its phases (Q-13703).
 **Tests.** `pacing.rs` `a_full_budget_lets_the_burst_through_at_once_then_one_sync_per_interval`;
 `log/tests/pacing.rs` `a_lone_writer_above_budget_runs_at_one_sync_per_interval_after_the_burst`,
-`the_writer_thread_syncs_a_lone_writer_at_once_within_the_budget_and_holds_the_next_for_its_refill`, and the window
-properties.
+`the_writer_thread_syncs_a_lone_writer_at_once_within_the_budget_and_holds_the_next_for_its_refill`,
+`after_a_quiet_period_exactly_the_burst_starts_back_to_back` and the window properties; `log/tests/pacing/home.rs`
+`a_home_load_just_under_a_slow_devices_refill_is_hardly_ever_held`,
+`the_writer_holds_a_home_load_as_the_reference_schedule_does`,
+`any_window_holds_its_length_over_the_least_interval_plus_eight`,
+`a_slow_device_sustains_a_hundred_batch_syncs_a_second`.
 
 ## Q-1000 — The fact index of a reader that serves latest values
 Decided by the lead with roadmap 9.0c, for review.
@@ -4446,9 +4490,12 @@ never took a fact from B passes over it, as Q-951's limit says. Within one read,
 its first pass listed and ends with `NotAvailable` when one is gone at a later pass, so no read yields part of a
 segment silently. For `at` the first listing holds for the whole call: every span it searches back over and the
 probe for earlier facts are checked against it (a second attempt under a new cut lists afresh).
+**Amended.** Q-12696: a lookup that provably cannot need the segment is answered. Q-12936: within one read a count of
+the segments that vanished stands in for the list of the first pass. Q-12942: a read whose compacted files hold every
+fact of the segment answers.
 **Pinned by.** `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`,
 `a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it`,
-`a_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
+`a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
 `a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found`;
 `kvik/src/durable/read/source/tests.rs` `a_stream_ends_not_available_when_a_segment_its_passes_listed_is_gone`,
 `at_ends_not_available_when_a_segment_its_first_span_listed_is_gone_before_the_probe`,
@@ -4570,8 +4617,7 @@ the reach. The damage always lies above any directory the rig writes; a director
 it where segments seal within a run, which the latest values' rig does not do and the sources property does, and the
 check then skips (Q-1104). A reader continuing a directory that lies over unrecorded damage, before any start meets
 it, need not know of the loss or its commit time before; that window is a consequence of Q-1002 as built (the next
-start removes the directories), not something Q-1002 states, and nothing is promised for it. Damage in a sealed
-segment would also meet Q-937, which stays with that question's own item.
+start removes the directories), not something Q-1002 states, and nothing is promised for it.
 **Tests.** `kvik/src/durable/read/latest/histories.rs`
 `a_reader_seeded_from_a_directory_knows_no_commit_time_before_a_loss_just_above_it`,
 `a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before` and
@@ -7459,7 +7505,8 @@ first merges the lowest-`seq` run of at most 64 of them, without roll-ups, into 
 enough to stay overlaid (Q-3145); the next pass takes the next run, and once 64 or fewer are left they merge whole
 with roll-ups as before, to the same visible state. A run never splits parts of one `seq`; a tie of more than 64
 parts merges whole, uncapped: a checkpoint's parts of one `seq` are a part a day, so late data over more than 64 days
-of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. 64 leaves room
+of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. A batch that
+would write the period's largest part for less than its own bytes leaves it out (Q-12768). 64 leaves room
 for outputs and the store's other files under 256; 1,000 partial parts take 16 passes. Alternative not taken: merge
 settled periods before the backfill ends.
 Tests: `tree/src/write/merge_tests.rs`
@@ -7522,14 +7569,14 @@ hold lasted 5 to 18 ms, and a call arriving in one waited that long (write p99 u
 **Decision (provisional).** The estimate is the least of the latest eight batch-sync samples that succeeded; none
 before the first. One slow sample changes nothing; eight in a row at or above `x` raise it to at least `x`, and one
 shorter sample lowers it at once. The multiplier, floor, ceiling, budget and burst are unchanged, so the bound of
-Q-985 (at most the window over the least interval plus four batch syncs) is unchanged and the wear bound is still
+Q-985 (at most the window over the least interval plus eight batch syncs) is unchanged and the wear bound is still
 the floor. The cost: a device that slows for fewer than eight syncs in a row is treated as fast, so after a stall
-begins up to twelve syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
+begins up to sixteen syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
 that is slow at every sync still reaches the ceiling after eight. The writer reports `sync_holds` and
 `sync_hold_time` (`api.md` `IngestStats`): a hold runs from the writer's first turn that finds calls queued, no
 log sync in flight, the disk not critical and the budget empty, to the turn that takes them, or the fault that
 ends them. Window of eight: in a trial build holds fell to 1.1 to 1.3 ms on
-average; a longer window lengthens the twelve, a shorter one lets stalls close together move the estimate.
+average; a longer window lengthens the sixteen, a shorter one lets stalls close together move the estimate.
 Tests: `log/src/writer/pacing.rs` (unit and property); `log/tests/pacing.rs`
 `fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval`,
 `eight_25_ms_syncs_in_a_row_raise_the_interval_to_the_ceiling_and_seven_do_not`,
@@ -8342,11 +8389,11 @@ only for a job that is working and behind. Reported, as every cause, only past t
 **Settle by.** A run of `chunk_cost` on a reference machine.
 
 ## Q-4111 — A panic in a job step
-Recorded with C1d; not built (lead's ruling).
-**Scenario.** A panic in a maintenance step ends the maintenance thread and turns the store read-only.
-**Decision (provisional).** Kept while the job is off by default. Before it is on by default: catch the unwind around
-the job's step, stop the job for the process, degrade health, keep the store writable.
-**Settle by.** Q-3575.
+Recorded with C1d; settled: built.
+**Scenario.** A panic in a maintenance step ended the maintenance thread and turned the store read-only.
+**Decision.** The unwind is caught around the chunk job's step: the job stops for the process, health says
+`CompactionBehind` with the cause `Stopped`, and the store stays writable
+(`a_panic_in_the_chunk_job_stops_the_job_and_leaves_the_store_writable`). What the catch leaves out is Q-12871.
 
 ## Q-4112 — Lag counts from the segment's last commit, not its seal
 Recorded with C1d, provisional (lead).
@@ -8388,7 +8435,8 @@ are in `t` order, as the run writes them; a file that breaks this is not detecte
 Open, lead. **Scenario.** The lookups of `latest` and the empty probe of `search_back` take facts at or below C(g)
 from the compacted files and drop the log's there, but the log reader's lookups take no position span, so they still
 read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
-`lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041.
+`lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041. The empty
+probe of `search_back` asks the log above C(g) only (Q-12942).
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -8463,11 +8511,12 @@ when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161
 ## Q-4163 — Readings before the first whole UTC day
 Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
 95 of them), are in no node, part or covered range: checkpoint, rebuild, the day pass and backfill all leave them
-out, and T1 and charts serve them from facts. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part
-period that is not a UTC day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never
-checkpointed), while a rebuild already left them out. Provisional because no real store holds readings within a day
-of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
-what T.8 promises. No format text changes.
+out, and T1 and charts serve them from facts. A backfill's walk down ends at the first whole day and does not
+look for them. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part period that is not a UTC
+day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never checkpointed), while
+a rebuild already left them out. Provisional because no real store holds readings within a day of `i64::MIN`
+and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes what T.8
+promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
 ## Q-4200 — Readings in the last partial UTC day
@@ -8785,7 +8834,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-284 | 8.1 | Upload failures; decided by roadmap 8.1c, (c) settled by the owner's Q-82 rule |
 | Q-285 | 6.2 | Local layout of kinds other than log segments; the upload driver fails on them until then |
 | Q-291 | 8.3d | Recovery-entry loss reports at a restore; recorded by roadmap 8.3a |
-| Q-292 | 8.3 | Restore record size; recorded by roadmap 8.3a |
+| Q-292 | the first release after 1.0 | Restore record size; recorded by roadmap 8.3a; field 19 of `0x25` kept for it (Q-13540) |
 | Q-294 | 8.3b | Model restore against the plan; recorded by roadmap 8.3a |
 | Q-301 | 8.3 | The files a resumed restore fetches; recorded by roadmap 8.3b; exact for a log-only restore |
 | Q-302 | 8.3 | A restore's lost range and files other than log segments; recorded by roadmap 8.3b |
@@ -8843,7 +8892,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-982 | 4.9 | Decided by the flush-pacing change; for the lead's acceptance |
 | Q-983 | 4.9 | OWNER. Gate; the `8 × d` term against closed-loop latency above the budget, and the burst in the stated bound; (a) for now |
 | Q-984 | 4.9 | Decided by the flush-pacing change; for the lead's acceptance |
-| Q-985 | 4.9 | Decided by the flush-pacing change (a burst of four); for the lead's acceptance |
+| Q-985 | 4.9 | Decided by the flush-pacing change (a burst of four), raised to eight on 23 December 2026; for the lead's acceptance |
+| Q-13703 | 10.1 | Lead. Eight kept; the target run reports `sync_holds` under a staggered load just below the rate |
+| Q-13704 | next change to spec §3 Group commit | Lead. The wording of the spec kept, with the exact rule in the entry |
 | Q-880 | labels engine (L2) | OWNER. The label rules and limits; the design's proposal (a) applied by L1 |
 | Q-881 | label selection (L3) | OWNER. Reserved keys refused since L1; the fixed segment labels are L3's |
 | Q-884 | labels engine (L2) | OWNER. Definition labels initial only; the design's proposal (a) in the spec since L1 |
@@ -8883,7 +8934,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-835 | 5.6 | The deliverer's read of the log past `open`; deferred by the lead |
 | Q-836 | 6.3b | Facts a damaged recovery entry voided read again as live; with Q-755; recorded at the re-check of the first profiling sweep |
 | Q-871 | 8.3 | Decided with the Q-630 work and widened at its review and re-check: opening a store syncs its directory; creation and a restore sync its parent |
-| Q-937 | 5.1 | A suspected defect of the durable fixes' loss range, by reading; to be reproduced and ruled as its own item |
 | Q-851 | 9.0b2 | The second read of the mark kept after a pass that took something; decided by roadmap 9.0b1, awaiting review |
 | Q-852 | 6.3b | A caught-up reader opens segments by name and checks the manifest by path; decided by roadmap 9.0b1, awaiting review |
 | Q-853 | 9.0b2 | `cut_max_age` 30 minutes by default, at most an hour, zero refused, aged from the last check that found its epoch current, on the environment's clock; decided by roadmap 9.0b1 and its review |
@@ -9560,13 +9610,11 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
 
 ## Q-4250 — A merge runs whole in one step
-Lead, compaction. Open.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`. The first merge reads its inputs whole and
-writes and verifies its outputs in one step of the chunk job, reusing the run's in-memory writer: a day of one
-partition at home is a few MiB, but one step then takes as long as the merge. **Provisional default
-(recommended).** Keep the whole merge until C4d1 adds the week and ladder levels, whose inputs can exceed the cap;
-that item steps the merge as the run is stepped and measures its peak.
-**Settle by.** C4d1.
+Lead, compaction. Settled: built.
+The first merge read its inputs whole and wrote and verified its outputs in one step of the chunk job.
+**Decision.** A merge is a task of the job, stepped as a run is: one device call or one block a step, within
+`maintenance.memory` (Q-7672). The repair of a compacted file runs on the same task. Pinned by
+`each_step_of_a_merge_declares_at_most_one_piece_of_device_work` and `a_merge_runs_in_steps_and_publishes_once`.
 
 ## Q-4251 — Series names in a merged file
 Lead, format. Open.
@@ -9832,7 +9880,14 @@ item; no hold on step 3.
 ## Q-4580 — A quarantined file under a due merge
 Lead, durability. Decided.
 **Provisional default (recommended).** The merge planner skips any period group holding a marked or quarantined
-file; the repair is offered whenever no run or merge starts.
+file; the repair is offered whenever no run or merge starts. A file whose only open findings are about its copy in the
+bucket is no such file: its local bytes are whole, no repair is ever offered, and it would keep its period from merging
+until a new copy is recorded, for ever where the key holds other content. For the same reason it holds its positions
+when another file over them is recorded lost (`Damaged::local`, `kvik_files::lost`). Release, retirement and moves
+still take any finding as damage. Tests: `a_file_whose_bucket_copy_is_judged_lost_still_merges`
+(`kvik/src/durable/compact/job/tests/merges/repair.rs`),
+`a_file_of_another_run_with_only_a_bucket_finding_holds_the_range_too`
+(`kvik/src/durable/manifest/tests/released_start/lost_file/model_twin.rs`).
 **Settle by.** Chunks step 4 fix round (done).
 
 ## Q-4581 — The lost-range check and retired inputs on disk
@@ -10896,15 +10951,13 @@ its own item before C4d3 turns the upper merges on.
 **Settle by.** C4d3.
 
 ## Q-7672 — A merge holds its decoded rows whole
-Lead, code. Open; ruled a release-on gate for C4d3, not a hold for C4d1 or C4d2.
-Chunks design 7.1 C4a streams a merge within `maintenance.memory`; `merge::take` reads every input whole and
-holds its decoded rows for the whole merge. Memory is linear in rows, about 660 bytes a row: a week merge of one
-series in 350,000 rows allocates 230 MB (measured), the doubled shape 460 MB, one 1 Hz series a week about
-400 MB (inferred). The hour and day merges share the code (Q-7742).
-**Provisional default (recommended).** A streaming merge within `maintenance.memory` lands before C4d3 turns the
-upper merges on; its test is the doubled shape staying flat. `merge_memory` pins the test shape as a regression
-line, not a property of the code. Until then the switch stays off.
-**Settle by.** C4d3.
+Lead, code. Settled: built.
+The first merge held its inputs' decoded rows, about 660 bytes a row: 230 MB for a week of one series in 350,000
+rows, twice that for twice the rows.
+**Decision.** A merge reads its inputs a block at a time and holds one group of series, or one range of `t` of a
+large series, as a run does; its bytes do not depend on the memory or the number of passes, so a repair makes the
+same file again. The heavy shapes stay within the 32 MiB of the minimal class and twice the rows take no more
+(`a_week_merge_stays_within_maintenance_memory_when_its_rows_double`). What still grows with the input is Q-12873.
 
 ## Q-7673 — Late data goes ahead of the hour trigger
 Lead, defaults. Open.
@@ -10941,9 +10994,7 @@ takes the lone file and the late files together once they are two or more.
 **Settle by.** C4d2.
 
 ## Q-7742 — Q-7672 is a release-on gate
-Lead, code. Open. See Q-7672: memory linear in rows, about 660 bytes a row.
-**Provisional default (recommended).** A streaming merge before C4d3; the doubled shape is its test.
-**Settle by.** C4d3.
+Lead, code. Settled with Q-7672.
 
 ## Q-7743 — Who fills `weeks_merged` in the job
 Lead, code. Open.
@@ -10958,18 +11009,13 @@ and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of 
 **Settle by.** C4d3.
 
 ## Q-7676 — The size cap measures a trial encoding
-Lead, code. Open. The split halves a period's series in name order until each part's outputs encode within the cap,
-so a split output is encoded about twice and held in memory meanwhile (adds to Q-7742's peak); each trial clones
-the part's rows, and every merge with the switch on pays one trial encoding even when nothing splits.
-**Provisional default (recommended).** Keep the trial encoding until the streaming merge (Q-7742); then cut parts
-as the writer passes the cap.
-**Settle by.** C4d3.
+Lead, code. Settled: the trial encoding is gone; the cut is Q-12867's.
 
 ## Q-7677 — Parts of a split period in the late-data overlap count
-Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
-overlapping files) counts each part: four or more parts and one late file rewrite the whole period.
-**Provisional default (recommended).** Count a period's top-level parts once; build before C4d3 turns the switch on.
-**Settle by.** C4d3.
+Lead, code. Settled: built. The parts of a split period share its time range, so counting each made four or more
+parts and one late file rewrite the whole period.
+**Decision.** The late-data rule (more than four overlapping files) counts a period's top-level parts once
+(`the_parts_of_a_split_period_count_once_in_the_late_overlap`).
 
 ## Q-7678 — Repairing a part after the size cap changed
 Lead, code. Open. A repair re-merges a damaged part's inputs with the cap in force; if the cap changed since the
@@ -11249,7 +11295,7 @@ and takes the higher of the two; that join belongs to the reader's window calls 
 ## Q-8240 — How much a window fold asks its source for at once
 Lead, durability and memory. Open.
 A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
-**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too (one interval length where that is longer: it holds one reading at most, and an hour at a time over an interval of 146 years is 1.3 million reads), and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
 **Settle by.** The step that builds the source over `Recent` and the log is built.
 
 ## Q-8410 — How a window fold bounds its read ahead of `now`
@@ -11895,8 +11941,10 @@ widening `0x23` and `0x24` are corrupt, never hides the rest. Pinned by
 
 ## Q-9870 — A restated loss's `extends`, and losses closed as restored (Q-9830, Q-9831)
 Lead, durability. Provisional default (recommended), built: a loss restated from its `0x24` (Q-9810) says `extends`
-when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does. Traced: the
-catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the "closed as
+when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does, and repeats that
+record's cause: a corrupt extension must not take the cause a valid record gives. With none its cause is unknown.
+Traced: the catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the
+"closed as
 restored" case cannot arise today; a future closing record must say how a rebuild treats it. Pinned by
 `a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_q9830` and
 `a_rebuild_restating_a_corrupt_extension_over_a_valid_first_record_writes_extends_q9831`.
@@ -12112,7 +12160,8 @@ Lead, durability. **Ruled** (backup design A1.2, V-3; D-3 of A1.3). A restored s
 taken before its restore has no pending copy-verified record to check (its restore record marks every file verified),
 so its new records would go up beside no claim and a later restore would read them as the source generation. At
 cursor open a store of generation 1 or later whose claim the bucket does not report stops with
-`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything. One `stat` per open.
+`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything (but for its source's restore
+record, Q-13541). One `stat` per open.
 
 ## Q-10411 — `Diverged` is kept for the life of the process
 Lead, durability. **Ruled** (A1.3). A bucket record above the manifest's last (D-1), a bucket record unlike the
@@ -12269,7 +12318,7 @@ The owner's drill for the restore gate needs a command an operator can run; the 
 **Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
 credential rule.
 **Settled** by Q-10262's ruling: the binary restores from a bucket, and `cli/README.md` Restore drill has the
-commands.
+commands. `kvik/examples/drill.rs` is the same drill for a program that embeds the store (`docs/drill.md`).
 
 ## Q-9980 — The order of the label engine's steps
 Lead. Provisional.
@@ -12440,11 +12489,12 @@ whether it is a sixth lister).
 included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.
 
 ## Q-10860 — What starts and stops the `repair.copy_wait` hour
-Lead, durability. Settled.
+Lead, durability. Settled; the start of the wait is Q-13022.
 **Scenario.** A bucket that failed once and has answered since would, counted from the run's first `Waiting`, let
 `record_file_lost` through an hour later with a good copy in reach.
-**Ruling.** The wait counts unanswered tries in a row: any answer (`Plain`, `Retry`, `Lost`) starts it again; an
-answer that fails under the thresholds keeps the refusal, and the thresholds end it with `NoCopy`.
+**Ruling.** Any answer (`Plain`, `Retry`, `Lost`) starts the wait again, and the thresholds end it with `NoCopy`. An
+answer moves the wait and does not stop it: with no answer for the whole of it, the refusal ends.
+**Settle by.** Settled.
 
 ## Q-10861 — A left `N.copy.tmp` at start
 Lead. Settled.
@@ -12940,8 +12990,9 @@ review.
 ## Q-10421 — An invalid region in a segment whose hash is the record's
 Lead, durability. A segment sealed with a batch that never verified has the recorded hash, so a copy holds the same
 bytes. **Provisional default (recommended).** No quarantine record; the region stands as found for the loss record
-that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine`.
-**Settle by.** The loss record's build.
+that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine` and
+`a_segment_sealed_with_a_bad_batch_is_recorded_without_a_quarantine`. **Settle by.** Settled with the loss record's
+build, as recommended.
 
 ## Q-11565 — What makes a store one that has a backup, before attach exists
 Lead, durability. The copy answer's first row needs "never had a backup" and no attach state exists yet.
@@ -13481,9 +13532,9 @@ Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole
 each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
 Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
 keeps private.
-**Provisional default (recommended).** Keep the whole read; measure it with Q-10249's first-upload run and add the
-offset read with that follow-up if it shows.
-**Settle by.** The end-to-end backup step's measurement.
+**Provisional default (recommended).** Keep the whole read. The first-upload run stays within its bar with it
+(Q-12793, `docs/measurements/backup-attach.md`); its own share was not split out. The offset read goes with that follow-up.
+**Settle by.** Q-12793.
 
 ## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
 Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
@@ -13533,12 +13584,12 @@ names", "the file system gives files no identity", "the bucket is unreachable", 
 wait).
 
 ## Q-11110 — Where `repair.copy_wait` is set before backup attach
-Lead, API. Open, given a default.
-**Scenario.** Restore-83 A.4 names a new key `repair.copy_wait` (default 1 h). No `repair` section exists in the store
-configuration, and only backup attach (roadmap 8.1d) will set the copy's source.
-**Provisional default (recommended).** The crate-private setter that sets the source takes the wait; the public key
-arrives with attach, beside the source it governs. Nothing a user can set changes until then.
-**Settle by.** Backup attach's brief.
+Lead, API. Settled.
+**Scenario.** The wait had no public key while no source of copies could be set.
+**Ruling.** `RepairConfig::copy_wait`, default 1 h, at least 10 minutes and above `repair.lost_over`, else the open is
+refused: a shorter wait could pass between two answers of a bucket that is well. A user who set `lost_over` to 1 h or
+more must set it too. Pinned by `a_copy_wait_below_its_bounds_is_refused_at_open`.
+**Settle by.** Settled.
 
 ## Q-11111 — Which files the repair from a copy takes at this base
 Lead, durability. Open, given a default.
@@ -13586,9 +13637,11 @@ written (full disk).
 Lead, durability. Settled by the builder.
 **Scenario.** The sync after S4 or S5 fails. The swap's names are judged by identity at the next step and the next
 start, and no record depends on them until S6.
-**Ruling.** The step waits with the error as its reason and the store stays writable; the next step finds the file
-still quarantined and starts again (S4 then finds the kept name present), or the next start rolls forward. Pinned by
-`a_failed_directory_sync_after_the_link_waits_leaves_the_file_as_it_was_and_the_next_swap_succeeds`.
+**Ruling.** Changed when a running store came to drive the swap: a sync after a failed one proves nothing (`spec.md`
+§3 Write or sync failure), so it is not repeated in the run. The store stays writable, the finding stays, and the next
+start settles the names by identity. After the link the copy is removed; after the rename health says that a restart
+finishes the repair. Pinned by
+`a_failed_directory_sync_is_not_repeated_and_the_next_start_finishes_the_repair`.
 
 Q-11117 to Q-11119 unused.
 
@@ -13611,19 +13664,24 @@ serves `data/` now and the segment rebuild's `log/` later, which adds Q-10939's 
 per ending in `compact/job/tests/merges/kept.rs`.
 
 ## Q-11302 — A local failure in phase 2 has no back-off
-Lead, durability. Open, given a default.
+Lead, durability. Settled with the driver of the repair (Q-12784).
 **Scenario.** A full disk or a read error in phase 2 fetches the whole file again at every step.
-**Provisional default (recommended).** The local failure paces the next try like a transient fault, and attach's
-driver runs steps at the repair pass's interval.
-**Settle by.** Backup attach's brief.
+**Ruling.** Each local failure has its own times, kept per file, and none stops the lookups. No room for the copy above
+`limits.disk_critical`: a lookup every 5 minutes and no download; free space that is unknown counts as room. The copy
+could not be written, synced or read: a download after 1 minute, doubling to 1 hour, and a lookup at least every
+5 minutes. The link or the rename failed: the copy is kept and the swap alone is tried after 1 second, doubling to
+5 minutes. A directory sync failed: Q-11116. The lookup comes before the space check, so a full disk hides no copy
+that is gone.
 
 ## Q-11303 — `record_file_lost` on a file this run has not marked damaged
-Lead, API. Open, given a default.
-**Scenario.** With a source set, the call is refused `Backup` for a file no step has tried, so the wait never starts
-until a read marks the file.
-**Provisional default (recommended).** Refuse `Backup` only for a file in `Damaged::of`; otherwise go on to the
-read-back, whose mismatch quarantines the file and makes it a candidate.
-**Settle by.** Backup attach's brief.
+Lead, API. Settled.
+**Scenario.** The backup was attached hours ago, no read has met the damage, and the operator's call is the first to:
+the wait counted from the attach has passed, and the call would record a file lost beside its good copy.
+**Ruling.** A file not known as damaged is read back first. A mismatch, or an IO error the caller accepts as damage,
+marks and quarantines it and is then refused as `Backup` by the wait that begins there. Pinned by
+`record_file_lost_on_an_unmarked_file_reads_it_and_then_refuses` and
+`accept_unreadable_on_an_unmarked_file_refuses_and_brings_the_copy`.
+**Settle by.** Settled.
 
 ## Q-11304 — How `kvik verify` judges the side names
 Lead. Settled by the lead in the swap's review.
@@ -14418,8 +14476,9 @@ job neither marks the file nor offers it a repair, and `Damaged::of` still holds
 ## Q-11576 — The record type of a segment with no surviving batch
 Lead, format. The self-repair design's default for a segment with no surviving batch (Q-10997) names record type
 `0x2a`, which is `TIER GONE` (Q-8194, `files/src/tier.rs`).
-**Provisional default (recommended).** The new record takes `0x2b`; nothing is built for it yet.
-**Settled (lead).** `0x2b`. The step that builds the record reads this entry.
+**Provisional default (recommended).** The new record takes `0x2b`.
+**Settled (lead).** `0x2b`, segment withdrawn (`format.md` A.14, `files/src/withdrawn.rs`): built as a record both
+parsers read and the catalogue folds; nothing in the store writes it yet.
 
 ## Q-11577 — The upload driver's restatement before the restated key
 Lead, format. The copy record now carries the file's restatement (`0x27` field 5), but the upload driver writes 0 and
@@ -14967,13 +15026,13 @@ segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_s
 **Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
 
 ## Q-11655 — A compaction job whose clock jumps mid-run can stay idle
-Lead, durability. Open. In the seed test rig, a seal moves the log's monotonic clock on by the seal interval (one
-hour). A compaction job running when that happens sometimes records a one-hour step and then makes no run: 19 of 200
-loaded rounds compacted nothing within 20 s while three sealed segments waited (runs 0, rows 0, lag 9 s). A job opened
-after the jump compacts at once. A real monotonic clock does not jump an hour, but a host suspend can look the same.
-**Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
-opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
-**Settle by.** Before compaction ships on by default.
+Lead, durability. Settled: built. In the seed test rig a seal moves the log's monotonic clock on by the seal interval
+(one hour). A compaction job stepping when that happens was charged an hour of work and rested a multiple of it: 19 of
+200 loaded rounds compacted nothing within 20 s while three sealed segments waited. A host suspend can look the same.
+**Decision.** The governor charges one step at most two seconds of work, so a step earns a rest of at most six seconds
+at a share of a quarter (`a_step_over_a_clock_jump_rests_no_longer_than_the_bound`,
+`a_job_at_a_quarter_share_compacts_again_within_a_minute_of_a_one_hour_jump_in_a_step`). A step that truly works longer
+than two seconds takes more than its share.
 
 ## Q-12045 — Self-repair's step without a call of the store (lead)
 Lead, durability. A store that is never ticked kept a loss past its wait open, with its release hold and its degraded
@@ -15203,8 +15262,7 @@ hours inside a step would put compaction, listing and release off for a day afte
 them. Inferred from the code, not measured; a step lasts milliseconds, so it needs an unlucky suspend. Nothing is lost:
 the log is kept longer. Found while explaining a test whose manual clock was advanced thirty days inside one step,
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
-**Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
-**Settle by.** The next change to the governor.
+**Decision.** Settled with Q-11655: the time one step is charged is capped at two seconds.
 
 ## Q-12661 — A recorded region that reads whole again and is then lost again left its facts in a series directory
 Lead, durability. A start records a region lost; the region later reads whole (a bad read that was transient, as in
@@ -15335,6 +15393,128 @@ next one.
 **Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_follow_the_seed_of_a_start`,
 `the_positions_above_the_seed_include_those_recorded_as_lost`.
 **Settle by.** Settled.
+
+## Q-12736 — Health of a quarantined segment whose loss is closed
+Lead, API. The model's health is `Ok` once a loss is closed; the store still holds a damaged file that the chunk job
+does not take and that keeps the segments after it on disk. **Provisional default (recommended).** `SegmentDamaged`
+stands, read from the catalogue and so across restarts, until the segment is replaced or released. A segment that live
+undamaged compacted files hold in full raises it only on a store with a backup, where the upload is stalled on it;
+with none it leaves by the release, and only the alert names it. Pinned by
+`an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart` and
+`a_damaged_segment_under_a_compacted_run_records_no_loss`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12737 — The stamp and id floor of a loss recorded while the store runs
+Lead, format. A start writes the stamp of the mark it read and an id floor. **Provisional default (recommended).** The
+running store writes the stamp its own start left in the mark, the zero stamp where there was no reset yet (absent
+would count as later than every reset, Q-124 (c)), its boot id, and id floor 0, as a file recorded lost and a manifest
+rebuild do. Pinned by `the_store_records_the_loss_of_a_segment_an_earlier_run_only_quarantined`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12738 — What resumes a loss not recorded before a restart
+Lead, durability. A crash after the quarantine record and before the lost-range record leaves no examination.
+**Provisional default (recommended).** Each uncleared finding of damage on a live hot segment is read again once per
+run, by the two-read rule of a reader's span; records that hold the region already make it write nothing. A clean read
+there records nothing, clears no finding and counts nothing in `ScrubStats.transient`. Price: two reads of each such
+segment per run until it is replaced. Alternative: a marker record that ends the resume, which changes the format.
+Pinned by `a_finding_left_by_an_earlier_run_is_read_once_and_its_loss_recorded` and
+`a_finding_whose_file_reads_clean_records_nothing_and_stands`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12739 — Which positions a damaged sealed segment lost
+Lead, durability. With the trailer unreadable, a damaged last batch is the scan's torn tail and no invalid region, and
+the trailer cannot bound the positions. **Provisional default (recommended).** The lost positions are those of the
+recorded range between the batches the scan kept, and count as a region in the examination's table; the last region's
+bytes run to the seal blocks where the trailer reads, else to the end of the file. Bytes that leave no position out,
+and positions missing with no bytes between their neighbours (a recovery entry's gap), record nothing. The exception
+is a file cut where a kept batch ends, its seal blocks and later batches gone: no start leaves a sealed file so, and the
+positions after that batch are recorded with a byte length of zero at the end of the file. A scan that
+refuses the file (another store, a newer version) records no loss: the file is quarantined on its hash and waits.
+Pinned by `after_the_region_records_every_position_is_held_or_recorded`,
+`a_segment_cut_where_a_batch_ends_loses_the_positions_after_it` and
+`a_damaged_last_batch_beside_an_unreadable_trailer_is_recorded_to_the_descriptions_last_position`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12740 — A closed loss whose record is extended by bytes alone
+Lead, API. A start may record positions with no bytes of the segment, and the loss may be closed since. The compaction
+of the rebuilt segment needs the bytes recorded too, so a record that extends the same identity over them follows it;
+what closed the loss by an outcome the later record voids (`format.md` A.14) is open again. **Provisional default
+(recommended).** Accepted: the loss is reported again, never hidden. Pinned (the record) by
+`a_position_recorded_without_the_segments_bytes_is_recorded_again_with_them`. **Settle by.** The rebuild of a damaged
+segment in place.
+
+## Q-12741 — A damaged segment under a compacted file recorded lost
+Lead, durability. The release lets a retired lost file stand for a holder (Q-7636), so a segment under one is
+"compacted" although no live file holds its rows. **Provisional default (recommended).** Such a file covers nothing:
+damage to the segment is recorded lost, since its bytes may have been the last of those rows. The two reports are one
+loss where their ranges meet (Q-1102). **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12742 — A damaged last batch found by the start's scan
+Lead, reads. The background scan of a seeded start stops at the seed. When the segment's last batch is damaged and no
+later batch is read, the lost range is closed at the mark's last position, not at the segment's end: sound facts above
+it are reported lost and leave queries of that run until the loss is recorded and the store opened again. Older than
+the recording of lost ranges, which names only the described positions. **Provisional default (recommended).** The scan
+stays as it is here; the range should be closed at the segment's described end, or at the next segment's base, in a
+change of its own with a test that damages the last batch. **Settle by.** The next change to the start's scan.
+
+The same scan's count of regions (`LocalDataUnreadable`) is not lowered when a region is recorded or found whole later
+in that run, nor is the delivery reader's: health names it until the next start. Kept as it is. Pinned for the first by
+`damage_found_while_read_only_is_recorded_by_the_next_start_that_can_write`.
+
+## Q-12743 — A reader's find wider than the recorded loss, and the series of a request before the segment is read again
+Lead, API. Two cases of what a run knows of a damaged listed segment. (1) A reader that meets no batch after a region
+closes its find at the mark, past what the examination records of that segment; `losses()` then listed the loss not
+recorded for the rest of the run. (2) The series of a re-send request come from the index read at the examination and
+are held in memory. **Provisional default (recommended).** (1) A find leaves the reports once recorded ranges hold the
+bytes of every region found from its segment on; the manifest's extent is then the one reported. (2) The request says
+`None` (every series) after a restart until the segment has been read again, and for the moment between the record and
+the note; a source then sends more than it needs, and the duplicate rule drops it. Pinned by
+`a_damaged_uncompacted_segment_is_recorded_offered_and_closed_at_the_wait` and
+`a_request_names_every_series_when_the_index_does_not_read`. **Settle by.** The rebuild of a damaged segment in place.
+
+## Q-12744 — One alert for a damaged segment and the loss recorded from it
+Lead, API. `spec.md` §8 Attention names a damaged file by its quarantine record, and a lost range by its own record only
+for an unsealed segment. The lost range of a listed segment alerted beside the segment's finding. **Provisional default
+(recommended).** The finding stands for each loss all of whose records follow a finding of their segment, and seeing it
+sees them. A loss recorded after its finding was seen alerts by its range, so none is born seen. Pinned by
+`a_damaged_uncompacted_segment_is_recorded_offered_and_closed_at_the_wait` and
+`a_loss_recorded_after_its_segments_finding_was_seen_alerts_by_itself`. **Settle by.** The review of the step that
+records a segment's loss.
+
+## Q-12745 — A corrupt manifest record while a listed segment is damaged
+Lead, durability. A listed segment holds a damaged batch and its loss is recorded; then any record of `MANIFEST` is
+corrupt. The rebuild's local scan leaves the segment out, since its checksum fails, so the start takes it for a listed
+segment that is not local and refuses to open (Q-8510): nothing is lost, but the store does not open until the bytes
+or the manifest are restored. The rebuild behind the refusal carries a valid `0x23`; where the `0x23` is itself the
+corrupt record, it would state no loss for the positions, so the refusal is what keeps them from being dropped
+silently. **Provisional default (recommended).** Refuse, as today. Later: the scan tells a present, damaged segment
+from an absent one, and the rebuild records the positions no valid batch holds with cause unknown before the refusal
+is lifted. The refusal names the segment and the steps that open the store: its bytes put back, or its file moved away
+where recorded losses hold all of it. Pinned by `a_rebuild_that_meets_a_damaged_listed_segment_keeps_or_restates_its_loss`
+and `a_start_refused_beside_a_damaged_segment_names_it_and_the_steps_that_open_the_store`. **Settle by.** The
+rebuild of a damaged segment in place.
+
+## Q-12170 — The step's skip of a loss closed after it read the losses
+Lead, tests. The skip had no test through the step, and a loss that absorbs others, whose closing records a crash cut
+short, got a second record for the identity already closed. **Settled.** The step leaves out an identity whose standing
+closing covers the loss, and both cases are driven through the step. Pinned by
+`the_step_writes_nothing_for_a_loss_acknowledged_after_it_read_the_losses` and
+`the_step_finishes_a_part_written_absorbing_loss_without_a_second_record`.
+
+## Q-12171 — `repair_done`'s note after an operator's closing record
+Lead, durability. **Settled.** Every closing record ends the note of the loss and of the identities it absorbed, in the
+store and the model; an acknowledgement that is refused keeps it. Pinned by
+`an_operators_close_ends_repair_dones_note`, `a_refused_acknowledgement_keeps_the_note` and
+`a_close_ends_the_note_of_absorbed_identities`.
+
+## Q-12173 — The state of a loss between the open and the first step
+Lead, API. A restored store with no backup attached showed a loss waiting for its re-send stage to end until the first
+step had read whether a copy may answer. **Settled.** The open reads it before the store answers. Pinned by
+`a_restored_unattached_store_shows_awaiting_operator_from_the_open`.
+
+## Q-11805 — A withdrawn loss and the finders that still hold it
+Lead, API. **Settled.** Each finder of the process takes the withdrawals of the examination: the latest values, the fact
+index, the loss watch and the delivery reader. Pinned for the first three by
+`a_withdrawn_segment_loss_leaves_losses_and_health_clean` and for the last by
+`a_region_met_again_after_its_withdrawal_reaches_the_latch_from_the_deliverer`.
 
 ## Q-12746 — `since` of a refused backup (lead)
 Lead, API. `Alert::BackupFailed` carries `since`; a refusal had no time, and an application may attach again and again.
@@ -15504,8 +15684,18 @@ parts beside the batch's large output are under an eighth of it: nothing more is
 **Decision (provisional).** A batch leaves at least `OVERLAID_MOST + 1` out, so the count alone merges the period again.
 From 65 to 96 parts the first batch is then 32 to 63 parts instead of 60 to 64, and a tie in `seq` that fills it merges
 the period whole, above the cap by at most 32 inputs (Q-3135 has this already for a tie of more than 64).
+**The base in a batch.** 40 late days in one checkpoint over a period at rest with 32 small parts are 73 parts. The
+lowest-`seq` batch holds the base, so the base was written twice, once for a few small parts. Where the batch holds the
+base and less than the base's bytes besides, it is taken instead from the lowest `seq` up on one side of the base, the
+side with more parts, still at most `len − 33`. No `seq` is split at either edge: parts of the base's own `seq` stay
+out. Where a tie fills that batch too, the period merges whole, as falling back to the first batch would write the base
+for a part or two. Parts of about one size, as a backfill leaves, are taken as before. Of equal largest parts the one of
+the lowest id is the base.
 Tests: `tree/tests/plan/overlaid.rs`
-`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`, and Q-3145's.
+`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`,
+`a_burst_of_late_days_over_a_period_at_rest_writes_the_base_once`,
+`a_capped_batch_never_takes_the_base_with_less_than_its_bytes_and_splits_no_seq`, `tree/src/write/merge_tests.rs`
+`late_parts_over_a_large_part_merge_first_without_it_to_the_uncapped_result`, and Q-3145's.
 **Settle by.** With Q-3135.
 
 ## Q-12769 — Partial parts of a settled period under an eighth of the largest (lead)
@@ -15540,8 +15730,9 @@ queued again would fail every upload step and stop the backup of everything afte
 so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
 is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
 removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
-4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
-the check run on until a pass records it. With no local copy the
+4 too, where other content appears under the key of an object judged lost: the upload that meets it records it, by the
+`stat` it makes before its `put`, so that later files go up at the next step and not after the next pass. A file
+with no such finding still fails its upload there, and the check's next pass judges it. With no local copy the
 positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
 rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
 a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
@@ -15568,7 +15759,10 @@ older binary start its pass over, and a store with no backup would carry fields 
 when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified, or
 once the record of its finding is appended, so a stop before that repeats it rather than leave a damaged object
 unrecorded. The first pass starts only once a copy is recorded, so an empty bucket does not put the first real check
-off by a period.
+off by a period. A clock behind the last pass's start starts none until it has been behind for an hour on the monotonic
+clock, as for the local check (Q-10389), so a start before the clock is set, and its correction, cost no pass; the hour
+is held in memory, and a pass under way goes on. The hour counts from the end of a pass that ends with the clock
+behind, so one that took longer is not followed at once by another. Pinned in `backup/tests/bucket_check_clock.rs`.
 **Settle by.** The format freeze.
 
 ## Q-12780 — A bucket that answers and has lost many objects at once (lead)
@@ -15605,18 +15799,23 @@ run cover the same range with different series.
 that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
 file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
 hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
-the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
-is evicted before the cold tier, so only hand-built catalogues reach this.
+the finding alone. So when an evicted file is lost and a live sibling of its run covers the same range, no range is
+recorded: one scoped to the log would name positions the sibling holds and a reader still gets. Positions a recorded
+loss names are left out unless a closing record restored them in full. No file is evicted before the cold tier, so only
+hand-built catalogues reach this. Test: `files/tests/bucket_finding.rs`
+`a_file_of_the_same_run_still_holds_the_positions_of_a_lost_file`.
 **Settle by.** The first step that evicts a compacted file.
 
 ## Q-12784 — Nothing drives the repair from a copy in a running store (lead)
-Durability. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
+Durability. Settled, but for a log segment's swap. Compacted file 9 is damaged and its copy in the bucket is whole. `repair_step` and `set_copy_source` are
 called by tests alone, so no attach gives the repair its source and no thread steps it; the file is compacted again
 from its inputs, or stays damaged. A damaged log segment has no swap at all: the repair takes compacted files only, so
 a segment with a recorded copy answers `MayCome` with nothing to end it.
-**Proposed (lead, provisional).** Not wired by the check of the bucket. A step of its own sets the source at attach and
-steps the repair on the upload thread, before the repair matrix's rows with a backup are run.
-**Settle by.** The brief of those rows.
+**Ruling.** Attach sets the source after the probe has passed, and the `kvik-backup` thread takes at most one step of a
+repair in each of its turns, whatever the uploads do and never while the manifest is held. Uploads, repairs, the files
+asked for (Q-12781) and the check each keep their own times. The thread clears the source on every way out, and a
+panic in a repair hands back the file it was at and leaves the uploads running. A file marked damaged wakes the
+thread. It does not wake the chunk job, whose wait ends at a new listing, its timer or a release.
 
 ## Q-12785 — The key that turns the sampled download off (lead)
 Defaults, cost. The ruling on Q-10257 asks for the check to be configurable and off with the scrub. The download is the
@@ -15624,6 +15823,96 @@ part of it a user pays for by the byte.
 **Proposed (lead, provisional).** `backup.sample_download`, default on. Off, the check still lists and looks up; an
 object damaged in the bucket is then found only by a restore. Alternative: a period of its own for the download.
 **Settle by.** The API freeze.
+
+## Q-12786 — The restore drill test seals on real time, not on the environment's clock (lead)
+Lead, test method. The drill's design has the test advance the environment's clock past `log.seal_interval` to seal.
+The log's timers run on the process's monotonic clock (`LogClock`, `kvik/src/durable/mod.rs`), so that a manual clock
+that stands still holds back no sync; outside the crate's unit tests nothing moves them. An advance of any length seals
+nothing (`the_environment_clock_seals_nothing`).
+**Provisional default.** Tests of the public API set a short real `log.seal_interval` (100 ms in
+`kvik/tests/restore_drill.rs`) and wait for the seal; the manual clock is advanced only for `log.release_after` and the
+grace hour. No public hook is added. What the drill rests on is pinned in that form: after acknowledgements stop, a
+timed seal covers every position acknowledged before it
+(`e24_a_timed_seal_covers_every_position_acknowledged_before_it`).
+**Settle by.** The next public API review.
+
+## Q-12787 — A deep shard for tests that generate nothing (lead)
+Lead, test method. `kvik/tests/restore_drill.rs` holds no property test, so the deep job's case count changes nothing
+in it.
+**Provisional default.** One shard for the whole file, `kvik-restore-drill`: it gives the end-to-end drill a run in
+release mode, whose timing differs from the test profile's, and nothing more. The file takes 133 to 261 s of wall time
+(measured, at 4 and at 2 test threads), nearly all of it waiting: three of its tests each wait out the release's 60 s
+retry. Further tests of a release belong in another file.
+**Settle by.** The next rebalance of the deep shards.
+
+## Q-12788 — A read as of a time in a drill's store (lead)
+Lead, reads. A restore's first mark names segment 0: its generation has no segment yet, and a drill has no writer to
+move it, so `LogReader::position_at` must take the segments of earlier generations whatever their file id.
+**Settled.** It does (Q-12938). Pinned as
+`a_read_as_of_a_time_finds_the_fact_in_a_restored_store_before_its_first_commit`; the drill test reads as of a time.
+
+## Q-12789 — A read as of a time in a reader that looked in a segment since released (lead)
+Lead, reads. A reader remembers the segments its lookups took facts from, and `LogReader::position_at` must forget one
+the manifest names as released, as its other lookups do; the store's own reader is such a reader.
+**Settled.** It does (Q-12938). Pinned as
+`a_read_as_of_a_time_goes_on_in_a_reader_that_looked_in_a_segment_since_released`.
+
+## Q-12790 — One restore call tries a lagging listing once (lead)
+Lead, restore. A record the last-uploaded marker names and the listing does not show is "tried at most ten times by one
+restore" (`docs/spec.md` §8 Generations). `Store::restore` runs its driver's `prepare` once
+(`kvik/src/durable/restore.rs`), so the first such listing ends the call with `BackupError::Sink(Transient)`, and
+`MarkerNotListed` cannot be reached from the public API. A call again makes a new driver: a drill called until the
+listing catches up ends at the backed-up position and never lower, while a full restore claims a generation at every
+call, which Q-266 closed for retries on one driver only (measured). Nothing is lost; claims are never withdrawn, so
+generations are used up. Pinned as `a_full_restore_over_a_lagging_listing_claims_a_generation_at_every_call` and, for the
+drill, in `a_store_made_backup_restores_end_to_end_through_faults`.
+**Provisional default (recommended).** `Store::restore` retries `prepare` on the same driver while it reports an
+incomplete listing, paced by `retry_first` and `retry_max`, as Q-961 proposed; until then the caller calls again.
+**Settle by.** Gate 8.4.
+
+## Q-12791 — A bucket that reports no checksum is a sink fault through the S3 sink, not a refusal (lead)
+Lead, API. A bucket whose `stat` reports no SHA-256 is refused as `NoChecksums` (`format.md` A.17 Probe), and health
+holds `Reason::BackupRefused` until an attach passes. `BackupSink::stat` has no way to say "no checksum": the S3 sink
+answers `SinkError::Failed`, so `attach_backup` returns `BackupError::Sink(Failed)`, whose text names the missing
+SHA-256, and health says nothing of the bucket. Nothing is attached and only probe objects are written (measured). A
+bucket that trusts the hash it is sent is accepted over this sink, as decided under Q-283, so no S3 bucket is refused
+as `NoChecksums`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`.
+**Provisional default (recommended).** The sink interface gains an error for an object with no reported checksum, which
+the probe maps to `NoChecksums`; until then the error's text is what an operator has.
+**Settle by.** The next change to the sink interface.
+
+## Q-12792 — The loss watch does not pass a release of the segment it stands in (lead)
+Lead, durability. The loss watch moves only when `losses()` or `health()` is asked (Q-927). When neither is asked
+between a point inside a segment and that segment's release, the watch's next refresh answers `Released`
+(`log/src/reader/released.rs`), which `catch_up` (`kvik/src/durable/status.rs`) does not handle as it does a missing
+segment. Health then says `LossesUnknown` ("segment N was released") at every poll until a restart, while `losses()` is
+empty and every read is right (measured). An open counts as asking, so a store reopened, then left unpolled across a
+release, meets it too. Q-950 rules that a removal a manifest record names is not `LossesUnknown`. Pinned by
+`health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_restart`.
+**Provisional default (recommended).** On `Released` the watch starts again past the released prefix, as the store's
+reader reseeds, keeping the reports it holds; until then health is polled more often than segments are released.
+**Settle by.** Gate 8.4.
+
+## Q-12793 — The first upload of a large store is quadratic in files (lead)
+Lead, performance. The upload driver works out and sorts its queue from the whole catalogue at every step, and its port
+reads the whole manifest when the epoch moves (Q-10345), so a store attached late pays for every file at every file.
+Measured in a container (`docs/measurements/backup-attach.md`): 10,001 sealed segments of about 800 bytes reach rest in
+374 s on 357 s of CPU, 5,001 in 80 s on 74 s. The bar was an hour of CPU at 10,000. Inferred: the hour is reached near
+27,000 segments, three months of seals at the default interval on a store that kept its log.
+**Provisional default (recommended).** Accept for 1.0: it is paid once, off the ingest path, and a store attached from its
+first day never has the backlog. A queue kept from step to step, with Q-10345's offset read, is a follow-up after 1.0.
+**Settle by.** Before 1.0.
+
+## Q-12794 — `Store::settle` over a long backlog is quadratic in sealed segments (lead)
+Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
+the log is compacted from the whole catalogue and looks up every target segment, so a settle after many seals costs
+their number at each of its steps. Measured in a container: 0.7 s at 1,001 small segments, 249 s at 5,001, 1,711 s at
+10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
+maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
+`kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
+**Provisional default (recommended).** Check the target only when the manifest's epoch has moved since the last check. A
+follow-up: `settle` is called by an application that chooses to wait, never by ingest.
+**Settle by.** Before 1.0.
 
 ## Q-12796 — What the move planner is told about each file (lead)
 Lead, API. Open, given a default.
@@ -15740,42 +16029,169 @@ place. Any other copy is left out, and the gap its name leaves is judged as for 
 A reader remembers the byte comparison, not the verdict: each call reads the header under a remembered copy's name
 again, and one that no longer names the original is met as new
 (`a_copy_put_right_is_read_again_by_the_reader_that_met_it`).
+The summary of sealed segments has no slot for a copy, and is built again once one is put right.
 **Settle by.** The next change to how a reader lists segments.
+
+## Q-12696 — Which lookups fail once a segment a reader took facts from has vanished (lead)
+Lead, reads. Q-1066 makes every later lookup of the reader incomplete, for which each call lists the log directory. A
+lookup that chooses its segments by the summary of sealed segments lists nothing, but the summary still knows the series
+and the times the segment held.
+**Ruled (lead).** A lookup that could need the segment is incomplete, every time; one whose ranges or positions
+provably exclude it is answered. A call whose ranges the segment's held index excludes does not ask whether the segment
+is still there, so it neither fails nor notices. Pinned as `a_vanished_segment_fails_only_the_calls_that_could_need_it`,
+`a_chosen_segment_its_held_index_rules_out_is_not_opened` and, against the walk,
+`a_lookup_through_the_spans_equals_the_walk`.
+**Settle by.** Settled.
+
+## Q-12697 — A reader's first lookup and the budgets of its reads (lead)
+Lead, reads. The first lookup of a reader builds the summary of sealed segments and reads every segment's index once,
+about 2 s warm at a year of seals (105,120 segments), however short the range it asks for. The budget of a short read,
+5 ms, cannot hold for it.
+**Ruled (lead).** The read budgets are medians of a reader that has made a lookup; the first is outside them, and is no
+slower than a lookup was without the summary. Its time is reported beside theirs, in
+`docs/measurements/segment-lookup.md`. A summary kept on disk, which would shorten it, is not built for 1.0. Pinned as
+`a_lookup_opens_as_many_segments_at_1_000_seals_as_at_10_000`, for the lookups after the first.
+**Settle by.** Settled.
 
 ## Q-12826 — An index record that ends before it begins (lead)
 Lead, reads. Decoding a segment index (A.8) does not refuse a record whose `min_t` is above its `max_t`, nor one whose
 series ids do not ascend or repeat. The walk's test, `min_t` at or before the range's end and `max_t` at or after its
-start, matches an inverted record for a range around both; the summary of sealed segments (`log/src/reader/spans.rs`)
-clips the range to the record first and would pass over it.
-**Provisional default.** A segment with such a record, or with records given out of order, is chosen for every range,
-as one whose index does not read. Two records of one series are joined. Pinned as
-`an_inverted_record_makes_its_segment_always_chosen` and `records_out_of_order_make_their_segment_always_chosen`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+start, finds a segment with such a record for a range that meets it, where the summary's, which clips the range to the
+record first, would pass over it.
+**Ruled (lead).** A segment with such a record, or with records given out of order, is chosen for every range, as one
+whose index does not read. Two records of one series are joined. Pinned as
+`an_inverted_record_makes_its_segment_always_chosen`, `records_out_of_order_make_their_segment_always_chosen` and,
+end to end, `an_untrusted_index_leaves_its_segment_read_for_every_range`.
+**Settle by.** Settled.
 
 ## Q-12827 — The commit time of a segment whose index does not read (lead)
 Lead, reads. The summary measures event times from the first commit time of each run of segments. A segment that does
 not read has none to give, and a placeholder of 0 joined with a real time would leave a whole block of segments
 unbounded.
-**Provisional default.** Such a segment takes the commit time of the run before it. Until a segment with a known
+**Ruled (lead).** Such a segment takes the commit time of the run before it. Until a segment with a known
 commit time is taken, the times are placeholders, all replaced by the first one known; no series is summarised before
-that, so nothing was measured from them. Pinned as `the_first_known_commit_time_dates_the_segments_before_it`.
-**Settle by.** The change that makes lookups choose their segments by the summary, which also fills in a segment whose
-index reads later.
+that, so nothing was measured from them. A lookup tries such a segment's index again each time, and one that reads then
+keeps to the same rule: its series are measured from the time its place already has, unless none was known. Pinned as
+`the_first_known_commit_time_dates_the_segments_before_it`, `an_opaque_slot_filled_later_keeps_the_placeholder_rule`
+and, end to end, `a_damaged_index_that_reads_again_gives_its_slot_back`.
+**Settle by.** Settled.
 
 ## Q-12828 — A wanted range that ends before it begins (lead)
 Lead, reads. The walk may read a segment for a range whose `from` is above its `to`, though no fact can be in it.
-**Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
+**Ruled (lead).** The summary chooses only the segments whose index does not read for such a range. Pinned as
 `a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+**Settle by.** Settled.
 
 ## Q-12829 — What is kept of a summary that cannot be made small enough (lead)
 Lead, reads. With one block and one run left, from about 130,000 series, the summary of sealed segments can still be
 over its bytes. It could be dropped whole, or keep its list of segments without their series. After such a push it is
 still whole, the last segment included, but stays over its bytes, and every later push would repeat the work and find
 it full again.
-**Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
-without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
-**Settle by.** The change that makes lookups choose their segments by the summary.
+**Ruled (lead).** `push` answers `Full`, the caller drops the whole summary, and lookups list and walk the segments as
+without one until the mark's reset stamp or generation changes. The copy a push or a halving holds while it runs counts
+against the bytes too (Q-12940). Pinned as `a_summary_that_cannot_be_halved_further_is_given_up` and, end to end,
+`a_summary_given_up_falls_back_to_the_walk`.
+**Settle by.** Settled.
+
+## Q-12836 — The index of a sealed segment that is rewritten (lead)
+Lead, durability. A reader keeps what a sealed segment's index said for as long as the mark's reset stamp and generation
+stand, and leaves the segment out of the ranges it excludes. A segment rewritten under its name with a series, or a
+time, its old index did not have would hide that fact from every reader that is open.
+**Ruled (lead).** Whatever rewrites a sealed segment under its name leaves an index that lists no series and no time
+outside the old one's, or changes the reset stamp. Nothing rewrites one today.
+**Settle by.** Settled; it binds any later repair of a sealed segment.
+
+## Q-12837 — Who decides what a released segment means for a lookup (lead)
+Lead, reads. A lookup that meets a released segment fails with `Released`. The segment then leaves the summary, so the
+same lookup made again no longer meets it, and would answer without its facts under a cut from before the release, which
+does not hold the compacted files that serve them.
+**Ruled (lead).** The log reader reports the epoch of the releasing record and the caller decides by its cut: older than
+the record, the read ends with `CutExpired`; otherwise it looks up once more, and only once, as the compacted files its
+view holds serve the facts. So one `Released` lets every released segment of the summary go. Q-12937 says how a lookup
+that goes on past a released segment still names the record. Pinned as
+`a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and
+`a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`.
+**Settle by.** Settled.
+
+## Q-12867 — Where the size cap cuts a merge
+Lead, code. Open.
+A streamed merge writes a file's description, which holds its name range and positions, before its rows, so it must
+know the cut before it encodes anything.
+**Provisional default (recommended).** As built: a part takes series in name order until the next would bring the
+sum of the inputs' chunk bytes above the cap; current and revision are cut at the same series and the entries go to
+the first part. A part's file is then near the cap rather than at most the cap: indexes and commit times are not
+counted, and rows of many small chunks encode smaller together. A series larger than the cap is a part of its own.
+The cut depends only on the inputs, their names and the cap, so a repair makes the same parts.
+**Settle by.** The first store with a period above 256 MiB.
+
+## Q-12868 — A merge with no room for its output
+Lead, durability. Open.
+Runs waited for free space (Q-807) and merges did not, though a merge writes as much as it reads before it retires
+anything.
+**Provisional default (recommended).** As built: a merge passes the same check as a run, with the bytes of all its
+inputs as its output, and is looked at again after a minute. While a run or a merge waits so, the removal of files
+retired earlier goes on, which frees room. Repairs are not checked: they replace one file.
+**Settle by.** Compaction on by default.
+
+## Q-12871 — What the catch around the chunk job covers
+Lead, durability. Open.
+Q-4111 catches a panic in a run, a merge, a repair, a publish, a read-back, retirement and release, which are all
+steps of the chunk job, whether the maintenance thread or a settle takes the step. Listing sealed segments goes on,
+as backups need it, unless the listing itself panicked. A panic elsewhere on the maintenance thread (segment
+creation, seals, syncs) still ends the thread and turns the store read-only. A build with `panic = "abort"` catches
+nothing.
+**Provisional default (recommended).** Keep that scope: the log's own duties are behind the store's writes, so going
+on without them would hide a loss of durability. The job does not start again in the process, since the same input would
+most likely panic again; the log is kept meanwhile and grows until the next open.
+**Settle by.** Compaction on by default.
+
+## Q-12872 — A merge is not interrupted by a run
+Lead, compaction. Open.
+Compaction design 7.1 lets runs go ahead of an open merge. Both take their file ids from the manifest's highest, so
+two open at once would name the same files.
+**Provisional default (recommended).** One task at a time: a segment listed during a merge waits for its end, and the
+lag counts it. `MaintenanceStats.longest_merge` reports the longest. Reserve ids for an open merge if it shows
+`CompactionBehind` on a reference machine.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12873 — A merge's memory grows with its batches
+Lead, code. Open.
+A compacted file lists the commit time of every batch it holds rows of. The merge collects those rows before it
+writes and each writer keeps its own, so a merge holds memory for each batch of its inputs whatever
+`maintenance.memory` says; a run does the same for its segments. Measured, the allocator counts about 250 bytes a
+batch: 25 MB for a week of 100,000 batches of one row, 50 MB for 200,000.
+**Provisional default (recommended).** Keep: by that figure a merge passes the 32 MiB of the minimal class above
+about 130,000 batches in its period, one every five seconds for a week. Write the commit-time blocks from a second reading of the inputs if a real store passes it.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-12874 — What a release takes from readers and consumers
+Lead, durability. Open.
+Two reads still asked the log for positions at or below C(g) and answered `NotAvailable` once a release had taken the
+segment: the live state of a series whose last fact lay there, and an as-of time in a reader that had read the
+segment before. Both now read the compacted files or pass over the segment. A consumer is different (X-7): in the
+process that delivered to it, one ten days behind is sent every fact, released positions included; after a restart a
+cursor in a released segment gets `CursorBehindLog` with the state now and no replay, though a reader still returns
+every fact.
+**Provisional default (recommended).** Keep the documented contract: the release waits for no consumer, and
+`log.release_after` is how long a stopped consumer may stay behind across a restart. A replay from compacted files
+would need position order over files sorted by series.
+Pinned by `live_state_and_as_of_time_of_a_quiet_series_stay_readable_once_its_segment_is_released`,
+`a_consumer_seven_days_behind_resumes_through_released_positions_with_every_fact_and_no_reset` and
+`a_consumer_behind_the_release_of_a_restarted_store_is_told_first_and_replays_nothing`.
+**Settle by.** Compaction on by default.
+
+## Q-12875 — How many segments one residence record names
+Lead, durability. Open.
+The executor wrote one residence record a segment and waited for every lease to pass it. A lease moves at each
+refresh, half an hour by default, so a store released about 2 segments an hour while it sealed 12, and its log grew
+without bound with release on (measured, stepped clock).
+**Provisional default (recommended).** As the spec and `format.md` allow, one record names the lowest segments that all
+pass the check, each as if those below it were gone, at most 256; each is checked again at its own unlink. With 64 MiB
+segments and two records an hour that is 9 MiB/s, about the default `maintenance.io_rate`. A merge that publishes a
+new holder between the record and the unlinks restarts the hold of the segments left.
+Pinned by `a_default_store_releases_a_day_of_segments_within_hours_of_their_hold` and
+`a_residence_record_names_the_passing_prefix_and_no_segment_the_check_holds`.
+**Settle by.** The 30-day measurement on a reference machine.
 
 ## Q-12876 — How a recorded lost file is listed again (lead)
 Lead, durability. A compacted file was recorded lost and retired; it is still on disk, and its copy in the bucket
@@ -15836,13 +16252,11 @@ measured). Reads of facts and the closing count are right either way.
 A file that cannot be read and that no record names is another case: a tree rebuilt meanwhile takes its period as holding
 rows of every series, so it covers the periods above it and stops at that file with its name, never covering its rows as
 empty (`a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it`).
-**Provisional default (recommended).** Nothing is recomputed yet; one built before the loss still holds the rows, and a
-rebuild after the listing reads them (`a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows`). The
-tree root's count (Q-13286) does not tell the trees apart: the record stays, so one built between the two still agrees
-with the manifest. Proposed: the listing marks the file's `t` range dirty for the tree and voids a series directory
-written between the two records.
-**Settle by.** The attachment of a backup, the first step to give a store a source of copies; until then no store
-outside the tests swaps a file.
+**Ruling.** Both are, by the swap and by the listing a start makes (`spec.md` §8 Self-repair). Before the listing, the
+series directory's fold is broken for the rest of the run and `derived/series.void` is made durable; the file is not
+listed while that fails. The files the marker voids are removed by the maintenance thread or the next start. After the
+listing, the tree owes the days from the file's least `t` to its greatest reach, of every series its name range may
+hold. A checkpoint clears them only if its cut reads the listing, so one opened before it does not.
 
 ## Q-12886 — The sync budget sets the rate of a backlog sent one reading a call (lead)
 
@@ -15904,6 +16318,107 @@ a start that records a loss, a new reader answered a calendar day from a summary
 **Settled (provisional) by Q-13286:** a tree root says how many recorded losses its nodes leave out, and a reader or a
 start whose manifest has another count does not use the tree. Pinned by the history in
 `kvik/src/durable/read/source/tests/windows.rs` and in `kvik/src/durable/tree/loss_tests.rs`.
+
+## Q-12936 — Two passes of one read, and a segment that vanished between them (lead)
+Lead, reads. A read made in several passes failed when a segment one pass had listed was gone from a later pass's list.
+Lookups by the summary list nothing, and a pass that needs a vanished segment fails when it opens it, but for one case:
+the lowest segment there, from which no fact was taken, is passed over as if it had been released (Q-1066). Two passes
+could then differ, and a read whose facts or definitions lay in it could answer that there is nothing.
+**Provisional default.** `Lookup::vanished` counts the segments the reader found gone with no record of it, or may have
+passed over, since it was opened. The first pass of a read notes the count, and a later one with a higher count ends
+the read with `NotAvailable`, as before. It costs the same whatever the number of segments. Another read of the same
+reader may raise the count meanwhile, so a read may end for a segment it did not need; it is safe to make again. So
+may one that began after the segment went: a pass that its index excludes passes over it without a count (Q-12696), and
+a later pass that could need it is the first to find it gone.
+Pinned as `a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over` and
+`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
+**Settle by.** The change that has `at` find a series' last facts by the summary.
+
+## Q-12937 — A chosen segment that was released (lead)
+Lead, reads. A lookup that chooses a segment the manifest names released could always fail with `Released`, as one
+released while the lookup runs does. A caller that looks up again after a release, and serves the released facts
+itself, would then fail without end where today its next lookup is complete (Q-9400).
+**Provisional default.** Found absent while the segments are chosen, before any was read, it leaves the summary with
+every released segment below it and the lookup goes on. `Lookup::released` then gives the epoch of the releasing record,
+in this lookup and every later one whose bounds admit released positions the caller has not said it serves; expiring the
+cuts below that epoch is the caller's. Found absent while the summary is built or extended, once a segment was read, or
+after planning, it is `Released` as today. Pinned as `a_released_prefix_leaves_the_spans_and_the_caller_looks_up_again`,
+`a_segment_released_once_planned_or_above_one_read_is_released`,
+`an_absent_id_at_an_extension_named_released_is_released` and `a_release_of_every_sealed_segment_is_said`.
+`kvik`'s reads end with `CutExpired` when the cut is older than that record, at every lookup, so that a view is never
+answered without the released facts. A cut that knows of the record holds the compacted files that serve them: for it
+a `Released` is one lookup more, and only one. A `Tail` opened from a time, whose start is looked up under a cut of its
+own, takes a second cut if the first ends. Pinned as
+`a_view_older_than_a_release_expires_and_is_never_answered_without_the_released_segments` and, in both crates, the
+first of those above.
+A restored store releases segments of its own generation above the ones it was restored with, so what was released need
+not lie below the lowest segment: `Lookup::released` counts those above it too, and one `Released` lets every released
+segment of the summary go at once. Pinned as `segments_released_above_the_restored_ones_leave_and_are_said`,
+`a_segment_released_above_the_restored_ones_is_released` and
+`segments_released_below_and_above_one_that_is_gone_are_released`.
+**Settle by.** The next change to how a release is made while cuts are held.
+
+## Q-12938 — `position_at` and the summary (lead)
+Lead, reads. `position_at` lists the segments and walks back from the newest. Over the summary it would list nothing,
+but a reader's first read as of a time would first build it, about 2 s at 100,000 segments, and would meet the
+misnamed segments below its answer, which it passes over today.
+**Provisional default.** It never builds the summary. Where a lookup left one it brings it up to the mark and walks the
+segments past it, then its own, newest first and by name; without one it lists as before. Either way it reads each
+segment newer than its answer. By the summary it also knows of a segment that vanished above its answer, and is then
+incomplete, where a listing passes over the gap and gives an earlier position; a segment that vanished below the answer
+does not hold it back (Q-12696). `CommitFind::released` says that released segments may hold a later position than the
+one found, or one where none was, and the caller expires an older cut by it (Q-12937). On both paths the segments a restore brought back count
+before the restored store's first write too, when the mark names none; before, nothing was found then. Pinned as
+`position_at_through_the_spans_equals_the_listing`, `position_at_with_no_summary_lists_and_builds_none`,
+`position_at_past_a_segment_gone_is_never_an_earlier_one`,
+`position_at_says_what_was_released_below_its_answer_until_it_is_served`,
+`position_at_passes_over_a_released_prefix_no_lookup_met` and
+`position_at_after_a_restore_is_in_the_restored_segments_before_a_write`.
+**Settle by.** The item that makes `position_at` independent of the number of segments.
+
+## Q-12939 — An index the summary does not trust, elsewhere (lead)
+Lead, reads. Q-12826 has the summary choose a segment whose index has an inverted record or records out of order for
+every range. The walk's own filter, over the cached index, could then still leave the segment out, and a read through
+the series batches (A.8a) would take its list of batches from the same writer.
+**Provisional default.** Such an index is not trusted by any lookup: it counts as one that does not read, so the segment
+is read whole. Where a trusted index gives a series twice, every record of it is tested. The trailer beside it is still
+believed for the segment's last sequence. Pinned as `an_untrusted_index_leaves_its_segment_read_for_every_range`.
+**Settle by.** The next change to the segment index or its checks.
+
+## Q-12940 — What gives way when the summary needs room (lead)
+Lead, reads. The summary, the indexes held and the batch maps share 4 MiB. A push or a halving holds a copy of a part of
+the summary while it runs, so a cache full of indexes could leave it no room though the summary itself is small.
+**Provisional default.** The indexes and maps give way first, the least recently used ones, before the summary grows.
+The summary is given up (Q-12829) only when it, with the copy, does not fit with those gone. Pinned as
+`each_step_asks_for_the_room_it_takes_and_changes_nothing_without_it` and
+`spans_indexes_and_maps_stay_within_the_cache_bytes`.
+**Settle by.** The read figures at a year of seals on the reference machine.
+
+## Q-12941 — A segment below the mark whose seal is blocked (lead)
+Lead, reads. The summary takes sealed segments in the order of their ids, so an unsealed one below the mark holds back
+every sealed one above it. The writer leaves one only while its seal is blocked (`SealBlocked`: another program holds
+the file, or there is no space), tries it again every 10 s, and seals every segment in use at a start. A file held for
+days would leave as many days' segments to be walked at each lookup.
+**Provisional default.** They are walked, by their own indexes, as without a summary: nothing is missed, only slower,
+and health already names the blocked seal. The next lookup after the seal takes them all.
+**Settle by.** A store in use whose seal stays blocked for more than a day.
+
+## Q-12942 — A segment that vanishes under a read once the compacted files hold its facts (lead)
+Lead, reads. A stream or an `at` ends with `NotAvailable` when a segment its first pass knew of is gone at a later pass
+(Q-1066). A pass takes from the log only what lies above the positions the compacted files cover, so it need not miss a
+segment below them; but the summary passes over whole blocks of such segments only, and a pass could still choose one,
+find it gone and end the read, or not, by when a compaction ran.
+**Ruled (lead).** The read answers where the compacted files hold every fact of the segment: the answer is complete
+(Q-12696). A lookup that finds a segment gone with no record of it, all of its positions at or below those it asks for,
+neither fails nor counts it (Q-12936), and leaves it in the summary for a call that may need it; the probe of an `at` for
+earlier facts asks the log only above what the compacted files cover. A segment they do not cover still ends the read.
+`at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span` runs in a store that never
+compacts, its assertions unchanged, and pins that beside
+`at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The other half is pinned as
+`a_segment_the_compacted_files_cover_gone_between_passes_leaves_the_answer_the_models` and
+`a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted`. Without a summary (Q-12829) a lookup
+compares lists of segments, and such a read still ends; it is safe to make again.
+**Settle by.** Settled.
 
 ## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
 **Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend
@@ -15971,6 +16486,40 @@ Tests: `a_mark_at_the_counter_last_read_under_another_reset_stamp_has_moved` (`l
 `a_tail_sees_a_reset_whose_mark_lands_on_the_counter_last_read_at_its_next_poll`,
 `a_poll_of_an_idle_tail_within_a_second_of_its_refresh_reads_the_mark_once_and_opens_nothing`
 (`kvik/src/durable/read/live/discards.rs`).
+**Settle by.** Settled.
+
+## Q-12963 — The durable differential asserted keyed floors that a fresh seed can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** `the_durable_backend_decides_as_the_model_does` failed at 64 histories under a seed from the environment:
+"some call repeats or outranks a reading of the plain gauge and one of the versioned series (Q-11384)". Of 40 seeds, 14
+miss that floor and one the Q-705 floor. An unseeded run draws the built-in seed's histories, which meet both, so only
+seeded runs below the deep run's count failed.
+**Decision.** Fixed histories, compared as the property's own are, meet each keyed floor under any seed and count. The
+generated histories are asked for both floors whenever the seed is the built-in one, as before, and under another seed
+from 1,024 histories (4,096 cases) up; the deep runs draw more. No history is dropped and what is compared is unchanged.
+Tests: `fixed_histories_meet_every_keyed_floor`, `the_durable_backend_decides_as_the_model_does`.
+**Settle by.** Settled.
+
+## Q-12964 — Hand-stepped job tests took one step to publish while the store's lister could hold the slot
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_compacted_file_damaged_on_hot_is_marked_under_its_generation_and_id` failed once under load: no live
+compacted file. The store's own job lists segments and takes the manifest slot for each write. A step of the
+hand-driven job that meets a held slot publishes nothing and is due again after its retry wait, as it should; the test
+took one step and went on. With the slot held over that step it fails every time.
+**Decision.** The tests step the job until it has published, dropping its retry wait, a minute of the real clock
+(`publish` in the job's tests). The seven tests of `quarantine_marks` and five of `holds` that took one step do so.
+A plan that meets a held slot waits as long: the tests drop that wait too (`to_publish`).
+**Settle by.** Settled.
+
+## Q-12965 — The test of a shutdown during a caller's turn waited for a turn the caller need not get
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_shutdown_waits_for_the_turn_a_caller_is_in_and_its_call_is_acknowledged` hung in 1 of 1,077 runs under
+load. Its threads: the test waits, with no limit, to hear of a sync on the caller's thread; the caller has ended; the
+shutdown has not begun; the log's threads are idle.
+**Finding.** No wake-up is missed. A call that finds a turn held, or the sync-rate budget spent, is committed by the
+writer's thread (Q-3207), and then no sync runs on the caller's.
+**Decision.** The caller emits until a turn is its own, for ten seconds at most and with the budget refilled between
+calls, and the shutdown is asked for during that turn. With `log.commit_on_caller` off the test fails rather than hangs.
 **Settle by.** Settled.
 
 ## Q-12966 — The order of ignorable manifest fields read out of id order
@@ -16077,6 +16626,23 @@ as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from
 progress callback on `Store::restore` would let the tool print one.
 **Settle by.** The first drill against a real bucket (roadmap 8.4).
 
+## Q-13008 — A withdrawn segment in the log directory's groups (lead)
+Lead, format. A segment withdrawn (`0x2b`, `format.md` A.14) leaves a gap between the files the log directory's groups
+(A.18) describe. A flag in the group could keep the segment's record there, but a start builds groups from the files in
+`log/`, where the segment no longer is, and the manifest's description lacks the record's commit times and fact count.
+**Provisional default (recommended).** No flag: the segment's record is left out and the root's lost ranges join the
+hole. No format change.
+**Settled (lead).** As the default.
+
+## Q-13009 — A start with a corrupt manifest record and a segment only recorded losses account for (lead)
+Lead, durability. A start with a corrupt manifest record rebuilds only if every listed file is accounted for. Where the
+corrupt record is the one that withdrew a segment, the segment is listed, absent from `log/`, not released and no
+compacted file's input, so the start refuses, and one damaged record closes the store for good.
+**Provisional default (recommended).** A listed, absent segment whose whole range recorded losses hold is accounted
+for: the start rebuilds and lists it again. One that no loss covers is refused as before, and so is one whose damaged file
+is still in `log/` (Q-12745).
+**Settled (lead).** As the default.
+
 ## Q-13026 — A sealed segment that fails its checks before any record lists it (lead)
 Lead, durability. The listed segments of a generation are a prefix of its sealed ones, so such a segment stops the
 listing for good: nothing behind it is backed up, compacted or released, and only the damaged one was named.
@@ -16175,6 +16741,7 @@ stopped at the driver.
 from the directory holds the same in `Stats.restore.report`, and `kvik restore` prints it: the end, the commit time of
 the last fact, both generations, the claimed generations without records between them, an earlier marker checked and the
 count of unnamed files. Pinned in `kvik/src/durable/restore_report_tests.rs` and `cli/tests/restore.rs`.
+`Stats.restore` holds none of it a second time (Q-13559).
 
 ## Q-13039 — Which object a restore could not read, and which store it restores
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
@@ -16275,6 +16842,161 @@ or encoding is widened; a new critical block type in a log segment also needs th
 **Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
 Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
 **Settle by.** Decided for 1.0.
+
+## Q-13086 — A withdrawal of a segment a retired compacted file names (lead)
+Lead, format. Segment 2 was compacted into file 9, which was merged away since. A record withdrawing segment 2 would
+take its positions out of the count of listed segments, while the files that hold them still count them.
+**Provisional default (recommended).** Refused, live or retired, as for a rebuild in place (Q-11841).
+**Settle by.** The 1.0 format freeze.
+
+## Q-13087 — A publish that names a withdrawn segment as an input (lead)
+Lead, format. A compaction planned before a segment was withdrawn publishes after it, with the segment as an input.
+**Provisional default (recommended).** The fresh publish is refused, as is one that names positions left out of that
+segment: the run is planned again without it. A rebuild that finds such an output, named by no record, holds it.
+**Settle by.** The step that writes the record.
+
+## Q-13088 — A withdrawn segment directly above a released prefix, to a reader (lead)
+Lead, durability. Segment 1 is released, segment 2 withdrawn, segment 3 the lowest present. A reader that starts below
+segment 3 finds a gap that recorded losses cover only in part.
+**Provisional default (recommended).** The gap reads as released, not as a hole, if recorded losses hold the whole
+range of each withdrawn segment in it and at least one other segment in it was released; the lost ranges still say
+which positions are lost. Where a rebuild lost such a loss the gap is a hole, so no position of a withdrawn segment
+reads as absent data.
+**Settle by.** The step that writes the record.
+
+## Q-13089 — A carried withdrawal without its losses or its listing (lead)
+Lead, durability. A rebuilt manifest holds a carried `0x2b`, while the `0x22` that listed the segment or a `0x23` that
+covered it was among the corrupt records. Checked as a fresh record it would be refused, and the rebuild with it.
+**Provisional default (recommended).** It is trusted, as a carried retirement is: the segment is entered as withdrawn.
+Another description of the same file is still refused.
+**Settle by.** The 1.0 format freeze.
+
+## Q-13090 — A quarantine record with an undefined critical field (lead)
+Lead, format. A.14 calls another field below `0x8000` of a `0x26` unsupported and the log's parser refuses it, but the
+typed records' decoder took it, and the catalogue then passed the whole record over: a finding dropped in silence by
+whatever reads the manifest without the log's parser.
+**Provisional default (recommended).** Both parsers refuse it by version. No store is refused that opened before, as a
+start reads the manifest through the log's parser first. Malformed content of a `0x26` (a missing or repeated field)
+stays readable as a field list, as before.
+**Settle by.** The 1.0 format freeze.
+
+## Q-13091 — A withdrawal of a segment rebuilt in place whose outcome 6 record is corrupt (lead)
+Lead, durability. A segment was rebuilt in place, then damaged again, recorded lost and withdrawn. The corrupt record
+is the outcome 6 that restated it: the valid listing and the valid `0x2b` give the segment two hashes, and no local
+file is left to say which is the later.
+**Provisional default (recommended).** The rebuild refuses, as it does today for two descriptions of one file, and the
+way out is a copy of the record. Taking the `0x2b`'s description would open the store, but nothing local proves it.
+**Settle by.** The step that writes the record.
+
+## Q-13092 — Compaction over a segment only recorded lost after its withdrawal is corrupt (lead)
+Lead, durability. Segments around a withdrawn one were compacted and released, then the record that withdrew it is
+corrupt. The rebuild lists it again (Q-13009), no compacted file names it, and the rule that compaction takes the log
+from its lowest segment up is broken: every position then counts as the log's, and rows whose segments were released
+would vanish in silence.
+**Provisional default (recommended).** The prefix passes a listed segment no compacted file names if recorded losses
+hold its whole range: it has no row to give. The planner and the count a release checks do not pass it, so both wait
+until it is withdrawn again. The other way is to refuse the start, which closes a store that has lost nothing more.
+**Settle by.** The step that writes the record.
+
+## Q-13093 — A loss closed as restored in full, over a segment to withdraw (lead)
+Lead, durability. A segment's positions 11 to 20 were recorded lost, the segment was then restored from its copy and
+an outcome 1 entry closed the loss. The records still hold 11 to 20, while the segment has its facts again: counted as
+lost, a withdrawal would be folded, a start would account for the segment gone, and compaction's prefix rule would
+pass it (Q-13092). Nothing writes an outcome 1 over a log-scoped loss yet.
+**Provisional default (recommended).** A log-scoped record whose range a later outcome 1 entry of its own identity
+covers holds nothing, in all three. An entry of another identity takes nothing away: one over a merged file that spans
+a withdrawn segment would otherwise unrecord that segment's loss. A lost range after the entry that meets its range
+opens the loss again (`format.md` A.14 `0x24`), and the record counts again, whole; the reference model counts only the
+positions of the later range, so it withdraws less. What a rebuild states again over a segment already withdrawn counts
+every record, closed or not: its file ref is never listed again, so a second loss over the range would only open a
+closed one. The other way is that every record counts, closed or not.
+**Settle by.** The step that swaps a sealed segment from its copy, or the step that writes the record, the first.
+
+## Q-13106 — What a twin's compacted file holds in the self-repair matrix (lead)
+Lead, test method. The store writes a file a period, the model a file a series, so their files' ranges differ, and with
+them the range of the loss when one is recorded lost.
+**Provisional default (recommended).** The matrix pairs each compacted file with one of the model's and restates the
+model's to hold every position of the store's range. It compares losses, not which positions a file serves.
+Where two such files overlap, the model gives a loss the latest finding of either, so no generated case writes the
+lower file a finding after the upper one's.
+The model does not learn to make a compacted file again from its inputs: that writes new content under a new file, and
+the chunk job's own tests hold the content. The matrix asserts by hand, with no twin, the two rows in which a damaged
+file is made again.
+**Settle by.** A row whose outcome turns on a position inside a file's range that the file does not hold.
+
+## Q-13107 — A quarantined compacted file in health (lead)
+Lead, test method. The model raises its fatal `Quarantined` for a damaged compacted file and keeps it once the file is
+recorded lost; the store raises `CompactedFileDamaged`, which only degrades, and drops it at `record_file_lost`.
+**Provisional default (recommended).** The matrix reads the first as the second, and as nothing once the file is lost.
+**Settle by.** The next review of the model's health reasons.
+
+## Q-13108 — A damaged batch of the open segment that only a read has found (lead)
+Lead, durability. In a store with no backup only such a batch gives a loss in `Found`: a reader of the store's process
+meets it, and the next start records it. By `spec.md` §8 Attention it is no corruption until then; the model lists it at
+once, undated. `acknowledge_losses` may name it (§8 Acknowledging a loss). The model then also names its corruption
+seen; the store has no record to name, so the start that records the loss, by then closed by the operator, raises an
+alert nobody has seen.
+**Provisional default (recommended).** The matrix damages the batch while the store runs, between two whole ones, and
+leaves the model's undated corruption out of the compare. It pins the late alert. An operator's close should cover the
+corruption the loss is recorded with later.
+**Settle by.** Before self-repair is announced.
+
+## Q-13109 — A loss that grows by a second lost file (lead)
+Lead, durability. Two files of one run have overlapping ranges. The second one's lost-range record takes the file's own
+first position as its identity, not that of the loss it meets (the model's rule, and that of `spec.md` §3 Order of a
+start, step 4), and the reports fold the two under the lower. So: (a) if the first loss starts lower, `record_file_lost`
+records and retires the second file and still answers `OutcomeUnknown`, at every later call too; (b) if it starts
+higher, the loss the application knows changes its identity: `repair_done` under the old one does nothing, and one made
+before is forgotten; (c) the second finding's `loss` names an identity no report has.
+**Provisional default (recommended).** The matrix pins each and compares the two losses as one. The record should
+take the lowest identity its range meets. A loss of the log that grows after it closed is made by one record on each
+side, since no call writes one.
+**Settle by.** Before self-repair is announced.
+
+## Q-13110 — When a restarted store shows a damage mark again (lead)
+Lead, test method. A start from the seed files does not mark the live files its quarantine records name; the chunk
+job's plan does.
+**Provisional default (recommended).** The matrix takes one turn of the chunk job after a start before it compares.
+**Settle by.** A start that gives the marks back.
+
+## Q-13111 — A file's loss the engine closed while its finding is not seen (lead)
+Lead, test method. `spec.md` §8 Self-repair: closed, a loss no longer degrades health, and its alert stays. The store
+does so (Q-10425). The model, and the in-memory backend over it, still hold such a loss unacknowledged, and health
+degraded, until the finding is seen (Q-7030).
+**Provisional default (recommended).** The specification and the store are right; the matrix reads a loss the model
+closed as re-send ended or restored in full as acknowledged. The model then takes an `acknowledge_losses` naming it as
+the operator's close, which the store does not, so no case names one.
+**Settle by.** The model following Q-10425.
+
+## Q-13112 — A damage mark made while the chunk job waits (lead)
+Lead, scheduling. A read or the scheduled check marks a compacted file damaged; its quarantine record and its repair
+are the chunk job's, whose wait ends with the next listed segment or its own deadline, not with a mark. In a store that
+seals nothing the finding stays unrecorded, raises no alert, and a restart forgets it.
+**Provisional default (recommended).** The matrix steps the job by hand and pins the wait. A new mark should wake it.
+**Settle by.** Before self-repair is announced.
+
+## Q-13113 — What says that a compacted file was made again (lead)
+Lead, API. A compacted file made again from its inputs is retired with its finding uncleared, so by Q-7341 its alert
+never says `repaired`. Its damage mark lasts for the process run (Q-7857), so `CompactedFileDamaged` names the retired
+file until a restart, although its replacement serves every read.
+**Provisional default (recommended).** The matrix pins both. A finding whose file is retired and not lost should read as
+repaired, and the publish that retires a marked file should drop its mark.
+**Settle by.** With Q-13112.
+
+## Q-13114 — A new reader over a damaged file that is not recorded lost (lead)
+Lead, API. A recorded loss voids the series directory, so the next reader seeds its definitions from the compacted
+files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost or the store writes its next
+series directory, no new reader reads anything, the losses included.
+**Provisional default (recommended).** The matrix allows that refusal, naming a file it damaged, and no other.
+**Settle by.** The next review of a reader's start.
+
+## Q-13115 — The repair turn and a loss whose finding is already seen (lead)
+Lead, durability. Naming a lost file's finding seen acknowledges its part of the loss in the catalogue (Q-7030,
+Q-10425), so `Acks::due` leaves the loss out, although it has no closing record, reads `AwaitingResend` and degrades
+health. The maintenance thread then never closes it; a `tick`, `repair_done` or an open does.
+**Provisional default (recommended).** The matrix pins it. `Acks::due` should ask what the reports ask, whether a
+closing record covers the loss.
+**Settle by.** Before self-repair is announced.
 
 ## Q-13146 — What a follower is told of a segment gone under recorded losses (lead)
 Lead, reads. A segment of which no batch reads may be taken away once its whole range is recorded lost. A follower that
@@ -16395,6 +17117,7 @@ it may have; a mark far past the listed segments made that walk as long as the m
 a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
 read goes on at the next segment. A search for one position goes to that listing, once a call, when it has met more
 absent names than the limit. No gap below a segment that is there makes a reader or an open refuse.
+A lookup's summary of the segments goes on over such a gap by a listing as well.
 Only a mark whose own segment is gone is an error, `SegmentMissing`, or
 `GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
 `log/src/reader/tests/far_gap.rs`.
@@ -16609,6 +17332,110 @@ Lead, API. Nothing is evicted, so neither has an effect. Both have defaults, so 
 differs from them.
 **Provisional default (recommended).** Accepted whatever the value, and documented as not used in this version.
 **Settle by.** The roadmap item that builds eviction, which sets their limits.
+
+## Q-13256 — How the tree's marks of a file that is back outlast a stop (lead)
+Lead, cost. The marks of Q-12881 are kept in memory. A store is killed after the listing and before the next
+checkpoint: the tree on disk lacks the rows, and its position is past all of them. Which start marks them again?
+**Provisional default.** Every open marks the ranges of each file the catalogue shows recorded lost and listed again,
+retired or not. No data is wrong; the cost is below. Alternatives: a marker file cleared by the checkpoint, which makes
+the cost once per listing instead of at each open, or a rebuild of the tree.
+**Measured.** The days of one file listed again pass the bound on a checkpoint's work at once, so nearly every series it
+may hold is rebuilt from its whole history (optimised test build, loaded machine):
+
+| Series | Days of the file | Series rebuilt whole | Marking, under the marks' lock |
+|---|---|---|---|
+| 100 | 30 | 89 | 0.9 ms |
+| 1,000 | 90 | 997 | 37 ms |
+| 10,000 | 365 | 10,000 | 1.4 s |
+
+A commit takes the same lock, so it may wait that long once after an open. A closed loss stays listed, so this repeats at
+every open: each of two opens after a checkpoint had cleared the marks owed them again. One restored loss is enough.
+**Settle by.** The API freeze.
+
+## Q-13257 — The latest values and claims of a run that began while the file was lost (lead)
+Lead, correctness. A store is opened while file 9 is recorded lost and starts from the kept log, so its latest values
+and its record of which keys exist are built without the file's rows. Hours later the file is listed again. Does this
+run learn of the rows?
+**Measured.** Queries of facts return the rows at once, in every reader. The rest does not learn of them:
+- **The writer's duplicate check.** A resend of a fact of the file is recorded a second time where the kept log holds
+  no fact of the series at or after its time, or where it lies in the 15 minutes before the series' newest, which the
+  check keeps in memory. An older key is looked up in the files and is a duplicate from the listing on, and so is every
+  key in a run opened before the loss. From the next open each is a duplicate again. The second fact stays for good: the
+  history holds two equal facts of the key, the current view one, the later.
+- **Latest values.** For a series whose newest fact only the file holds, the store's own reader, a reader opened before
+  the listing and one opened after it all give no live state, or an older fact as the latest if the kept log holds one.
+  **The next open does not mend it.** The listing voids the series directories (Q-12881), and without one the latest
+  values are folded from the kept log alone. A store that never lost a file gives the same answer once its segments are
+  released and it has no series directory, so the cause is not the loss.
+**Provisional default.** Both stay so: no fact is lost, and `api.md` says it (Health and statistics, `Closed`).
+Alternatives: at the listing the duplicate check notes each series of the file with its newest time, as a start does for
+the files listed then, so that every key of it is looked up; and the latest values are taken from the compacted files
+where the kept log and the series directory have none, which mends the store without a loss too.
+**Pinned by.** `released_start/copy_repair/lost_back/running.rs`
+`a_run_opened_while_a_file_was_lost_takes_its_key_again_until_the_next_open`,
+`a_key_below_the_window_is_a_duplicate_as_soon_as_its_file_is_back`,
+`a_run_opened_before_the_loss_drops_a_replay_once_the_file_is_back` and
+`the_latest_value_of_a_series_only_the_file_holds_stays_missing_while_its_facts_are_served`.
+**Settle by.** The API freeze.
+
+## Q-13258 — Aggregates between the listing and the next checkpoint (lead)
+Lead, correctness. A file is listed again. Until the next checkpoint the tree still serves its days without the file's
+rows, while a query of facts returns them. Is an aggregate allowed to lag a restored file?
+**Provisional default.** Yes: the listing makes a checkpoint due at once, and the lag is that checkpoint's. Alternative:
+the days owed are read from the files until it is written.
+**Settle by.** The API freeze.
+
+## Q-11994 — A read that held the old file marks the repaired one (lead)
+Lead, cost. Settled. A reader opened a damaged file before its copy was swapped in and meets the mismatch after it. Its
+mark would name the repaired file, which is then fetched and swapped a second time. No fact is lost. The other half of
+the question, a candidate with neither a mark of this run nor a finding on the hot copy, is settled: there is none.
+**Ruling.** Each file has a count of its repairs, taken before an open and given with the mark; a mark from an earlier
+count is ignored. The queries, the scheduled check and the chunk job give it, and the swap drops what the job had read
+of the old file. Pinned by `a_read_that_held_the_old_file_does_not_mark_the_repaired_one`,
+`a_check_that_held_the_old_file_does_not_mark_the_repaired_one` and
+`a_release_read_back_of_the_old_file_does_not_mark_the_repaired_one`.
+**Settle by.** Settled.
+
+## Q-13022 — When `repair.copy_wait` starts (lead)
+Lead, API. Settled. The bucket answers for a damaged file and then falls silent, or never answers at all. From when
+does the wait run after which the loss may be recorded?
+**Ruling.** From the latest of the file's mark, the attach, the last answer and the last turn that found the manifest
+held; no try is needed to start it. It is in memory, so a restart starts it again. An object there whose download gets
+no answer is no answer. A try to swap in a fetched copy counts as one, but not of a copy fetched for a finding that a
+clean read has lifted since: it is dropped. Pinned by `a_loss_is_refused_exactly_as_the_tables_say` and
+`a_fetched_copy_dropped_as_stale_does_not_restart_the_wait`.
+**Settle by.** Settled.
+
+## Q-13023 — A store that cannot swap beside a whole copy (lead)
+Lead, durability. Settled. The file system makes no second names, so the swap is refused, while the bucket holds the
+copy whole. Is recording the file lost refused too?
+**Ruling.** Yes, for `repair.copy_wait` from the last answer, while the chunk job may compact the file again at once: on
+another file system the copy would replace it. A damaged file that is gone altogether has nothing to keep, so its copy
+is put in its place without a second name.
+**Settle by.** Settled.
+
+## Q-13024 — A backup that cannot be attached (lead)
+Lead, durability. Settled. The bucket is gone, its key is lost, or the store was restored and runs without one. The
+records name a copy, so recording a file lost is refused. May an operator ever do it?
+**Ruling.** Yes, `repair.copy_wait` after the first attach tried in the run; with none tried the refusal has no end. A
+call refused by its first checks, before the bucket is asked anything, is no try. The loss stays open while a copy may
+come, so a later attach still restores the file.
+**Settle by.** Settled.
+
+## Q-13025 — Compacting a damaged file again before its copy is given up (lead)
+Lead, durability. Settled. The bucket is silent and the damaged file's inputs are still on the disk. May the chunk job
+compact the file again, or does the copy come first with no end?
+**Ruling.** The copy comes first only while no try has been made or the last one was answered; from the first try left
+unanswered the job may compact the file, since nothing is lost by it (`spec.md` §8 Corrupt block). `repair.copy_wait`
+bounds the recording of a loss alone. Pinned by `an_unanswered_try_lets_the_job_compact_the_file_again`.
+**Settle by.** Settled.
+
+## Q-13259 — Recording a file lost from the command line in a store with a backup (lead)
+Lead, API. An operator stops the application and runs `kvik record-lost` for a damaged file whose copy the manifest
+records. The command attaches no bucket, so no attach is ever tried in its run and the refusal of Q-13024 has no end.
+**Provisional default.** The refusal stands, and the application makes the call after an attach. Alternatives: a flag
+that gives up the copy, or a command that attaches the bucket first.
+**Settle by.** The command line's first release with a sink of its own (Q-10262).
 
 ## Q-13266 — From which time a new expected interval is taken (lead)
 **Scenario.** A gauge defined at 60 s without a staleness limit (so 180 s) is slowed to one reading every 10 minutes
@@ -16854,6 +17681,9 @@ code; the state's newest time is measured). The series directory that start writ
 **Provisional default (recommended).** Left as it is here. Such a state should be unsure of every series, as one that
 passed over a segment is (Q-11661), and its directory void for the next start, so that the live value is searched for
 in both; `latest_t` takes the greater, as the tree's rebuild does.
+Tests of the rebuild, from the kept log and from that directory:
+`a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log`,
+`a_tree_rebuilt_from_the_directory_of_a_start_after_a_loss_holds_the_released_rows`.
 **Settle by.** Before a release that offers `record_file_lost` on a store with released segments, with Q-13289.
 
 ## Q-13336 — The facts kept above a released part, for a consumer behind it (lead)
@@ -16957,6 +17787,202 @@ neither and refuses both as a version refusal, as any unknown critical field. Pi
 `the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
 **Settle by.** The build of partial restore, which lays them out.
 
+## Q-13442 — A reading at any time of the range is recorded (lead)
+**Scenario.** A source sends `t = i64::MIN` or `i64::MAX`, by mistake or as a marker. The minute, quarter-hour and
+day that hold either instant do not lie whole in `i64`, so no summary node can name their span.
+**Provisional default.** The reading is recorded, not refused: the durable backend always did, and `Refusal` has no
+variant for a time. A reading near `i64::MIN` is flagged `late` and one near `i64::MAX` `future`, by the usual rules.
+In the reference model a span that does not lie whole in `i64` has no node, no calendar day or month either, and its
+readings are folded raw; the durable tree leaves out whole UTC days there (Q-4163, Q-4200). Answers are the same. A
+half-open range never holds `i64::MAX` itself: `Reader::at` and `SeriesInfo::latest_t` show such a reading, `facts`,
+windows and buckets do not. Pinned by `a_reading_at_the_first_instant_is_recorded` and
+`a_reading_at_the_last_instant_is_recorded` in `kvik/tests/edge_values.rs`, on both backends.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour. The model's nodes with Q-4163.
+
+## Q-13443 — An interval series whose length gives a staleness limit past the time range (lead)
+**Scenario.** An interval series of a fixed length over about 97 years is defined with neither an expected interval
+nor a staleness limit. Its expected interval is its length and its staleness limit 3 times that, which is over 292
+years and no time.
+**Provisional default.** Refused with `DefineError::Invalid { field: "kind", .. }`, the field that holds the length,
+as a long expected interval is refused by its own name. A staleness limit in the definition makes either valid. The
+other choices give the series a limit nobody asked for: none, so that it is never stale, or one held at 292 years.
+Pinned by `an_interval_length_past_97_years_is_refused_by_name_or_taken_with_a_limit` in `kvik/tests/edge_values.rs`.
+A log is not mended: one written by an earlier build without overflow checks can hold such a definition with a wrapped,
+negative limit, and replay takes the entry as it is written.
+**Settle by.** The 1.0 release.
+
+## Q-13444 — Whole seconds past the time range (lead)
+**Scenario.** `Timestamp::from_secs` or `Span::from_secs` is given milliseconds by mistake, or a count over about
+9.2 thousand million seconds. The product is no `i64`; a build without overflow checks used to wrap it into another
+time. `Window::rolling` is given a width over 292 years, such as `Duration::MAX`, which is no `Span`.
+**Provisional default.** All three panic, in every build, as the operators beside them do. The first two are `const fn`
+without a `Result`, so a constant out of range fails to compile. No checked form is added before 1.0: a caller with an
+unchecked count multiplies with `checked_mul` and builds `Timestamp(n)`, and one with an unchecked width converts it
+with `Span::try_from` and builds the window with `Window::between`. Pinned for the window by
+`a_rolling_window_past_292_years_panics` in `kvik/tests/edge_values.rs`.
+**Settle by.** The 1.0 release; a checked form can be added after it.
+
+## Q-13445 — The most consumers a store can be opened for (lead)
+**Scenario.** `limits.max_consumers` is set to `usize::MAX` to mean "no limit". The model backend reserves that many
+consumer slots when the store is created, and runs out of memory; the durable backend reserves none.
+**Provisional default.** Above 65,536 the open is refused on both backends with `OpenError::Config { key:
+"limits.max_consumers" }`, the number of gates a store may hold. Zero stays valid: every consumer is then refused with
+`TooManyConsumers(0)`. Pinned by `each_configuration_key_out_of_range_is_refused_by_its_key` in
+`kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; the limit can be raised after it.
+
+## Q-13446 — A reader's `lease_refresh` or `cut_max_age` above what the log reader keeps (lead)
+**Scenario.** A reader is opened with `lease_refresh` of an hour or `cut_max_age` of two. The log reader held the first
+at 30 minutes and the second at an hour, the grace period of retired files, and said nothing.
+**Provisional default.** `Reader::open` refuses both on both backends with `OpenError::Config`, naming the key: a value
+given is kept or refused, never changed. The log reader keeps its own bounds for callers of its crate. Pinned by
+`each_reader_key_out_of_range_is_refused_by_its_key` in `kvik/tests/edge_config.rs`.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13447 — A query rate of zero (lead)
+**Scenario.** `ReaderConfig::query_budgets(0, 0)` or `light_units(0)`, meant as "off" by one caller and "nothing at all"
+by another. It was read as one byte, row or call a second.
+**Provisional default.** Refused with `OpenError::Config`, naming `query_bytes_per_sec`, `query_rows_per_sec` or
+`light_units_per_sec`, on both backends; `None` is off. Pinned as Q-13446.
+**Settle by.** The 1.0 release.
+
+## Q-13448 — A default lateness bound of zero (lead)
+**Scenario.** `limits.default_lateness_bound` is zero. A definition refuses a lateness bound of zero, so on the durable
+backend every definition that gives none was refused by the name of a field its caller never set.
+**Provisional default.** The open is refused with `OpenError::Config { key: "limits.default_lateness_bound" }`, as a
+definition refuses the same value; 1 ns is the least. Pinned as Q-13445.
+**Settle by.** The 1.0 release.
+
+## Q-13449 — What a gate's window and hold cost the writer when it is watched (lead)
+**Scenario.** A gate has a window of an hour and a hold of an hour. On the durable backend the `watch` judges the
+look-back, twice the hold and at most 24 hours (spec §6 Gates), before it returns, and the writer takes no other call
+meanwhile. Measured in a release build over a series with a reading a minute: 140 to 210 ms, at a cadence of an hour, a
+minute or a second alike; 80 to 100 ms with a hold of half an hour and 0.6 to 0.8 s with one of six hours. The time
+follows the facts in the look-back, about 1 ms each for a window over 15 minutes. A wide window costs its seed with no
+hold as well: 0.1 s for 30 days, 1.3 s for a year, 14 s for ten years. A cadence of a second adds 86,400 evaluations
+over a look-back of 24 hours, each of which walks a node an hour of the window: over an empty series and a window of
+ten years, 10 s with a hold of five minutes and about half an hour with one of 12 hours (inferred). Nothing is wrong in
+the result.
+**Provisional default.** Nothing is refused and there is no new limit. The cost is taken out before 1.0 by a change of
+its own: a fold that reads the look-back's facts once, and holds coarser nodes for the middle of a wide window. The
+generated gates of `kvik/tests/edge_values.rs` give a window of more than a day a cadence of an hour at least.
+**Settle by.** The 1.0 release; a refusal afterwards is a change of behaviour.
+
+## Q-13478 — What a check of one record may answer
+Lead, code. Open.
+The writer checked the whole catalogue against the rule for compacted files at every seal and twice at every publish:
+half a second to 2.3 s at a year of seals. It now looks at what the record changes. Such a check could also name the
+rule a record breaks, but the full check looks for breaches in a fixed order over all files, and a second place that
+follows that order could come to name another file or another rule.
+**Provisional default (recommended).** The check of one record answers only that the rule still holds. In every other
+case, a late segment below the compacted prefix or a file without a layout included, the full check decides, on a copy of
+the catalogue where a publish may be refused. A refusal costs one full check, and its text is the full check's.
+Pinned by `the_verdict_c_g_and_the_input_index_equal_the_full_judge_and_a_scan_after_every_record`,
+`a_publish_is_refused_exactly_as_by_judging_a_copy_of_the_catalogue` and
+`valid_seals_and_publishes_never_need_the_full_judge`.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13479 — What a seal costs while the rule is broken or undecided
+Lead, code. Open.
+The check of one record starts from a state in which the rule holds. A store opened with a skipped segment, say, has no
+such state: until a record mends it, each seal, publish and carried record costs a full check, 0.2 to 0.45 s at a year of
+seals (measured). A restore record and a segment rebuilt in place cost one in every state.
+**Provisional default (recommended).** Accept: runs, merges and releases are held then and health says so, seals come
+minutes apart, and the other records cost nothing.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13480 — The memory of the catalogue a reader keeps
+Lead, code. Open.
+At each new cut a reader read the manifest whole, folded it and judged it, 1.5 s at a year of seals. It now keeps the
+catalogue of its last cut and applies the records added since. At 364 days of 288 seals, all compacted and merged
+(218,816 files, a manifest of 59 MB), the kept catalogue takes 164 MB; with the second half of the days not compacted
+110 MB; at 30 days 14 MB and 9 MB (measured with a counting allocator). Each cut read whole takes 505 MB at its peak at
+364 days, where before every new cut did. No memory bound of a reader counts the catalogue.
+**Provisional default (recommended).** One catalogue for each `DurableReader`, kept until it is dropped. The loss watch, the
+seed, the status, the start and the registry's and the delivery's reads of compacted files still read the manifest whole
+where they need it and keep no catalogue, so the writer's process holds one beside its appender's. To make it smaller, a
+later step may drop the entries of files retired long ago, or share the appender's catalogue in the writer's process.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13481 — Damage below the last record a reader holds
+Lead, format. Open.
+A reader's new cut checks that the manifest is the same file and holds the last record it knows at its place, then reads
+only what follows. A record damaged below that one after it was read is no longer met by the next cut, which used to fail
+with `Corrupt` or, where nothing can have been released, to read the log alone. The log reader already goes on so (Q-852).
+**Provisional default (recommended).** Keep serving, from what was read while the records were valid. The damage is met by
+the reads named in Q-13480 that read the manifest whole, by the writer's checks and by the next reader opened. A manifest
+replaced, shortened or changed at the held record is read whole. Pinned by
+`an_extended_view_equals_a_full_read_at_every_cut`, `a_replaced_manifest_is_read_whole`,
+`a_manifest_whose_held_record_changed_is_read_whole` and `a_manifest_shorter_than_the_held_one_is_read_whole_or_unsettled`.
+**Settle by.** The review of the reader's cuts.
+
+## Q-13482 — Records that make a reader's cut look at every file
+Lead, code. Open.
+A cut that adds seals, runs, merges and replacements looks at the files those records name. It looks at every file of the
+catalogue it keeps, reading none of the manifest again, when it adds a lost range, a restore record, a segment rebuilt in
+place or a record the check of Q-13478 cannot show to keep the rule; when the rule did not hold before; and while a live
+compacted file has no layout (Q-7440). A run that leaves positions out, or a file listed after its loss was recorded,
+builds the list of withheld ranges again, which looks at each segment with positions left out and each lost file.
+**Provisional default (recommended).** Accept: such records are rare, and several of them in one cut cost one look.
+Pinned by `a_new_cut_reads_only_the_records_added_and_visits_as_many_files_at_ten_times_the_history`.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13538 — Two record types and two fields of the manifest are kept for a later version (lead)
+Lead, format. Four additions are expected after 1.0: log segments joined into one file, a manifest snapshot, a compacted
+file made again from the log, and a restore record in parts. If another addition took their numbers, or a 1.x build
+passed over one of them, that build would fold a manifest with files or losses missing.
+**Provisional default (recommended).** `format.md` A.14 (Kept for a later version) keeps `0x2C`, `0x2D`, field 4 of
+`0x21` and field 19 of `0x25`, each with its meaning and no layout. 1.0 writes none and refuses each by its number, in
+both parsers, in a writer, a reader and a rebuild, and changes no byte. Pinned in `files/tests/manifest_reserved.rs` as
+`the_record_types_0x2c_and_0x2d_are_a_version_refusal_in_both_parsers`,
+`field_4_of_a_publish_record_and_field_19_of_a_restore_record_are_a_version_refusal_in_both_parsers` and
+`rebuild_manifest_refuses_a_manifest_holding_a_reserved_record_and_writes_nothing`, and in
+`kvik/tests/manifest_critical.rs` as
+`a_store_whose_manifest_holds_a_reserved_type_or_field_does_not_open_and_no_byte_changes`.
+**Limit.** The refusal needs a valid record. A damaged `0x2C` is a corrupt record to 1.0, which rebuilds the manifest
+from the files it finds and does not know the joined file. The build that first writes `0x2C` has to settle that.
+**Settle by.** The build of each, which lays it out.
+
+## Q-13539 — Whether a manifest snapshot may be a run of one record (lead)
+Lead, format. A snapshot that fits one record could be written as one. If that record is then damaged, no valid record is
+left for a 1.0 build to refuse by: it takes the damage for a corrupt record, rebuilds from the files it finds and drops
+what only the snapshot held.
+**Provisional default (recommended).** No: a run has at least two records, however short. With one of them damaged the
+other still refuses. Pinned as `a_snapshot_run_with_one_record_damaged_is_still_refused`. Two damaged records remain as
+one does today.
+**Settle by.** The build of the manifest snapshot.
+
+## Q-13540 — How the parts of a restore record are numbered (lead)
+Lead, format. A restore record longer than one block (Q-292) becomes several `0x25` records of one restore.
+**Provisional default (recommended).** Critical field 19 says part i of n: i from 1, n at least 2, every part with the
+same reset stamp. The parts are read as one record, and a restore whose parts are not all there is unfinished. A record
+that fits one block is written without the field, as today, so an earlier build still reads it.
+**Settle by.** The first release after 1.0, with Q-292.
+
+## Q-13541 — A restore looks at the source's restore record before it claims (lead)
+Lead, durability. A full restore reads its source records after the claim (Q-615), and a claim is never withdrawn. A 1.0
+build pointed at a bucket whose newest generation begins with a part of a restore record would claim a generation each
+time it is tried, and each claim supersedes the store that is uploading there.
+**Provisional default (recommended).** After it has found the highest claimed generation and before it claims, a full
+restore gets the record at epoch 1 of the highest generation above 0 that has one, and fails with
+`RestoreError::Record` if that record is a version refusal. A sink fault there fails the call with nothing claimed.
+Anything else wrong with the record is left to the read after the claim, which stays the one that counts (Q-615). A
+drill claims nothing and a retry has its claim, so neither looks.
+**What stays.** Other version refusals still come only after the claim: a snapshot or a joined file in a later record,
+or any record of generation 0. The reason given in Q-10410, that a restore puts its claim before it reads anything, no
+longer holds to the letter; its rule does, since the claim is still put before any record of the new generation. The
+look is at epoch 1 also where a whole rebuilt manifest follows it; the read after the claim decodes every record listed,
+that one included, so it would fail there too. The record, up to 16 MiB, is fetched twice, once here and once after the
+claim; whether to keep the first copy is settled with Q-615.
+Pinned in `backup/tests/restore_guards.rs` as
+`a_split_restore_record_in_the_newest_generation_is_refused_before_a_claim`,
+`a_split_restore_record_in_generation_2_over_a_whole_generation_1_is_refused_before_a_claim`,
+`a_split_restore_record_below_the_generation_read_does_not_refuse_a_restore`,
+`a_split_restore_record_below_a_claimed_generation_without_records_is_refused_before_a_claim`,
+`a_restore_record_that_does_not_open_or_decode_fails_the_restore_after_its_claim` and
+`a_restore_record_that_cannot_be_read_before_the_claim_leaves_the_bucket_unclaimed_and_a_retry_restores`.
+**Settle by.** With Q-615.
+
 ## Q-13548 — A missing segment whose positions are lost for more than one cause (lead)
 Durability. `kvik verify` fails a segment the manifest lists as live and the disk lacks. The check of the bucket records
 the positions of a file that is on no disk and lost in the bucket as a lost range of cause 3 (Q-12783); no command
@@ -16970,20 +17996,65 @@ Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verif
 
 ## Q-13549 — What `kvik restore` says of files the backup lost (lead)
 API. A restore records what the bucket no longer holds as lost ranges and completes (spec §8 Restore, Failures and
-end), and `Store::restore` returns its end alone. The tool printed `done` and exited 0 over a hole in the log.
-**Provisional default (recommended).** The tool reads the lost ranges the restore recorded from the new manifest, prints
-each and exits 1, for a drill and a full restore, and again when run again. Losses the source had recorded itself are
-carried and not reported: they say nothing against the backup. A report of the losses in what `Store::restore` returns
-would let every caller do this.
-Test: `cli/tests/restore_binary.rs`
+end), and what `Store::restore` returned did not name them. The tool printed `done` and exited 0 over a hole in the log.
+**Decided.** They are returned to every caller: `RestoreReport::lost`, a range for each segment the restore recorded lost,
+for a drill and a full restore, again when run again, and the same in `Stats.restore.report`. The tool prints each and
+exits 1. Losses the source had recorded itself are carried and not reported: they say nothing against the backup. Nor are
+those the restored store records later, of its own files or its own backup.
+Tests: `kvik/src/durable/restore_report_tests.rs` `a_restore_returns_the_ranges_the_backup_lost`,
+`kvik/src/durable/restore_loss_tests.rs`, `cli/tests/restore_binary.rs`
 `a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when_run_again`.
-**Settle by.** The interface freeze before 1.0.
 
 ## Q-13550 — A sampled verdict no longer owed when its record is due (lead)
 Durability. A sample counts as made once the record of its finding is appended (Q-12779). Between the third bad download
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
+API. Segment 5 is released, so it is on no disk, and its object is judged lost. Nothing can upload it again, and
+`BackupStats::backed_up_through` stopped before it for good. Its facts are in the bucket all the same, in the compacted
+files it was released for. But a restore installs log segments only (Q-11440), so a restore from this bucket still
+records segment 5's positions as lost.
+**Provisional default (recommended).** The figure passes the segment when every live compacted file whose range meets it
+is verified in deep, is not recorded lost, and has its records uploaded, and together their ranges cover the segment.
+Every one of them is needed, since files of one run cover the same range with different series (Q-12783). The finding,
+its alert and health still tell of the lost object. The figure steps back when a merge replaces a verified file over
+such a segment, until the merge's output is uploaded and verified. A segment that is not released still stops the
+figure. Alternative: the figure stops, and says exactly what a restore of today brings back.
+Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13559 — Where `Stats.restore` says what was restored (lead)
+API. `RestoreStats` held `drill`, `generation` and `restored_end`, and its `report` held the three again. In a store no
+restore made the first two read `false` and 0, which also describe a real restore's fields before it is known.
+**Ruled (lead).** The report alone holds them, as it is what `Store::restore` returns; `None` in a store no restore
+made. The progress, `restoring`, `files_left` and `bytes_left`, is out, as neither backend ever set it (Q-13234): a store
+whose restore is unfinished does not open. `RestoreStats` stays, as `report` is left.
+Test: `kvik/src/durable/restore_report_tests.rs` `the_report_after_an_open_is_the_one_the_restore_returned`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13560 — A restore into a directory inside a store (lead)
+API. `--store /srv/store/restored` while `/srv/store` is a store in service: the restore made its own store among the
+other's files.
+**Provisional default (recommended).** Refused as `BackupError::InsideStore`, whether or not a writer runs there, with
+nothing created and no request sent. A directory above counts when it holds a `STORE` file. Only the path as given is
+followed upwards: symbolic links are not resolved, and for a relative path nothing above the working directory is looked
+at. The path is read from its end: a `.` changes nothing, a `..` cancels the next name before it that no other `..` has
+cancelled, and every other name stands. What is left of the path counts as a directory above only when no `..` is
+waiting for its name and at least one name stands. So the directory itself, however written, is never taken for one
+above it, and a restore into `.` can be resumed and run again; `../restores/today` is not inside the working directory.
+The `STORE` file is looked for under the path as written and under the same path with each `name/..` taken out, because
+the restore creates a name that is missing: `new/../../live/restored` lies in `live` whether or not `new` exists. Where
+such a name is a symbolic link the second path may name another directory, and a store there refuses the restore too.
+Alternative: resolve the path first, which needs a call the file system interface does not have.
+Tests: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`,
+`a_store_directory_does_not_lie_inside_itself_however_its_path_is_written`,
+`every_path_of_dots_and_names_finds_the_store_above_it_and_no_other`,
+`every_path_through_missing_names_finds_the_store_above_it_and_no_other`; `cli/tests/restore_binary.rs`
+`a_restore_into_the_working_directory_can_be_run_again`,
+`a_restore_from_a_stores_own_directory_goes_beside_it_and_not_inside_it`.
+**Settle by.** The interface freeze before 1.0.
 
 ## Q-13683 — Whether a tree root carries the staleness limit it was folded under (lead)
 Lead, format. A build from before 1.0 drops the expected interval of a parameter change it does not know. It then folds
@@ -17048,6 +18119,51 @@ most a second later, sees that the handle's file has no name and opens the new o
 each time, for a file nothing in the store deletes, to save at most a second.
 **Settle by.** The next change to the reader's mark poll.
 
+## Q-13703 — Whether a burst of eight is enough for staggered loads just under a slow device's rate (lead)
+Lead, default. How often 75 staggered 1 Hz series are held on a device at the 10 ms ceiling depends on how their phases
+fall. Simulated on the reference schedule, 100 sets of phases of 60 s each, jitter up to 100 ms, a sync of 2.3 ms:
+
+| Burst | Median holds a second | Worst set | Sets above 0.1 a second |
+|---:|---:|---:|---:|
+| 4 | 2.47 | 6.17 | 100 |
+| 6 | 0.28 | 3.52 | 84 |
+| 7 | 0.07 | 2.32 | 39 |
+| 8 | 0.02 | 1.37 | 15 |
+| 10 | 0 | 0.23 | 1 |
+| 12 | 0 | 0 | 0 |
+
+So about one set of phases in seven is still held more often than every ten seconds. What that costs, simulated on the
+same 100 sets: write p99 of each set, from arrival to acknowledgement, against 5.5 ms, the most the change to eight was
+to leave at a sync of 2 ms:
+
+| Sync | Burst | Median set, ms | Worst set, ms | Sets above 5.5 ms |
+|---:|---:|---:|---:|---:|
+| 2 ms | 4 | 9.37 | 11.19 | 100 |
+| 2 ms | 8 | 3.87 | 8.31 | 3 |
+| 2 ms | 10 | 3.87 | 3.92 | 0 |
+| 2.3 ms | 4 | 9.57 | 11.47 | 100 |
+| 2.3 ms | 8 | 4.47 | 7.80 | 2 |
+| 2.3 ms | 10 | 4.47 | 4.52 | 0 |
+
+The measured runs of Q-985 (4.65 to 4.79 ms) are one set of phases.
+**Provisional default (recommended).** Keep eight: every further sync of burst loosens the window bound for every load
+(Q-985). The test pins the run of sets (median, the sets above 0.1 and the worst), not one set. The alternative is ten,
+8 KiB more in any window, which leaves no set above 5.5 ms.
+**Settle by.** Roadmap 10.1, on the holds the target run reports.
+
+## Q-13704 — How many batch syncs run closely after a stall begins (lead)
+Lead, wording. Spec §3 Group commit says that up to sixteen batch syncs (the burst and eight) start at the fast interval
+after a stall begins. The budget also refills while the slow syncs run, so the starts closer together than
+`min_sync_interval` can be more: with a full budget and syncs that become 2 ms, sixteen start back to back; with 5 ms
+syncs more do, since each refills half a sync. What holds for every sync time is that from the start of the stall any
+span holds at most sixteen batch syncs plus its length over `min_sync_interval`. A burst of four had the same excess
+over its twelve.
+**Provisional default (recommended).** Keep the wording: sixteen is what the stall adds to the rate of
+`min_sync_interval`.
+Test: `log/tests/pacing/home.rs`
+`sixteen_batch_syncs_run_at_the_fast_interval_after_a_stall_begins_then_the_ceilings_rate_holds`.
+**Settle by.** The next change to spec §3 Group commit.
+
 ## Q-13813 — A disk that refuses files while bytes are free (lead)
 Lead, durability. A file system without free inodes, or an account over its quota, refuses a new segment though the free
 bytes pass the check of `spec.md` §3 Segments, so the creation was tried again at once, each time under a new file id.
@@ -17100,3 +18216,57 @@ that only the torn record named is removed, also over an input that is damaged s
 record beside a damaged segment, are refused as before (`a_kill_at_each_manifest_append_beside_a_damaged_segment_starts_as_with_the_record_never_begun`,
 `a_torn_tail_beside_a_listed_segment_with_no_file_still_refuses`).
 **Settle by.** The next change to the start over a manifest that does not read whole.
+
+## Q-13862 — A segment's loss while its damaged holder's copy may come (lead)
+Lead, durability. A segment is damaged with no copy in the bucket, and so is the compacted file over it, whose own copy
+may still come. The segment's positions were recorded lost at once, and the loss stayed, closed or not, once the file was back.
+**Provisional default (recommended).** The loss is recorded only when no damaged file over the segment may still have a
+copy, as for the segment's own copy; a file recorded lost holds nothing, so the operator can end the wait
+(`a_segment_is_not_recorded_lost_while_the_copy_of_its_damaged_holder_may_come`). A copy judged lost can still come in a later run:
+a loss closed by then stays in `losses()` with its whole range, as every closed loss does (`spec.md` §8), so the alert that names
+it finds it there (`a_restored_or_closed_loss_that_is_served_whole_stays_listed_with_its_whole_range`). One still open
+then is left out (Q-10445) while its alert names it, until the file is damaged again.
+**Settle by.** The repair of a segment from its copy.
+
+## Q-13863 — A seen alert of a lost range across a restore of a restored store (lead)
+Lead, format. A restore record carries the seen findings of file-scoped losses (`0x25` field 15) and none of a lost range
+of the log, so a store restored from a restored one alerted again of losses the operator had seen (`spec.md` §8 Attention).
+**Provisional default (recommended).** `0x25` field `0x8003`, repeated, names the carried ranges seen. It is ignorable: an
+earlier build passes over it and alerts again, as it does today, where a critical field would make it refuse the store.
+Pinned by `a_restore_of_a_restored_store_alerts_of_the_losses_not_seen_in_its_source_alone`.
+**Settle by.** The format freeze.
+
+## Q-13864 — A vanished segment that is back under a kept reader (lead)
+Lead, reads. A reader's summary forgets a segment that vanished with no record of it. Where no gap is held of it (it was the
+lowest, those below it were released since, or recorded losses covered its positions), nothing looked for it again: once it was
+back, the reader answered `complete` without its facts until it was opened again, while a new reader had them.
+**Provisional default (recommended).** The reader keeps the names of the segments it forgot, the highest 4,096 of them, and tries
+128 of them by name, in turn, whenever it brings the summary up to the mark: one that is there has the summary built again. A
+name is kept until a summary holds the segment, which may be gone again before one is built; and where a summary is built again,
+the segments that the one before it held and it lacks are kept too, as no lookup may have met that they were gone. The build
+takes the segment by name where the listing misses it, so each return costs one build
+(`a_segment_that_is_back_in_any_state_has_the_summary_built_again_once`). So
+one of 4,096 is found within 32 lookups; to try them all at each took 13 ms a lookup, 128 take 0.1 ms. A reader that has
+forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+`a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
+`a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
+`a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
+`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
+`the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read`, `a_lookup_through_the_spans_equals_the_walk`,
+`position_at_through_the_spans_equals_the_listing`).
+**Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
+generation, was never held by one. With no gap to say so, that reader still answers without it until its summary is built again.
+Nothing in the engine puts a segment back yet; what first does must have running readers build their summaries again, or name
+the segment to them.
+**Settle by.** The repair of a segment from its copy.
+
+## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` compares the provisional stream's events of
+two starts by their debug form, which for an accepted call goes down to the wakers of its completion. The log's writer
+thread stores the result first and empties that list after it; a caller whose first poll comes in between is given the
+result with its waker still listed. 1 of 300 seeds at 64 cases met it; with a delay before that poll and one before the
+wake, 10 of 10 runs fail.
+**Decision.** The comparison takes what the event gives: the call's number, the facts and those picked, whether it is
+durable, its floor and the result its writer was given. With the same delays 10 of 10 runs pass.
+**Settle by.** Settled.

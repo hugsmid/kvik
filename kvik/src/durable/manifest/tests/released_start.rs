@@ -10,15 +10,20 @@ pub(super) fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId)
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     for k in 0..n {
-        emit(&w, id, 10 * k as i64, &format!("SEG-{k}"));
-        r.clock.advance(SEAL + Duration::from_secs(1));
-        emit(&w, id, 10 * k as i64 + 1, &format!("NEXT-{k}"));
-        until("a segment sealed", || {
-            r.clock.advance(Duration::from_millis(100));
-            w.log().as_ref().unwrap().stats().sealed_segments > k as u64
-        });
+        seal_one(&r, &w, id, k);
     }
     (r, w, id)
+}
+
+/// Writes and seals the `k`-th segment of [`sealed_store`].
+pub(super) fn seal_one(r: &Rig, w: &Arc<Writer>, id: SeriesId, k: usize) {
+    emit(w, id, 10 * k as i64, &format!("SEG-{k}"));
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(w, id, 10 * k as i64 + 1, &format!("NEXT-{k}"));
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > k as u64
+    });
 }
 
 /// The sealed segments in the log directory, lowest first.
@@ -436,12 +441,10 @@ fn a_description_whose_run_count_differs_from_its_layout_is_refused_on_read() {
     let r = released_store_with_layout("run-count-differs", |_| {});
     let fs = &*r.config.env.fs;
     let store_id = descriptor_id_of(&r);
-    let mut chunks =
+    let chunks =
         crate::durable::read::chunks::Chunks::try_read(fs, &r.dir, &store_id, u64::MAX).unwrap();
     assert!(!chunks.files().is_empty());
-    for f in chunks.files_mut() {
-        f.layout.run_count += 1;
-    }
+    let chunks = chunks.with_each_file(|f| f.layout.run_count += 1);
     let (_, e) = crate::durable::read::chunk_source::entry_rows(fs, &r.dir, store_id, &chunks)
         .expect_err("a refusal");
     assert!(
@@ -735,6 +738,7 @@ mod image;
 #[cfg(test)]
 mod keys;
 mod lease_scan;
+#[cfg(test)]
 mod listed_loss;
 mod live_charts;
 mod live_reseed;

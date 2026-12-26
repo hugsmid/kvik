@@ -239,6 +239,8 @@ impl Fill {
                         series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t))
                     }
                 };
+                // A fact below the first whole day is in no part (Q-4163): walking to it would never end.
+                let last = last.filter(|&t| t >= kvik_tree::FIRST_DAY);
                 let found = found.max(last);
                 self.probing = Some((window, found));
                 self.at += 1;

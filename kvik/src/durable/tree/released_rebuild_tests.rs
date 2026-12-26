@@ -10,6 +10,7 @@ use proptest::prelude::*;
 
 use kvik_files::release::{Held, Rules};
 use kvik_log::lease::LeaseTable;
+use kvik_log::writer::SYNC_BURST;
 use kvik_tree::root::Root;
 use kvik_tree::set::{self, Key, Seen};
 
@@ -58,7 +59,7 @@ fn reading(rig: &ChunkRig, k: usize, t: i64, v: f64, changed_at: Option<u64>) ->
 }
 
 /// Steps the tree job until a root at the synced mark covers the quarter-hour level everywhere.
-fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
+pub(super) fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
     let job = rig.w.tree.as_ref().expect("the tree is on");
     rig.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     let synced = rig.w.log().as_ref().unwrap().sync_mark().unwrap();
@@ -80,7 +81,7 @@ fn checkpointed(rig: &ChunkRig) -> (Root, BTreeMap<Key, Seen>) {
 /// Runs the releaser to rest with the process `days` old on the monotonic clock, the reader reading the latest
 /// between rounds so its lease moves past the release records; returns the segments released. The first waits for the
 /// registry file over it, which `kvik-maint` writes within a series interval of the seal (Q-10480).
-fn release(rig: &ChunkRig, days: u64) -> u64 {
+pub(super) fn release(rig: &ChunkRig, days: u64) -> u64 {
     let rules = Rules {
         release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         grace: Duration::from_secs(3_600),
@@ -190,6 +191,9 @@ enum Op {
     Ranked(i64, u64, u8),
     /// Retires the spare series, which opens a floor on it (design A1.2); a second retirement changes nothing.
     Retire,
+    /// Commits on a still clock until the log's batch-sync budget is spent, then retires the spare series, the clock
+    /// still until the log holds the retirement; not generated.
+    RetireSpent,
     /// Stops the store and opens it again on the same files.
     Restart,
     Checkpoint,
@@ -206,8 +210,13 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end.
-fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTreeMap<Key, Seen>)> {
+/// A checkpointed root and what it serves.
+type Checkpointed = (Root, BTreeMap<Key, Seen>);
+
+/// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end; with the roots, the
+/// budget holds its [`Op::RetireSpent`] met.
+fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> (Vec<Checkpointed>, u64) {
+    let mut held = 0;
     let at = |ago: i64| -ago * MIN - 7 * S;
     rig.emit(&[(0, -S, 1.0), (spare, -S, 1.0)]);
     assert!(rig.emit_readings(&[reading(rig, v, -S, 1.0, Some(1))], Intent::Normal));
@@ -237,6 +246,17 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTr
                 let t_r = rig.clock.wall();
                 rig.moving(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
             }
+            Op::RetireSpent => {
+                rig.clock.advance(Duration::from_secs(1));
+                for k in 0..SYNC_BURST {
+                    let r = reading(rig, 0, at(70) - k as i64 * S, 1.0, None);
+                    assert!(rig.emit_still(&[r]), "each spends one batch sync");
+                }
+                let t_r = rig.clock.wall();
+                let before = rig.sync_holds();
+                rig.moving_once_held(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
+                held += rig.sync_holds() - before;
+            }
             Op::Restart => {
                 rig.w.shutdown().unwrap();
                 rig.reopen();
@@ -245,13 +265,11 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTr
         }
     }
     roots.push(checkpointed(rig));
-    roots
+    (roots, held)
 }
 
 /// For every key in two roots of one history: different bytes mean different versions.
-fn bytes_differ_implies_version_differs(
-    roots: &[(Root, BTreeMap<Key, Seen>)],
-) -> Result<(), TestCaseError> {
+fn bytes_differ_implies_version_differs(roots: &[Checkpointed]) -> Result<(), TestCaseError> {
     for (i, (ra, a)) in roots.iter().enumerate() {
         for (rb, b) in &roots[i + 1..] {
             for (k, x) in a {
@@ -292,17 +310,20 @@ fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
         ..ProptestConfig::default()
     });
     runner
-        .run(&proptest::collection::vec(op(), 1..24), |ops| history(&ops))
+        .run(&proptest::collection::vec(op(), 1..24), |ops| {
+            history(&ops).map(|_| ())
+        })
         .unwrap();
 }
 
-/// One generated history: versions over its roots, then T3 against a rebuild from nothing.
-fn history(ops: &[Op]) -> Result<(), TestCaseError> {
+/// One generated history: versions over its roots, then T3 against a rebuild from nothing. Returns the budget holds its
+/// [`Op::RetireSpent`] met.
+fn history(ops: &[Op]) -> Result<u64, TestCaseError> {
     let _watchdog = Watchdog::arm(ops, Duration::from_secs(120));
     let mut rig = ChunkRig::new("versions", 1);
     let v = rig.define(&versioned_spec());
     let spare = rig.define(&spare_spec());
-    let roots = run(&mut rig, v, spare, ops);
+    let (roots, held) = run(&mut rig, v, spare, ops);
     bytes_differ_implies_version_differs(&roots)?;
     let live = roots.last().unwrap().clone();
     rig.w.shutdown().unwrap();
@@ -311,11 +332,10 @@ fn history(ops: &[Op]) -> Result<(), TestCaseError> {
     // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the tree's own
     // (Q-8285), so T3 compares the other series.
     let spare_id = u64::from(rig.ids[spare].0);
-    let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
-        (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
-    };
+    let without =
+        |(r, m): Checkpointed| (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect());
     assert_t3(&without(live), &without(checkpointed(&rig)));
-    Ok(())
+    Ok(held)
 }
 
 /// Aborts the process, naming the case, if the history has not returned within `within`: a call that never returns
@@ -343,18 +363,18 @@ impl Drop for Watchdog {
     }
 }
 
-/// Six commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement
-/// after them blocks on its commit, so it runs while the clock moves.
+/// Commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement after
+/// them blocks on its commit until the clock moves, which it does once the log holds the retirement.
 #[test]
 fn a_retirement_after_back_to_back_commits_returns() {
-    history(&[
+    let held = history(&[
         Op::Late(110, Some(148)),
         Op::Revise(101, 72),
         Op::Late(15, Some(104)),
         Op::Late(151, Some(127)),
         Op::Revise(161, 95),
         Op::Late(58, Some(185)),
-        Op::Retire,
+        Op::RetireSpent,
         Op::Revise(111, 56),
         Op::Late(104, Some(84)),
         Op::Checkpoint,
@@ -363,6 +383,7 @@ fn a_retirement_after_back_to_back_commits_returns() {
         Op::Checkpoint,
     ])
     .unwrap();
+    assert!(held >= 1, "the retirement met a spent budget");
 }
 
 #[test]

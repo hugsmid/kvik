@@ -267,9 +267,12 @@ fn model_config(config: &StoreConfig) -> Result<km::engine::Config> {
         series_ceiling: config.limits.series_ceiling as usize,
         low_mark: config.limits.disk_low.bytes,
         critical_mark: config.limits.disk_critical,
-        seal_interval: dur_nanos(config.log.seal_interval)?,
-        future_tolerance: dur_nanos(config.limits.future_tolerance)?,
-        lateness_bound: dur_nanos(config.limits.default_lateness_bound)?,
+        seal_interval: dur_nanos(config.log.seal_interval, "log.seal_interval")?,
+        future_tolerance: dur_nanos(config.limits.future_tolerance, "limits.future_tolerance")?,
+        lateness_bound: dur_nanos(
+            config.limits.default_lateness_bound,
+            "limits.default_lateness_bound",
+        )?,
         site_zone: config.time_zone.clone(),
         repair: repair::model_repair(&config.repair)?,
         ..km::engine::Config::default()
@@ -1052,6 +1055,7 @@ impl Slot {
         {
             return Ok(*id);
         }
+        crate::rules::funnel_parameters(&funnel)?;
         let registry = self.model.registry().map_err(convert::error)?;
         let (selection, pattern_set) = match &funnel.series {
             Select::All => (Selection::All, None),
@@ -1071,23 +1075,6 @@ impl Slot {
                 (Selection::Series(set.clone()), Some(set))
             }
         };
-        // What the model does not support, before anything is recorded.
-        match (&funnel.operator, &funnel.condition) {
-            (Some(_), None) => {
-                return Err(Error::NotSupportedYet(
-                    "a funnel with an operator but no condition",
-                ));
-            }
-            (Some(_), Some(Condition::HeldFor { .. })) => {
-                return Err(Error::NotSupportedYet(
-                    "a held-for condition over an operator",
-                ));
-            }
-            (Some(op), Some(_)) if op.width.is_zero() => {
-                return Err(Error::Route("the window width is zero".into()));
-            }
-            _ => {}
-        }
         let single = match &selection {
             Selection::Series(set) if set.len() == 1 => set.iter().next().copied(),
             _ => None,
@@ -1100,23 +1087,16 @@ impl Slot {
                     Error::Route("a condition funnel selects exactly one series".into())
                 })?;
                 Some(match c {
-                    Condition::Threshold { on, clear } => {
-                        if clear > on {
-                            return Err(Error::Route(
-                                "the clear level is above the activation level".into(),
-                            ));
-                        }
-                        km::condition::Condition::Threshold {
-                            on: *on,
-                            clear: *clear,
-                        }
-                    }
+                    Condition::Threshold { on, clear } => km::condition::Condition::Threshold {
+                        on: *on,
+                        clear: *clear,
+                    },
                     Condition::OnChange { deadband } => km::condition::Condition::OnChange {
                         deadband: *deadband,
                     },
                     Condition::HeldFor { above, n } => km::condition::Condition::HeldFor {
                         above: *above,
-                        n: dur_nanos(*n)?,
+                        n: dur_nanos(*n, "n")?,
                     },
                     Condition::StaleFor { n } => {
                         let staleness =
@@ -1125,7 +1105,7 @@ impl Slot {
                             })?;
                         km::condition::Condition::StaleFor {
                             staleness,
-                            n: dur_nanos(*n)?,
+                            n: dur_nanos(*n, "n")?,
                         }
                     }
                 })
@@ -1135,7 +1115,7 @@ impl Slot {
             None => None,
             Some(op) => Some(km::engine::Operator {
                 aggregate: convert::aggregate(&op.aggregate, spec)?,
-                width: dur_nanos(op.width)?,
+                width: dur_nanos(op.width, "width")?,
             }),
         };
         let c = self.consumers.get_mut(name).ok_or(Error::Closed)?;
@@ -1422,7 +1402,7 @@ impl Slot {
             DeliveryId::Condition { funnel, sequence } => km::engine::DeliveryId::Timer {
                 generation: self.model.disk.generation,
                 funnel: km::engine::FunnelId(funnel.0),
-                sequence: sequence + self.sequence_base(name, funnel.0),
+                sequence: sequence.saturating_add(self.sequence_base(name, funnel.0)),
             },
             DeliveryId::GenerationChanged => km::engine::DeliveryId::GenerationChanged,
             DeliveryId::Transition(t) => return self.confirm_transition(name, &t),
@@ -1552,8 +1532,8 @@ impl Slot {
                 ..
             } => {
                 let (d, phase, t) = (
-                    i128::from(dur_nanos(*d)?),
-                    i128::from(dur_nanos(*phase)?),
+                    i128::from(dur_nanos(*d, "kind")?),
+                    i128::from(dur_nanos(*phase, "kind")?),
                     i128::from(nanos(t)),
                 );
                 let start = (t - phase).div_euclid(d) * d + phase;

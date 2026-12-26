@@ -6,6 +6,7 @@ use crate::image::read_with_stats;
 use crate::record::{Body, Publish, Record, is_canonical, record_type};
 use crate::residence::{RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence};
 use crate::tier::{CopyVerified, DeepCopy, TierGone};
+use crate::withdrawn::SegmentWithdrawn;
 
 /// Feeds `data` to the manifest reader and to each record decoder, and checks what they report. Panics only if a
 /// check fails (a bug); never for any input.
@@ -67,6 +68,7 @@ pub fn decode_all(data: &[u8]) {
         record_type::RESIDENCE,
         record_type::TIER_MOVE,
         record_type::TIER_GONE,
+        record_type::SEGMENT_WITHDRAWN,
         0x50,
     ] {
         for skippable in [false, true] {
@@ -86,6 +88,15 @@ pub fn decode_all(data: &[u8]) {
             Residence::from_body(&v.to_body()),
             Some(Ok(v)),
             "a residence record round-trips"
+        );
+    }
+    if let Ok(r) = Record::decode(record_type::SEGMENT_WITHDRAWN, false, data)
+        && let Some(Ok(w)) = SegmentWithdrawn::from_body(&r.body)
+    {
+        assert_eq!(
+            SegmentWithdrawn::from_body(&w.to_body()),
+            Some(Ok(w)),
+            "a segment withdrawn record round-trips"
         );
     }
     if let Ok(d) = FileDescription::decode(data) {

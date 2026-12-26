@@ -4,6 +4,8 @@
 
 #[path = "pacing/harness.rs"]
 mod harness;
+#[path = "pacing/home.rs"]
+mod home;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -269,7 +271,8 @@ fn slow_devices_keep_the_ceiling_of_the_fixed_schedule() {
     for d in [1_250 * US, 5 * MS, 10 * MS] {
         let s = saturated(Setup::base(), 40, |_| d);
         assert_eq!(s.w.sync_interval(), CEILING, "sync {d:?}");
-        let gaps: Vec<_> = s.starts[BURST + 2..]
+        // The refill during a 5 ms sync is half of one, so the burst lasts twice its number.
+        let gaps: Vec<_> = s.starts[2 * BURST..]
             .windows(2)
             .map(|p| p[1] - p[0])
             .collect();
@@ -367,18 +370,20 @@ fn a_fault_during_a_budget_hold_ends_it_and_counts_its_time() {
 }
 
 #[test]
-fn after_a_quiet_period_exactly_four_batch_syncs_start_back_to_back() {
+fn after_a_quiet_period_exactly_the_burst_starts_back_to_back() {
     let mut s = Sim::new(Setup::base());
     let mut at = START;
-    for k in 0..5 {
+    for k in 0..BURST + 1 {
         s.push();
         s.turn(at, FAST);
         at += FAST;
-        assert_eq!(s.starts.len(), (k + 1).min(4), "call {k}");
+        assert_eq!(s.starts.len(), (k + 1).min(BURST), "call {k}");
     }
     assert_eq!(
         s.starts,
-        (0..4).map(|k| START + FAST * k).collect::<Vec<_>>()
+        (0..BURST)
+            .map(|k| START + FAST * k as u32)
+            .collect::<Vec<_>>()
     );
 }
 

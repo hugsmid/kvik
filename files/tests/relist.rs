@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use kvik_files::appender::{AppendError, Appender, Opened};
 use kvik_files::catalogue::{Catalogue, CatalogueError, RestoredLoss};
-use kvik_files::compaction::Breach;
+use kvik_files::compaction::{Breach, Change, JudgedCatalogue};
 use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::layout::CompactedLayout;
@@ -177,6 +177,25 @@ fn a_retired_lost_file_is_listed_again_by_a_publish_that_retires_nothing() {
             .any(|(k, seen)| k == Corruption::File { file: f, epoch: 5 } && !seen),
         "the alert outlives the repair (Q-240)"
     );
+}
+
+#[test]
+fn the_verdict_kept_over_a_file_listed_again_equals_the_full_judge_after_every_record() {
+    let mut carried = records(bodies());
+    // A trusted listing retires the inputs of the output it lists.
+    for r in &mut carried[LISTED as usize - 1..] {
+        r.old_epoch = Some(r.epoch);
+    }
+    for history in [records(bodies()), carried] {
+        let mut j = JudgedCatalogue::new(Catalogue::new());
+        for r in &history {
+            let change = j.apply(r).unwrap();
+            assert_eq!(r.epoch == LISTED, change == Change::JudgedInFull);
+            let whole = JudgedCatalogue::new(j.catalogue().clone());
+            assert!(j == whole, "after epoch {}", r.epoch);
+        }
+        assert!(j.catalogue().file(comp_ref(102)).unwrap().is_live());
+    }
 }
 
 #[test]
@@ -642,6 +661,15 @@ fn a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored() {
         assert!(!c.is_lost_file(comp_ref(102)));
         assert!(restored(&c).is_empty());
     }
+}
+
+#[test]
+fn a_loss_whose_file_is_back_is_offered_as_restored_only_while_its_hot_copy_has_no_open_finding() {
+    let offered = |more| !restored(&replay(LISTED, more).unwrap()).is_empty();
+    let cleared = || from_copy(comp_ref(102), QUARANTINED);
+    assert!(!offered(vec![]));
+    assert!(offered(vec![cleared()]));
+    assert!(!offered(vec![cleared(), quarantined(&merged())]));
 }
 
 /// The clearing outlives the listing it was written for: with that listing damaged, it shows nothing about a publish

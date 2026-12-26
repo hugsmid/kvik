@@ -20,6 +20,7 @@ mod cold;
 mod loss;
 mod relist;
 mod restate;
+mod withdrawn;
 use cold::check_gone;
 
 pub use loss::{Closing, LogRecord, Loss, LostFile};
@@ -33,6 +34,7 @@ use crate::record::{Body, Rebuild, Record, RecordError, record_type};
 use crate::residence::Residence;
 use crate::restore::RestoreRecord;
 use crate::tier::{CopyVerified, DeepCopy, TierGone};
+use crate::withdrawn::SegmentWithdrawn;
 
 /// A storage tier (`spec.md` §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,6 +57,8 @@ pub struct FileEntry {
     pub published: Option<u64>,
     /// The epoch of the record that retired it.
     pub retired: Option<u64>,
+    /// The epoch of the record that withdrew it, a log segment whose every position recorded losses hold (`0x2B`).
+    pub withdrawn: Option<u64>,
     /// Where it is: published or listed on hot, moved by a residence record (`0x29` values 2 and 3).
     pub tier: Tier,
     /// The tiers where a copy is verified; cold stays marked while the file resides there (Q-10002). A rebuild record
@@ -73,14 +77,16 @@ pub struct FileEntry {
 
 impl FileEntry {
     /// Whether the file is listed at `epoch`: published at or before it (or by no record of this manifest), and
-    /// not retired at or before it.
+    /// neither retired nor withdrawn at or before it.
     pub fn live_at(&self, epoch: u64) -> bool {
-        self.published.is_none_or(|p| p <= epoch) && self.retired.is_none_or(|r| r > epoch)
+        self.published.is_none_or(|p| p <= epoch)
+            && self.retired.is_none_or(|r| r > epoch)
+            && self.withdrawn.is_none_or(|w| w > epoch)
     }
 
     /// Whether it is live after the last record.
     pub fn is_live(&self) -> bool {
-        self.retired.is_none()
+        self.retired.is_none() && self.withdrawn.is_none()
     }
 }
 
@@ -103,6 +109,14 @@ pub enum CatalogueError {
     /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow (self-repair A2.4).
     #[error("rebuild in place of {file:?}: {why}")]
     Restated {
+        /// The file.
+        file: FileRef,
+        /// Why.
+        why: &'static str,
+    },
+    /// A segment-withdrawn record (`0x2B`) that its segment does not allow, or a later record naming that segment.
+    #[error("withdrawal of {file:?}: {why}")]
+    Withdrawn {
         /// The file.
         file: FileRef,
         /// Why.
@@ -152,6 +166,8 @@ pub enum CatalogueError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
     files: BTreeMap<FileRef, FileEntry>,
+    /// Every input a file's description names, with that file; written by [`Catalogue::enter`] alone.
+    named_by: BTreeSet<(FileRef, FileRef)>,
     losses: BTreeMap<RecordPosition, Loss>,
     /// Acknowledged ranges by identity, also for losses not yet recorded (`spec.md` §8 Acknowledging a loss).
     acks: BTreeMap<RecordPosition, Vec<loss::Closing>>,
@@ -247,6 +263,10 @@ impl Catalogue {
                 last: self.last_epoch,
             });
         }
+        let trusted = unlisted_ok || r.old_epoch.is_some();
+        if !trusted {
+            self.check_none_withdrawn(&r.body)?;
+        }
         match &r.body {
             Body::Publish(p) => {
                 if let Some(l) = p
@@ -267,7 +287,6 @@ impl Catalogue {
                         file_id: e.file_id,
                     }));
                 }
-                let trusted = unlisted_ok || r.old_epoch.is_some();
                 self.check_publish(
                     &p.published,
                     &p.retired,
@@ -276,6 +295,9 @@ impl Catalogue {
             }
             Body::Sealed(s) => self.check_publish(s, &[], None),
             Body::Acknowledgement(a) => match &a.restated {
+                Some(rs) if self.is_withdrawn(rs.description.file_ref()) => {
+                    self.check_described(&rs.description)
+                }
                 Some(rs) => self.check_restated(rs, unlisted_ok),
                 None => Ok(()),
             },
@@ -301,13 +323,20 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
-                    return self.check_copy(&c);
+                    return if self.is_withdrawn(c.file.file_ref()) {
+                        self.check_described(&c.file)
+                    } else {
+                        self.check_copy(&c)
+                    };
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     return self.check_described(&q.file);
                 }
                 if let Some(Ok(g)) = TierGone::from_body(&r.body) {
                     return check_gone(r, &g);
+                }
+                if let Some(Ok(w)) = SegmentWithdrawn::from_body(&r.body) {
+                    return self.check_withdrawn(&w, trusted);
                 }
                 match Residence::from_body(&r.body) {
                     Some(Ok(v)) => self.check_residence(r, &v),
@@ -366,6 +395,9 @@ impl Catalogue {
                 if let Some(Ok(g)) = TierGone::from_body(&r.body) {
                     self.apply_gone(r.identity_epoch(), &g);
                 }
+                if let Some(Ok(w)) = SegmentWithdrawn::from_body(&r.body) {
+                    self.apply_withdrawn(r.epoch, &w);
+                }
             }
             Body::Publish(p) => {
                 self.apply_listing(r.epoch, p, unlisted_ok || r.old_epoch.is_some());
@@ -379,25 +411,18 @@ impl Catalogue {
                 }
                 for d in &p.published {
                     let t = self.placed_tier(d.file_ref());
-                    self.files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch), t));
+                    self.enter(d, Some(r.epoch), t);
                 }
                 for d in &p.retired {
                     let t = self.placed_tier(d.file_ref());
-                    let e = self
-                        .files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, None, t));
+                    let e = self.enter(d, None, t);
                     e.retired.get_or_insert(r.epoch);
                 }
             }
             Body::Sealed(s) => {
                 for d in s {
                     let t = self.placed_tier(d.file_ref());
-                    self.files
-                        .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch), t));
+                    self.enter(d, Some(r.epoch), t);
                 }
             }
             Body::LostRange(l) => self.record_loss(r.epoch, r.identity_epoch(), r.written_at, l),
@@ -434,6 +459,9 @@ impl Catalogue {
                 );
             }
         }
+        if unlisted_ok || r.old_epoch.is_some() {
+            self.strip_named(&r.body);
+        }
         self.last_epoch = r.epoch;
         self.generation = r.generation;
         Ok(())
@@ -455,6 +483,15 @@ impl Catalogue {
         }
     }
 
+    /// The entry of the file `d` describes, made if no record named it before.
+    fn enter(&mut self, d: &FileDescription, published: Option<u64>, tier: Tier) -> &mut FileEntry {
+        self.named_by
+            .extend(d.inputs.iter().map(|i| (*i, d.file_ref())));
+        self.files
+            .entry(d.file_ref())
+            .or_insert_with(|| entry(d, published, tier))
+    }
+
     /// A record naming a file must describe it as earlier records do.
     fn check_described(&self, d: &FileDescription) -> Result<(), CatalogueError> {
         match self.files.get(&d.file_ref()) {
@@ -467,10 +504,7 @@ impl Catalogue {
     /// (`spec.md` §7 Manifest, Q-295).
     fn apply_restore(&mut self, epoch: u64, written_at: i64, rr: RestoreRecord, carried: bool) {
         for f in &rr.files {
-            let e = self
-                .files
-                .entry(f.description.file_ref())
-                .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
+            let e = self.enter(&f.description, Some(epoch), Tier::Hot);
             e.tier = f.tier;
             e.restatement = e.restatement.max(f.copy.restatement);
             e.deep = Some(f.copy.clone());
@@ -486,6 +520,8 @@ impl Catalogue {
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);
         }
+        let log_seen = rr.log_loss_acks.iter().map(|id| Corruption::Loss(*id));
+        self.seen.extend(log_seen);
         for a in &rr.acknowledgements {
             self.record_ack(epoch, a, None, None);
         }
@@ -546,16 +582,13 @@ impl Catalogue {
                 });
             }
         }
-        for d in published {
+        for d in published.iter().filter(|d| d.kind == kind::COMPACTED) {
             let f = d.file_ref();
-            if let Some(o) = self.files.values().find(|e| {
-                e.is_live()
-                    && !retiring.contains(&e.description.file_ref())
-                    && e.description.inputs.contains(&f)
-                    && f.kind == kind::COMPACTED
+            if let Some(o) = self.naming(f).find(|o| {
+                !retiring.contains(o) && self.files.get(o).is_some_and(FileEntry::is_live)
             }) {
                 return Err(CatalogueError::InputStillLive {
-                    output: o.description.file_ref(),
+                    output: o,
                     input: f,
                 });
             }
@@ -566,6 +599,24 @@ impl Catalogue {
     /// Publish record field 3 of a compacted file, where a record gave it.
     pub fn layout(&self, f: FileRef) -> Option<&CompactedLayout> {
         self.layouts.get(&f)
+    }
+
+    /// The files whose descriptions name `f` as an input, live or retired, in order.
+    pub fn naming(&self, f: FileRef) -> impl Iterator<Item = FileRef> + '_ {
+        self.named_by
+            .range((f, FileRef::LEAST)..=(f, FileRef::GREATEST))
+            .map(|(_, by)| *by)
+    }
+
+    /// Every input of kind `k` with each file naming it, in order.
+    pub(crate) fn inputs_of_kind(
+        &self,
+        k: u8,
+    ) -> impl DoubleEndedIterator<Item = (FileRef, FileRef)> {
+        let (first, last) = ids_of(k);
+        self.named_by
+            .range((first, FileRef::LEAST)..=(last, FileRef::GREATEST))
+            .copied()
     }
 
     /// Every file a record names, by identity.
@@ -670,6 +721,11 @@ impl Catalogue {
         self.left_out.get(&(g, file_id)).copied()
     }
 
+    /// Every log segment compactions left positions out of, as `(generation, file_id)`, with how many.
+    pub fn left_out_segments(&self) -> impl Iterator<Item = ((u32, u64), u64)> + '_ {
+        self.left_out.iter().map(|(s, n)| (*s, *n))
+    }
+
     /// The wall time of the quarantine, lost-range or rebuild record of identity epoch `epoch`.
     pub fn found_at(&self, epoch: u64) -> Option<i64> {
         self.found_at.get(&epoch).copied()
@@ -689,15 +745,13 @@ impl Catalogue {
     /// rebuild record's floor gives; the next id is above it and above the local names and the mark (`format.md`
     /// A.12).
     pub fn id_floor(&self, k: u8) -> u64 {
-        let named = self
-            .files
-            .values()
-            .flat_map(|e| {
-                std::iter::once(e.description.file_ref())
-                    .chain(e.description.inputs.iter().copied())
-            })
-            .filter(|f| f.kind == k)
-            .map(|f| f.file_id);
+        let (first, last) = ids_of(k);
+        let listed = self.files.range(first..=last).next_back();
+        let input = self.inputs_of_kind(k).next_back();
+        let named = listed
+            .map(|(f, _)| f.file_id)
+            .into_iter()
+            .chain(input.map(|(i, _)| i.file_id));
         let lost = self
             .losses
             .values()
@@ -764,6 +818,16 @@ impl Catalogue {
     }
 }
 
+fn ids_of(kind: u8) -> (FileRef, FileRef) {
+    (
+        FileRef { kind, file_id: 0 },
+        FileRef {
+            kind,
+            file_id: u64::MAX,
+        },
+    )
+}
+
 fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {
     RestoreRecord::from_body(b)
         .unwrap_or(Err(RecordError::Invalid("not a restore record")))
@@ -775,6 +839,7 @@ fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
         description: d.clone(),
         published,
         retired: None,
+        withdrawn: None,
         tier,
         verified: BTreeSet::new(),
         deep: None,

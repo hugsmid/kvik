@@ -489,11 +489,13 @@ fn merged_uncapped(w: &World, period: (i64, u64)) -> BTreeMap<crate::set::Key, c
     crate::set::visible(&next, &out).unwrap()
 }
 
-/// Q-3135: `n` partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the
-/// visible state one uncapped merge gives, in one part, and T1.
+fn year(r: &PartRef) -> bool {
+    r.period_len == (364 * DAY) as u64
+}
+
+/// `n` partial parts of a settled 52-week period merge as [`capped`] says.
 fn merges_in_capped_batches_to_the_uncapped_result(n: i64) {
-    let mut w = partial_parts_of_a_year(n);
-    let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
+    let w = partial_parts_of_a_year(n);
     assert_eq!(
         w.files
             .as_ref()
@@ -505,29 +507,31 @@ fn merges_in_capped_batches_to_the_uncapped_result(n: i64) {
             .count(),
         usize::try_from(n).unwrap()
     );
+    capped(w);
+}
+
+/// Q-3135: the parts of the settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the visible
+/// state one uncapped merge gives, in one part, and T1. The inputs of each merge.
+fn capped(mut w: World) -> Vec<Vec<u64>> {
     let uncapped = merged_uncapped(&w, (4 * DAY, (364 * DAY) as u64));
     let (wall, now) = (w.wall, w.now);
     let f = w.files.as_mut().unwrap();
-    let mut widest = 0;
-    let mut merges = 0;
+    let mut merges = Vec::new();
     loop {
-        widest = widest.max(
-            crate::set::plan(f.root(), wall, &POLICY)
-                .first()
-                .map_or(0, |p| p.inputs.len()),
-        );
+        let plans = crate::set::plan(f.root(), wall, &POLICY);
         let Some(mut m) = f.begin_merge(wall, &POLICY, wall).unwrap() else {
             break;
         };
         while !f.merge_unit(&mut m, |_| Some(params()), 64).unwrap() {}
         assert!(f.finish_merge(m, |_| Some(params()), now).unwrap());
-        merges += 1;
+        merges.push(plans[0].inputs.clone());
     }
+    let widest = merges.iter().map(Vec::len).max().unwrap();
     assert!(
         widest <= MERGE_INPUTS,
         "a merge planned {widest} inputs, above {MERGE_INPUTS}"
     );
-    assert!(merges >= 2, "merged in batches: {merges}");
+    assert!(merges.len() >= 2, "merged in batches: {merges:?}");
     let parts: Vec<Part> = f
         .read_parts()
         .into_iter()
@@ -536,6 +540,45 @@ fn merges_in_capped_batches_to_the_uncapped_result(n: i64) {
     assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), uncapped);
     assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
     w.check();
+    merges
+}
+
+/// Q-12768: late facts over the days of one large part, each checkpoint's over the last's too, merge among themselves
+/// first, the large part once at the end.
+#[test]
+fn late_parts_over_a_large_part_merge_first_without_it_to_the_uncapped_result() {
+    let mut w = partial_parts_of_walks(&[340]);
+    let base = *w
+        .files
+        .as_ref()
+        .unwrap()
+        .root()
+        .parts
+        .iter()
+        .find(|r| year(r))
+        .unwrap();
+    for i in 0..70 {
+        let at = |k: i64| (10 + i / 2) * DAY + k * 3 * 3_600 * S;
+        let facts: Vec<_> = (0..6)
+            .map(|k| {
+                (
+                    k as u64 % 3,
+                    at(k),
+                    (k != 5).then_some((1_000 * i + k) as f64),
+                )
+            })
+            .collect();
+        w.append(&facts);
+        w.sync();
+        w.checkpoint().unwrap();
+    }
+    let merges = capped(w);
+    let (last, first) = merges.split_last().unwrap();
+    assert!(last.contains(&base.file_id));
+    assert!(
+        first.iter().all(|m| !m.contains(&base.file_id)),
+        "{merges:?}"
+    );
 }
 
 #[test]

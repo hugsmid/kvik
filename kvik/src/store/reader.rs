@@ -43,30 +43,7 @@ impl Reader {
     /// directory on `config.env`'s file system, in this process or another.
     pub fn open(mut config: ReaderConfig) -> Result<Reader, OpenError> {
         config.env = config.env.of_store(&config.dir);
-        if config.cut_max_age.is_zero() {
-            return Err(OpenError::Config {
-                key: "cut_max_age",
-                reason: "must be above zero".into(),
-            });
-        }
-        if !(1..=crate::config::MAX_QUERY_SLOTS).contains(&config.query_slots) {
-            return Err(OpenError::Config {
-                key: "query_slots",
-                reason: "1 to 1,024".into(),
-            });
-        }
-        if config.max_scan == Some(0) {
-            return Err(OpenError::Config {
-                key: "max_scan",
-                reason: "must be above zero".into(),
-            });
-        }
-        if config.memory < durable::LEAST_MEMORY {
-            return Err(OpenError::Config {
-                key: "memory",
-                reason: "must be at least 32 MiB".into(),
-            });
-        }
+        config.validate()?;
         let inner = match config.backend {
             Backend::Model => {
                 ReaderInner::Model(backend::find(&config.dir).map_err(|e| e.open(&config.dir))?)
@@ -207,7 +184,11 @@ impl Reader {
                         })
                         .map_err(|e| e.query())
                     },
-                    |r| r.with_latest(|v| r.position_at(v, before).map(crate::durable::index_pos)),
+                    |r| {
+                        r.with_latest_again(|v| {
+                            r.position_at(v, before).map(crate::durable::index_pos)
+                        })
+                    },
                 )?
             }
         };

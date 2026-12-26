@@ -37,7 +37,8 @@ struct Met<'a> {
     file_id: u64,
     generation: u32,
     region: &'a InvalidRegion,
-    /// In a generation before the mark's, the last sequence it can have lost, where one is known.
+    /// The last sequence it can have lost, where the next batch read, in any segment, or in a generation before the
+    /// mark's the segment's end gives one.
     through: Option<u64>,
 }
 
@@ -94,10 +95,7 @@ impl Finder {
                     region,
                     through,
                 } => {
-                    let earlier = through.is_some() || *generation < durable.generation;
-                    let next = next_of(&events[i + 1..], *generation)
-                        .filter(|_| earlier)
-                        .map(|s| s.saturating_sub(1));
+                    let next = next_of(&events[i + 1..], *generation).map(|s| s.saturating_sub(1));
                     let met = Met {
                         file_id: *file_id,
                         generation: *generation,
@@ -155,9 +153,9 @@ impl Finder {
 
     /// A region below the mark: the positions of its segment's generation from the last batch before it to the next
     /// batch after it are lost (spec §3 Recovery rule 2), with the identity the next start records them under. With no
-    /// batch after it in its segment, the flag is set and the range ends at the mark's last position or, in a
-    /// generation before the mark's, at the last one the region can have lost (spec §8 Restore), else its first
-    /// (Q-13337).
+    /// batch after it in its segment, the flag is set and the range ends before the next batch read (Q-937), else at
+    /// the mark's last position or, in a generation before the mark's, at the last one the region can have lost
+    /// (spec §8 Restore), else its first (Q-13337).
     fn corruption(&mut self, met: Met<'_>, durable: LogPos) -> Option<(Find, bool)> {
         let Met {
             file_id,
@@ -342,7 +340,8 @@ impl Finder {
             );
         }
         let mut out = fold_recorded(out.into_values().collect());
-        merge(&mut out, self.found.iter().cloned(), &identities(recorded));
+        let found = self.regions.unrecorded_finds(&self.found, recorded);
+        merge(&mut out, found, &identities(recorded));
         out
     }
 }

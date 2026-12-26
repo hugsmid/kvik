@@ -53,7 +53,9 @@ that `record-lost` judges again under the writer (it cannot see the chunk job or
 same flags would do now, short of its device read-back and of whether the store can be written at all: the file it would record, or the refusal and the file that holds the range. With `--abandon-sources`
 both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
 position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
-configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
+configuration; abandoned segments are released under the owner's `log.release_after` after its next start. In a store
+with a backup `record-lost` is refused, since a copy may still come and the command attaches no bucket: the application
+records the loss after an attach (`LostRefusal::Backup` in `docs/api.md`, Q-13259). `lost-check` does not see this.
 
 `restore` restores a store from its S3-compatible bucket into the store directory (`Store::restore_in`,
 `docs/api.md` Restore); `--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file
@@ -152,10 +154,12 @@ same commands without `--drill` bring the store back.
   the reasons. A stale, absent or partial status file fails nothing by itself, so check the age where a stopped writer
   matters. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
-  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, and
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, as do
+  `InService` (the directory holds a restored store that has been opened for writing since: nothing was changed) and
+  `InsideStore` (it lies inside another store's directory: nothing was created), and
   refused credentials, a wrong region or a missing bucket need the setting the `next:` line names. Also a restore or
   drill that ended without every file of the backup: the `lost` lines on stdout name the positions, and running it
-  again gives the same answer.
+  again gives the same answer, for a full restore until its store is opened for writing.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
   For `restore` also: a credential or the region is missing, or the bucket, endpoint or key file is unusable; nothing
   was contacted or written.
@@ -163,6 +167,7 @@ same commands without `--drill` bring the store back.
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
 - `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
-  `restore`, the directory is locked or the bucket could not be reached for now, and running it again resumes it. For a read, nothing was
+  `restore`, another process holds the directory (another restore: wait for it or stop it; a store in use: leave it and
+  give another directory) or the bucket could not be reached for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.

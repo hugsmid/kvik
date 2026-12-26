@@ -23,6 +23,7 @@ use kvik_log::facts::{
 };
 
 use kvik_log::writer::Position as LogPos;
+use kvik_model::types::in_order_until;
 
 use crate::durable::history::{Facts, History, Key, Known, Reference, span_of};
 use crate::durable::index::{Index, quality_in};
@@ -175,7 +176,7 @@ impl Decider {
     /// with its first and last positions once acknowledged, and `next` the call after them; `fresh` the ranges found
     /// lost since. The calls seen acknowledged stop at the first still pending, so they are always a prefix; they
     /// are returned and need no tracking. A call seen acknowledged inside a lost range, or a find that grew the
-    /// regions found (Q-943), forgets what the log shows, once. No range's bounds are trusted (Q-937).
+    /// regions found (Q-943), forgets what the log shows, once, whatever the range's bounds.
     pub(crate) fn settle(
         &mut self,
         acks: impl IntoIterator<Item = (u64, Option<(LogPos, LogPos)>)>,
@@ -250,7 +251,7 @@ impl Decider {
             unread,
         };
         // The highest reference for which the clause fails; none when `t + 2S` overflows, and then it never holds.
-        let Some(fails) = t.checked_add(staleness.saturating_mul(2)) else {
+        let Some(fails) = in_order_until(t, staleness) else {
             return unchanged(false);
         };
         let floor = fails.saturating_add(1);
@@ -480,7 +481,8 @@ impl Decider {
             let id = r.series.0;
             let out_of_order = match d.staleness {
                 Some(st) if observed && !future && clock.synced => {
-                    let needs = |rf: i64| r.t.0 < rf.saturating_sub(st.saturating_mul(2));
+                    let until = in_order_until(r.t.0, st);
+                    let needs = |rf: i64| until.is_some_and(|u| u < rf);
                     let in_call = batch_reference.get(&id).filter(|_| series_in_batch);
                     let state = references
                         .get(&id)

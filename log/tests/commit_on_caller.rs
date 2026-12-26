@@ -721,8 +721,9 @@ fn a_failed_sync_on_a_callers_turn_fails_its_batch_and_turns_the_store_read_only
 
 #[test]
 fn every_acknowledged_call_survives_a_crash_at_each_operation_in_both_modes() {
+    const LAST: usize = 89;
     for caller in [false, true] {
-        for n in 0..60 {
+        for n in 0..=LAST {
             let fs = MemFs::new();
             let clock = Arc::new(Manual::default());
             let log = start_on(Arc::new(fs.clone()), cfg(caller), clock.clone());
@@ -739,6 +740,10 @@ fn every_acknowledged_call_survives_a_crash_at_each_operation_in_both_modes() {
                 }
             }
             let _ = log.shutdown();
+            assert!(
+                n < LAST || !fs.crashed(),
+                "caller mode {caller}: the counts end before the last operation"
+            );
             fs.restart();
             let store = StoreDir::open(Arc::new(fs.clone()), Path::new("store"), None).unwrap();
             let w = LogWriter::open(store, cfg(caller), Some([5; 16]), Duration::ZERO, T0).unwrap();

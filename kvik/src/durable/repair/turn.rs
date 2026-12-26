@@ -68,6 +68,12 @@ impl Turn {
         }
     }
 
+    /// Whether the last step met the manifest held; the next turn is then not put off for it.
+    #[cfg(test)]
+    pub(crate) fn take_busy(&mut self) -> bool {
+        std::mem::take(&mut self.busy)
+    }
+
     /// The identities a step may close now, from the records and `repair_done`'s notes only.
     fn look(&self) -> BTreeSet<Position> {
         let Some(r) = self.reports.get() else {

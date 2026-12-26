@@ -159,9 +159,9 @@ fn a_position_in_a_withheld_range_is_reported() {
     assert!(after(&c, &|_| true, lost(6, 9)).is_empty());
 }
 
-/// Q-12878: live files serve the whole range by the time a loss is restored; only these two states keep it.
+/// Q-12878, Q-13862: live files serve the whole range by the time a loss is restored, and may once one was closed.
 #[test]
-fn a_restored_loss_that_is_served_whole_stays_listed_with_its_whole_range() {
+fn a_restored_or_closed_loss_that_is_served_whole_stays_listed_with_its_whole_range() {
     let at = |state, first, last| {
         let l = LossReport {
             state: Some(state),
@@ -179,7 +179,9 @@ fn a_restored_loss_that_is_served_whole_stays_listed_with_its_whole_range() {
         }
     }
     for s in [Closed::Operator, Closed::ResendEnded] {
-        assert!(at(LossState::Closed(s), 2, 6).is_empty(), "{s:?}");
+        let v = at(LossState::Closed(s), 2, 6);
+        let whole = (Some(Position::new(0, 2)), Some(Position::new(0, 6)));
+        assert_eq!((v.len(), (v[0].first, v[0].last)), (1, whole), "{s:?}");
     }
     assert!(at(LossState::AwaitingOperator, 2, 6).is_empty());
 }

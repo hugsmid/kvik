@@ -304,6 +304,9 @@ impl Job {
             return Some(RETRY);
         }
         self.due_by_positions(st, synced, now);
+        if self.dirty.take_relist_due() {
+            st.due = Some(now);
+        }
         let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
         let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
         if works && let Some(wait) = work::capped(&mut st.recent, now, next) {

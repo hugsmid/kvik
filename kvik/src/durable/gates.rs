@@ -52,13 +52,16 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
     let window = match &gate.input.window {
         None => None,
         Some(w) => {
+            if let Some(s) = series {
+                convert::aggregate(&w.aggregate, Some(&s.spec))?;
+            }
             let (aggregate, state) = aggregate_code(&w.aggregate, series.map(|s| &s.spec))?;
             Some(GateWindow {
-                width: ns(w.width)?,
+                width: ns(w.width, "window width")?,
                 aggregate,
                 state,
                 min_coverage: w.min_coverage,
-                cadence: ns(w.cadence)?,
+                cadence: ns(w.cadence, "window cadence")?,
             })
         }
     };
@@ -69,8 +72,8 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
                     Ok(GateLevel {
                         at: l.at,
                         clear: l.clear,
-                        hold_up: ns(l.hold_up)?,
-                        hold_down: ns(l.hold_down)?,
+                        hold_up: ns(l.hold_up, "hold_up")?,
+                        hold_down: ns(l.hold_down, "hold_down")?,
                     })
                 })
                 .collect::<Result<_, Error>>()?,
@@ -99,8 +102,8 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
                     })
                 })
                 .collect::<Result<_, Error>>()?,
-            hold_on: ns(*hold_on)?,
-            hold_off: ns(*hold_off)?,
+            hold_on: ns(*hold_on, "hold_on")?,
+            hold_off: ns(*hold_off, "hold_off")?,
         },
         GateKind::Change { deadband } => EntryKind::Change {
             deadband: *deadband,
@@ -111,7 +114,7 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
         selector,
         window,
         kind,
-        stale_after: gate.stale_after.map(ns).transpose()?,
+        stale_after: gate.stale_after.map(|d| ns(d, "stale_after")).transpose()?,
     })
 }
 

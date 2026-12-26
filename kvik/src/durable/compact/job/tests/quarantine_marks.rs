@@ -41,8 +41,7 @@ fn a_quarantined_segment_marks_no_compacted_file() {
     let r = listed_store("marks-segment");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let seg = live_of(&r, &w, kind::LOG_SEGMENT);
     quarantine(&slot, &seg, QReason::DamagedOnHot);
     assert!(
@@ -59,8 +58,7 @@ fn a_bucket_loss_finding_marks_no_local_damage() {
     let r = listed_store("marks-bucket");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = live_of(&r, &w, kind::COMPACTED);
     quarantine(&slot, &f, QReason::LostInBucket);
     assert_eq!(marked_after_quarantine(&job, &slot), vec![]);
@@ -72,8 +70,7 @@ fn a_compacted_file_damaged_on_hot_is_marked_under_its_generation_and_id() {
     let r = listed_store("marks-hot");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = live_of(&r, &w, kind::COMPACTED);
     quarantine(&slot, &f, QReason::LostInBucket);
     quarantine(&slot, &f, QReason::DamagedOnHot);
@@ -89,8 +86,7 @@ fn a_live_segment_and_a_live_compacted_file_can_share_a_file_id() {
     let r = listed_store("marks-alias");
     let w = r.open(Job::ListOnly);
     let (mut job, _slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let c = r.catalogue(&w.store_id);
     let ids = |k| -> BTreeSet<u64> {
         c.live()
@@ -111,8 +107,7 @@ fn a_bucket_loss_finding_offers_no_repair() {
     let r = listed_store("repair-bucket");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = live_of(&r, &w, kind::COMPACTED);
     quarantine(&slot, &f, QReason::LostInBucket);
     let c = r.catalogue(&w.store_id);
@@ -136,8 +131,7 @@ fn a_mark_on_a_file_with_only_a_bucket_finding_is_recorded() {
     let r = listed_store("marks-recorded");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = live_of(&r, &w, kind::COMPACTED);
     quarantine(&slot, &f, QReason::LostInBucket);
     job.latch
@@ -155,8 +149,7 @@ fn a_file_marked_in_this_run_is_held_and_offered_a_repair_before_its_record() {
     let r = listed_store("marks-in-run");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
-    to_publish(&r, &mut job);
-    job.step();
+    publish(&r, &mut job);
     let f = live_of(&r, &w, kind::COMPACTED);
     job.latch
         .mark_damaged((f.generation, f.file_id), "found".into());

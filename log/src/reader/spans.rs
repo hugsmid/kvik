@@ -2,7 +2,7 @@
 //! times, taken from their segment indexes (`format.md` A.8). It may choose a segment too many, never one too few: an
 //! index that does not read leaves its segment chosen for every range. It reads no files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
 use super::Position;
@@ -10,16 +10,18 @@ use super::lookup::Wanted;
 use crate::body::IndexRecord;
 use crate::name::SegmentName;
 
+mod holes;
 #[cfg(test)]
 mod tests;
+pub(super) use holes::Hole;
 
 /// The most bytes a reader's summary takes, of its [`super::LOOKUP_CACHE_BYTES`].
 pub(super) const SPANS_BYTES: usize = 4 << 20;
 
 /// The slots of a block at first; doubled to fit.
 const BLOCK_LEN: u32 = 256;
-/// What an entry of a `BTreeSet<u32>` is counted as: above its share of a node filled in ascending order.
-const OPAQUE_BYTES: usize = 24;
+/// What an entry of a map or set by slot is counted as: above its share of a node filled in ascending order.
+const ENTRY_BYTES: usize = 24;
 /// Above this many wanted ranges, a block's series are merged with them rather than searched for each.
 const SEARCHED: usize = 16;
 const NANOS: i64 = 1_000_000_000;
@@ -36,9 +38,14 @@ pub(super) struct SealedSpans {
     /// A multiple of `run_len`.
     block_len: u32,
     /// Live slots whose index does not read.
-    opaque: BTreeSet<u32>,
+    opaque: BTreeMap<u32, Ends>,
+    /// Live slots whose segment vanished ([`SealedSpans::forget`]).
+    gone: BTreeSet<u32>,
+    /// Gaps in the positions between neighbours, not yet explained for good.
+    holes: Vec<Hole>,
     /// Slots below were released.
     live_from: u32,
+    /// The last slot whose segment is present.
     end: Option<End>,
     /// Whether a slot with a known commit time was taken; until then `bases` are placeholders (Q-12827).
     dated: bool,
@@ -56,12 +63,19 @@ struct Extent {
     count: u32,
 }
 
-/// The last slot's segment; its last sequence is unknown if its index does not read.
+/// The last slot's segment; its last sequence is unknown if its trailer does not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct End {
-    generation: u32,
-    file_id: u64,
-    last_sequence: Option<u64>,
+pub(super) struct End {
+    pub(super) generation: u32,
+    pub(super) file_id: u64,
+    pub(super) last_sequence: Option<u64>,
+}
+
+/// Which ends of an opaque slot's positions its neighbours were judged against.
+#[derive(Clone, Copy, Debug)]
+struct Ends {
+    base: bool,
+    last: bool,
 }
 
 #[derive(Debug)]
@@ -166,33 +180,53 @@ fn clamp(secs: i64) -> i32 {
 pub(super) struct Sealed<'a> {
     pub(super) generation: u32,
     pub(super) file_id: u64,
+    /// 0 if its header does not give one.
     pub(super) base_sequence: u64,
+    /// `None` if its trailer does not read.
+    pub(super) last_sequence: Option<u64>,
     /// `None` if its index does not read.
     pub(super) read: Option<Read<'a>>,
 }
 
-/// What a sealed segment's trailer and index say.
+impl<'a> Sealed<'a> {
+    /// What it says, if its index may rule it out.
+    fn trusted(&self) -> Option<Read<'a>> {
+        self.read
+            .filter(|r| trusted(r.records) && self.last_sequence.is_some())
+    }
+}
+
+/// Whether index records may rule their segment out. One that ends before it begins may still meet a range in the
+/// walk's test, and records out of order would be searched and merged wrongly (Q-12826).
+pub(super) fn trusted(records: &[IndexRecord]) -> bool {
+    records.iter().all(|r| r.min_t <= r.max_t) && records.is_sorted_by_key(|r| r.series_id)
+}
+
+/// What a sealed segment's trailer and index say of its facts.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Read<'a> {
-    pub(super) last_sequence: u64,
     pub(super) first_commit_time: i64,
     /// Ascending by series id.
     pub(super) records: &'a [IndexRecord],
 }
 
-/// What became of a segment given to [`SealedSpans::push`].
+/// What became of a change to the summary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub(super) enum Pushed {
     Taken,
     /// Its file id is not above the last slot's; nothing changed.
     Refused,
-    /// The summary cannot take the segment within its bytes, and the caller is to drop it (Q-12829). Over its bytes, it
-    /// is still whole, the segment with it; with no slot number left, it is without the segment.
+    /// The summary does not fit in its bytes, and the caller is to drop it (Q-12829). Over them, it is still whole;
+    /// with no slot number or no room left, it is without the change.
     Full,
 }
 
 /// Where the last facts of a series at or before a time can be.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no read jumps to the last facts yet")
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
     /// No summarised segment holds one.
@@ -204,11 +238,12 @@ pub(super) enum Reach {
 }
 
 impl SealedSpans {
-    pub(super) fn new() -> Self {
-        Self::sized(SPANS_BYTES, 1, BLOCK_LEN)
+    /// An empty summary that is to stay within `cap` bytes.
+    pub(super) fn within(cap: usize) -> Self {
+        Self::sized(cap, 1, BLOCK_LEN)
     }
 
-    fn sized(cap: usize, run_len: u32, block_len: u32) -> Self {
+    pub(super) fn sized(cap: usize, run_len: u32, block_len: u32) -> Self {
         debug_assert!(run_len > 0 && block_len > 0 && block_len.is_multiple_of(run_len));
         SealedSpans {
             extents: Vec::new(),
@@ -216,7 +251,9 @@ impl SealedSpans {
             run_len,
             blocks: Vec::new(),
             block_len,
-            opaque: BTreeSet::new(),
+            opaque: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            holes: Vec::new(),
             live_from: 0,
             end: None,
             dated: false,
@@ -225,7 +262,18 @@ impl SealedSpans {
         }
     }
 
-    fn slots(&self) -> u32 {
+    /// The names of its slots alone.
+    pub(super) fn into_names(self) -> Self {
+        SealedSpans {
+            extents: self.extents,
+            gone: self.gone,
+            live_from: self.live_from,
+            ..Self::within(0)
+        }
+    }
+
+    /// How many slots there are, those that left included.
+    pub(super) fn slots(&self) -> u32 {
         self.extents.last().map_or(0, |e| e.slot + e.count)
     }
 
@@ -234,32 +282,27 @@ impl SealedSpans {
         self.extents.capacity() * size_of::<Extent>()
             + self.bases.capacity() * size_of::<i64>()
             + self.block_bytes()
-            + self.opaque.len() * OPAQUE_BYTES
+            + self.holes.capacity() * size_of::<Hole>()
+            + (self.opaque.len() + self.gone.len()) * ENTRY_BYTES
     }
 
     fn block_bytes(&self) -> usize {
         self.blocks.capacity() * size_of::<Block>() + self.spans * size_of::<SeriesSpan>()
     }
 
-    /// Appends a segment. [`SealedSpans::bytes`] is within the cap after `Taken`; during the call it may pass it by
-    /// the segment's records and one block's copy.
-    pub(super) fn push(&mut self, s: &Sealed<'_>) -> Pushed {
-        if self.end.is_some_and(|e| s.file_id <= e.file_id) {
+    /// Appends a segment. Before each step `room` is given the most bytes the summary holds during it, its copies
+    /// included, and answers whether they fit (L6); [`SealedSpans::bytes`] is within the cap after `Taken`.
+    pub(super) fn push(&mut self, s: &Sealed<'_>, room: &mut dyn FnMut(usize) -> bool) -> Pushed {
+        if self.last_id().is_some_and(|id| s.file_id <= id) {
             return Pushed::Refused;
         }
         let slot = self.slots();
-        if slot == u32::MAX {
+        let read = s.trusted();
+        if slot == u32::MAX || !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
             return Pushed::Full;
         }
         self.extend(slot, s);
-        // A record that ends before it begins may still meet a range in the walk's test, and records out of order would
-        // be merged wrongly: neither index is trusted to rule its segment out (Q-12826).
-        let read = s.read.filter(|r| {
-            r.records.iter().all(|r| r.min_t <= r.max_t)
-                && r.records.is_sorted_by_key(|r| r.series_id)
-        });
-        let run = (slot / self.run_len) as usize;
-        if run == self.bases.len() {
+        if (slot / self.run_len) as usize == self.bases.len() {
             let base = match read {
                 Some(r) => r.first_commit_time,
                 None => self.bases.last().copied().unwrap_or(0),
@@ -272,35 +315,80 @@ impl SealedSpans {
             self.blocks.push(Block::empty());
         }
         match read {
-            Some(r) => {
-                if !self.dated {
-                    self.dated = true;
-                    self.bases.fill(r.first_commit_time);
-                }
-                let base = self.bases[run];
-                let at = |sequence| Position {
-                    generation: s.generation,
-                    sequence,
-                };
-                let block = &mut self.blocks[(slot / self.block_len) as usize];
-                block.first = block.first.min(at(s.base_sequence));
-                block.last = block.last.max(at(r.last_sequence));
-                self.spans += absorb(
-                    &mut block.series,
-                    r.records.iter().map(|r| SeriesSpan::of(r, base)),
-                );
-            }
+            Some(r) => self.summarise(slot, s, &r),
             None => {
-                self.opaque.insert(slot);
+                let ends = Ends {
+                    base: s.base_sequence > 0,
+                    last: s.last_sequence.is_some(),
+                };
+                self.opaque.insert(slot, ends);
             }
+        }
+        if let Some(below) = self.end {
+            self.note(&below, s.generation, s.file_id, s.base_sequence);
         }
         self.end = Some(End {
             generation: s.generation,
             file_id: s.file_id,
-            last_sequence: s.read.map(|r| r.last_sequence),
+            last_sequence: s.last_sequence,
         });
+        self.settle(room)
+    }
+
+    /// Joins the records of the segment of `slot` to its block.
+    fn summarise(&mut self, slot: u32, s: &Sealed<'_>, r: &Read<'_>) {
+        if !self.dated {
+            self.dated = true;
+            self.bases.fill(r.first_commit_time);
+        }
+        let base = self.bases[(slot / self.run_len) as usize];
+        let at = |sequence| Position {
+            generation: s.generation,
+            sequence,
+        };
+        let block = &mut self.blocks[(slot / self.block_len) as usize];
+        block.first = block.first.min(at(s.base_sequence));
+        block.last = block.last.max(at(s.last_sequence.unwrap_or(u64::MAX)));
+        self.spans += absorb(
+            &mut block.series,
+            r.records.iter().map(|r| SeriesSpan::of(r, base)),
+        );
+    }
+
+    /// The most bytes held while `records` join the block of `slot`: a buffer that grows is held twice, and so is the
+    /// block's.
+    fn room_for(&self, slot: u32, records: &[IndexRecord]) -> usize {
+        let block = self.blocks.get((slot / self.block_len) as usize);
+        let series = block.map_or(&[][..], |b| &b.series[..]);
+        let copies = [
+            size_of_val(&self.extents[..]),
+            size_of_val(&self.bases[..]),
+            size_of_val(&self.blocks[..]),
+            size_of_val(&self.holes[..]),
+            absorbed(series, records.iter().map(|r| r.series_id)),
+        ];
+        self.bytes()
+            + growth(&self.extents)
+            + growth(&self.bases)
+            + growth(&self.blocks)
+            + growth(&self.holes)
+            + ENTRY_BYTES
+            + copies.into_iter().max().unwrap_or(0)
+    }
+
+    /// The most bytes held while the runs or the blocks are halved.
+    fn room_to_coarsen(&self) -> usize {
+        let runs = self.bases.len().div_ceil(2) * size_of::<i64>();
+        let pairs = self.blocks.as_chunks().0.iter();
+        let pair = pairs.map(|[a, b]| absorbed(&a.series, b.series.iter().map(|s| s.series_id)));
+        let blocks = self.blocks.len().div_ceil(2) * size_of::<Block>() + pair.max().unwrap_or(0);
+        self.bytes() + runs.max(blocks)
+    }
+
+    /// Coarsens the summary into its bytes.
+    fn settle(&mut self, room: &mut dyn FnMut(usize) -> bool) -> Pushed {
         while self.bytes() > self.cap {
-            if !self.coarsen() {
+            if !room(self.room_to_coarsen()) || !self.coarsen() {
                 return Pushed::Full;
             }
         }
@@ -336,7 +424,7 @@ impl SealedSpans {
     }
 
     /// The live slots that may hold a fact wanted at a position above `above` and at or below `upto`, ascending, and
-    /// every live slot whose index does not read.
+    /// every live slot whose index does not read; none that is gone.
     pub(super) fn candidates(
         &self,
         wanted: &[Wanted],
@@ -371,9 +459,12 @@ impl SealedSpans {
             self.choose(k, &mut ranges, &mut chosen);
         }
         if !self.opaque.is_empty() {
-            chosen.extend(&self.opaque);
+            chosen.extend(self.opaque.keys());
             chosen.sort_unstable();
             chosen.dedup();
+        }
+        if !self.gone.is_empty() {
+            chosen.retain(|k| !self.gone.contains(k));
         }
         chosen
     }
@@ -403,6 +494,10 @@ impl SealedSpans {
     }
 
     /// Where the last facts of `series_id` at or before `to`, at positions at or below `upto`, can be.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no read jumps to the last facts yet")
+    )]
     pub(super) fn reach_before(&self, series_id: u32, to: i64, upto: Option<Position>) -> Reach {
         if !self.opaque.is_empty() {
             return Reach::Unknown;
@@ -449,6 +544,16 @@ impl SealedSpans {
         }
         self.live_from = live;
         self.opaque = self.opaque.split_off(&live);
+        self.gone = self.gone.split_off(&live);
+        // The lowest segment left has no gap before it.
+        let low = self.name(live).map(|n| n.file_id);
+        self.holes.retain(|h| low.is_some_and(|low| h.prev >= low));
+        if self
+            .end
+            .is_some_and(|e| low.is_none_or(|low| e.file_id < low))
+        {
+            self.end = None;
+        }
     }
 
     /// Halves the larger of the runs and the blocks, or else the other; `false` if neither can be.
@@ -520,40 +625,72 @@ impl Block {
 /// Room for one more, a sixty-fourth at a time: doubling would pass the cap long before the data does.
 fn grow<T>(v: &mut Vec<T>) {
     if v.len() == v.capacity() {
-        v.reserve_exact((v.len() / 64).max(4));
+        v.reserve_exact(more(v));
+    }
+}
+
+fn more<T>(v: &[T]) -> usize {
+    (v.len() / 64).max(4)
+}
+
+/// The bytes [`grow`] adds.
+fn growth<T>(v: &Vec<T>) -> usize {
+    if v.len() == v.capacity() {
+        more(v) * size_of::<T>()
+    } else {
+        0
+    }
+}
+
+/// How many series of `more`, ascending by id, `into` lacks.
+fn missing(into: &[SeriesSpan], more: impl Iterator<Item = u32>) -> usize {
+    let (mut k, mut n, mut before) = (0, 0, None);
+    for id in more {
+        while into.get(k).is_some_and(|s| s.series_id < id) {
+            k += 1;
+        }
+        let held = into.get(k).is_some_and(|s| s.series_id == id);
+        n += usize::from(!held && before != Some(id));
+        before = Some(id);
+    }
+    n
+}
+
+/// The bytes [`absorb`] allocates.
+fn absorbed(into: &[SeriesSpan], more: impl Iterator<Item = u32>) -> usize {
+    match missing(into, more) {
+        0 => 0,
+        n => (into.len() + n) * size_of::<SeriesSpan>(),
     }
 }
 
 /// Joins `more`, ascending by series id, to `into`, and returns how many series that added.
-fn absorb(into: &mut Box<[SeriesSpan]>, more: impl Iterator<Item = SeriesSpan>) -> usize {
-    let mut fresh: Vec<SeriesSpan> = Vec::new();
-    let mut k = 0;
-    for m in more {
-        while into.get(k).is_some_and(|s| s.series_id < m.series_id) {
-            k += 1;
+fn absorb(into: &mut Box<[SeriesSpan]>, more: impl Iterator<Item = SeriesSpan> + Clone) -> usize {
+    let added = missing(into, more.clone().map(|m| m.series_id));
+    if added == 0 {
+        let mut k = 0;
+        for m in more {
+            while into[k].series_id < m.series_id {
+                k += 1;
+            }
+            into[k].join(&m);
         }
-        if let Some(s) = into.get_mut(k).filter(|s| s.series_id == m.series_id) {
-            s.join(&m);
-        } else if let Some(s) = fresh.last_mut().filter(|s| s.series_id == m.series_id) {
-            s.join(&m);
-        } else {
-            fresh.push(m);
-        }
-    }
-    if fresh.is_empty() {
         return 0;
     }
-    let mut all = Vec::with_capacity(into.len() + fresh.len());
+    let mut all: Vec<SeriesSpan> = Vec::with_capacity(into.len() + added);
     let mut old = into.iter().copied().peekable();
-    for f in &fresh {
-        while let Some(s) = old.next_if(|s| s.series_id < f.series_id) {
+    for m in more {
+        while let Some(s) = old.next_if(|s| s.series_id <= m.series_id) {
             all.push(s);
         }
-        all.push(*f);
+        match all.last_mut().filter(|s| s.series_id == m.series_id) {
+            Some(s) => s.join(&m),
+            None => all.push(m),
+        }
     }
     all.extend(old);
     *into = all.into_boxed_slice();
-    fresh.len()
+    added
 }
 
 /// The facts of `r` between `from` and `to`, both inclusive, taking them as spread evenly over its span.

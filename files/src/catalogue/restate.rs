@@ -46,11 +46,7 @@ impl Catalogue {
         if r.restatement <= e.restatement {
             return Err(refused(f, "a restatement not above the entry's"));
         }
-        if self
-            .files
-            .values()
-            .any(|c| c.description.kind == kind::COMPACTED && c.description.inputs.contains(&f))
-        {
+        if self.naming(f).any(|c| c.kind == kind::COMPACTED) {
             return Err(refused(f, "a segment a compacted file counts"));
         }
         Ok(())
@@ -61,7 +57,7 @@ impl Catalogue {
     pub(super) fn apply_restated(&mut self, r: &Restated) {
         if let Some(e) = self.files.get_mut(&r.description.file_ref()) {
             e.description = r.description.clone();
-            e.restatement = r.restatement;
+            e.restatement = e.restatement.max(r.restatement);
             e.verified.retain(|t| *t == Tier::Hot);
             e.deep = None;
             e.deep_verified_at = None;

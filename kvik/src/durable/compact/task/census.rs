@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use kvik_chunk::file::{BLOCK_ROWS, Batch, Fact, IndexEntry, Input, Position};
+use kvik_chunk::file::{BLOCK_ROWS, Batch, Fact, IndexEntry, Input, Level, Position};
 use kvik_log::content::Item;
 use kvik_log::entries::{Definition, Entry};
 
+use super::super::merge::{KIND_COMPACTED, cut};
 use super::super::run::info;
 use super::super::segment::{Decoded, Event, PIECE, Segment};
 use super::super::verify::Expect;
@@ -14,8 +15,9 @@ use super::super::{
     Cause, KIND_LOG, Output, RunError, chunk_fact, entry_digest, fact_digest, period,
 };
 
+use super::merge::All;
 use super::passes::{Meta, Rows, row_cost};
-use super::{FIXED, RunTask, Stage};
+use super::{FIXED, Feed, RunTask, Source, Stage};
 
 /// Partitions one pass writes at most (§3.1 Bounded outputs).
 const MAX_OPEN: usize = 16;
@@ -44,6 +46,12 @@ pub(super) struct Census {
     pub(super) extreme: Vec<(Position, i64)>,
     pub(super) ranges: Vec<(Position, Position, u32, u64)>,
     pub(super) segment: (u64, BTreeMap<u32, u64>),
+    /// Each series' chunk bytes in a merge's inputs, for the size cap (Q-12867).
+    pub(super) chunks: BTreeMap<u32, u64>,
+    /// The open file's first and last sequence held, by generation.
+    pub(super) span: BTreeMap<u32, (u64, u64)>,
+    /// The most a file of a merge held while it was read.
+    pub(super) source: u64,
 }
 
 /// What a `BTreeMap` of `n` entries allocates: nodes are about half full after ordered inserts (Q-1841).
@@ -55,7 +63,9 @@ impl Census {
     pub(super) fn held(&self) -> u64 {
         tree::<Position, Batch>(self.batches.len())
             + tree::<u32, u128>(self.expect.sums.len())
-            + tree::<u32, u64>(self.expect.anchors.facts.len() + self.segment.1.len())
+            + tree::<u32, u64>(
+                self.expect.anchors.facts.len() + self.segment.1.len() + self.chunks.len(),
+            )
             + tree::<u32, (u64, u64, i64, i64)>(self.bytes.len())
             + tree::<i64, u64>(self.days.len())
             + tree::<Position, u128>(self.dups.len())
@@ -114,13 +124,21 @@ pub(super) struct Pass {
     pub(super) group: usize,
     pub(super) count: bool,
     pub(super) write: bool,
+    /// Whether it is its window's first pass, and its last.
+    pub(super) first: bool,
+    pub(super) last: bool,
 }
 
 /// The passes, from the census.
 pub(super) struct Plan {
     pub(super) batches: Vec<Batch>,
     pub(super) last_commit_time: i64,
+    /// The outputs' level: L0 for a run.
+    pub(super) level: Level,
+    /// A run's periods; a merge's one period, once for each part the size cap cuts.
     pub(super) periods: Vec<(i64, i64)>,
+    /// Series with a name, which come first in `order`.
+    pub(super) named: usize,
     pub(super) order: BTreeMap<u32, usize>,
     pub(super) groups: Vec<Group>,
     pub(super) windows: Vec<Range<usize>>,
@@ -162,43 +180,59 @@ impl Plan {
 impl RunTask<'_> {
     /// One census step: opens the next input, or takes one batch of it, or plans the passes after the last.
     pub(super) fn census_step(&mut self) -> Result<Option<Vec<Output>>, RunError> {
-        let Stage::Census { seg, segment } = &mut self.stage else {
+        let Stage::Census { seg, source } = &mut self.stage else {
             unreachable!("in the census")
         };
-        let Some(c) = self.segments.get(*seg) else {
-            self.plan()?;
-            self.stage = Stage::Pass {
-                k: 0,
-                rows: Rows::default(),
-            };
+        let input = self.src.view();
+        let Some(open) = source else {
+            *source = self.feed.open(&input, *seg)?;
+            if source.is_none() {
+                self.plan()?;
+                self.stage = Stage::Pass {
+                    k: 0,
+                    rows: Rows::default(),
+                };
+            }
             return Ok(None);
         };
-        let Some(s) = segment else {
-            *segment = Some(Segment::open(self.src.view().fs, c)?);
-            return Ok(None);
+        let ended = match open {
+            Source::Segment(s) => match s.step(input.store_id, input.set_aside)? {
+                Event::Pending => false,
+                Event::Batch(d) => {
+                    take(&mut self.census, s, d)?;
+                    false
+                }
+                Event::End => {
+                    seal_counts(&mut self.census, s)?;
+                    true
+                }
+            },
+            Source::File(f) => {
+                let Feed::Files(m) = &self.feed else {
+                    unreachable!("a merge reads files")
+                };
+                let e = f.step(&input, m.period, &All)?;
+                self.census.take_file(f, e)?
+            }
         };
-        match s.step(self.src.view().store_id, self.src.view().set_aside)? {
-            Event::Pending => {}
-            Event::Batch(d) => {
-                let s = segment.as_ref().expect("open");
-                take(&mut self.census, s, d)?;
-            }
-            Event::End => {
-                let s = segment.take().expect("open");
-                seal_counts(&mut self.census, &s)?;
-                *seg += 1;
-            }
+        if ended {
+            *source = None;
+            *seg += 1;
         }
         Ok(None)
     }
 
     /// Turns the census into passes (compaction design §4 Memory).
     pub(super) fn plan(&mut self) -> Result<(), RunError> {
+        let merge = match &self.feed {
+            Feed::Segments(_) => None,
+            Feed::Files(m) => Some(m),
+        };
         let c = &mut self.census;
         c.expect.anchors.facts.retain(|_, n| *n > 0);
         let batches: Vec<Batch> = std::mem::take(&mut c.batches).into_values().collect();
         let mut last: BTreeMap<u32, i64> = BTreeMap::new();
-        for b in &batches {
+        for b in batches.iter().filter(|_| merge.is_none()) {
             if last.get(&b.generation).is_some_and(|&t| b.commit_time < t) {
                 return Err(
                     self.stall_at((b.generation, b.first_sequence), Cause::CommitTimeDecreases)
@@ -230,8 +264,8 @@ impl RunTask<'_> {
                 *by_period.entry(p).or_default() += n;
             }
         }
-        let periods: Vec<(i64, i64)> = by_period.keys().copied().collect();
-        let period_rows: Vec<u64> = by_period.into_values().collect();
+        let mut periods: Vec<(i64, i64)> = by_period.keys().copied().collect();
+        let mut period_rows: Vec<u64> = by_period.into_values().collect();
         let mut named: Vec<(Option<String>, u32)> = c
             .bytes
             .keys()
@@ -258,98 +292,96 @@ impl RunTask<'_> {
                 .len()
                 > 1
         });
-        let (open, per_writer) = window(self.cap, c.bytes.len() as u64, batches.len() as u64);
-        let reserved = FIXED + c.held() + open as u64 * per_writer;
+        let with_name = named.iter().take_while(|(n, _)| n.is_some()).count();
+        let (mut open, per_writer) = window(self.cap, c.bytes.len() as u64, batches.len() as u64);
+        let cuts = merge.map(|m| {
+            let sizes: Vec<u64> = named
+                .iter()
+                .map(|(_, s)| c.chunks.get(s).copied().unwrap_or(0))
+                .collect();
+            cut(&sizes, m.cap)
+        });
+        if let (Some(m), Some(cuts)) = (merge, &cuts) {
+            // One part at a time, its current and its revision writer open together.
+            open = 2;
+            periods = vec![m.period; cuts.len()];
+            let rows = |s: &(Option<String>, u32)| c.bytes[&s.1].1;
+            period_rows = cuts
+                .iter()
+                .map(|r| named[r.clone()].iter().map(rows).sum())
+                .collect();
+        }
+        let reserved = FIXED + c.held() + open as u64 * per_writer + c.source;
         let budget = match self.cap {
             0 => 0,
             cap => (cap.saturating_sub(reserved) / 2).max(MIN_GROUP),
         };
+        let sizes: Vec<Size> = named.iter().map(|(_, s)| c.bytes[s]).collect();
         let mut groups: Vec<Group> = Vec::new();
-        let mut size = 0u64;
-        for (i, (_, s)) in named.iter().enumerate() {
-            let (b, n, lo, hi) = c.bytes[s];
-            if !renamed && b > budget {
-                let parts = (i128::from(b) / i128::from(budget.max(1)) + 1).min(MAX_SPLIT);
-                let width = ((i128::from(hi) - i128::from(lo)) / parts + 1).max(1);
-                let mut at = i128::from(lo);
-                while at <= i128::from(hi) {
-                    let end = at + width;
-                    groups.push(Group {
-                        series: i..i + 1,
-                        t: Some(TRange {
-                            lo: at as i64,
-                            hi: end,
-                            first: at == i128::from(lo),
-                            last: end > i128::from(hi),
-                        }),
-                        rows: n.div_ceil(parts as u64) + n.div_ceil(4 * parts as u64),
-                    });
-                    at = end;
+        let mut windows: Vec<Range<usize>> = Vec::new();
+        // The groups each window's passes take.
+        let mut taken: Vec<Range<usize>> = Vec::new();
+        match cuts {
+            Some(cuts) => {
+                for (part, series) in cuts.into_iter().enumerate() {
+                    let from = groups.len();
+                    group(&mut groups, &sizes, series, budget, renamed);
+                    windows.push(part..part + 1);
+                    taken.push(from..groups.len());
                 }
-                size = budget;
+            }
+            None => {
+                group(&mut groups, &sizes, 0..named.len(), budget, renamed);
+                windows.extend(
+                    (0..periods.len())
+                        .step_by(open)
+                        .map(|s| s..(s + open).min(periods.len())),
+                );
+                taken = vec![0..groups.len(); windows.len()];
+            }
+        }
+        let one = taken.iter().map(Range::len).sum::<usize>() == 1;
+        let mut passes = Vec::new();
+        for write in [false, true] {
+            if one && !write {
                 continue;
             }
-            match groups.last_mut() {
-                Some(g) if g.t.is_none() && (renamed || size + b <= budget) => {
-                    g.series.end = i + 1;
-                    g.rows += n;
-                    size += b;
-                }
-                _ => {
-                    groups.push(Group {
-                        series: i..i + 1,
-                        t: None,
-                        rows: n,
+            for (w, of) in taken.iter().enumerate() {
+                for g in of.clone() {
+                    passes.push(Pass {
+                        window: w,
+                        group: g,
+                        count: one || !write,
+                        write,
+                        first: g == of.start,
+                        last: g + 1 == of.end,
                     });
-                    size = b;
                 }
             }
         }
-        if groups.is_empty() {
-            groups.push(Group {
-                series: 0..0,
-                t: None,
-                rows: 0,
-            });
-        }
-        let windows: Vec<Range<usize>> = (0..periods.len())
-            .step_by(open)
-            .map(|s| s..(s + open).min(periods.len()))
-            .collect();
-        let mut passes = Vec::new();
-        if windows.len() * groups.len() == 1 {
-            passes.push(Pass {
-                window: 0,
-                group: 0,
-                count: true,
-                write: true,
-            });
-        } else {
-            for write in [false, true] {
-                for w in 0..windows.len() {
-                    for g in 0..groups.len() {
-                        passes.push(Pass {
-                            window: w,
-                            group: g,
-                            count: !write,
-                            write,
-                        });
-                    }
-                }
-            }
-        }
-        let names: BTreeSet<Input> = self
-            .segments
-            .iter()
-            .map(|c| Input {
-                kind: KIND_LOG,
-                file_id: c.file_id,
-            })
-            .collect();
+        let names: BTreeSet<Input> = match &self.feed {
+            Feed::Segments(s) => s
+                .iter()
+                .map(|c| Input {
+                    kind: KIND_LOG,
+                    file_id: c.file_id,
+                })
+                .collect(),
+            Feed::Files(m) => m
+                .files
+                .iter()
+                .map(|f| Input {
+                    kind: KIND_COMPACTED,
+                    file_id: f.file_id,
+                })
+                .collect(),
+        };
         self.plan = Some(Plan {
             batches,
             last_commit_time,
+            level: merge.map_or(Level::L0, |m| m.level),
             periods,
+            named: with_name,
             order: named
                 .iter()
                 .enumerate()
@@ -367,7 +399,69 @@ impl RunTask<'_> {
         });
         self.census.bytes = BTreeMap::new();
         self.census.days = BTreeMap::new();
+        self.census.chunks = BTreeMap::new();
         Ok(())
+    }
+}
+
+/// A series' row bytes, rows and least and greatest `t`.
+type Size = (u64, u64, i64, i64);
+
+/// Appends the groups of `series` (positions in name order), each within `budget` bytes of rows.
+fn group(
+    groups: &mut Vec<Group>,
+    sizes: &[Size],
+    series: Range<usize>,
+    budget: u64,
+    renamed: bool,
+) {
+    let from = groups.len();
+    let mut size = 0u64;
+    for i in series.clone() {
+        let (b, n, lo, hi) = sizes[i];
+        if !renamed && b > budget {
+            let parts = (i128::from(b) / i128::from(budget.max(1)) + 1).min(MAX_SPLIT);
+            let width = ((i128::from(hi) - i128::from(lo)) / parts + 1).max(1);
+            let mut at = i128::from(lo);
+            while at <= i128::from(hi) {
+                let end = at + width;
+                groups.push(Group {
+                    series: i..i + 1,
+                    t: Some(TRange {
+                        lo: at as i64,
+                        hi: end,
+                        first: at == i128::from(lo),
+                        last: end > i128::from(hi),
+                    }),
+                    rows: n.div_ceil(parts as u64) + n.div_ceil(4 * parts as u64),
+                });
+                at = end;
+            }
+            size = budget;
+            continue;
+        }
+        match groups[from..].last_mut() {
+            Some(g) if g.t.is_none() && (renamed || size + b <= budget) => {
+                g.series.end = i + 1;
+                g.rows += n;
+                size += b;
+            }
+            _ => {
+                groups.push(Group {
+                    series: i..i + 1,
+                    t: None,
+                    rows: n,
+                });
+                size = b;
+            }
+        }
+    }
+    if groups.len() == from {
+        groups.push(Group {
+            series: series.start..series.start,
+            t: None,
+            rows: 0,
+        });
     }
 }
 

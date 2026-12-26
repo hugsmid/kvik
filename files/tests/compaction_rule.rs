@@ -12,6 +12,7 @@ use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{Place, RebuildInput, plan};
 use kvik_files::record::{Body, Publish, Record};
+use kvik_log::manifest::LossCause;
 use proptest::prelude::*;
 use support::rebuild::image_with_corrupt;
 use support::*;
@@ -315,6 +316,8 @@ enum Op {
     Seal(u64),
     Run(usize, bool),
     Merge,
+    /// A sealed segment no run has taken is recorded lost whole, in one record or two, and withdrawn.
+    Withdraw(usize, bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -322,6 +325,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (1u64..6).prop_map(Op::Seal),
         2 => (1usize..4, any::<bool>()).prop_map(|(n, two)| Op::Run(n, two)),
         1 => Just(Op::Merge),
+        1 => any::<(usize, bool)>().prop_map(|(i, two)| Op::Withdraw(i, two)),
     ]
 }
 
@@ -398,6 +402,25 @@ fn build(ops: &[Op]) -> Built {
                 files.push((d.clone(), Some(l.clone())));
                 let retired: Vec<_> = ins.into_iter().map(|x| x.0).collect();
                 push(&mut records, publish(&[(d, l)], &retired));
+            }
+            Op::Withdraw(i, two) => {
+                let open = segs.len() - compacted_segs;
+                if open == 0 {
+                    continue;
+                }
+                let s = segs.remove(compacted_segs + i % open);
+                let ((_, a), (_, b)) = s.range.unwrap();
+                let parts = if *two && b > a {
+                    vec![(a, a), (a + 1, b)]
+                } else {
+                    vec![(a, b)]
+                };
+                for (a, b) in parts {
+                    let l = lost(a, a, b, LossCause::Corruption, false);
+                    push(&mut records, Body::LostRange(l));
+                }
+                files.retain(|(d, _)| *d != s);
+                push(&mut records, withdraw(s));
             }
         }
     }
@@ -599,4 +622,59 @@ fn a_replacement_record_with_more_outputs_than_files_retired_has_a_broken_shape(
         kvik_files::compaction::publish_shape(&p).unwrap_err().rule,
         4
     );
+}
+
+/// `n` runs of one segment each, every ten merged into one file that retires them.
+fn merged_history(n: u64) -> Vec<Record> {
+    let segs: Vec<_> = (1..=n).map(|i| segment(i, i, i)).collect();
+    let mut records = vec![sealed(1, &segs)];
+    let mut outputs = Vec::new();
+    for i in 1..=n {
+        let o = output(1_000_000 + i, i, i, &[seg_ref(i)]);
+        let l = laid(&o, i, 1, 1);
+        records.push(Record::new(i + 1, 0, T0, publish(&[(o.clone(), l)], &[])));
+        outputs.push(o);
+    }
+    for (k, ten) in outputs.chunks(10).enumerate() {
+        let k = k as u64;
+        let inputs: Vec<_> = ten.iter().map(FileDescription::file_ref).collect();
+        let m = output(2_000_000 + k, k * 10 + 1, k * 10 + 10, &inputs);
+        let l = laid(&m, 1_000_000 + k, 1, 10);
+        records.push(Record::new(n + 2 + k, 0, T0, publish(&[(m, l)], ten)));
+    }
+    records
+}
+
+/// Eight times the files: linear is 8x, a scan of all files for each one is 64x.
+fn assert_near_linear(run: impl Fn(&[Record]) -> std::time::Duration) {
+    let fastest = |n| {
+        let h = merged_history(n);
+        (0..3).map(|_| run(&h)).min().unwrap()
+    };
+    let (small, large) = (fastest(500), fastest(4_000));
+    assert!(
+        large < small * 24 + std::time::Duration::from_millis(20),
+        "500: {small:?}, 4000: {large:?}"
+    );
+}
+
+/// The rule is judged at every publish, over every file the store ever made.
+#[test]
+fn judging_a_merged_history_grows_near_linearly() {
+    assert_near_linear(|h| {
+        let c = Catalogue::replay(h).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(judge(&c), Judgement::Holds);
+        t.elapsed()
+    });
+}
+
+/// Every reader and start folds the whole manifest.
+#[test]
+fn folding_a_merged_history_grows_near_linearly() {
+    assert_near_linear(|h| {
+        let t = std::time::Instant::now();
+        Catalogue::replay(h).unwrap();
+        t.elapsed()
+    });
 }

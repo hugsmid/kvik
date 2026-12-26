@@ -59,6 +59,8 @@ pub struct RestoreRecord {
     /// The carried file-scoped losses the source acknowledged, as (identity, `file_id`), ascending; each names a
     /// `file_losses` entry (Q-8963).
     pub file_loss_acks: Vec<(RecordPosition, u64)>,
+    /// The identities in `losses` whose corruption the source names seen, ascending (Q-13863).
+    pub log_loss_acks: Vec<RecordPosition>,
     /// A drill's record, which is never uploaded.
     pub drill: bool,
 }
@@ -77,6 +79,8 @@ mod field {
     pub const FILE_LOSS: u16 = 14;
     pub const FILE_LOSS_ACK: u16 = 15;
     pub const RESTATED: u16 = 16;
+    /// Ignorable: an earlier build alerts of the loss again.
+    pub const LOG_LOSS_ACK: u16 = 0x8003;
 }
 
 /// Bytes of a file field before its description: tier, 3 reserved, copy size, copy SHA-256.
@@ -207,6 +211,11 @@ impl RestoreRecord {
             v.extend_from_slice(&d.file_id.to_le_bytes());
             f.push((field::RESTATED, v));
         }
+        f.extend(
+            self.log_loss_acks
+                .iter()
+                .map(|id| (field::LOG_LOSS_ACK, position_bytes(*id).to_vec())),
+        );
         Body::Other {
             record_type: record_type::RESTORE,
             skippable: false,
@@ -292,6 +301,14 @@ impl RestoreRecord {
         }) {
             return Err("a carried file-loss acknowledgement naming no carried file loss");
         }
+        if !self.log_loss_acks.windows(2).all(|w| w[0] < w[1])
+            || !self
+                .log_loss_acks
+                .iter()
+                .all(|id| self.losses.iter().any(|l| l.identity == *id))
+        {
+            return Err("seen losses not in strictly ascending order or naming no carried loss");
+        }
         if !self.acknowledgements.windows(2).all(|w| w[0] < w[1]) {
             return Err("carried acknowledgements not in strictly ascending order");
         }
@@ -333,6 +350,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
                     "field 100 held among a record's fields",
                 ));
             }
+            field::LOG_LOSS_ACK => own.push((*id, v)),
             0x8000.. => {}
             field::GENERATION..=field::DRILL
             | field::FILE_LOSS
@@ -446,6 +464,12 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
             Ok((position_field(&v[..12])?, u64_at(v, 12)))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Ignorable, so a value that says nothing here is passed over and the rest read in order.
+    let seen: BTreeSet<_> = all(field::LOG_LOSS_ACK).filter_map(position_of).collect();
+    let log_loss_acks = seen
+        .into_iter()
+        .filter(|id| losses.iter().any(|l| l.identity == *id))
+        .collect();
     let drill = match optional(&own, field::DRILL)? {
         None => false,
         Some([]) => true,
@@ -463,6 +487,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         files,
         file_losses,
         file_loss_acks,
+        log_loss_acks,
         drill,
     };
     r.check().map_err(RecordError::Invalid)?;
@@ -550,6 +575,7 @@ mod tests {
             files: vec![segment(0, 1, 1, 12), segment(1, 5, 1, 30)],
             file_losses: vec![file_loss((1, 7), 11), file_loss((1, 7), 12)],
             file_loss_acks: Vec::new(),
+            log_loss_acks: Vec::new(),
             drill: false,
         }
     }
@@ -748,6 +774,7 @@ mod tests {
         let r = RestoreRecord {
             file_losses: Vec::new(),
             file_loss_acks: Vec::new(),
+            log_loss_acks: Vec::new(),
             ..record()
         };
         assert!(!fields_of(r.to_body()).iter().any(|(i, _)| *i == 14));
@@ -759,6 +786,7 @@ mod tests {
         let named = |i: usize| (r.file_losses[i].identity, r.file_losses[i].file_id);
         let with = |acks: Vec<(RecordPosition, u64)>| RestoreRecord {
             file_loss_acks: acks,
+            log_loss_acks: Vec::new(),
             ..record()
         };
         let ok = with(vec![named(0), named(1)]);

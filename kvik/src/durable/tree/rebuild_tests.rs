@@ -379,7 +379,7 @@ pub(super) fn covers_everything(r: &Root) -> bool {
 }
 
 /// Steps until the tree covers everything and the job rests.
-fn walk_to_rest(st: &Store) {
+pub(super) fn walk_to_rest(st: &Store) {
     let j = st.w.tree.clone().unwrap();
     st.w.reader().unwrap();
     let mut now = later(2 * INTERVAL);

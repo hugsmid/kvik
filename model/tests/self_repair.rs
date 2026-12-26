@@ -7,8 +7,12 @@ mod common;
 mod file_copies;
 #[path = "self_repair/folds.rs"]
 mod folds;
+#[path = "self_repair/notes.rs"]
+mod notes;
 #[path = "self_repair/properties.rs"]
 mod properties;
+#[path = "self_repair/withdrawn.rs"]
+mod withdrawn;
 
 use common::T0;
 use kvik_model::engine::{

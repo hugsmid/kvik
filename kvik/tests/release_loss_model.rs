@@ -373,7 +373,7 @@ impl Run {
         cover.calls += 1;
         let v = self.view();
         let (a, b) = d.span(f).unwrap();
-        let damaged = Damaged::of(
+        let damaged = Damaged::local(
             v.quarantined.iter().copied().chain([pair(&self.m, f)]),
             &v.c,
         );
@@ -933,4 +933,44 @@ fn a_lost_file_that_is_back_covers_its_segment_again_on_both_sides() {
     ]);
     assert_eq!(c.files_back, 1);
     assert_eq!((c.released, c.released_under_loss), (2, 0));
+}
+
+#[test]
+fn the_segments_around_a_withdrawn_one_are_released_on_both_sides() {
+    use Op::*;
+    let mut r = Run::new();
+    let mut cover = Cover::default();
+    let mut play = |r: &mut Run, ops: &[Op]| {
+        for op in ops {
+            r.apply(*op, &mut cover);
+            r.compare_checks(&mut cover);
+        }
+    };
+    let sealed = [Ingest(0, 3), Seal];
+    play(&mut r, &sealed.repeat(3));
+    let segs = r.sealed_local();
+    let &[.., middle, above] = &segs[..] else {
+        panic!("{segs:?}")
+    };
+    r.m.corrupt_hot(middle);
+    assert_eq!(r.m.scrub(), vec![middle]);
+    r.m.withdraw(middle).unwrap();
+    let v = r.view();
+    assert!(v.c.is_withdrawn(pair(&r.m, middle)));
+    assert!(v.c.quarantined().is_empty());
+    let end = [
+        Compact,
+        AckLogLoss(0),
+        Ingest(0, 1),
+        Seal,
+        Advance(8 * DAY),
+        Release,
+    ];
+    play(&mut r, &end);
+    let left = r.sealed_local();
+    assert!(
+        !left.contains(&middle) && !left.contains(&above),
+        "{left:?}"
+    );
+    assert_eq!(cover.released, segs.len() as u64 - 1);
 }

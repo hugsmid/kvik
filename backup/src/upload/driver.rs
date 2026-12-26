@@ -8,6 +8,7 @@ use std::time::Duration;
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::name;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{OpenMode, read_exact};
@@ -129,9 +130,14 @@ pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
 }
 
-/// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
+/// A file too large for one object, or that cannot be read, is reported by name, so the stall says which
+/// (backup-81d 3.6).
 fn named(e: Stop, d: &FileDescription) -> Stop {
     match e {
+        Stop::Fail(UploadError::Io(source)) => Stop::Fail(UploadError::Unreadable {
+            file: d.file_ref(),
+            source,
+        }),
         Stop::Fail(UploadError::Envelope(EnvelopeError::TooLarge { size })) => {
             Stop::Fail(UploadError::TooLarge {
                 file: d.file_ref(),
@@ -261,7 +267,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         else {
             return Ok(false);
         };
-        self.upload_file(&e, now).await?;
+        self.upload_file(&e, snap, now).await?;
         Ok(true)
     }
 
@@ -402,7 +408,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(())
     }
 
-    async fn upload_file(&mut self, e: &FileEntry, now: Duration) -> Out<()> {
+    async fn upload_file(&mut self, e: &FileEntry, snap: &Catalogue, now: Duration) -> Out<()> {
         let d = &e.description;
         let key = self.keys.file(d, e.restatement);
         if let Some(v) = self.looked_up(&key, now).await? {
@@ -415,8 +421,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             && self.awaiting.is_none()
         {
             let want = Stored::new(c.size, c.sha256);
-            if self.sink.stat(&key).await.map_err(sink_stop)? == Some(want.clone()) {
-                return self.append_copy(e, &want);
+            let lost =
+                || snap.bucket_finding(d.file_ref()).map(|(_, r)| r) == Some(Reason::LostInBucket);
+            match self.sink.stat(&key).await.map_err(sink_stop)? {
+                Some(s) if s == want => return self.append_copy(e, &want),
+                // Nothing can go up under the key any more, and the next pass may be a period away (Q-12777).
+                Some(_) if lost() => return self.append_taken(d),
+                _ => {}
             }
         }
         let path = self.local_path(d)?;
@@ -429,6 +440,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.append_copy(e, v.stored())?;
         self.count_upload(v.stored().size);
         Ok(())
+    }
+
+    /// Records that the key of a file judged lost holds other content.
+    fn append_taken(&mut self, d: &FileDescription) -> Out<()> {
+        let q = Quarantine {
+            file: d.clone(),
+            reason: Reason::DamagedInDeep,
+            copy_tried: CopyTried::Deep,
+        };
+        self.manifest.append(q.to_body()).map(drop).map_err(port)
     }
 
     fn count_upload(&mut self, size: u64) {

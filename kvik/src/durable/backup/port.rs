@@ -10,12 +10,13 @@ use kvik_backup::port::{ManifestPort, PortError};
 use kvik_files::appender::Settled;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::image;
-use kvik_files::record::{Body, Record};
+use kvik_files::record::{Body, Record, record_type};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::store::MANIFEST;
 
 use crate::durable::Writer;
 use crate::durable::manifest::{Busy, DriveError, Driver, Rebuilds, Slot};
+use crate::durable::repair::driver::RepairDriver;
 use crate::env::Clock;
 
 /// The store's manifest as the upload driver sees it.
@@ -27,6 +28,7 @@ pub(crate) struct StorePort {
     fs: Arc<dyn Fs>,
     dir: PathBuf,
     store_id: [u8; 16],
+    driver: Arc<RepairDriver>,
     snap: RefCell<Option<Arc<Catalogue>>>,
 }
 
@@ -53,6 +55,7 @@ impl StorePort {
             fs: writer.env.fs.clone(),
             dir: writer.dir.clone(),
             store_id: writer.store_id,
+            driver: writer.driver.clone(),
             snap: RefCell::new(None),
         }
     }
@@ -84,7 +87,12 @@ impl ManifestPort for StorePort {
     fn append(&mut self, body: Body) -> Result<u64, PortError> {
         self.writable()?;
         let wall = self.wall();
-        self.take()?.append(body, wall).map_err(drive)
+        let copy = body.record_type() == record_type::TIER_MOVE;
+        let epoch = self.take()?.append(body, wall).map_err(drive)?;
+        if copy {
+            self.driver.note_copy();
+        }
+        Ok(epoch)
     }
 
     fn settle(&mut self, epoch: u64) -> Result<Settled, PortError> {

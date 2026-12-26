@@ -1,6 +1,7 @@
 //! The store's health reasons (`spec.md` §11 Health), built from parts that never hold the writer, so that
 //! `Store::health` and the status file (`format.md` A.18) give the same ones.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
@@ -10,8 +11,8 @@ use kvik_log::manifest::LONG_MANIFEST_FILE;
 use kvik_log::writer::STATUS_INTERVAL;
 
 use super::acks::Acks;
-use super::manifest::Rebuilds;
 use super::manifest::unlisted::{Unlisted, Waiting};
+use super::manifest::{DamagedSegments, Rebuilds};
 use super::{Counters, backup, compact, lock, loss, pos, repair_copy, scrub, tree};
 use crate::config::Limits;
 use crate::disk::{Look, Watch as DiskWatch};
@@ -28,6 +29,8 @@ pub(crate) struct Sources {
     pub(crate) counters: Arc<Mutex<Counters>>,
     /// `None` with no manifest writer.
     pub(crate) rebuilds: Option<Arc<Mutex<Rebuilds>>>,
+    /// The damaged segments the catalogue names; `None` with no manifest writer.
+    pub(crate) damaged: Option<Arc<Mutex<DamagedSegments>>>,
     /// `ManifestHeld`, fixed at the open.
     pub(crate) held: Option<Reason>,
     /// The manifest takes records, so the acknowledgements name every recorded loss.
@@ -184,8 +187,11 @@ impl Sources {
         out.extend(self.manifest_long(ask, mono));
         let damaged = r.latch.damage_reasons();
         out.extend(damaged.into_iter().map(|r| self.copy.annotate(r, mono)));
+        let attached = self.backup.gauge.attached.load(Ordering::SeqCst);
+        let recorded = self.damaged.as_ref();
+        let recorded = recorded.map(|d| lock(d).reasons(attached, &r.latch));
         let checked = self.scrub.as_ref().map(|s| s.reasons());
-        for r in checked.into_iter().flatten() {
+        for r in recorded.into_iter().chain(checked).flatten() {
             if !out.contains(&r) {
                 out.push(r);
             }

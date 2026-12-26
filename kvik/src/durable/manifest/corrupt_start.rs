@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
@@ -69,14 +69,22 @@ pub(crate) fn rebuild_if_corrupt(
         source,
     };
     let files = scan(fs, dir, store_id).map_err(|e| io_err(dir, e))?;
+    let present = segments_by_name(fs, dir).map_err(|e| io_err(dir, e))?;
     // Q-13861: with only a torn tail, a segment the scan leaves out for its damage is met by the log's start, as at a
     // plain restart. Under a corrupt record it counts as gone.
-    let met = match torn {
-        true => segments_by_name(fs, dir).map_err(|e| io_err(dir, e))?,
-        false => BTreeSet::new(),
-    };
-    if image.is_none_or(|i| unrestated_input(&i, &files, &met)) {
+    let Some(image) = image else {
         return Err(OpenError::Corrupt { file: path });
+    };
+    let excused = if torn { &present } else { &BTreeSet::new() };
+    if unrestated_input(&image, &files, &present, excused) {
+        return Err(match damaged_input(&image, &files, &present) {
+            Some((s, lost_whole)) if !torn => OpenError::CorruptBesideDamaged {
+                file: path,
+                segment: segment_path(fs, dir, s).map_err(|e| io_err(dir, e))?,
+                lost_whole,
+            },
+            _ => OpenError::Corrupt { file: path },
+        });
     }
     // Q-8640: a torn tail is the log start's to truncate, once truncating it leaves every row accounted for.
     if torn {
@@ -124,21 +132,33 @@ pub(crate) fn rebuild_if_corrupt(
 /// valid residence record and no valid record's file restating it, or is an input of a valid record's file and listed nowhere, or is an input of a local
 /// compacted file no valid record names, may hold rows only the lost records accounted for; a final rebuild would
 /// drop them (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
-/// A segment in `met` is not gone.
-fn unrestated_input(image: &Image, files: &[LocalFile], met: &BTreeSet<FileRef>) -> bool {
+/// A segment in `excused` is not gone.
+fn unrestated_input(
+    image: &Image,
+    files: &[LocalFile],
+    present: &BTreeSet<FileRef>,
+    excused: &BTreeSet<FileRef>,
+) -> bool {
     let Ok(old) = Catalogue::replay_valid(image.records()) else {
         return true;
     };
     let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();
-    let gone = |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s) && !met.contains(s);
+    let gone =
+        |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s) && !excused.contains(s);
     let restated: BTreeSet<FileRef> = old
         .files()
         .flat_map(|e| e.description.inputs.iter().copied())
         .collect();
-    let listed_unreleased = old
-        .files()
-        .map(|e| e.description.file_ref())
-        .any(|s| gone(&s) && !old.released().contains_key(&s) && !restated.contains(&s));
+    // Q-13009: a withdrawn segment, or one whose withdrawal was the lost record, is accounted for by its losses. One
+    // still in `log/` that the scan leaves out is damaged, and waits for its bytes or the manifest (Q-12745).
+    let listed_unreleased = old.files().any(|e| {
+        let s = e.description.file_ref();
+        gone(&s)
+            && !old.released().contains_key(&s)
+            && !restated.contains(&s)
+            && !old.is_withdrawn(s)
+            && (present.contains(&s) || !old.losses_hold(&e.description))
+    });
     let named_input_unlisted = old
         .files()
         .flat_map(|e| &e.description.inputs)
@@ -147,7 +167,7 @@ fn unrestated_input(image: &Image, files: &[LocalFile], met: &BTreeSet<FileRef>)
         .iter()
         .filter(|f| old.file(f.description.file_ref()).is_none())
         .flat_map(|f| &f.description.inputs)
-        .any(gone);
+        .any(|i| gone(i) && !old.is_withdrawn(*i));
     // Q-8821: a retired compacted file that no valid local file holds and no file restates, over inputs not all
     // local, was retired by a loss record; with no valid record naming it lost, the start cannot state it again.
     // A live one is still read, and its damage is reported there.
@@ -161,6 +181,35 @@ fn unrestated_input(image: &Image, files: &[LocalFile], met: &BTreeSet<FileRef>)
             && e.description.inputs.iter().any(gone)
     });
     listed_unreleased || named_input_unlisted || unnamed_input_gone || unlisted_file_loss
+}
+
+/// The first damaged segment in `log/` that has [`unrestated_input`] refuse, where such segments are the only cause;
+/// and whether removing its file ends its part, recorded losses holding all of it (Q-13009).
+fn damaged_input(
+    image: &Image,
+    files: &[LocalFile],
+    present: &BTreeSet<FileRef>,
+) -> Option<(FileRef, bool)> {
+    if unrestated_input(image, files, present, present) {
+        return None;
+    }
+    let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();
+    present.difference(&local).find_map(|s| {
+        let mut others = present.clone();
+        others.remove(s);
+        unrestated_input(image, files, present, &others)
+            .then(|| (*s, !unrestated_input(image, files, &others, &others)))
+    })
+}
+
+fn segment_path(fs: &dyn Fs, dir: &Path, s: FileRef) -> io::Result<PathBuf> {
+    let log = dir.join(LOG_DIR);
+    let names = fs.read_dir(&log)?;
+    let of = |n: &str| SegmentName::parse(n).is_some_and(|n| n.file_id == s.file_id);
+    let found = names.iter().find(|e| of(&e.name));
+    found
+        .map(|e| log.join(&e.name))
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 /// The segments with a file in `log/`, readable or not.

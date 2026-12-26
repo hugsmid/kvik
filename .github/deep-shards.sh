@@ -82,7 +82,10 @@ kvik-differential-maintained kvik durable_differential compaction_release_damage
 kvik-loss-open  kvik  durable_losses_open
 kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
+kvik-edge-values kvik edge_values
+kvik-edge-config kvik edge_config
 kvik-restore-plan kvik restore_plan_model
+kvik-restore-drill kvik restore_drill
 kvik-saved-points kvik saved_points --rest
 kvik-saved-points-01 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_01
 kvik-saved-points-02 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_02
@@ -109,10 +112,12 @@ files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
+files-judged    files judged_catalogue
 files-cold      files cold_records
 files-moves     files move_plan
 files-unlink    files unlink_check
 files-restated  files restate_append
+files-withdrawn files withdrawn_segment
 files-release   files release_backup
 files-retire    files retire_check
 tree-properties tree properties
@@ -133,12 +138,13 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
-log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach
+log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach reader::tests::spans_lookup::walk::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted directory::joins::tests::merged_ranges_answer_
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
-kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_
+kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_ durable::repair::segment::loss_tests::after_the_region_records_
+kvik-copy-wait  kvik  lib         durable::manifest::tests::released_start::copy_repair::table::
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests:: wfold::node_tests::
 kvik-ingest     kvik  lib         durable::ingest::
@@ -158,6 +164,7 @@ kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
+kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
@@ -172,6 +179,7 @@ kvik-gates-core kvik  lib         gates::differential::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
 kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
 kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
+kvik-repair-matrix kvik lib      durable::repair_matrix::histories::the_durable_store_equals_the_model_over_generated_file_faults
 '
 
 cd "$(dirname "$0")/.."

@@ -39,7 +39,7 @@ fn restored(r: &Rig) -> (SeriesId, u32, Arc<MemSink>) {
     r.upload(SRC, &sink);
     r.restore(DST, sink.clone()).unwrap();
     let dst = r.open(DST).unwrap();
-    let g = dst.stats().restore.generation;
+    let g = dst.stats().restore.report.unwrap().generation;
     shut(dst);
     (a, g, sink)
 }
@@ -172,6 +172,30 @@ fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation
     let r = Rig::new();
     let (a, _, sink) = restored(&r);
     assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
+}
+
+/// Only segments of the running generation are released, so the source's are still there to be found installed.
+#[test]
+fn a_second_restore_after_a_release_is_refused_and_the_store_reopens() {
+    let r = Rig::new();
+    let (a, g, sink) = restored(&r);
+    let source = ids_in(&r.fs, DST, "log", 0);
+    assert!(!source.is_empty());
+    let facts = released(&r, DST, a, Some(sink.clone()));
+    let before = (r.fs.paths(), sink.objects(), sink.ops());
+    let again = r.restore(DST, sink.clone());
+    assert!(
+        matches!(again, Err(BackupError::InService { generation }) if generation == g),
+        "{again:?}"
+    );
+    assert_eq!((r.fs.paths(), sink.objects(), sink.ops()), before);
+    assert_eq!(ids_in(&r.fs, DST, "log", 0), source);
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let s = block_on(Store::open(config)).unwrap();
+    assert_eq!(history(&s, a), facts);
+    shut(s);
 }
 
 #[test]
@@ -313,7 +337,7 @@ fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_k
     r.restore(DST, sink.clone()).unwrap();
     assert_eq!(data_files(&r.fs, DST), 0);
     let dst = block_on(Store::open(on(DST))).unwrap();
-    let g = dst.stats().restore.generation;
+    let g = dst.stats().restore.report.unwrap().generation;
     assert_eq!(history(&dst, a), want);
     for i in 0..4 {
         emit(&dst, a, 100 + i, i as f64);

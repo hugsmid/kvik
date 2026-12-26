@@ -231,7 +231,7 @@ fn a_restored_store_torn_by_a_kill_reads_the_same_in_the_next_two_starts() {
             let case = format!("image {i}, {kill:?}, seed {seed}");
             let s = open_after(&r, kill, 1);
             let got = (positions(&s, ids), lost(&s));
-            let recovered = s.stats().restore.generation;
+            let recovered = s.stats().restore.report.unwrap().generation;
             assert!(recovered > end.generation, "{case}");
             // The second start follows a kill of the first.
             let r = Rig {
@@ -309,7 +309,7 @@ fn with_seed_files(r: &Rig, s: Store) -> Store {
     r.seal(&s, DST);
     shut(s);
     let s = r.open(DST).unwrap();
-    settle_seed_files(r, &s, DST, s.stats().restore.generation);
+    settle_seed_files(r, &s, DST, s.stats().restore.report.unwrap().generation);
     s
 }
 

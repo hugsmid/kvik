@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use super::*;
+use crate::types::{Reading, Value};
 
 #[test]
 fn stalled_counts_from_the_first_failure_and_at_once_for_a_stuck_one() {
@@ -72,6 +73,8 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         SinkError::Exists { key: "k".into() }
     ))));
     assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
+    let source = std::io::Error::other("x");
+    assert!(!unmendable(&UploadError::Unreadable { file, source }));
     assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
         SinkError::Transient { reason: "x".into() }
     ))));
@@ -241,15 +244,21 @@ fn a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up() {
     let r = Rig::new();
     let s = open_with(&r, compaction_on);
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
-    for i in 0..2048 {
-        // Values that do not compress, so the compacted file outgrows every segment and record.
-        let x = (i as u64 + 1)
-            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            .rotate_left(29);
-        emit(&s, a, i, (x >> 11) as f64);
-        if i % 32 == 31 {
-            r.seal(&s, SRC);
-        }
+    // One batch a segment: the log seals on real time, so facts emitted one by one spread over as many segments as the
+    // host is slow, and the publish record that lists them all then outgrows the compacted file.
+    for segment in 0..64i64 {
+        let facts: Vec<Reading> = (32 * segment..32 * (segment + 1))
+            .map(|i| {
+                // Values that do not compress, so the compacted file outgrows every segment and record.
+                let x = (i as u64 + 1)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .rotate_left(29);
+                let t = Timestamp(1_767_225_600_000_000_000 + i * 1_000_000_000);
+                Reading::new(a, t, Value::F64((x >> 11) as f64))
+            })
+            .collect();
+        block_on(s.emit(&facts)).unwrap();
+        r.seal(&s, SRC);
     }
     // Sealed at every tick, so no segment gathers much of what the ticks write; envelope room on each segment and
     // record, and a compacted file whose own object is above that.

@@ -28,27 +28,51 @@ pub(super) fn note(tally: &mut Vec<IndexRecord>, series_id: u32, t: i64) {
 }
 
 impl LogReader {
-    /// About how many facts a lookup of `wanted` would find in the segments the last lookup listed, from the sealed
-    /// segments' indexes and the tallies of the segments lookups mapped. Segments listed since, and facts appended
-    /// since a map's last scan, are not counted; facts voided since, or after a batch that failed to decode, still
-    /// are. `None` before a lookup has listed them, or when a listed segment has neither. A guide for sizing lookups,
-    /// never a bound.
+    /// About how many facts a lookup of `wanted` would find in the segments the last lookup knew of: from the indexes
+    /// of the sealed segments it would read, if held, or else from their summary, and from the tallies of the segments
+    /// lookups mapped. Segments sealed since, and facts appended since a map's last scan, are not counted; facts voided
+    /// since, or after a batch that failed to decode, still are. `None` before a lookup has planned its reads, or when
+    /// a segment it would read has none of these. A guide for sizing lookups, never a bound.
     pub fn estimate(&self, wanted: &[Wanted]) -> Option<u64> {
-        let listed = self.caches.listed.as_ref()?;
         let mut n = 0.0;
-        for id in listed {
-            let records = match (self.caches.index.get(id), self.caches.maps.get(id)) {
-                (Some(Cached { value: Some(s), .. }), _) => &s.records,
-                (_, Some(m)) if m.value.resume.is_some() => &m.value.tally,
-                _ => return None,
-            };
-            for w in wanted {
-                if let Ok(k) = records.binary_search_by_key(&w.series_id, |r| r.series_id) {
-                    n += share(&records[k], w.from, w.to);
-                }
-            }
+        for &id in self.caches.listed.as_ref()? {
+            n += self.counted(id, wanted)?;
+        }
+        if self.caches.by_slots {
+            n += self.counted_in_slots(wanted)?;
         }
         Some(n.ceil() as u64)
+    }
+
+    /// The facts of `wanted` in one segment, by its index or the tally of its map.
+    fn counted(&self, file_id: u64, wanted: &[Wanted]) -> Option<f64> {
+        let maps = &self.caches.maps;
+        let records = match (self.caches.index.get(&file_id), maps.get(&file_id)) {
+            (Some(Cached { value: Some(s), .. }), _) => &s.records,
+            (_, Some(m)) if m.value.resume.is_some() => &m.value.tally,
+            _ => return None,
+        };
+        let of = |w: &Wanted| -> f64 {
+            let of = of(records, w.series_id).iter();
+            of.map(|r| share(r, w.from, w.to)).sum()
+        };
+        Some(wanted.iter().map(of).sum())
+    }
+
+    fn counted_in_slots(&self, wanted: &[Wanted]) -> Option<f64> {
+        let spans = self.caches.spans()?;
+        let (mut exact, mut opaque) = (Some(0.0), 0.0);
+        for slot in spans.candidates(wanted, None, None) {
+            let counted = self.counted(spans.name(slot)?.file_id, wanted);
+            // A slot whose index does not read is in no block's spans.
+            if spans.is_opaque(slot) {
+                opaque += counted?;
+            } else {
+                exact = exact.zip(counted).map(|(n, c)| n + c);
+            }
+        }
+        let spread = || wanted.iter().map(|w| spans.share(w)).sum::<f64>();
+        Some(opaque + exact.unwrap_or_else(spread))
     }
 
     /// The greatest `t` of `series_id` in the sealed segments whose indexes this reader holds.

@@ -27,20 +27,28 @@ impl Writer {
         let acks = lock(&self.acks).clone();
         let held = self.reports.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
-        let (losses, seen) = held
+        let closed: Vec<_> = held
             .iter()
             .filter(|l| {
                 ids.contains(&l.identity)
                     && l.kind == LossKind::DataLost
                     && l.state != Some(LossState::Copying)
             })
-            .map(|l| acks.acknowledging(l))
-            .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
+            .collect();
+        let (losses, seen) = closed.iter().map(|l| acks.acknowledging(l)).fold(
+            (Vec::new(), Vec::new()),
+            |(mut a, mut b), (x, y)| {
                 a.extend(x);
                 b.extend(y);
                 (a, b)
-            });
-        self.acknowledge(losses, seen)
+            },
+        );
+        self.acknowledge(losses, seen)?;
+        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        for l in closed {
+            self.driver.forget(l);
+        }
+        Ok(())
     }
 
     /// The driver's step: closes each loss restored from its copies (Q-249), then, under `Automatic`, each loss whose
@@ -52,11 +60,6 @@ impl Writer {
 
     fn close_step(&self) -> Result<usize, WriteError> {
         self.closing(|r, slot| r.close_step(|| slot.wait()))
-    }
-
-    /// The first part of the driver's step alone, after a swap.
-    pub(super) fn close_restored_losses(&self) -> Result<usize, WriteError> {
-        self.closing(|r, slot| r.close_restored(|| slot.wait()))
     }
 
     fn closing(
@@ -280,6 +283,7 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.longest_merge = r.longest_merge;
             m.repairs_failed = r.repairs_failed;
             m.repair_error = r.repair_error.clone();
             m.repairs_unavailable = r.repairs_unavailable;
@@ -336,10 +340,7 @@ impl Writer {
         self.restore
             .as_ref()
             .map(|r| crate::health::RestoreStats {
-                generation: r.report.generation,
-                restored_end: Some(r.report.restored_end),
                 report: Some(r.report.clone()),
-                ..Default::default()
             })
             .unwrap_or_default()
     }

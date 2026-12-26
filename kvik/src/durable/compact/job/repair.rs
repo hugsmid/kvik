@@ -11,12 +11,13 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use super::super::super::loss::Latch;
 use super::super::super::manifest::StoreManifest;
 use super::super::Output;
-use super::super::merge::{MergeInput, merge_capped};
+use super::super::merge::{Merge, MergeInput};
 use super::super::merge_plan::level;
 use super::super::plan::candidates;
 use super::super::publish::{description, layout};
-use super::super::run::{RunInput, run};
-use super::Compactor;
+use super::super::task::RunTask;
+use super::running::Work;
+use super::{Compactor, lock};
 
 /// A quarantined file to compact again from its kept inputs (`spec.md` §8 Corrupt block).
 pub(super) struct Repair {
@@ -46,7 +47,7 @@ impl Compactor {
                     && c.damaged_on_hot(*f)
                     && !marked.contains(f)
                 {
-                    self.latch.mark_damaged(
+                    self.latch.mark_known(
                         (e.description.generation, f.file_id),
                         format!("damaged on hot by manifest record {epoch} or earlier"),
                     );
@@ -86,8 +87,8 @@ impl Compactor {
         if self.repairs_tried.contains(&f) || !self.damaged_on_hot(c, f) {
             return None;
         }
-        // Spec §8 Corrupt block, I-11: the copy first; `NoCopy` or a refusal hands the file back.
-        if self.copy.as_ref().is_some_and(|s| s.candidate(c, f)) {
+        // Spec §8 Corrupt block: the copy first, while the bucket answers (Q-13025).
+        if self.copy.awaits(c, f) {
             return None;
         }
         let generations = e
@@ -123,8 +124,9 @@ impl Compactor {
     }
 
     /// Whether the job can still act on `f` (corruption-ack design 2, `JobHolds`): a damaged `f` it would still
-    /// offer a repair of, or a file its held publish retires or its outputs come from. The caller holds the job's
-    /// lock, so the state cannot move while it asks (M-1); a releaser in mid read-back is not a hold.
+    /// offer a repair of, a file its merge or repair reads, or one its held publish retires or its outputs come
+    /// from. The caller holds the job's lock, so the state cannot move while it asks (M-1); a releaser in mid
+    /// read-back is not a hold.
     pub(crate) fn holds(&self, c: &Catalogue, f: FileRef) -> bool {
         // Q-7735: a job that never plans offers no repair, so it holds nothing by (a).
         let plans = self.settings.enabled && !matches!(self.state, super::State::Stopped);
@@ -136,33 +138,37 @@ impl Compactor {
                 retired.iter().any(|r| r.file_ref() == f)
                     || outputs.iter().any(|o| description(o).inputs.contains(&f))
             }
+            super::State::Run(_, Work::Repair(r)) => {
+                r.file.file_ref() == f || r.file.inputs.contains(&f)
+            }
+            super::State::Run(_, Work::Merge(retired, _)) => {
+                retired.iter().any(|r| r.file_ref() == f)
+            }
             _ => false,
         }
     }
 
-    /// The replacement of `r` (G-7): its inputs compacted again into a file of its run that holds its positions and
-    /// counts, verified and unpublished; the run's other outputs are removed.
-    pub(super) fn recompact(&self, r: &Repair, first_file_id: u64) -> Result<Output, String> {
+    pub(super) fn repair_failed(&self, e: String) {
+        let mut rep = lock(&self.report);
+        rep.repairs_failed += 1;
+        rep.repair_error = Some(e);
+    }
+
+    /// Starts the compaction of `r`'s inputs again (G-7), into outputs of its run.
+    pub(super) fn recompact(
+        &self,
+        r: &Repair,
+        first_file_id: u64,
+    ) -> Result<RunTask<'static>, String> {
         let d = &r.file;
         let segments = d.inputs.iter().all(|i| i.kind == kind::LOG_SEGMENT);
-        let registry = self.registry(if segments {
+        let below = if segments {
             r.first
         } else {
             (u32::MAX, u64::MAX)
-        });
-        let input = RunInput {
-            fs: &*self.fs,
-            dir: &self.dir,
-            store_id: self.store_id,
-            generation: self.generation,
-            first_file_id,
-            run_id: Some(r.layout.run_id),
-            created_at: self.clock.wall(),
-            set_aside: &self.set_aside,
-            weeks_merged: &Default::default(),
-            registry: &*registry,
         };
-        let outputs = if segments {
+        let input = self.owned_input(first_file_id, Some(r.layout.run_id), below);
+        if segments {
             let wanted: BTreeSet<u64> = d.inputs.iter().map(|i| i.file_id).collect();
             let found: Vec<_> = candidates(&*self.fs, &self.dir, &self.store_id)
                 .map_err(|e| e.to_string())?
@@ -178,9 +184,10 @@ impl Compactor {
             if found.len() != wanted.len() {
                 return Err("an input segment is not in the local log".into());
             }
-            run(&input, &found)
-        } else {
-            let files: Vec<MergeInput> = d
+            return Ok(RunTask::owned(input, found, self.settings.memory));
+        }
+        let merge = Merge {
+            files: d
                 .inputs
                 .iter()
                 .zip(&r.generations)
@@ -188,18 +195,16 @@ impl Compactor {
                     generation: *g,
                     file_id: i.file_id,
                 })
-                .collect();
-            let lv = level(r.layout.level).ok_or("a level out of range")?;
-            let cap = r.layout.name_range.as_ref().and(self.settings.merge_cap());
-            merge_capped(
-                &input,
-                &files,
-                lv,
-                (r.layout.period_start, r.layout.period_len),
-                cap,
-            )
-        }
-        .map_err(|e| e.to_string())?;
+                .collect(),
+            level: level(r.layout.level).ok_or("a level out of range")?,
+            period: (r.layout.period_start, r.layout.period_len),
+            cap: r.layout.name_range.as_ref().and(self.settings.merge_cap()),
+        };
+        Ok(RunTask::owned_merge(input, merge, self.settings.memory))
+    }
+
+    /// The output that holds `r`'s positions and counts; the run's other outputs are removed.
+    pub(super) fn replacement(&self, outputs: Vec<Output>, r: &Repair) -> Result<Output, String> {
         let mut chosen = None;
         for o in outputs {
             if chosen.is_none() && replaces(&o, r) {

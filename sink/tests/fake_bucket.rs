@@ -650,6 +650,25 @@ fn polling_never_blocks_on_the_network() {
 }
 
 #[test]
+fn a_hold_of_some_puts_lets_other_requests_through() {
+    let bucket = FakeBucket::new();
+    let sink = bucket.sink();
+    bucket.hold_puts("data/");
+    let held = sink.put("data/held", bytes(b"g"), sha256(b"g"));
+    while bucket.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(block_on(sink.stat("data/held")).unwrap(), None);
+    put(&sink, "other/k", b"k").unwrap();
+    assert_eq!(
+        (bucket.waiting(), bucket.keys()),
+        (1, vec!["other/k".into()])
+    );
+    bucket.release();
+    assert_eq!(block_on(held).unwrap().size, 1);
+}
+
+#[test]
 fn coded_errors_are_classified() {
     let bucket = FakeBucket::new();
     let sink = bucket.sink();

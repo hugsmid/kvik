@@ -12,6 +12,9 @@ pub(super) struct Segment {
     pub(super) last: u64,
     base: i64,
     pub(super) records: Option<Vec<IndexRecord>>,
+    /// What a later read of an opaque one gives.
+    later: Vec<IndexRecord>,
+    gone: bool,
 }
 
 impl Segment {
@@ -20,8 +23,8 @@ impl Segment {
             generation: self.generation,
             file_id: self.file_id,
             base_sequence: self.first,
+            last_sequence: self.records.as_ref().map(|_| self.last),
             read: self.records.as_ref().map(|records| Read {
-                last_sequence: self.last,
                 first_commit_time: self.base,
                 records,
             }),
@@ -68,7 +71,39 @@ pub(super) struct World {
 impl World {
     pub(super) fn live(&self) -> impl Iterator<Item = (u32, &Segment)> {
         let all = self.segments.iter().enumerate().skip(self.live_from);
-        all.map(|(k, s)| (k as u32, s))
+        all.filter(|(_, s)| !s.gone).map(|(k, s)| (k as u32, s))
+    }
+
+    /// The gaps between neighbours, in the order they are held.
+    pub(super) fn holes(&self) -> Vec<Hole> {
+        let live: Vec<&Segment> = self.live().map(|(_, s)| s).collect();
+        let mut all: Vec<Hole> = live
+            .windows(2)
+            .filter(|w| w[0].generation == w[1].generation && w[0].records.is_some())
+            .filter(|w| w[1].first > w[0].last + 1)
+            .map(|w| Hole {
+                generation: w[0].generation,
+                prev: w[0].file_id,
+                file_id: w[1].file_id,
+                first: w[0].last + 1,
+                last: w[1].first - 1,
+            })
+            .collect();
+        let at = |h: &Hole| self.spans.holes().iter().position(|g| g == h);
+        all.sort_by_key(at);
+        all
+    }
+
+    /// The last sequence of the neighbour below `slot`, if it reads, and the base of the one above.
+    fn ends(&self, slot: u32) -> (Option<u64>, Option<u64>) {
+        let below = self.live().filter(|(k, _)| *k < slot).last();
+        let above = self.live().find(|(k, _)| *k > slot);
+        (
+            below
+                .filter(|(_, s)| s.records.is_some())
+                .map(|(_, s)| s.last),
+            above.map(|(_, s)| s.first),
+        )
     }
 
     pub(super) fn opaque(&self) -> bool {
@@ -121,9 +156,12 @@ enum Op {
         restored: bool,
         sequence: u64,
         step: (i64, Option<i64>),
-        records: Option<Vec<IndexRecord>>,
+        records: Vec<IndexRecord>,
+        reads: bool,
     },
     Release(Index, u64),
+    Fill(Index),
+    Forget(Index),
     HalveRuns,
     HalveBlocks,
 }
@@ -136,36 +174,39 @@ fn op() -> impl Strategy<Value = Op> {
         prop::bool::weighted(0.1),
         0u64..1_000,
         step(),
-        prop::option::weighted(0.95, prop::collection::vec(record, 0..12)),
+        prop::collection::vec(record, 0..12),
+        prop::bool::weighted(0.9),
     )
-        .prop_map(|(gap, restored, sequence, step, records)| Op::Push {
+        .prop_map(|(gap, restored, sequence, step, records, reads)| Op::Push {
             gap,
             restored,
             sequence,
             step,
             // Offsets for now: `world` puts them at the segment's commit time.
-            records: records.map(|r| {
-                r.into_iter()
-                    .map(|(series_id, a, b, inverted, many)| {
-                        let (a, b) = (put(a, 0), put(b, 0));
-                        let (min_t, max_t) = if inverted {
-                            (a.max(b), a.min(b))
-                        } else {
-                            (a.min(b), a.max(b))
-                        };
-                        IndexRecord {
-                            series_id,
-                            fact_count: if many { u32::MAX / 2 } else { 1 },
-                            min_t,
-                            max_t,
-                        }
-                    })
-                    .collect()
-            }),
+            records: records
+                .into_iter()
+                .map(|(series_id, a, b, inverted, many)| {
+                    let (a, b) = (put(a, 0), put(b, 0));
+                    let (min_t, max_t) = if inverted {
+                        (a.max(b), a.min(b))
+                    } else {
+                        (a.min(b), a.max(b))
+                    };
+                    IndexRecord {
+                        series_id,
+                        fact_count: if many { u32::MAX / 2 } else { 1 },
+                        min_t,
+                        max_t,
+                    }
+                })
+                .collect(),
+            reads,
         });
     prop_oneof![
         16 => push,
         1 => (any::<Index>(), 0u64..2).prop_map(|(k, more)| Op::Release(k, more)),
+        2 => any::<Index>().prop_map(Op::Fill),
+        1 => any::<Index>().prop_map(Op::Forget),
         1 => Just(Op::HalveRuns),
         1 => Just(Op::HalveBlocks),
     ]
@@ -187,11 +228,12 @@ fn play(ops: Vec<Op>, cap: usize, run_len: u32, block_len: u32) -> World {
                 sequence,
                 step,
                 records,
+                reads,
             } => {
                 let before = w.segments.last();
                 let base = put(step, before.map_or(1_700_000_000 * SEC, |s| s.base));
                 let mut records = records;
-                for r in records.iter_mut().flatten() {
+                for r in &mut records {
                     // The ends stay where they are.
                     let place = |t: i64| match t {
                         i64::MIN | i64::MAX => t,
@@ -199,18 +241,18 @@ fn play(ops: Vec<Op>, cap: usize, run_len: u32, block_len: u32) -> World {
                     };
                     (r.min_t, r.max_t) = (place(r.min_t), place(r.max_t));
                 }
-                if let Some(r) = &mut records {
-                    r.sort_by_key(|r| r.series_id);
-                }
+                records.sort_by_key(|r| r.series_id);
                 let s = Segment {
                     generation: before.map_or(1, |s| s.generation) + u32::from(restored),
                     file_id: before.map_or(1, |s| s.file_id + 1) + gap,
                     first: sequence,
                     last: sequence + 9,
                     base,
-                    records,
+                    records: reads.then(|| records.clone()),
+                    later: records,
+                    gone: false,
                 };
-                let pushed = w.spans.push(&s.sealed());
+                let pushed = w.spans.push(&s.sealed(), &mut |_| true);
                 w.segments.push(s);
                 w.full = pushed == Pushed::Full;
                 assert_ne!(pushed, Pushed::Refused);
@@ -220,6 +262,30 @@ fn play(ops: Vec<Op>, cap: usize, run_len: u32, block_len: u32) -> World {
                 w.spans.release_below(id);
                 let below = w.segments.iter().filter(|s| s.file_id < id).count();
                 w.live_from = w.live_from.max(below);
+            }
+            Op::Fill(k) => {
+                let opaque: Vec<u32> = w
+                    .live()
+                    .filter(|(_, s)| s.opaque())
+                    .map(|(k, _)| k)
+                    .collect();
+                if !opaque.is_empty() {
+                    let slot = *k.get(&opaque);
+                    let s = &mut w.segments[slot as usize];
+                    s.records.get_or_insert_with(|| s.later.clone());
+                    let of = w.segments[slot as usize].sealed();
+                    let ends = w.ends(slot);
+                    w.full = w.spans.fill(slot, &of, ends, &mut |_| true) == Pushed::Full;
+                }
+            }
+            Op::Forget(k) => {
+                let live: Vec<u32> = w.live().map(|(k, _)| k).collect();
+                if !live.is_empty() {
+                    let slot = *k.get(&live);
+                    let ends = w.ends(slot);
+                    w.segments[slot as usize].gone = true;
+                    w.full = w.spans.forget(slot, ends, &mut |_| true) == Pushed::Full;
+                }
             }
             Op::Release(..) => {}
             Op::HalveRuns => _ = w.spans.halve_runs(),

@@ -146,6 +146,7 @@ mod tests {
             },
             published: None,
             retired: None,
+            withdrawn: None,
             tier: kvik_files::catalogue::Tier::Hot,
             verified: Default::default(),
             deep_verified_at: None,

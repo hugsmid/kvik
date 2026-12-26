@@ -25,6 +25,8 @@ use crate::lost::{
 /// Bytes one read-back piece reads; the call reads the whole file inside its step.
 const PIECE: usize = 1 << 20;
 
+const TAKEN_AS_DAMAGED: &str = "unreadable, taken as damaged by the operator";
+
 /// What the device read-back found.
 enum Found {
     Matched,
@@ -99,10 +101,10 @@ impl Writer {
             drop(d);
             return self.report_of(f).map(|r| (Some(r), none()));
         }
-        // Amendment 3 row 15; restore-83 A.4 S4 (I-11): the file the call names is taken as damaged.
-        let now = std::time::Duration::from_nanos(self.env.clock.monotonic().0);
-        if self.copy.refuses_loss(c, f, now) {
-            return Err(LostRefusal::Backup.into());
+        // Q-11303: a file not known as damaged is read back first; the check, which reads nothing, takes it as damaged.
+        let known = accept.is_none() || Damaged::of(self.marks(c), c).contains(&f);
+        if known && !c.is_lost_file(f) && entry.is_some_and(|e| e.is_live()) {
+            self.may_be_lost(c, f)?;
         }
         let held = self.manifest.as_ref().is_some_and(|m| m.hold.is_some()) || d.appender().holds();
         if held {
@@ -145,11 +147,7 @@ impl Writer {
         }
         let wall = self.env.clock.wall().0;
         if judged.held_back {
-            self.mark_and_quarantine(
-                &mut d,
-                &judged.desc,
-                "unreadable, taken as damaged by the operator",
-            )?;
+            self.mark_and_quarantine(&mut d, &judged.desc, TAKEN_AS_DAMAGED)?;
         }
         let positions = d.appender().catalogue().layout(f).map_or(0, |l| {
             l.positions
@@ -183,6 +181,15 @@ impl Writer {
         self.report_of(f).map(|r| (Some(r), abandoned))
     }
 
+    /// Refuses `Backup` while a copy of the live file `f` may still come: asked before a known damaged file is read and
+    /// again after every read-back that goes on, so that no first call records a loss beside a good copy (Q-11303).
+    fn may_be_lost(&self, c: &Catalogue, f: FileRef) -> Result<(), RecordLostError> {
+        if self.copy.refuses_loss(c, f, self.mono()) {
+            return Err(LostRefusal::Backup.into());
+        }
+        Ok(())
+    }
+
     /// W0's read-back and what follows from it: the mark and W1 after a mismatch, W7 after a match (design 2).
     fn read_back(
         &self,
@@ -200,17 +207,29 @@ impl Writer {
             return Err(LostRefusal::RangeUnsupported.into());
         }
         match found {
+            // Its name may not outlast a power loss, so its finding stays for the next start (Q-11116).
+            Found::Matched if self.copy.unsynced(f) => {
+                Err(LostRefusal::ReadsClean { cleared: false }.into())
+            }
             Found::Matched => {
                 let cleared = self.clear(d, f)?;
                 Err(LostRefusal::ReadsClean { cleared }.into())
             }
             Found::Unreadable(error) if !accept => Err(LostRefusal::Unreadable { error }.into()),
-            Found::Unreadable(_) => Ok(Judged {
-                desc,
-                held_back: true,
-            }),
+            Found::Unreadable(_) => {
+                if let Err(refused) = self.may_be_lost(d.appender().catalogue(), f) {
+                    // Marked, the file is fetched from its copy.
+                    self.mark_and_quarantine(d, &desc, TAKEN_AS_DAMAGED)?;
+                    return Err(refused);
+                }
+                Ok(Judged {
+                    desc,
+                    held_back: true,
+                })
+            }
             Found::Mismatch => {
                 self.mark_and_quarantine(d, &desc, "the device read-back did not match its hash")?;
+                self.may_be_lost(d.appender().catalogue(), f)?;
                 Ok(Judged {
                     desc,
                     held_back: false,
@@ -273,11 +292,13 @@ impl Writer {
         why: &str,
     ) -> Result<(), RecordLostError> {
         let f = desc.file_ref();
-        if self.latch.damage((desc.generation, desc.file_id)).is_none() {
-            self.latch
-                .mark_damaged((desc.generation, desc.file_id), why.to_string());
-        }
         let c = d.appender().catalogue();
+        let key = (desc.generation, desc.file_id);
+        if c.damaged_on_hot(f) {
+            self.latch.mark_known(key, why.to_string());
+        } else {
+            self.latch.mark_damaged(key, why.to_string());
+        }
         let unseen = c
             .hot_finding(f)
             .is_some_and(|epoch| !c.seen().contains(&Corruption::File { file: f, epoch }));
@@ -319,15 +340,7 @@ impl Writer {
     }
 
     pub(super) fn marks(&self, c: &Catalogue) -> Vec<FileRef> {
-        self.latch
-            .damaged()
-            .into_iter()
-            .map(|((_, file_id), _)| FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            })
-            .filter(|f| c.file(*f).is_some())
-            .collect()
+        marks(&self.latch, c)
     }
 
     fn append_failed(&self) -> RecordLostError {
@@ -343,6 +356,19 @@ impl Writer {
             .cloned()
             .ok_or_else(|| self.append_failed())
     }
+}
+
+/// The files `c` knows that this run marked damaged.
+pub(super) fn marks(latch: &Latch, c: &Catalogue) -> Vec<FileRef> {
+    latch
+        .damaged()
+        .into_iter()
+        .map(|((_, file_id), _)| FileRef {
+            kind: kind::COMPACTED,
+            file_id,
+        })
+        .filter(|f| c.file(*f).is_some())
+        .collect()
 }
 
 fn desc_generation(d: &FileDescription) -> u32 {
@@ -378,7 +404,7 @@ fn listed(
 
 type Range = (RecordPosition, RecordPosition);
 
-/// What recording `f` over `range` would abandon, or the refusal; `marked` joins the catalogue's quarantined files.
+/// What recording `f` over `range` would abandon, or the refusal; `marked` joins the files with a local finding.
 fn abandons(
     c: &Catalogue,
     f: FileRef,
@@ -387,7 +413,7 @@ fn abandons(
     (local, on_disk): (&BTreeSet<FileRef>, &BTreeSet<FileRef>),
     abandon: bool,
 ) -> Result<Abandoned, LostRefusal> {
-    let damaged = Damaged::of(marked.into_iter().chain([f]), c);
+    let damaged = Damaged::local(marked.into_iter().chain([f]), c);
     match lost_range_check_with(c, first, last, local, &damaged, on_disk, abandon) {
         Ok(p) => Ok(Abandoned {
             segments: p.segments.iter().map(|s| s.file_id).collect(),

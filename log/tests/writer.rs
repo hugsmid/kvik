@@ -934,6 +934,26 @@ fn segments_roll_and_seal_into_files_the_scanner_reads_back_completely() {
 }
 
 #[test]
+fn a_seal_interval_and_a_mark_interval_past_every_clock_are_never_due() {
+    let mut h = H::new(WriterConfig {
+        seal_interval: Duration::MAX,
+        mark_sync: MarkSync::Interval(Duration::MAX),
+        ..cfg()
+    });
+    // A sum with an instant after the first.
+    h.advance(Duration::from_secs(1));
+    for i in 1..4 {
+        h.submit(vec![fact(1, T0 + i, 0)]);
+        h.step();
+        h.advance(Duration::from_secs(400 * 86_400));
+        h.step();
+    }
+    assert!(segments(&h.fs, false).values().all(|(n, _)| !n.sealed));
+    assert_eq!(h.acked().len(), 3);
+    check(&h);
+}
+
+#[test]
 fn a_timed_seal_takes_the_next_segment_into_use_without_moving_the_mark() {
     let mut h = H::new(WriterConfig {
         seal_interval: Duration::from_secs(1),
@@ -1257,6 +1277,26 @@ fn with_free_space_unknown_a_failed_creation_is_retried_after_30_seconds() {
     h.step();
     assert!(h.done[&a].is_ok());
     check(&h);
+}
+
+/// The mark and a segment together pass `u64`: a wrapped sum would let the creation be tried again at every check.
+#[test]
+fn a_critical_mark_of_every_byte_never_lets_a_failed_creation_be_tried_again() {
+    let fs = MemFs::new();
+    fs.set_free_space(40 << 10);
+    let config = WriterConfig {
+        disk_critical: u64::MAX,
+        ..cfg()
+    };
+    let mut h = H::with(config, Some(BOOT), fs.clone());
+    fs.set_free_space(1 << 30);
+    for _ in 0..3 {
+        h.advance(Duration::from_secs(1));
+        h.step();
+    }
+    let created =
+        |o: &OpRecord| o.op == MemOp::Create && o.path.to_string_lossy().ends_with(".open");
+    assert_eq!(fs.ops().iter().filter(|o| created(o)).count(), 1);
 }
 
 #[test]

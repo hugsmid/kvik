@@ -33,6 +33,7 @@ fn record() -> RestoreRecord {
     RestoreRecord {
         file_losses: Vec::new(),
         file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,

@@ -54,7 +54,10 @@ impl LogReader {
             segments_read: 0,
             segments_listed: 0,
             overflowed: false,
+            #[cfg(test)]
             listed: Vec::new(),
+            released: None,
+            vanished: 0,
         };
         let unbounded = super::lookup::Budget::new(u64::MAX);
         let mut probed = Probed::default();

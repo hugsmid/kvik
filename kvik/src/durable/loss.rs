@@ -4,12 +4,13 @@
 
 mod finder;
 mod regions;
-mod reports;
+pub(crate) mod reports;
 mod served;
 pub(crate) mod stage;
 mod watch;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::TAIL;
@@ -22,6 +23,8 @@ pub(crate) use served::unserved;
 pub(crate) use watch::Watch;
 
 use super::index::log_pos;
+use super::manifest::Bell;
+use crate::env::Clock;
 use crate::health::{LossKind, LossReport};
 use crate::types::Position;
 
@@ -34,9 +37,11 @@ struct State {
     /// Every closed range taken, in the order taken, once per region (Q-938).
     closed: Vec<(LogPos, LogPos)>,
     regions: Regions,
-    /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure (chunk design
-    /// 5.1 C2b2): for this process run only.
-    damaged: std::collections::BTreeMap<(u32, u64), String>,
+    /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure and
+    /// since when it is known: for this process run only.
+    damaged: std::collections::BTreeMap<(u32, u64), (String, Duration)>,
+    /// How often each compacted file was repaired or read back clean in this run (Q-11994).
+    repairs: std::collections::BTreeMap<(u32, u64), u64>,
     /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
     /// they hold release and retirement as a damaged file does (Q-7060).
     unsupported: std::collections::BTreeSet<(u32, u64)>,
@@ -44,6 +49,32 @@ struct State {
     gone: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Rung at each new mark, while a backup is attached: its thread repairs the file.
+    bell: Option<Arc<Bell>>,
+    /// Times the marks; without one they are of time zero.
+    clock: Option<Arc<dyn Clock>>,
+}
+
+impl State {
+    fn mark(
+        &mut self,
+        file: (u32, u64),
+        error: String,
+        since: Option<Duration>,
+    ) -> Option<Arc<Bell>> {
+        if self.gone.contains(&file) || self.damaged.contains_key(&file) {
+            return None;
+        }
+        let now = || Duration::from_nanos(self.clock.as_ref().map_or(0, |c| c.monotonic().0));
+        let since = since.unwrap_or_else(now);
+        self.damaged.insert(file, (error, since));
+        self.bell.clone()
+    }
+
+    fn repaired(&mut self, file: (u32, u64)) {
+        self.damaged.remove(&file);
+        *self.repairs.entry(file).or_default() += 1;
+    }
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -61,6 +92,14 @@ pub(crate) struct Fresh {
 pub(crate) struct Latch(Mutex<State>);
 
 impl Latch {
+    /// A latch that times its marks on `clock`.
+    pub(crate) fn timed(clock: Arc<dyn Clock>) -> Self {
+        Self(Mutex::new(State {
+            clock: Some(clock),
+            ..State::default()
+        }))
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -183,12 +222,51 @@ impl Latch {
         self.lock().found.clone()
     }
 
+    /// Every loss found that the lost ranges `recorded` do not settle ([`Regions::unrecorded_finds`]).
+    pub(crate) fn found_unrecorded(&self, recorded: &[LostRange]) -> Vec<LossReport> {
+        let s = self.lock();
+        s.regions.unrecorded_finds(&s.found, recorded)
+    }
+
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
     pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
+        let bell = self.lock().mark(file, error, None);
+        ring(bell);
+    }
+
+    /// [`Latch::mark_damaged`] for a file a finding of an earlier run names: its damage is as old as the run.
+    pub(crate) fn mark_known(&self, file: (u32, u64), error: String) {
+        let bell = self.lock().mark(file, error, Some(Duration::ZERO));
+        ring(bell);
+    }
+
+    /// [`Latch::mark_damaged`] by a read that took [`Latch::repairs`] as `count` before it opened the file; nothing
+    /// once the file was repaired since (Q-11994).
+    pub(crate) fn mark_damaged_at(&self, file: (u32, u64), count: u64, error: String) {
         let mut s = self.lock();
-        if !s.gone.contains(&file) {
-            s.damaged.entry(file).or_insert(error);
+        if s.repairs.get(&file).copied().unwrap_or(0) != count {
+            return;
         }
+        let bell = s.mark(file, error, None);
+        drop(s);
+        ring(bell);
+    }
+
+    /// How often compacted file `file` was repaired in this run: taken before the file is opened.
+    pub(crate) fn repairs(&self, file: (u32, u64)) -> u64 {
+        self.lock().repairs.get(&file).copied().unwrap_or(0)
+    }
+
+    /// Since when compacted file `file_id` is marked damaged, if it is.
+    pub(crate) fn damaged_since(&self, file_id: u64) -> Option<Duration> {
+        let s = self.lock();
+        let mut marks = s.damaged.iter();
+        marks.find_map(|((_, id), (_, since))| (*id == file_id).then_some(*since))
+    }
+
+    /// Rings `bell` at each new mark from now on, or nothing.
+    pub(crate) fn ring_at_marks(&self, bell: Option<Arc<Bell>>) {
+        self.lock().bell = bell;
     }
 
     /// Drops the mark of a file recorded lost and keeps any later one from being made (design 5).
@@ -202,18 +280,18 @@ impl Latch {
     /// reads and a later failure marks it.
     pub(crate) fn mark_back(&self, file: (u32, u64)) {
         let mut s = self.lock();
-        s.damaged.remove(&file);
+        s.repaired(file);
         s.gone.remove(&file);
     }
 
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
     pub(crate) fn unmark_damaged(&self, file: (u32, u64)) {
-        self.lock().damaged.remove(&file);
+        self.lock().repaired(file);
     }
 
     /// The failure that marked compacted file `file` damaged, if it is marked.
     pub(crate) fn damage(&self, file: (u32, u64)) -> Option<String> {
-        self.lock().damaged.get(&file).cloned()
+        self.lock().damaged.get(&file).map(|(e, _)| e.clone())
     }
 
     /// The health reasons of the files marked damaged.
@@ -245,8 +323,14 @@ impl Latch {
         self.lock()
             .damaged
             .iter()
-            .map(|(k, v)| (*k, v.clone()))
+            .map(|(k, (e, _))| (*k, e.clone()))
             .collect()
+    }
+}
+
+fn ring(bell: Option<Arc<Bell>>) {
+    if let Some(b) = bell {
+        b.ring();
     }
 }
 

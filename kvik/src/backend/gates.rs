@@ -127,10 +127,10 @@ impl Slot {
         let input = match &gate.input.window {
             None => km::gate::Input::Value,
             Some(w) => km::gate::Input::Window(km::gate::Window {
-                width: dur_nanos(w.width)?,
+                width: dur_nanos(w.width, "window width")?,
                 aggregate: convert::aggregate(&w.aggregate, spec)?,
                 min_coverage: w.min_coverage,
-                cadence: dur_nanos(w.cadence)?,
+                cadence: dur_nanos(w.cadence, "window cadence")?,
             }),
         };
         let kind = match &gate.kind {
@@ -140,8 +140,8 @@ impl Slot {
                         Ok(km::gate::Level {
                             at: l.at,
                             clear: l.clear,
-                            hold_up: dur_nanos(l.hold_up)?,
-                            hold_down: dur_nanos(l.hold_down)?,
+                            hold_up: dur_nanos(l.hold_up, "hold_up")?,
+                            hold_down: dur_nanos(l.hold_down, "hold_down")?,
                         })
                     })
                     .collect::<Result<_>>()?,
@@ -155,14 +155,17 @@ impl Slot {
                     .iter()
                     .map(|m| member(m, spec))
                     .collect::<Result<_>>()?,
-                hold_on: dur_nanos(*hold_on)?,
-                hold_off: dur_nanos(*hold_off)?,
+                hold_on: dur_nanos(*hold_on, "hold_on")?,
+                hold_off: dur_nanos(*hold_off, "hold_off")?,
             },
             GateKind::Change { deadband } => km::gate::Kind::Change {
                 deadband: *deadband,
             },
         };
-        let stale_after = gate.stale_after.map(dur_nanos).transpose()?;
+        let stale_after = gate
+            .stale_after
+            .map(|d| dur_nanos(d, "stale_after"))
+            .transpose()?;
         Ok((
             km::gate::Gate {
                 selector,

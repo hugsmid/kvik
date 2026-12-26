@@ -13,12 +13,17 @@ use crate::error::{Element, FormatError};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
+mod extend;
 mod file;
 mod released;
 mod values;
+mod withdrawn;
+pub use extend::extend_recorded;
 pub use file::{read_open, read_path, read_tail};
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
 pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
+pub(crate) use withdrawn::withdrawn_ranges;
+pub use withdrawn::withdrawn_segments;
 
 /// An empty record.
 pub const RECORD_EMPTY: u8 = 0x20;
@@ -42,6 +47,8 @@ pub const RECORD_REBUILD: u8 = 0x28;
 pub const RECORD_RESIDENCE: u8 = 0x29;
 /// A TIER GONE record (A.14, Q-8194).
 pub const RECORD_TIER_GONE: u8 = 0x2A;
+/// A segment-withdrawn record (A.14, Q-11576).
+pub const RECORD_SEGMENT_WITHDRAWN: u8 = 0x2B;
 /// The longest manifest read, some 500 million sealed segments; its format sets no length (Q-13158).
 pub const MAX_MANIFEST_FILE: u64 = 1 << 38;
 /// The length from which health reports the manifest (Q-13158).
@@ -211,6 +218,7 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_TIER_MOVE => &[1, 2, 3, 4, 5],
         RECORD_RESIDENCE => &[1, 2, 3, 4],
         RECORD_TIER_GONE => &[1, 2, 3],
+        RECORD_SEGMENT_WITHDRAWN => &[1, 2],
         _ => return None,
     })
 }
@@ -393,7 +401,8 @@ impl<'a> Search<'a> {
             | RECORD_QUARANTINE
             | RECORD_TIER_MOVE
             | RECORD_RESIDENCE
-            | RECORD_TIER_GONE => None,
+            | RECORD_TIER_GONE
+            | RECORD_SEGMENT_WITHDRAWN => None,
             _ if b.header.skippable() => None,
             _ => {
                 return Err(ManifestError::Unsupported(FormatError::Unsupported {
@@ -614,8 +623,9 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
 /// The generation and file id of each log segment that valid records name (`format.md` A.14): field 1 of a
 /// sealed-segment record, fields 1 and 2 of a publish-and-retire record and field 9 of a restore record (past its
 /// tier, copy size and copy hash), each a file description of kind 1 (Q-221 (b)). A value too short to hold a kind,
-/// generation and `file_id` names nothing.
+/// generation and `file_id` names nothing. A segment a `0x2B` record withdraws is not listed, whatever the record order.
 pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    let withdrawn = withdrawn_segments(bytes, read);
     segments_in(bytes, read, |t| match t {
         RECORD_SEALED => Some((&[1][..], 0)),
         RECORD_PUBLISH => Some((&[1, 2][..], 0)),
@@ -624,6 +634,7 @@ pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)
     })
     .into_iter()
     .flat_map(|(_, named)| named)
+    .filter(|s| !withdrawn.contains(s))
     .collect()
 }
 

@@ -1873,6 +1873,7 @@ dependencies = [
  "kvik-files",
  "kvik-log",
  "kvik-model",
+ "kvik-sink",
  "kvik-sink-api",
  "kvik-tree",
  "loom",

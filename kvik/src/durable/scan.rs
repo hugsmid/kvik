@@ -121,12 +121,14 @@ pub(crate) fn scan_below(
             Ok(r) => r,
             Err(e) => break Err(e),
         };
-        let mut found = finder.apply(&u.events, u.state.durable);
-        found.retain(|f| !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1));
-        // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
-        out.below |= found
-            .iter()
-            .any(|f| f.report.first.is_some_and(|p| p <= at));
+        // This reader stops at the seed, so a region no batch follows ends there at the latest; what begins above the
+        // seed is the start's pass's to report (Q-937).
+        let mut found = finder.apply(&u.events, u.state.durable.min(through));
+        found.retain(|f| {
+            f.report.first.is_some_and(|p| p <= at)
+                && !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1)
+        });
+        out.below |= !found.is_empty();
         if !found.is_empty() {
             latch.note(&found);
         }

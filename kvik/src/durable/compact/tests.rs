@@ -5,6 +5,7 @@ mod merge_memory;
 mod merge_plan;
 mod merge_plan_late;
 mod merge_plan_upper;
+mod merge_stream;
 mod plan;
 mod publish;
 mod run;

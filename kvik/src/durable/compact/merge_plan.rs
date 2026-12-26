@@ -190,15 +190,21 @@ fn late(fs: &[&Live], now: i64) -> bool {
     if waiting == 0 {
         return false;
     }
+    let current = |f: &&&Live| f.description.class == FileClass::Current;
+    // Q-7677: the parts of a split top file count as the one file they are.
+    let whole = fs
+        .iter()
+        .filter(current)
+        .filter(|f| f.level >= top)
+        .map(|f| f.t_range)
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
     let mut edges: Vec<(i64, i32)> = fs
         .iter()
-        .filter(|f| f.description.class == FileClass::Current)
-        .flat_map(|f| {
-            [
-                (f.t_range.0, 1),
-                (f.t_range.1.max(f.t_range.0).saturating_add(1), -1),
-            ]
-        })
+        .filter(current)
+        .filter(|f| f.level < top)
+        .map(|f| f.t_range)
+        .chain(whole)
+        .flat_map(|(lo, hi)| [(lo, 1), (hi.max(lo).saturating_add(1), -1)])
         .collect();
     edges.sort_unstable();
     let mut open = 0;

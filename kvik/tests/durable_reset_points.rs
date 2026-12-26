@@ -11,6 +11,9 @@ use common::durable::note;
 use common::world::World;
 use kvik::env::Fs;
 use kvik::{DeliveryKind, Funnel, Kind, Position, Select, SeriesSpec, Start, Store};
+use kvik_log::batch::SegmentIdentity;
+use kvik_log::name::SegmentName;
+use kvik_log::scan::ScanLimit;
 
 fn segs(w: &World) -> Vec<(PathBuf, Vec<u8>)> {
     w.fs.paths()
@@ -46,6 +49,24 @@ fn sealed_with(w: &World, text: &[u8]) -> PathBuf {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("not sealed");
+}
+
+/// The byte range of the batch of the sealed segment at `p` that holds `sequence`.
+fn batch_with(w: &World, p: &Path, sequence: u64) -> (usize, usize) {
+    let bytes = w.fs.read(p).unwrap();
+    let name = SegmentName::parse(p.file_name().unwrap().to_str().unwrap()).unwrap();
+    let store = kvik_log::store::read_descriptor(&*w.fs, Path::new(&w.dir)).unwrap();
+    let id = SegmentIdentity {
+        store_id: store.store_id,
+        file_id: name.file_id,
+        generation: name.generation,
+    };
+    let scan = kvik_log::scan::scan(&bytes, &id, ScanLimit::End).unwrap();
+    let mut batches = scan.batches.iter();
+    let b =
+        batches.find(|b| (b.commit.first_sequence..=b.commit.last_sequence).contains(&sequence));
+    let b = b.expect("the batch");
+    (b.offset as usize, b.end() as usize)
 }
 
 fn open(w: &World, seal: Duration) -> Store {
@@ -115,7 +136,6 @@ fn history(harm: Harm) -> Run {
     w.fs.poke(&mark_path, 0, &mark);
 
     let s = open(&w, Duration::from_millis(20));
-    let end_entry = nonzero_end(&w.fs.read(&seg_path).unwrap_or_default());
     // The harmed segment must not hold the new fact, whatever the timed seal's race with this emit.
     let sealed = sealed_with(&w, b"P-TWO");
     block_on(s.emit(&[note(id, 9, "FOUR-NEW")])).unwrap();
@@ -124,7 +144,10 @@ fn history(harm: Harm) -> Run {
     drop(s);
     match harm {
         Harm::None => {}
-        Harm::Entry => w.fs.poke(&sealed, (end2 + end_entry) / 2, b"XXXX"),
+        Harm::Entry => {
+            let (from, to) = batch_with(&w, &sealed, k.sequence + 1);
+            w.fs.poke(&sealed, from.midpoint(to), b"XXXX");
+        }
         Harm::Remove => Fs::remove_file(&*w.fs, &sealed).unwrap(),
         Harm::ZeroBody => {
             let len = w.fs.read(&sealed).unwrap().len();

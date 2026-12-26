@@ -278,28 +278,37 @@ fn a_lookup_at_a_position_in_a_dropped_tail_answers_as_a_loss_before_and_after()
 fn a_reader_that_kept_the_old_last_sequence_still_judges_the_gap_after_a_dropped_tail() {
     let (fs, _) = sealed();
     let all = batches(&fs, 2);
-    // Of a series the log does not hold, so that no segment is missed for a fact taken from it (Q-1066).
-    let absent = Wanted {
-        series_id: 1_000,
+    let any = |series_id| Wanted {
+        series_id,
         from: i64::MIN,
         to: i64::MAX,
     };
-    let complete = |r: &mut LogReader| r.lookup(&[absent], &|_, _, _| false).unwrap().complete[0];
+    // One the log does not hold, so that no segment is missed for a fact taken from it (Q-1066), and one of the segment
+    // that goes: a reader that knows the segment misses it only for what it held (Q-12696).
+    let (absent, held) = (any(1_000), any(1));
+    let complete = |r: &mut LogReader, w| r.lookup(&[w], &|_, _, _| false).unwrap().complete[0];
     let mut warm = reader(&fs, 1);
-    assert!(complete(&mut warm), "it keeps segment 2's last sequence");
+    assert!(
+        complete(&mut warm, absent),
+        "it keeps segment 2's last sequence"
+    );
     damage(&fs, 2, &all[all.len() - 2..]);
     record(&fs, 2, &all[all.len() - 2..]);
     swap(&fs, 2);
-    let mut both = |what, want| {
-        assert_eq!(complete(&mut warm), want, "kept: {what}");
-        assert_eq!(complete(&mut reader(&fs, 2)), want, "new: {what}");
+    let mut both = |what, w, want| {
+        assert_eq!(complete(&mut warm, w), want, "kept: {what}");
+        assert_eq!(complete(&mut reader(&fs, 2), w), want, "new: {what}");
     };
-    both("the dropped tail is recorded", true);
+    both("the dropped tail is recorded", absent, true);
     let next = batches(&fs, 3);
     fs.remove_file(&segment(3, true)).unwrap();
-    both("the next segment is gone", false);
+    for w in [held, absent] {
+        both("the next segment is gone", w, false);
+    }
     record(&fs, 3, &next);
-    both("and recorded", true);
+    for w in [held, absent] {
+        both("and recorded", w, true);
+    }
 }
 
 #[test]

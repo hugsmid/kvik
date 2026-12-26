@@ -6,7 +6,8 @@ use std::time::Instant;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
 use kvik_files::image::read as read_image;
-use kvik_log::fs::MemFs;
+use kvik_files::release::Backup;
+use kvik_log::fs::{FaultOp, MemFs};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MANIFEST};
 
@@ -23,6 +24,7 @@ use crate::types::{Intent, Reading, SeriesId, Value};
 mod cleanup;
 mod clock_jump;
 mod lease_clock;
+mod panicked;
 mod release_default;
 mod release_merge;
 mod release_seed;
@@ -90,6 +92,17 @@ impl Rig {
         job: Job,
         limits: crate::config::Limits,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        self.try_open_with_share(fs, job, limits, None)
+    }
+
+    /// `share` is the maintenance share, `None` the default.
+    fn try_open_with_share(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+        share: Option<f64>,
+    ) -> Result<Arc<Writer>, crate::OpenError> {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
@@ -115,6 +128,9 @@ impl Rig {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)
                 .io_rate(128 << 10);
+        }
+        if let Some(s) = share {
+            config.maintenance = config.maintenance.cpu_share(s);
         }
         Writer::open(&config)
     }
@@ -238,6 +254,56 @@ impl Rig {
     }
 }
 
+/// How far past a crash to crash next: `step`, but 16 operations inside the zero-fill of a segment, whose writes are
+/// alike. The first and last 16 writes of a fill keep `step`.
+fn next_crash(fs: &MemFs, step: usize) -> usize {
+    const LEN: u64 = 64 << 10;
+    let done: Vec<_> = fs.ops().into_iter().filter(|o| o.ok).collect();
+    let in_fill = done.last_chunk::<16>().is_some_and(|last| {
+        last.iter()
+            .all(|o| o.op == FaultOp::Write && o.len == LEN && o.path == last[0].path)
+            && last[15].offset + 33 * LEN <= LogConfig::default().segment_size
+    });
+    if in_fill { 16 } else { step }
+}
+
+/// Waits until the log's maintenance thread has created the segment ahead of use and no operation has run for a
+/// while, so that a countdown set next counts the caller's operations only (Q-10552).
+fn await_segment_ahead(r: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = usize::MAX;
+    loop {
+        let ops = r.fs.ops();
+        let newest = ops
+            .iter()
+            .filter(|o| o.path.extension().is_some_and(|e| e == "open"))
+            .max_by(|a, b| a.path.file_name().cmp(&b.path.file_name()))
+            .map(|o| o.path.clone());
+        let created = newest.is_some_and(|p| {
+            let last = ops.iter().rposition(|o| o.path == p).unwrap();
+            ops[last].op == FaultOp::Sync
+                && ops[last..]
+                    .iter()
+                    .any(|o| o.op == FaultOp::SyncDir && p.parent() == Some(o.path.as_path()))
+        });
+        if created && ops.len() == seen {
+            return;
+        }
+        seen = ops.len();
+        assert!(
+            Instant::now() < deadline,
+            "the segment ahead is never created"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The last operation done before a crash, and the name of its file; `None` if there was no crash.
+fn crashed_after(fs: &MemFs) -> Option<(FaultOp, String)> {
+    let o = fs.ops().pop().filter(|_| fs.crashed())?;
+    Some((o.op, o.path.file_name()?.to_string_lossy().into_owned()))
+}
+
 fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
@@ -353,6 +419,7 @@ fn a_kill_at_any_file_operation_of_the_job_leaves_a_store_that_catches_up_with_r
             completed = !r.fs.crashed();
             drop(w);
         }
+        let step = next_crash(&r.fs, 3);
         r.fs.restart();
         let w = r.open(Job::On);
         let id = w.store_id;
@@ -363,7 +430,7 @@ fn a_kill_at_any_file_operation_of_the_job_leaves_a_store_that_catches_up_with_r
         for (name, bytes) in &before {
             assert_eq!(after.get(name), Some(bytes), "R-2 at {n}: {name}");
         }
-        n += 3;
+        n += step;
     }
     assert!(n > 30, "the loop reached past the open: {n}");
 }
@@ -448,6 +515,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -484,9 +552,12 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         gaps: Default::default(),
     };
     r.fs.set_free_space(1_201);
-    assert!(job.room(&[seg(400)], None), "1,201 less 100 is above 1,100");
     assert!(
-        !job.room(&[seg(404)], None),
+        job.room(run_output(&[seg(400)]), None),
+        "1,201 less 100 is above 1,100"
+    );
+    assert!(
+        !job.room(run_output(&[seg(404)]), None),
         "1,201 less 101 is not above 1,100"
     );
 }
@@ -511,6 +582,7 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -525,25 +597,24 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
             size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
-    let none: &[super::super::plan::Candidate] = &[];
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(4_999);
-    assert!(!job.room(none, None), "5 % of 100,000 is 5,000");
+    assert!(!job.room(0, None), "5 % of 100,000 is 5,000");
     r.fs.set_free_space(5_000);
-    assert!(job.room(none, None), "at the mark, not below it");
+    assert!(job.room(0, None), "at the mark, not below it");
     r.fs.set_total_space(0);
     r.fs.set_free_space(1_999);
     assert!(
-        !job.room(none, None),
+        !job.room(0, None),
         "an unknown total leaves the 2,000 bytes"
     );
     r.fs.set_free_space(2_000);
-    assert!(job.room(none, None));
+    assert!(job.room(0, None));
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(1_201);
     job.settings.release_after = Some(Duration::from_secs(1));
     assert!(
-        job.room(none, None),
+        job.room(0, None),
         "with release on, only the critical mark plus a segment holds it (Q-8160)"
     );
     let up = Backup {
@@ -552,7 +623,7 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
         stalled: false,
     };
     assert!(
-        job.room(none, Some(up)),
+        job.room(0, Some(up)),
         "a backup that uploads lets release free space"
     );
     for held in [
@@ -565,14 +636,11 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
             ..up
         },
     ] {
-        assert!(
-            !job.room(none, Some(held)),
-            "Q-11541: {held:?} frees nothing"
-        );
+        assert!(!job.room(0, Some(held)), "Q-11541: {held:?} frees nothing");
     }
     r.fs.set_free_space(5_000);
     assert!(job.room(
-        none,
+        0,
         Some(Backup {
             attached: false,
             ..up
@@ -652,6 +720,7 @@ fn a_held_manifest_makes_no_run() {
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -667,6 +736,8 @@ fn a_held_manifest_makes_no_run() {
         },
     });
     r.until("held found", || {
+        // The store's own lister may hold the slot, and the plan then waits a minute of the real clock.
+        job.replan();
         if job.next() != Next::Idle {
             job.step();
         }
@@ -1126,6 +1197,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1137,12 +1209,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
             0,
         ),
     });
-    r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
-            job.step();
-        }
-        matches!(job.state, State::Publish(..))
-    });
+    to_publish(&r, &mut job);
     let State::Publish(outputs, _) = &job.state else {
         unreachable!()
     };
@@ -1210,6 +1277,7 @@ fn by_hand(
         boot_id: [0; 16],
         latch: Arc::default(),
         gauge: Default::default(),
+        copy: crate::durable::repair_copy::Shared::unset(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1228,12 +1296,26 @@ fn system() -> Arc<dyn Clock> {
     Arc::new(kvik_log::writer::SystemClock::default())
 }
 
+/// Steps `job` until its outputs are ready. A plan that finds the slot held by the store's own lister waits a minute of
+/// the real clock, which this drops.
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
+        job.replan();
         if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
         matches!(job.state, State::Publish(..))
+    });
+}
+
+/// Steps `job` until its outputs are published: the store's own lister can hold the slot, and a step that finds it
+/// held publishes nothing until its retry, a minute of the real clock away.
+fn publish(r: &Rig, job: &mut Compactor) {
+    to_publish(r, job);
+    r.until("outputs published", || {
+        job.publish_at = None;
+        job.step();
+        !matches!(job.state, State::Publish(..))
     });
 }
 
@@ -1320,7 +1402,7 @@ fn a_run_made_clears_the_last_halt() {
         if job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Run(_))
+        matches!(job.state, State::Run(..))
     });
     assert_eq!(lock(&job.report).halt, None);
     w.shutdown().unwrap();
