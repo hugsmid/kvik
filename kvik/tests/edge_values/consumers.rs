@@ -125,14 +125,19 @@ fn a_funnel_duration_past_292_years_is_refused_alike() {
     });
 }
 
-/// Q-8112: the durable backend holds a funnel's window to 24 hours, the model backend to the time range.
+/// Q-8112: the durable backend holds a funnel's window to 400 days, the model backend to the time range.
 #[test]
-fn a_funnel_window_over_a_day_is_refused_by_the_durable_backend_only() {
+fn a_funnel_window_over_400_days_is_refused_by_the_durable_backend_only() {
     for b in BACKENDS {
         let (s, _clock) = store_on(b, "edge-funnel-wide");
         let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
         let c = take(&s, "c");
-        for d in [DAY + ns(1), ns(LONGEST)] {
+        for d in [DAY + ns(1), 400 * DAY] {
+            let wide = Operator::rolling(Aggregate::Count, d);
+            let got = routed(&c, on(id, Some(wide), Condition::above(1.0)));
+            assert_eq!(got, Ok(()), "{d:?}");
+        }
+        for d in [400 * DAY + ns(1), ns(LONGEST)] {
             let wide = Operator::rolling(Aggregate::Count, d);
             let got = routed(&c, on(id, Some(wide), Condition::above(1.0)));
             match b {
@@ -223,7 +228,9 @@ fn a_gate_duration_at_ten_years_is_taken_and_past_it_refused() {
                 _ if zero => ns(0),
                 _ => ns(1),
             };
-            for (i, d) in [least, TEN_YEARS].into_iter().enumerate() {
+            // The durable backend holds a gate's window to a day: the test below.
+            let most = if field == "width" { DAY } else { TEN_YEARS };
+            for (i, d) in [least, most].into_iter().enumerate() {
                 let name = format!("{field}-{i}");
                 assert_eq!(watched(&c, &name, of(id, d)), Ok(()), "{field} {d:?}");
             }
@@ -243,6 +250,26 @@ fn a_gate_duration_at_ten_years_is_taken_and_past_it_refused() {
         }
         while c.try_next().unwrap().is_some() {}
     });
+}
+
+/// Q-12930.
+#[test]
+fn a_gate_window_over_a_day_is_refused_by_the_durable_backend_only() {
+    for b in BACKENDS {
+        let (s, _clock) = store_on(b, "edge-gate-wide");
+        let id = block_on(s.define_series(gauge("p/g/a"))).unwrap();
+        let c = take(&s, "c");
+        for d in [DAY + ns(1), TEN_YEARS] {
+            let w = Input::window(id, d, Aggregate::Count);
+            let g = Gate::levels(w, [Level::above(1.0)]);
+            let got = watched(&c, &format!("g{}", d.as_nanos()), g);
+            match b {
+                Backend::Durable => assert_eq!(got, Err("not supported yet".into())),
+                _ => assert_eq!(got, Ok(())),
+            }
+        }
+    }
+    forget_env("edge-gate-wide");
 }
 
 /// Q-8153.
@@ -300,7 +327,7 @@ fn gates_and_conditions_run_over_readings_at_both_ends_of_time() {
             }
             let day = Operator::rolling(Aggregate::Max, DAY);
             block_on(c.route(on(id, Some(day), Condition::above(1.0)))).unwrap();
-            let long = Input::window(id, TEN_YEARS, Aggregate::Max)
+            let long = Input::window(id, DAY, Aggregate::Max)
                 .min_coverage(0)
                 .cadence(TEN_YEARS);
             let held = Level::above(1.0).hold_up(TEN_YEARS).hold_down(ns(1));
