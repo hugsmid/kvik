@@ -50,6 +50,8 @@ fn rig(name: &str) -> Rig {
 enum Job {
     On,
     ListOnly,
+    /// `ListOnly` with the summary tree off: its checkpoints refresh the store's reader when a test may not expect it.
+    ListAlone,
     /// `ListOnly` with a seal timer long enough for several batches in a segment on a busy machine.
     ListLong,
     /// On, with the maintenance share at its floor: only a settle makes progress quickly.
@@ -124,8 +126,11 @@ impl Rig {
         // The scheduled check takes the manifest slot between steps, so a hand-driven job's step counts would vary.
         config.scrub.period = None;
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
-        config.compaction = CompactionConfig::default()
-            .enabled(!matches!(job, Job::ListOnly | Job::ListLong | Job::Off));
+        config.compaction = CompactionConfig::default().enabled(!matches!(
+            job,
+            Job::ListOnly | Job::ListAlone | Job::ListLong | Job::Off
+        ));
+        config.tree = config.tree.enabled(job != Job::ListAlone);
         if job == Job::Slow {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)

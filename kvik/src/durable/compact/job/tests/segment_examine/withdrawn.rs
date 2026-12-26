@@ -135,15 +135,18 @@ fn reported(w: &Writer, site: Site) -> Vec<LossReport> {
     })
 }
 
-/// A store with one listed segment more than its watch and reader have read, and that segment.
-fn unread(r: &Rig, fs: Arc<dyn Fs>, site: Site) -> (Arc<Writer>, SeriesId, FileDescription) {
+/// A store whose watch and reader have not read all its listed segments, a segment one has not and the offset of a
+/// batch of it that is new to the site.
+fn unread(r: &Rig, fs: Arc<dyn Fs>, site: Site) -> (Arc<Writer>, SeriesId, FileDescription, u64) {
     let w = r
-        .try_open_on(fs, Job::ListOnly, Default::default())
+        .try_open_on(fs, Job::ListAlone, Default::default())
         .unwrap();
     let id = define(&w);
+    let mut seen = 0;
     if site == Site::Latest {
         // Seeded before the segment seals, the latest values read on in its bytes and not from a series directory.
         assert!(data_lost(w.reader().unwrap().losses().unwrap()).is_empty());
+        seen = w.log().as_ref().unwrap().stats().durable.sequence;
         emit(&w, id, -2);
         emit(&w, id, -1);
     }
@@ -156,10 +159,22 @@ fn unread(r: &Rig, fs: Arc<dyn Fs>, site: Site) -> (Arc<Writer>, SeriesId, FileD
     if site == Site::Index {
         assert!(data_lost(w.reader().unwrap().losses().unwrap()).is_empty());
     }
-    let d = first_listed(r, &w.store_id);
+    // Not by its place in the first segment: on a slow machine that one seals before the emits above.
+    let c = r.catalogue(&w.store_id);
+    let segments = c.live().filter(|e| e.description.kind == kind::LOG_SEGMENT);
+    let (d, at) = segments
+        .flat_map(|e| {
+            let d = &e.description;
+            let batches = super::loss::batches(r, w.store_id, d).into_iter();
+            batches.map(move |(at, first, _)| (first, d.clone(), at))
+        })
+        .filter(|(first, _, _)| *first > seen)
+        .min_by_key(|(first, _, _)| *first)
+        .map(|(_, d, at)| (d, at))
+        .expect("a listed batch the site has not read");
     // Else its read could meet the spoiled page first, and the examination would drop it before the site's read.
     r.until("the deliverer caught up", || w.held(|_| ()).is_some());
-    (w, id, d)
+    (w, id, d, at)
 }
 
 #[test]
@@ -171,14 +186,7 @@ fn a_withdrawn_segment_loss_leaves_losses_and_health_clean() {
             device: r.fs.clone(),
             spoiled: spoiled.clone(),
         });
-        let (w, id, d) = unread(&r, fs, site);
-        let batches = super::loss::batches(&r, w.store_id, &d);
-        // The last two came after the latest values' first read, however the start's entries were batched.
-        let at = match site {
-            Site::Latest => batches.len() - 2,
-            _ => 0,
-        };
-        let batch = batches[at].0;
+        let (w, id, d, batch) = unread(&r, fs, site);
         lock(&spoiled).insert(segment_path(&r, &d), (batch, vec![0; 64]));
         let found = reported(&w, site);
         assert_eq!(found.len(), 1, "{site:?}: {found:#?}");
