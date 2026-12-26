@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use kvik_log::content::Item;
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_log::entries::Entry;
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 
@@ -109,11 +110,13 @@ fn release(r: &Rig, w: &Arc<Writer>, main: SeriesId) {
     unlink(r, &gone);
 }
 
-/// Until a series directory reaches the newest fact of `kept`.
+/// Until a series directory reaches the newest fact of `kept`: that of the seal before may have been written so late that
+/// the next is due only [`SERIES_INTERVAL`] later.
 fn covered(r: &Rig, kept: SeriesId) {
     let at = history(r, kept).last().unwrap().position;
+    r.clock.advance(SERIES_INTERVAL);
     until("a directory through the fact", || {
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(1));
         let reader = open_reader(r);
         reader.refresh().unwrap();
         durable(&reader).seeded_through() >= Some(at)

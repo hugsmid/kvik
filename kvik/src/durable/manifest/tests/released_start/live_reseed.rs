@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_log::fs::FaultOp;
 
 use super::executor::{At, DAY, appender, drive, present, releaser};
@@ -185,8 +186,10 @@ pub(super) fn pass_over(
     emit(w, other, r.clock.wall().0, "OTHER-SKIPPED");
     let kept = history(r, other).last().unwrap().position;
     c.seal(r, w, id, 5);
+    // The directory of the seal before may have been written this late.
+    c.quiet(r, SERIES_INTERVAL);
     until("a directory above every skipped fact", || {
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(1));
         assert!(!c.call());
         let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
         reader.refresh().unwrap();
