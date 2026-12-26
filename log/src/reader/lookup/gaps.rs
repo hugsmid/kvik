@@ -226,7 +226,6 @@ impl LogReader {
             self.caches.stood.remove(&n.file_id);
             self.caches.drop_segment(n.file_id);
         }
-        self.caches.untold = self.caches.untold || self.untold(&vanished, mark);
         self.caches.note_away(vanished);
         Left::Forgotten
     }
@@ -446,10 +445,10 @@ impl LogReader {
 
     /// [`LogReader::learn_released`] for a summary. It has met the releases of the segments it held; one it lacks may have
     /// come back and been released since, with nothing in this call to ask for it (Q-13864). So the manifest is taken
-    /// where the summary passed over a segment that no record accounts for, and otherwise not.
-    pub(super) fn learn_released_since(&mut self, mark: &MarkSlot) {
+    /// where that may be, and otherwise not.
+    pub(super) fn learn_released_since(&mut self, mark: &MarkSlot, seen: &Seen) {
         let slots = self.caches.slots.as_ref();
-        let passed = (self.caches.untold && !self.caches.away.is_empty())
+        let passed = self.away_may_be_released(seen)
             || slots.is_some_and(|s| !s.unexplained.is_empty())
             // Nothing says where the older generations ended.
             || (mark.generation > 0 && self.cfg.set_aside.ends().is_empty());
@@ -458,10 +457,26 @@ impl LogReader {
         }
     }
 
-    /// Whether one of the absent segments `of` is not wholly lost by record.
-    pub(super) fn untold(&self, of: &[SegmentName], mark: (u32, u64)) -> bool {
-        let lost = |n: &SegmentName| self.wholly_lost(n.file_id, n.generation, mark);
-        !of.iter().all(|n| matches!(lost(n), Ok(true)))
+    /// Whether a forgotten segment may have been released since. A release takes the lowest segments of a generation, so
+    /// not while one below it is there.
+    fn away_may_be_released(&self, seen: &Seen) -> bool {
+        let Some(slots) = &self.caches.slots else {
+            return false;
+        };
+        let (spans, away) = (&slots.spans, &self.caches.away);
+        // What lies below the floor is not asked for.
+        let floor = slots.floor.map(|f| (f.last.generation, f.file_id));
+        let mut next = away.range(floor.unwrap_or_default()..).next();
+        while let Some(&(generation, id)) = next {
+            let low = spans.first_of(generation);
+            let below = low.filter(|&k| spans.name(k).is_some_and(|n| n.file_id < id));
+            if below.is_none_or(|k| !self.slot_there(k, seen)) {
+                return true;
+            }
+            let after = Bound::Excluded((generation, u64::MAX));
+            next = away.range((after, Bound::Unbounded)).next();
+        }
+        false
     }
 
     /// The epoch of the record that the manifest, as held, gives for released positions above `above`, unless the

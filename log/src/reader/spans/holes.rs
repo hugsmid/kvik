@@ -81,6 +81,12 @@ impl SealedSpans {
         (self.live_from..self.slots()).filter(|&k| !self.gone.contains(&k))
     }
 
+    /// The first slot present of a generation.
+    pub(in crate::reader) fn first_of(&self, generation: u32) -> Option<u32> {
+        let mut of = self.extents.iter().filter(|e| e.generation == generation);
+        of.find_map(|e| (e.slot..e.slot + e.count).find(|&k| self.is_present(k)))
+    }
+
     /// The last segment present of a generation.
     pub(in crate::reader) fn last_of(&self, generation: u32) -> Option<SegmentName> {
         let of = self.extents.iter().rev();

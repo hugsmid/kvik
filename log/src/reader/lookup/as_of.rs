@@ -108,7 +108,7 @@ impl LogReader {
             }
             Gaps::GivenUp => return Ok(None),
         }
-        self.learn_released_since(&mark);
+        self.learn_released_since(&mark, &seen);
         let held = |r: &LogReader, id| r.holds_slot(id, &seen.tail);
         out.released = match from {
             Some(n) => self.released_past(n, None, &held),

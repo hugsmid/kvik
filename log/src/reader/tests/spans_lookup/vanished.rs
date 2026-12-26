@@ -349,9 +349,10 @@ fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_an
     assert!(whole(&got) && !got.facts.is_empty());
     seen.take();
     look(&mut r, &none);
+    // And the lowest of the summary, below them: a release of one of them takes it too.
     assert_eq!(
         (r.caches.away.len() as u64, seen.take().0),
-        (MANY, usual + 128)
+        (MANY, usual + 128 + 1)
     );
 }
 
@@ -608,6 +609,37 @@ fn a_segment_back_above_an_older_mark_has_no_summary_built_again() {
     let (dropped, listings) = (r.caches.vanished() - before, seen.take().2);
     assert!(dropped <= 2 && listings <= 2, "{dropped}, {listings}");
     assert!(r.caches.away.contains(&(above.generation, above.file_id)));
+}
+
+/// Q-13864: wholly lost by record when it was forgotten, it came back and was released with those below it, which no range
+/// asked for needs.
+#[test]
+fn a_lost_segment_back_and_released_since_it_was_forgotten_is_told_released() {
+    for k in [0, 3] {
+        let mut w = Timed::new();
+        w.seal(6);
+        let all = w.sealed();
+        let mut r = w.reader();
+        look(&mut r, &[all_of(9)]);
+        let lasts: Vec<_> = all.iter().map(|&n| (n, w.sequences(n).1)).collect();
+        let (first, last) = w.sequences(all[k]);
+        let needs = times_of(&w, all[k]);
+        let bytes = w.fs.read(&w.path(all[k])).unwrap();
+        record_lost(&w.fs, all[k].file_id, first, last);
+        remove(&w, &all[k..=k]);
+        for _ in 0..2 {
+            let got = look(&mut r, &needs);
+            assert!(whole(&got) && got.facts.is_empty() && got.released.is_none());
+        }
+        put_back(&w, all[k], &bytes);
+        record_released_through(&w.fs, &lasts[..=k]);
+        remove(&w, &all[..=k]);
+        let told = look(&mut w.reader(), &needs).released;
+        assert!(told.is_some());
+        for _ in 0..2 {
+            assert_eq!(look(&mut r, &needs).released, told, "{k}");
+        }
+    }
 }
 
 /// Q-13864: the summary was built while the last segment of the older generation was away.

@@ -249,8 +249,7 @@ impl LogReader {
         if let Some(slots) = &mut self.caches.slots {
             (slots.unexplained, slots.adrift) = (unexplained, adrift);
         }
-        let lacks = self.caches.settle_away();
-        self.caches.untold = self.caches.untold || self.untold(&lacks, mark.segment());
+        self.caches.settle_away();
     }
 
     /// Whether `base`, that of the lowest segment `n` of its generation, says that nothing is missing before it, or
