@@ -16,6 +16,7 @@ use kvik_log::fs::{FaultOp, MemOp};
 use kvik_log::name::SegmentName;
 use kvik_log::writer::describe_sealed;
 
+use super::release::{RELEASE_LIMIT, await_release, sealed_names};
 use super::settle::settle_retrying;
 use super::world::{RELEASE_AFTER, World};
 use super::{at, block_on, start};
@@ -204,12 +205,13 @@ impl Pair {
         settle_retrying(|| s.settle());
         self.d = Some(s);
         let (mut starts, limit) = (0, Instant::now() + RELEASE_LIMIT);
-        while starts < RELEASE_STARTS && sealed_names(&self.w).len() > 1 {
+        while starts < RELEASE_STARTS && sealed_names(&self.w.fs, &self.w.dir).len() > 1 {
             self.stop_durable();
             self.d = Some(self.w.open());
             self.advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
             // A check made before the clock moved is held by the grace hour: that start does not count.
-            let early = self.await_release().as_deref() == Some("Grace");
+            let early =
+                await_release(&self.w.fs, &self.w.dir, self.d()).as_deref() == Some("Grace");
             assert!(!early || Instant::now() < limit, "every check came early");
             starts += usize::from(!early);
         }
@@ -227,7 +229,7 @@ impl Pair {
 
     /// Segments released since the stores were made.
     pub fn released_segments(&self) -> usize {
-        self.sealed.len() - sealed_names(&self.w).len()
+        self.sealed.len() - sealed_names(&self.w.fs, &self.w.dir).len()
     }
 
     fn stop_durable(&mut self) {
@@ -236,7 +238,7 @@ impl Pair {
 
     /// What both stores have released since they were made.
     fn freed(&self, ids: &[SeriesId]) -> Released {
-        let kept = sealed_names(&self.w);
+        let kept = sealed_names(&self.w.fs, &self.w.dir);
         let gone: Vec<Position> = self
             .sealed
             .iter()
@@ -268,7 +270,7 @@ impl Pair {
         let store_id = s.reader().store_id();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            for n in sealed_names(&self.w) {
+            for n in sealed_names(&self.w.fs, &self.w.dir) {
                 self.sealed
                     .entry(n.file_id)
                     .or_insert_with(|| last_position(&self.w, store_id, &n));
@@ -283,28 +285,6 @@ impl Pair {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-
-    /// Waits until only the highest sealed segment is left or a release check of this start has held the lowest one,
-    /// and gives the reason. The job then waits a minute of real time.
-    fn await_release(&self) -> Option<String> {
-        let deadline = Instant::now() + RELEASE_LIMIT;
-        while sealed_names(&self.w).len() > 1 {
-            let m = self.d().stats().maintenance;
-            // A read-back is the job's own next step, and its reason stands until a later check.
-            if let Some(why) = &m.awaiting_release
-                && !why.starts_with("NoDeviceReadBack")
-            {
-                return m.awaiting_release;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no release check decided: {:?}: {m:?}",
-                sealed_names(&self.w)
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        None
-    }
 }
 
 /// The chunk job's grace hour after a start.
@@ -314,20 +294,6 @@ const GRACE: Duration = Duration::from_secs(3_600);
 /// opened at; the rest are for a hold that begins at a file published in the start. A segment held by a lost range
 /// stays after them all.
 const RELEASE_STARTS: usize = 12;
-
-/// Longer than the minute after which the job tries a held release again.
-const RELEASE_LIMIT: Duration = Duration::from_secs(120);
-
-/// The sealed segments in the log directory.
-fn sealed_names(w: &World) -> Vec<SegmentName> {
-    let log = Path::new(&w.dir).join("log");
-    w.fs.paths()
-        .into_iter()
-        .filter(|p| p.starts_with(&log))
-        .filter_map(|p| SegmentName::parse(p.file_name()?.to_str()?))
-        .filter(|n| n.sealed)
-        .collect()
-}
 
 fn last_position(w: &World, store_id: [u8; 16], n: &SegmentName) -> Position {
     let id = SegmentIdentity {

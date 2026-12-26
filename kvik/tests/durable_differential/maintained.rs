@@ -5,13 +5,14 @@
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kvik::{CompactedFile, Fact, Position, Reader, RecordLost, SeriesId, Store, StoreConfig, View};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use crate::common::durable::World;
+use crate::common::release::{self, RELEASE_LIMIT};
 use crate::common::{at, block_on};
 
 pub const RELEASE_AFTER: Duration = Duration::from_secs(3_600);
@@ -61,32 +62,27 @@ fn unpositioned(mut f: Fact) -> Fact {
     f
 }
 
-/// Waits, on the durable backend, until nothing compacted awaits release or the check names one reason for a while.
+/// Gives the durable store time to release within a history. No decision is awaited: a check that found nothing to
+/// release waits a minute of real time.
 pub fn await_release(s: &Store) {
-    await_release_for(s, 40);
-}
-
-fn await_release_for(s: &Store, polls: u32) {
     if !s.is_durable() {
         return;
     }
     let (mut last, mut same) = (None, 0);
-    for _ in 0..polls.max(400) {
+    for _ in 0..400 {
         let m = s.stats().maintenance;
-        if m.released_segments > 0 {
-            RELEASED.fetch_add(1, Ordering::Relaxed);
-        }
         if m.awaiting_release_bytes == 0 {
-            return;
+            break;
         }
-        if last.as_ref() == Some(&m.awaiting_release) {
-            same += 1;
-            if same >= polls {
-                return;
-            }
+        same = if last == m.awaiting_release {
+            same + 1
         } else {
-            (last, same) = (Some(m.awaiting_release), 0);
+            0
+        };
+        if same >= 40 {
+            break;
         }
+        last = m.awaiting_release;
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -205,13 +201,19 @@ fn released(w: &World, config: &StoreConfig, durable: Store) -> Result<Store, Te
     prop_assert!(settled.is_ok(), "{settled:?}");
     let mut s = durable;
     let (mut last, mut released) = (None, false);
-    for _ in 0..RESTARTS {
+    let (mut starts, limit) = (0, Instant::now() + RELEASE_LIMIT);
+    while starts < RESTARTS {
         block_on(s.shutdown()).unwrap();
         drop(s);
         s = block_on(Store::open(config.clone())).unwrap();
         w.clock
             .advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
-        await_release_for(&s, 40);
+        // A check made before the clock moved is held by the grace hour: that start does not count.
+        if release::await_release(&w.fs, &w.dir, &s).as_deref() == Some("Grace") {
+            prop_assert!(Instant::now() < limit, "every check came early");
+            continue;
+        }
+        starts += 1;
         let (mut n, mut same) = (kvc(w).len(), 0);
         while same < 60 {
             std::thread::sleep(Duration::from_millis(5));

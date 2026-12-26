@@ -5,6 +5,7 @@
 
 pub mod crash_bridge;
 pub mod durable;
+pub mod release;
 pub mod settle;
 pub mod strays;
 pub mod world;
