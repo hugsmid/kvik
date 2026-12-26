@@ -607,7 +607,8 @@ fn a_stop_during_a_check_download_ends_the_thread() {
 fn release_holds_from_the_finding_until_the_new_copy_is_uploaded() {
     let r = Rig::new();
     let s = open(&r);
-    ingest(&r, &s, 8, 4);
+    // Three segments: the newest is never released.
+    ingest(&r, &s, 12, 4);
     shut(s);
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     let s = open_with(&r, |c| {

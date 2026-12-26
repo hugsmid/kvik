@@ -209,6 +209,9 @@ fn live_of_n_quiet_series_over_a_released_prefix_is_as_before_the_release() {
     for n in [1, 100, 10_000] {
         for seeded in [true, false] {
             let (r, w, main, ids) = quiet_store(&format!("live-released-{n}-{seeded}"), n);
+            if seeded {
+                covered(&r, kept(&ids));
+            }
             let want = before(&r, &ids);
             let (held, opened) = (open_reader(&r), open_reader(&r));
             same("held", &answers(&held, &ids), &want);
