@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kvik::env::Fs;
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::PartRecord;
 use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::status::{StatusFile, counter, health, reason};
@@ -124,8 +124,8 @@ pub fn is_drill(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
     };
     image
         .records()
-        .find_map(|r| RestoreRecord::from_body(&r.body))
-        .is_some_and(|r| r.is_ok_and(|r| r.drill))
+        .find_map(|r| PartRecord::from_body(&r.body))
+        .is_some_and(|r| r.is_ok_and(|p| p.record.drill))
 }
 
 /// The site zone and tzdata version in force: the newest registry file's last entries of each, else the

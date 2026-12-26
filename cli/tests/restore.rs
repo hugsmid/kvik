@@ -6,12 +6,18 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bucket_support::{KEY, bucket, write};
 use common::{Fixture, Refusing, block_on};
 use kvik::{BackupError, SinkError};
+use kvik_backup::LocalStore;
+use kvik_backup::envelope::ChunkedXChaCha;
 use kvik_backup::fake::MemSink;
 use kvik_backup::keys::Keys;
+use kvik_backup::plan::PlanMode;
+use kvik_backup::restore::{RestoreConfig, RestoreDriver, RestoreStep, Restorer};
+use kvik_files::restore::PartRecord;
 
 const DST: &str = "restored";
 
@@ -423,6 +429,68 @@ fn a_held_store_of_a_full_restore_without_a_status_file_fails_the_health_command
     );
     drop(lock);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Restores the bucket into `DST` with a restore record of one item a part.
+fn restore_in_parts(f: &Fixture, sink: Arc<MemSink>, mode: PlanMode) {
+    let (fs, wall) = (f.env.fs.clone(), f.clock.wall().0);
+    let local = LocalStore {
+        fs: fs.clone(),
+        dir: DST.into(),
+    };
+    let mut r = Restorer::new(
+        sink,
+        Box::new(|id| ChunkedXChaCha::new(KEY, id)),
+        local,
+        kvik_backup::plan::plan,
+        Box::new(|| 7),
+        RestoreConfig {
+            mode,
+            store_id: None,
+            lost_tries: 1,
+            lost_over: Duration::ZERO,
+            retry_first: Duration::from_secs(1),
+            retry_max: Duration::from_secs(1),
+            accept_unmarked: false,
+            accept_earlier_state: false,
+        },
+    )
+    .with_part_limit(1);
+    let p = block_on(r.prepare(wall)).unwrap();
+    loop {
+        match block_on(r.step(Duration::ZERO)) {
+            RestoreStep::Installed { .. } => {}
+            RestoreStep::Done => break,
+            s => panic!("{s:?}"),
+        }
+    }
+    let start = p.record.generation_start();
+    kvik_log::writer::init_generation_in(&fs, Path::new(DST), p.store_id, &start, wall).unwrap();
+    let bytes = f.fs.read(&Path::new(DST).join(kvik_log::store::MANIFEST));
+    let image = kvik_files::image::read(&bytes.unwrap(), &p.store_id).unwrap();
+    let parts = image
+        .records()
+        .filter_map(|r| PartRecord::from_body(&r.body));
+    assert!(parts.filter(|p| p.as_ref().unwrap().part.is_some()).count() > 1);
+}
+
+/// Q-13675 where the record is too long for one manifest record (Q-13743).
+#[test]
+fn health_knows_an_open_drill_whose_record_is_in_parts_from_a_full_restore() {
+    for (mode, drill) in [(PlanMode::Drill, true), (PlanMode::Full, false)] {
+        let (f, sink) = bucket();
+        restore_in_parts(&f, sink, mode);
+        let lock = kvik_log::store::lock_dir(&*f.env.fs, Path::new(DST)).unwrap();
+        let got = f.run(&format!("health --store {DST}"));
+        assert_eq!(got.is_ok(), drill, "{got:?}");
+        drop(lock);
+        let config = kvik::StoreConfig::new(DST, "Etc/UTC").env(f.env.clone());
+        let s = block_on(kvik::Store::open(config)).unwrap();
+        assert_eq!(s.stats().restore.report.unwrap().drill, drill);
+        if drill {
+            f.run(&format!("health --store {DST}")).unwrap();
+        }
+    }
 }
 
 /// Q-11530: a full restore's directory on a file system with real directories opens as a writer, serves its own
