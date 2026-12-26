@@ -628,3 +628,34 @@ fn a_wide_seed_from_readings_keeps_no_room_for_a_unit_a_minute() {
     let (room, held) = (f.units.capacity(), f.units.len());
     assert!(room <= 2 * held, "room for {room} units, {held} held");
 }
+
+/// Seeded with no hour between its edges, the fold merges its middle whole; an hour coalesced later then holds minutes
+/// from either side of that merge's end.
+#[test]
+fn an_hour_dirtied_past_the_end_of_a_merge_inside_it_is_read_where_unanswered() {
+    let (p, width) = (gauge(), HOUR + 58 * MINUTE);
+    let hour = (hm(1, 0), hm(2, 0));
+    // Alone, and after a touch that already dropped the merge past the hour.
+    for touches in [vec![hm(1, 59)], vec![hm(2, 14), hm(1, 59)]] {
+        let mut src = Noded::new(&p, Mask::Never);
+        every(MINUTE, hm(-1, 0), hm(2, 17), &mut src.store);
+        let mut f = Fold::new(1, p, width).bounded();
+        f.node(hm(1, 59) + 30 * SECOND, &mut src);
+        let now = hm(2, 16) + 30 * SECOND;
+        f.node(now, &mut src);
+        assert!(f.spans().contains(&hour), "{:?}", f.spans());
+
+        for t in touches {
+            src.put(&mut f, t + SECOND, g(1000.0));
+        }
+        // Of the hour, only the first quarter is answered.
+        src.mask = Mask::Gap(hm(1, 15), hour.1);
+        src.asked();
+        let e = f.node(now + 1, &mut src);
+        assert_eq!(e.node, oracle(&p, &src.store.all(), width, now + 1));
+        let asked = src.asked();
+        for m in [15, 30, 45] {
+            assert!(asked.contains(&Ask::Read(hm(1, m), hm(1, m) + QUARTER)));
+        }
+    }
+}

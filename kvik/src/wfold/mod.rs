@@ -181,11 +181,12 @@ impl Fold {
         };
         if self.interval() || t >= hi {
             edit(&mut self.ahead, t, r);
-            self.middle.touched(t);
+            self.middle.touched(t, t.saturating_add(1));
         } else if t >= lo {
             let i = self.units.partition_point(|u| u.end <= t);
-            self.units[i].edit(t, r);
-            self.middle.touched(t);
+            let u = &mut self.units[i];
+            u.edit(t, r);
+            self.middle.touched(u.start, u.end);
         } else if !self.before_dirty {
             // only a later reading or a change of the held one can alter the last reading before `lo`.
             let held = self.before.as_ref().map(|b| b.0);

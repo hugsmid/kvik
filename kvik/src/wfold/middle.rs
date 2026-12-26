@@ -86,16 +86,17 @@ impl Middle {
         Some((start, end))
     }
 
-    /// A reading at `t` changed inside the span: the merges holding it are dropped.
-    pub fn touched(&mut self, t: Nanos) {
+    /// The unit `[from, to)` changed: every merge holding any of it is dropped, whether or not it held the reading. A
+    /// unit coalesced since may lie across a merge's end, and what is merged must hold no part of a dirty unit.
+    pub fn touched(&mut self, from: Nanos, to: Nanos) {
         let Some((start, end)) = self.span() else {
             return;
         };
-        if t < start || t >= end {
+        if to <= start || from >= end {
             return;
         }
         match &self.back {
-            Some(b) if t >= b.start => self.back = None,
+            Some(b) if from >= b.start => self.back = None,
             _ => self.clear(),
         }
     }
