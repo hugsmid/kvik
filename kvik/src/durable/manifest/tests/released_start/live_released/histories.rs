@@ -64,9 +64,58 @@ fn all(reader: &Reader, ids: &[SeriesId], start: i64, back: bool) -> Vec<Live> {
     out.into_iter().flat_map(|(_, x)| x).collect()
 }
 
+fn put(r: &Rig, w: &Arc<Writer>, ids: &[SeriesId], start: i64, row: &Row) {
+    let intent = match row {
+        (0 | 1 | 4, .., true) => Intent::Revise,
+        _ => Intent::Normal,
+    };
+    let one = [reading(ids, start, row)];
+    ticking(r, || wait(w.emit(&one, intent, true).unwrap()));
+}
+
+/// `tail` emitted by `w`, which started from the log over the release: the directory it writes gives the store that
+/// starts from it, and a reader, what `held`, open since before the release, gives.
+fn from_its_directory(
+    (r, held): (&Rig, &Reader),
+    w: Arc<Writer>,
+    (main, ids): (SeriesId, &[SeriesId]),
+    start: i64,
+    tail: &[Row],
+) -> Result<Arc<Writer>, TestCaseError> {
+    for row in tail {
+        put(r, &w, ids, start, row);
+    }
+    let want = all(held, ids, start, false);
+    let latest = |of: &dyn Fn(crate::SeriesKey) -> Option<Timestamp>| -> Vec<_> {
+        ids.iter().map(|i| of(crate::SeriesKey::Id(*i))).collect()
+    };
+    let read = |x: &Reader| latest(&|k| x.series(k).unwrap().latest_t);
+    let own = |w: &Writer| latest(&|k| w.series(&k).unwrap().latest_t);
+    let want_t = read(held);
+    prop_assert_eq!(&own(&w), &want_t, "latest_t, from the log");
+    ticking(r, || emit(&w, main, 1_001, "RUN"));
+    let durable_at = w.log().as_ref().unwrap().stats().durable;
+    replay::await_series_directory(r, &w, durable_at);
+    let w = restart(r, w, true);
+    let new = open_reader(r);
+    for back in [false, true] {
+        let got = all(&new, ids, start, back);
+        prop_assert_eq!(&got, &want, "from its directory, back {}", back);
+    }
+    prop_assert!(durable(&new).seeded());
+    prop_assert_eq!(&read(&new), &want_t, "latest_t, a reader");
+    prop_assert_eq!(&own(&w), &want_t, "latest_t, from its directory");
+    Ok(w)
+}
+
 /// The history's segments, `released` of them released; returns how many series have a live fact and none in the kept
 /// log.
-fn run(segments: &[Vec<Row>], released: usize, seeded: bool) -> Result<u64, TestCaseError> {
+fn run(
+    segments: &[Vec<Row>],
+    released: usize,
+    seeded: bool,
+    tail: &[Row],
+) -> Result<u64, TestCaseError> {
     static N: AtomicU64 = AtomicU64::new(0);
     let name = format!("live-released-any-{}", N.fetch_add(1, Ordering::Relaxed));
     let (r, w, main) = sealed_store(&name, 0);
@@ -75,12 +124,7 @@ fn run(segments: &[Vec<Row>], released: usize, seeded: bool) -> Result<u64, Test
     let start = start - start.rem_euclid(HOUR);
     for (k, rows) in segments.iter().enumerate() {
         for row in rows {
-            let intent = match row {
-                (0 | 1 | 4, .., true) => Intent::Revise,
-                _ => Intent::Normal,
-            };
-            let one = [reading(&ids, start, row)];
-            ticking(&r, || wait(w.emit(&one, intent, true).unwrap()));
+            put(&r, &w, &ids, start, row);
         }
         seal_one(&r, &w, main, k);
     }
@@ -116,6 +160,11 @@ fn run(segments: &[Vec<Row>], released: usize, seeded: bool) -> Result<u64, Test
     let w = restart(&r, w, seeded);
     same("held, after a restart", &held)?;
     same("new, after a restart", &open_reader(&r))?;
+    let w = if seeded {
+        w
+    } else {
+        from_its_directory((&r, &held), w, (main, &ids), start, tail)?
+    };
     w.shutdown().unwrap();
 
     let last = &want[want.len() - SERIES..];
@@ -141,14 +190,16 @@ fn live_over_any_release_equals_live_before_it() {
         0u64..4,
         any::<bool>(),
     );
+    let tail = prop::collection::vec(row.clone(), 0..5);
     let segment = prop::collection::vec(row, 0..7);
-    let history = prop::collection::vec(segment, 4).prop_flat_map(|s| {
+    let history = prop::collection::vec(segment, 4).prop_flat_map(move |s| {
         let released = 1..s.len();
-        (Just(s), released, any::<bool>())
+        (Just(s), released, any::<bool>(), tail.clone())
     });
     let quiet = AtomicU64::new(0);
-    let ran = runner.run(&history, |(segments, released, seeded)| {
-        quiet.fetch_add(run(&segments, released, seeded)?, Ordering::Relaxed);
+    let ran = runner.run(&history, |(segments, released, seeded, tail)| {
+        let n = run(&segments, released, seeded, &tail)?;
+        quiet.fetch_add(n, Ordering::Relaxed);
         Ok(())
     });
     if let Err(e) = ran {

@@ -177,6 +177,78 @@ fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation
     assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
 }
 
+/// `q`'s live time and greatest `t`, by the store's own reader and by one opened now.
+fn latest_of(r: &Rig, dir: &str, s: &Store, q: SeriesId) -> [(i64, Option<Timestamp>); 2] {
+    let new = crate::Reader::open(crate::ReaderConfig::new(dir).env(r.env())).unwrap();
+    [&s.reader(), &new].map(|x| {
+        let crate::Live::Value(v) = x.live(q).unwrap() else {
+            panic!("no live value");
+        };
+        let info = x.series(crate::SeriesKey::Id(q)).unwrap();
+        (v.fact.t.0, info.latest_t)
+    })
+}
+
+/// A series whose one fact lies in a released segment: with the store's series directories and, `voided`, without.
+#[test]
+fn a_restored_store_that_released_its_own_segment_serves_a_quiet_series_at_every_start() {
+    for voided in [false, true] {
+        let r = Rig::new();
+        let (a, g, sink) = restored(&r);
+        let mut config = r
+            .config(DST)
+            .compaction(CompactionConfig::default().enabled(true));
+        config.log.release_after = Some(Duration::from_secs(60));
+        let open = || {
+            crate::durable::LOG_ON_ENV_CLOCK.set(true);
+            let s = block_on(Store::open(config.clone()));
+            crate::durable::LOG_ON_ENV_CLOCK.set(false);
+            s.unwrap()
+        };
+        let s = open();
+        block_on(s.attach_backup(sink, crate::Encryption::Key([7; 32]))).unwrap();
+        let q = block_on(s.define_series(SeriesSpec::new("site/q/quiet", Kind::Text, ""))).unwrap();
+        let text = crate::types::Value::Text("QUIET".into());
+        let quiet = crate::types::Reading::new(q, Timestamp(50), text);
+        block_on(s.emit(&[quiet])).unwrap();
+        for round in 0..2 {
+            for i in 0..4 {
+                emit(&s, a, 100 * (round + 1) + i, i as f64);
+            }
+            r.seal(&s, DST);
+        }
+        let at = history(&s, q)[0].position;
+        let id = s.writer().unwrap().store_id;
+        until("the quiet segment not released", &r, &s, || {
+            let path = Path::new(DST).join(kvik_log::store::MANIFEST);
+            let bytes = r.fs.read(&path).unwrap();
+            let m = kvik_log::manifest::read_manifest(&bytes, &id).unwrap();
+            let through = kvik_log::manifest::released_prefix(&bytes, &m).and_then(|p| p.through);
+            through.is_some_and(|t| (t.generation, t.sequence) >= (g, at.sequence))
+        });
+        assert_eq!(at.generation, g);
+        let want = [(50, Some(Timestamp(50))); 2];
+        assert_eq!(latest_of(&r, DST, &s, q), want, "running");
+        shut(s);
+        if voided {
+            use kvik_log::directory::{Family, generations};
+            for (_, p) in generations(&r.fs, Path::new(DST), Family::Series) {
+                r.fs.remove_file(&p).unwrap();
+            }
+        }
+        for start in 0..2 {
+            let s = open();
+            assert_eq!(
+                latest_of(&r, DST, &s, q),
+                want,
+                "voided {voided}, start {start}"
+            );
+            assert_eq!(history(&s, q).len(), 1);
+            shut(s);
+        }
+    }
+}
+
 /// Only segments of the running generation are released, so the source's are still there to be found installed.
 #[test]
 fn a_second_restore_after_a_release_is_refused_and_the_store_reopens() {
