@@ -21,7 +21,7 @@ use crate::writer::{
 };
 
 mod floor;
-mod replaced;
+pub(super) mod replaced;
 mod summary;
 mod vanished;
 mod walk;

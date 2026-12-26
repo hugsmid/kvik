@@ -370,19 +370,26 @@ impl LogReader {
         } else {
             mark_file
         };
-        for file_id in n.file_id + 1..=end {
-            if let Some((found, f)) = self.probe(file_id, n.generation)? {
-                let base = match self.segment_base(found, &*f) {
-                    Err(ReaderError::Io { .. }) => return Ok(false),
-                    base => base?,
-                };
-                if base.is_some() || self.verified.copy_of(found).is_none() {
-                    next = Some(found);
-                    break;
-                }
-            } else if n.generation < generation && self.probe(file_id, generation)?.is_some() {
+        let look = |id| match self.probe(id, n.generation)? {
+            None if n.generation < generation => self.probe(id, generation),
+            found => Ok(found),
+        };
+        let both = [n.generation, generation];
+        let generations = &both[usize::from(n.generation == generation)..];
+        let mut at = n.file_id;
+        while let Some((found, f)) = self.next_by(at, (generation, end), generations, look)? {
+            if found.generation != n.generation {
                 break;
             }
+            let base = match self.segment_base(found, &*f) {
+                Err(ReaderError::Io { .. }) => return Ok(false),
+                base => base?,
+            };
+            if base.is_some() || self.verified.copy_of(found).is_none() {
+                next = Some(found);
+                break;
+            }
+            at = found.file_id;
         }
         let Some(next) = next else {
             // The last of an older generation has no gap after it.

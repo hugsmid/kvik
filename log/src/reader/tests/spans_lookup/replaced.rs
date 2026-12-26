@@ -12,22 +12,30 @@ use crate::reseal::plan;
 
 /// Replaces sealed segment `n` by its plan without its last batch; that one's first and last sequence.
 pub(super) fn drop_last(w: &World, n: SegmentName) -> (u64, u64) {
+    drop_last_of(&w.fs, &w.path(n), n)
+}
+
+pub(in crate::reader::tests) fn drop_last_of(
+    fs: &MemFs,
+    path: &Path,
+    n: SegmentName,
+) -> (u64, u64) {
     let id = SegmentIdentity {
         store_id: [1; 16],
         file_id: n.file_id,
         generation: n.generation,
     };
-    let old = w.fs.read(&w.path(n)).unwrap();
+    let old = fs.read(path).unwrap();
     let last = *plan(&old, &id, &HashMap::new())
         .unwrap()
         .batches
         .last()
         .unwrap();
-    w.fs.poke(&w.path(n), last.offset as usize, &[0; 64]);
-    let old = w.fs.read(&w.path(n)).unwrap();
+    fs.poke(path, last.offset as usize, &[0; 64]);
+    let old = fs.read(path).unwrap();
     let new = plan(&old, &id, &HashMap::new()).unwrap().bytes(&old);
-    w.fs.remove_file(&w.path(n)).unwrap();
-    let f = w.fs.open(&w.path(n), OpenMode::CreateNew).unwrap();
+    fs.remove_file(path).unwrap();
+    let f = fs.open(path, OpenMode::CreateNew).unwrap();
     f.write_at(&new, 0).unwrap();
     (last.first_sequence, last.last_sequence)
 }

@@ -115,7 +115,7 @@ impl LogReader {
         }
         let mark = self.read_mark_held()?;
         let first = self.view.file_id;
-        if self.far(first, &mark)? {
+        if self.far(first, mark.segment())? {
             return Ok(self
                 .sealed_named()?
                 .filter(|(n, _)| {

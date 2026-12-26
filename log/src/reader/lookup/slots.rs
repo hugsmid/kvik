@@ -335,7 +335,7 @@ impl LogReader {
         mark: &MarkSlot,
     ) -> Result<Box<dyn Iterator<Item = u64>>, ReaderError> {
         let past = last.file_id + 1..=mark.file_id;
-        if last.generation != mark.generation || !self.far(last.file_id, mark)? {
+        if last.generation != mark.generation || !self.far(last.file_id, mark.segment())? {
             return Ok(Box::new(past));
         }
         let mut ids = self.listed_ids(mark.generation, mark.file_id)?;

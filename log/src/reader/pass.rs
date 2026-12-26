@@ -91,7 +91,8 @@ impl LogReader {
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
         // Caught up, but past more ids than are looked for by name (Q-13159).
-        let far = first != 0 && first_generation >= mark.generation && self.far(first, mark)?;
+        let far =
+            first != 0 && first_generation >= mark.generation && self.far(first, mark.segment())?;
         let last = mark.file_id;
         'pass: loop {
             // Resumed in an earlier generation's segment (a restored store): the ids up to the mark's are not all the
