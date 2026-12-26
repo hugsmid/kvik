@@ -645,7 +645,8 @@ fn differential(
     );
     let mut w = World::quiet(&format!("differential-{}", next_id()));
     w.consumer_queue = queue;
-    if history.len().is_multiple_of(2) {
+    // Not with a short queue, where a part of the log may wait for a later poll (Q-13325).
+    if queue.is_none() && !history.len().is_multiple_of(4) {
         w.delivery_records = Some(TINY_RECORDS);
         TINY.fetch_add(1, Ordering::Relaxed);
     }
@@ -706,6 +707,45 @@ fn the_resync_that_ends_a_resume_carries_the_state_as_the_queue_gets_room_for_it
     ]);
     history.extend([0, 0, 0, 0, 1, 0, 0].map(|i| Emit(i, 0)));
     differential(&history, false, &AtomicU64::new(0), Some(6)).unwrap();
+}
+
+/// Q-13325, Q-12556: a consumer behind the kept log takes no further part of it while its queue is more than half
+/// full, so its resume ends at a later poll than the model's, which has no such bound. What is committed between
+/// counts in the `resync` and comes after it `replayed`.
+#[test]
+fn a_resume_read_in_parts_ends_with_the_state_of_a_later_poll() {
+    use FunnelKind::{All, HeldFor, Pattern, StaleFor, Threshold};
+    use Step::{Drain, Emit, Restart, Route};
+    let mut history = overflowing(6, 1);
+    history.extend([
+        Emit(0, 0),
+        Route(0, HeldFor(1)),
+        Route(0, HeldFor(0)),
+        Route(1, All),
+        Route(0, Pattern),
+        Emit(1, 0),
+        Route(0, Threshold(0)),
+        Restart,
+        Route(0, StaleFor(0)),
+        Drain(0, 1),
+        Restart,
+        Emit(2, 0),
+    ]);
+    // Whether the `resync` that ends the resume counts the last fact, and whether that comes `replayed`.
+    let of = |records| {
+        let mut w = World::quiet(&format!("resume-in-parts-{records:?}"));
+        w.consumer_queue = Some(6);
+        w.delivery_records = records;
+        let none = |_: &str| unreachable!("no cursor file is lost");
+        let out = run(w.open(), &|| w.open(), &none, &w.clock, &history);
+        let end = out.iter().rposition(|l| l.contains("c0: resync @9"));
+        let end = end.expect("the resume ends");
+        assert!(out[end + 1].starts_with("c0: fact @10 3 "), "{out:#?}");
+        let counted = !out[end].contains("; 1 3 None false None;");
+        (counted, out[end + 1].contains(" r=true "))
+    };
+    assert_eq!(of(None), (false, false));
+    assert_eq!(of(Some(TINY_RECORDS)), (true, true));
 }
 
 /// Timers run only when the store is called, on both backends, so that both see the same evaluations; condition

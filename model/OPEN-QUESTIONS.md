@@ -19238,8 +19238,13 @@ Emit(0, 0), Emit(0, 0), Emit(1, 0), Emit(0, 0), Emit(0, 0)`.
 **Ruled (lead).** The engine's answer stands: a consumer acts on state, and the later one is nearer to now; the fact that
 follows changes nothing. On both sides the `resync` is made up once the consumer's queue has room for it, whatever
 entries follow the last fact replayed.
+A consumer behind the records the deliverer keeps reads the log a part at a time, and no further part while its queue is
+more than half full (Q-12516, Q-12556), so its resume may end at a later poll than one read from the records kept. A
+fact committed between counts in that `resync` and comes after it flagged `replayed`. The model has no such bound:
+`deliveries_follow_the_model_over_restarts` does not draw the bound of a few records with a queue of a few deliveries.
 **Pinned by.** `kvik/tests/consumer_properties.rs`
-`the_resync_that_ends_a_resume_carries_the_state_as_the_queue_gets_room_for_it`.
+`the_resync_that_ends_a_resume_carries_the_state_as_the_queue_gets_room_for_it` and
+`a_resume_read_in_parts_ends_with_the_state_of_a_later_poll`.
 
 ## Q-13299 — The live value of a series whose newest facts are released, after a start with no series directory (lead)
 Settled by the lead: closed. Found with Q-13286, not caused by it. After a loss is recorded no series directory of
