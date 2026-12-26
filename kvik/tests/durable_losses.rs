@@ -510,7 +510,7 @@ fn sealed_with(w: &World, text: &[u8]) {
 }
 
 #[test]
-fn damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_replay_is_recorded() {
+fn damage_to_the_last_batch_of_two_sealed_segments_is_two_losses_and_a_replay_is_recorded() {
     let w = World::new("inside-wide");
     // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
@@ -525,16 +525,13 @@ fn damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_repl
     }
     sealed_with(&w, b"WIDE-FOUR");
     assert_eq!(history(&s.reader(), id).len(), 4);
-    // Both are the last batch of a sealed segment: the loss watch meets TWO's region first and reports it to the
-    // mark (Q-937), then FOUR's inside that report.
+    // Each is the last batch of a sealed segment, and THREE between them is whole (Q-937).
     damage(&w, b"WIDE-TWO");
     damage(&w, b"WIDE-FOUR");
     let lost = data_lost(&s.losses());
-    assert_eq!(lost.len(), 1);
-    assert!(
-        lost[0].2 > Some(two),
-        "reported to the mark (Q-937): {lost:?}"
-    );
+    assert_eq!(lost.len(), 2, "{lost:?}");
+    assert_eq!((lost[0].1, lost[0].2), (Some(two), Some(two)));
+    assert_eq!(lost[1].1, lost[1].2);
     let ack = block_on(s.emit(&[note(id, 3, "WIDE-FOUR")])).unwrap();
     assert_eq!(ack.recorded(), 1, "{:?}", ack.outcomes);
     let shown: Vec<_> = history(&s.reader(), id)
@@ -865,9 +862,8 @@ fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_f
 }
 
 /// After a removed segment the watch passed over, a damaged region at the head of the next segment takes its first
-/// position from the last batch read before it, so the loss is reported from the removed segment's first position;
-/// with no batch after it in its segment it runs to the mark read, past the intact batch that follows. Too wide, never
-/// too narrow (Q-951).
+/// position from the last batch read before it, so the loss is reported from the removed segment's first position
+/// (Q-951) to the last before the intact batch of the segment after it (Q-937).
 #[test]
 fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
     let w = World::new("removed-then-region");
@@ -890,10 +886,7 @@ fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
             assert!(data_lost(&s.losses()).is_empty());
         }
     }
-    let three = block_on(s.emit(&[note(id, 3, "RR-THREE")]))
-        .unwrap()
-        .first()
-        .unwrap();
+    block_on(s.emit(&[note(id, 3, "RR-THREE")])).unwrap();
     let (path, _) = w
         .segments()
         .into_iter()
@@ -903,7 +896,7 @@ fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
     damage(&w, b"RR-TWO");
     assert_eq!(
         data_lost(&s.losses()),
-        vec![(at[1], Some(at[1]), Some(three), false)]
+        vec![(at[1], Some(at[1]), Some(at[2]), false)]
     );
     let texts: Vec<_> = history(&s.reader(), id)
         .into_iter()

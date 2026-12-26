@@ -110,7 +110,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-835 | §3 Order of a start, §11 Health | How much of a start may be deferred past `open` |
 | Q-836 | §3 Recovery rule 2, §7 Readers, §11 Health | Facts a damaged recovery entry voided read again as live |
 | Q-871 | `format.md` A.12 Creation and Open | Store directory entries a stop or a power loss can undo |
-| Q-937 | §3 Recovery rule 2; `api.md` Health | A damaged last batch of a sealed segment reported as lost to the head of the log |
 | Q-811 | `format-compacted.md` B.1, B.2 | Format details settled while writing the compacted segment's layout |
 | Q-872 | §7 Manifest step 4; `format.md` A.14 | The epochs a rebuild takes above a corrupt span with no later record |
 | Q-990 | `format.md` A common rules (Scan bound) | A batch kept after damage, with its content kept (decided by the lead) |
@@ -3377,19 +3376,32 @@ directories (directories exist by their files), so the loss of the store directo
 parent's sync is pinned by the operations, not by a power loss.
 
 ## Q-937 — A damaged last batch of a sealed segment reported as lost to the head of the log
-Recorded by the design that reconciles the durable fixes with bounded decision history (by reading, not run).
+Settled; an engine fault, in `kvik/src/durable/loss/finder.rs` and `kvik/src/durable/scan.rs`.
 **Scenario.** Segment 1 is sealed with batches A and B; segment 2 is open with C and D, all acknowledged. B is
-damaged. A sealed segment is scanned bounded, so the region gives `first_sequence_after: None`, and the finder
-ends the range at the mark's last position: the report runs from B's first position to D's last. The durable
-fixes' decider takes that range (at a start as well) and forgets C and D, which are intact; their replays are
-recorded again.
-**Now.** The public report is built as before, wide bound included. The range a process removes from the index that
-answers its queries is the closed one (Q-938), so no query rests on the bound. The writer's loss watch reads the log
-in parts and ends the wide range at the last position of the part it met the region in; a reader process refreshes
-whole and ends it at the mark. So `losses()` in the two can differ in `last` for one such loss, after a long gap
-between polls and at a start that reads more than one part. Ending the report at the next batch read removes both.
-**Needed.** Whether the report ends at the next batch read (`first − 1`), as the closed range does; proposed test
-`damage_to_the_last_batch_of_a_sealed_segment_loses_only_that_batch`. A separate item.
+damaged. No batch follows it in its segment, so the region gives `first_sequence_after: None`, and the finder ended the
+range at the mark's last position, or at the end of the part the watch met it in: B to D, though C and D are intact.
+**Finding.** The wide range also hid the loss. With C damaged as well and recorded, a start from the whole log reported
+one loss from B to D, not recorded; a seeded start folded B's range into C's, took it for the recorded one and reported
+C alone, so B was in no report. `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` met it in 1 of 300 seeds
+at 64 cases, and with that seed in 10 runs of 12.
+**Decided.** The report ends before the next batch the read returns, in whatever segment (`spec.md` §3 Recovery rule 2,
+"to the next valid batch"), as the closed range does (Q-938); at the tail it ends at the mark, as before. A region that
+lost no position gives no report. The scan below a seed stops at the seed's batch and so cannot see where a region after
+it ends: it notes no loss that begins above the seed, since the start's own pass reads on from the seed and reports
+those. A region it meets with no batch after it, the seed's own batch damaged, ends at the seed's position at the latest.
+**Limit.** With the scan in the background, damage that lands after the pass has read the bytes and before the scan does
+is met by the scan alone. Where the loss begins above the seed, `losses()` does not report it in that run and health is
+degraded by the region counted (`LocalDataUnreadable`); the next start reports it. This is the accepted limit of
+`spec.md` §3 Recovery rule 2 for bytes the writer's process has already read. A loss that begins at or below the seed is
+reported, up to the seed at the latest where no batch follows it.
+Tests: `damage_to_the_last_batch_of_a_sealed_segment_loses_only_that_batch`,
+`a_loss_at_a_sealed_segments_end_and_a_recorded_one_after_it_are_reported_by_every_start`,
+`a_seed_on_the_damaged_last_batch_of_its_segment_loses_only_that_batch`
+(`kvik/src/durable/seed/tests/segment_end.rs`),
+`an_open_ended_region_and_its_report_end_before_the_next_batch_of_the_part`,
+`damage_to_the_last_batch_of_two_sealed_segments_is_two_losses_and_a_replay_is_recorded`;
+`a_loss_found_while_open_decides_as_a_restart_over_it_does` now compares where the loss ends too.
+**Settle by.** Settled.
 
 ## Q-990 — A batch kept after damage, with its content kept
 Decided by the lead when the scan-bound rulings (Q-651) met the scan that keeps the content its checks decode (the
@@ -4657,8 +4669,7 @@ the reach. The damage always lies above any directory the rig writes; a director
 it where segments seal within a run, which the latest values' rig does not do and the sources property does, and the
 check then skips (Q-1104). A reader continuing a directory that lies over unrecorded damage, before any start meets
 it, need not know of the loss or its commit time before; that window is a consequence of Q-1002 as built (the next
-start removes the directories), not something Q-1002 states, and nothing is promised for it. Damage in a sealed
-segment would also meet Q-937, which stays with that question's own item.
+start removes the directories), not something Q-1002 states, and nothing is promised for it.
 **Tests.** `kvik/src/durable/read/latest/histories.rs`
 `a_reader_seeded_from_a_directory_knows_no_commit_time_before_a_loss_just_above_it`,
 `a_history_damaging_the_batch_just_above_a_directory_sets_aside_the_commit_time_before` and
@@ -8982,7 +8993,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-835 | 5.6 | The deliverer's read of the log past `open`; deferred by the lead |
 | Q-836 | 6.3b | Facts a damaged recovery entry voided read again as live; with Q-755; recorded at the re-check of the first profiling sweep |
 | Q-871 | 8.3 | Decided with the Q-630 work and widened at its review and re-check: opening a store syncs its directory; creation and a restore sync its parent |
-| Q-937 | 5.1 | A suspected defect of the durable fixes' loss range, by reading; to be reproduced and ruled as its own item |
 | Q-851 | 9.0b2 | The second read of the mark kept after a pass that took something; decided by roadmap 9.0b1, awaiting review |
 | Q-852 | 6.3b | A caught-up reader opens segments by name and checks the manifest by path; decided by roadmap 9.0b1, awaiting review |
 | Q-853 | 9.0b2 | `cut_max_age` 30 minutes by default, at most an hour, zero refused, aged from the last check that found its epoch current, on the environment's clock; decided by roadmap 9.0b1 and its review |
@@ -20550,3 +20560,14 @@ generation, was never held by one. With no gap to say so, that reader still answ
 Nothing in the engine puts a segment back: the rebuild in place renames over the file that is there. What first does must have
 running readers build their summaries again, or name the segment to them.
 **Settle by.** The repair of a segment from its copy.
+
+## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` compares the provisional stream's events of
+two starts by their debug form, which for an accepted call goes down to the wakers of its completion. The log's writer
+thread stores the result first and empties that list after it; a caller whose first poll comes in between is given the
+result with its waker still listed. 1 of 300 seeds at 64 cases met it; with a delay before that poll and one before the
+wake, 10 of 10 runs fail.
+**Decision.** The comparison takes what the event gives: the call's number, the facts and those picked, whether it is
+durable, its floor and the result its writer was given. With the same delays 10 of 10 runs pass.
+**Settle by.** Settled.

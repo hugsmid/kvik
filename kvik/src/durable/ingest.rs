@@ -186,7 +186,7 @@ impl Decider {
     /// with its first and last positions once acknowledged, and `next` the call after them; `fresh` the ranges found
     /// lost since. The calls seen acknowledged stop at the first still pending, so they are always a prefix; they
     /// are returned and need no tracking. A call seen acknowledged inside a lost range, or a find that grew the
-    /// regions found (Q-943), forgets what the log shows, once. No range's bounds are trusted (Q-937).
+    /// regions found (Q-943), forgets what the log shows, once, whatever the range's bounds.
     pub(crate) fn settle(
         &mut self,
         acks: impl IntoIterator<Item = (u64, Option<(LogPos, LogPos)>)>,

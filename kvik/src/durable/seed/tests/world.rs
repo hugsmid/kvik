@@ -24,7 +24,7 @@ use crate::durable::scan::{SCAN_ORDERS, ScanOrder};
 use crate::durable::start::GiveWay;
 use crate::env::{Env, FixedBootId, ManualClock};
 use crate::health::{Health, LossKind, Reason};
-use crate::provisional::ProvisionalOptions;
+use crate::provisional::{ProvisionalEvent, ProvisionalOptions};
 use crate::series::{ChangedAtKind, Kind, SeriesSpec, ValueType};
 use crate::time::{TimeRange, Timestamp};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
@@ -564,20 +564,20 @@ pub(super) fn damage(fs: &MemFs, env: &Env, dir: &Path, k: usize) -> Vec<u32> {
         .collect()
 }
 
-/// `s` without the addresses a waker's debug form shows.
-pub(super) fn no_pointers(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("0x") {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i + 2..];
-        let n = tail
-            .find(|c: char| !c.is_ascii_hexdigit())
-            .unwrap_or(tail.len());
-        rest = &tail[n..];
+/// `e` by what it gives a caller. An accepted call's own waker leaves its completion after its result is there, so
+/// how the completion is built differs by thread (Q-13882).
+fn event_line(e: &ProvisionalEvent) -> String {
+    match e {
+        ProvisionalEvent::Accepted(a) => format!(
+            "Accepted {} durable {} picked {:?} given {:?} facts {:?}",
+            a.seq(),
+            a.durable(),
+            a.pick,
+            a.entry.given(),
+            a.entry.facts
+        ),
+        e => format!("{e:?}"),
     }
-    out.push_str(rest);
-    out
 }
 
 /// What one start gives, in a comparable form, and whether it was seeded.
@@ -690,7 +690,7 @@ pub(super) fn observe(
     if let Some(s) = stream.as_mut() {
         let mut events = Vec::new();
         while let Some(e) = s.try_next() {
-            events.push(no_pointers(&format!("{e:?}")));
+            events.push(event_line(&e));
         }
         out.push(format!("stream {events:?}"));
     }
@@ -770,6 +770,16 @@ pub(super) fn compare(
             w.kill();
         }
     }
+    compare_on(&w, order, later, start_back)
+}
+
+/// [`compare`] on the files `w`, its store shut, leaves.
+pub(super) fn compare_on(
+    w: &World,
+    order: ScanOrder,
+    later: &[(u32, i64, u8, u8, bool)],
+    start_back: i64,
+) -> Result<Reach, TestCaseError> {
     let at = w.clock.wall().0;
     let start_at = at.saturating_sub(start_back * S);
     let whole = observe(&w.fs, &w.dir, w.boot, at, true, order, later, start_at);

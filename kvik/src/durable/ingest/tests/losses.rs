@@ -369,7 +369,7 @@ fn a_loss_found_inside_a_range_already_reported_too_wide_forgets_its_facts() {
         Intent::Normal,
         3,
     );
-    // Reported lost to the head (Q-937); the log lost position 1 only.
+    // Reported lost to the head; the log lost position 1 only.
     mem.readable_below = 4;
     mem.lost.push((1, 1));
     let acks: Vec<_> = (1..4).map(|c| (c, placed(&mem, c))).collect();

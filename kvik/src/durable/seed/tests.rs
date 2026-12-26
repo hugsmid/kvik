@@ -9,6 +9,7 @@ mod gives_way;
 mod losses;
 mod readable;
 mod reopen;
+mod segment_end;
 mod tail;
 mod torn;
 pub(in crate::durable) mod world;
