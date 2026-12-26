@@ -287,12 +287,15 @@ fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
 fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     let r = three_runs(name);
     // Q-7466: the merge falls due well inside this writer's grace hour, so its own job cannot remove the inputs;
-    // 55 ticks keep the fixture inside that hour.
+    // 55 ticks keep the fixture inside that hour. The job is stepped here as well, so a tick passes only once it has
+    // nothing due: its own thread can be too late for all of them (Q-13884).
     r.clock.advance(Duration::from_secs(150 * 60));
     let w = open_on_clock(&r).unwrap();
     let job = w.job.clone().unwrap();
+    let mut task = super::Shared(w.job_task.clone().unwrap());
     let mut ticks = 0;
     r.until("merged", || {
+        super::drive(&mut task);
         if ticks < 55 {
             tick(&r);
             ticks += 1;

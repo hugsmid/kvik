@@ -18285,3 +18285,14 @@ segment. That job's lister is its own, so it is not told, waits for nothing, and
 beside four busy loops; with the interval forced to pass there, 9 of 16.
 **Decision.** The fixture waits until the fact's own position is listed. With the same delay 16 of 16 runs pass.
 **Settle by.** Settled.
+
+## Q-13884 — The side-job fixture's clock ran out before the job's thread had run
+Recorded and settled by a fix round; test-only.
+**Scenario.** `side_job` ticks the clock 55 minutes, 2 ms of real time a tick, while the store's own job merges on the
+maintenance thread, and then lets the clock stand still so that the merge's inputs stay inside the grace hour. A thread
+that is late for those ticks is left waiting for a clock that no longer moves, and the fixture gives up after 30 s
+("merged"). 9 of 100 runs of the restored week's kill loop, all while a build ran beside them; with 20 ms added to each
+turn of the thread every run fails.
+**Decision.** The fixture steps the store's own job as far as it goes before each tick, so a tick passes only once nothing
+is due without it. The 55 ticks and the grace hour are unchanged. With 20 ms and with 100 ms added every run passes.
+**Settle by.** Settled.
