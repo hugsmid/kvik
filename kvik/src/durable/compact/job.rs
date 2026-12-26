@@ -257,6 +257,8 @@ pub(crate) struct Compactor {
     pub(crate) copy: Arc<crate::durable::repair_copy::Shared>,
     /// What the release rule reads of the backup (3.3).
     gauge: Arc<crate::durable::backup::Gauge>,
+    #[cfg(test)]
+    until_replanned: bool,
 }
 
 /// What the job needs from the store.
@@ -334,6 +336,8 @@ impl Compactor {
             gauge: p.gauge,
             repairs_tried: Default::default(),
             copy: p.copy,
+            #[cfg(test)]
+            until_replanned: false,
         }
     }
 
@@ -374,6 +378,10 @@ impl Compactor {
 
     /// Plans at its next turn, as after a listing: the writer kept a damaged file for it to remove (Q-11114).
     pub(crate) fn replan(&mut self) {
+        #[cfg(test)]
+        {
+            self.until_replanned = false;
+        }
         if matches!(self.state, State::Wait { .. }) {
             self.state = State::Plan;
         }
@@ -382,6 +390,18 @@ impl Compactor {
     #[cfg(test)]
     pub(crate) fn sleep_for_test(&mut self) {
         self.wait(None);
+    }
+
+    /// Waits until a [`Compactor::replan`], whatever is listed or marked and whichever thread steps the job.
+    #[cfg(test)]
+    pub(crate) fn sleep_until_replanned(&mut self) {
+        self.wait(None);
+        self.until_replanned = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_to_be_replanned(&self) -> bool {
+        self.until_replanned
     }
 
     #[cfg(test)]
@@ -629,6 +649,10 @@ impl Compactor {
     }
 
     fn job_next(&mut self) -> Next {
+        #[cfg(test)]
+        if self.until_replanned {
+            return Next::Idle;
+        }
         if let State::Wait { appended, until } = self.state {
             let listed = self.lister.appended() != appended;
             let due = until.is_some_and(|u| self.clock.monotonic() >= u);
