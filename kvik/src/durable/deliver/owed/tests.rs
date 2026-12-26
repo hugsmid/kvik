@@ -167,3 +167,33 @@ fn a_run_owed_since_before_the_last_run_of_the_timers_is_made_as_of_that_run() {
     drop(held);
     r.w.shutdown().unwrap();
 }
+
+/// Taken as of the turn's clocks, read before the commit, its fact would lie in the future and fire later, by the timer
+/// (`spec.md` §4 Future facts).
+#[test]
+fn a_batch_committed_while_a_turn_runs_is_taken_as_of_its_own_acknowledgement() {
+    let r = rig("mid-turn");
+    let held = Hold::new(&r.dir, Point::DeliverThread);
+    let above = Funnel {
+        series: Select::Ids(vec![r.id]),
+        operator: None,
+        condition: Some(Condition::above(0.5)),
+    };
+    let above = r.w.route("c", &above).unwrap();
+    r.w.hub().unwrap().run_quiet(|d, c| {
+        r.clock.advance(Duration::from_secs(1));
+        r.emit();
+        d.pump(c);
+    });
+    let mut causes = Vec::new();
+    while let Some(d) = r.w.poll_delivery("c", None).unwrap() {
+        if let DeliveryKind::Trigger(t) = d.kind
+            && t.funnel == above
+        {
+            causes.push(t.cause);
+        }
+    }
+    assert_eq!(causes, [crate::consume::TriggerCause::Fact]);
+    drop(held);
+    r.w.shutdown().unwrap();
+}

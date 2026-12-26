@@ -122,6 +122,8 @@ fn read_new(r: &mut LogReader, writer: Option<LogPos>) -> Result<Option<Update>,
 /// What a call gives the deliverer: the writer's progress and the clocks now.
 pub(crate) struct Ctx<'a> {
     pub(crate) watch: Option<&'a Watch>,
+    /// How far the turn takes batches; `None` without a writer, for all that are read.
+    pub(crate) bound: Option<Bound>,
     pub(crate) env: &'a Env,
     pub(crate) dir: &'a Path,
     /// The writer's window clock and live staleness instants.
@@ -138,6 +140,24 @@ impl Ctx<'_> {
             now: self.now,
             wall: self.wall,
             mono: self.mono,
+        }
+    }
+}
+
+/// The writer's durable position and synced mark, read before the turn's clocks: a batch committed later would be taken
+/// as of an instant before its commit, its fact then in the future (`spec.md` §4 Future facts; Q-1119).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bound {
+    pub(super) durable: LogPos,
+    pub(super) mark_synced: LogPos,
+}
+
+impl Bound {
+    fn of(w: &Watch) -> Bound {
+        let s = w.stats();
+        Bound {
+            durable: s.durable,
+            mark_synced: s.mark_synced,
         }
     }
 }

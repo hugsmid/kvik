@@ -15,7 +15,7 @@ use super::cursors::{CursorError, Due, Writes};
 use super::owed::Owed;
 use super::published::{Emits, Published};
 use super::signal::Signal;
-use super::{Ctx, Deliverer, Stamp};
+use super::{Bound, Ctx, Deliverer, Stamp};
 use crate::backend::Error;
 use crate::consume::{DeliveryId, Start};
 use crate::durable::clock::Clocks;
@@ -223,6 +223,8 @@ impl Hub {
     pub(crate) fn run_quiet<R>(&self, f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> R) -> R {
         let watch = self.watch();
         let mut d = lock(&self.deliverer);
+        // Before the clocks, and those before the acknowledgements: see [`Bound`].
+        let bound = watch.as_ref().map(Bound::of);
         // The clocks are read once the deliverer is held: a call that waited for it acts at the time after the wait,
         // never at one from before it (a condition runner created in the past would fire early).
         let wall = self.env.clock.wall().0;
@@ -236,6 +238,7 @@ impl Hub {
         d.at(mono);
         let ctx = Ctx {
             watch: watch.as_ref(),
+            bound,
             env: &self.env,
             dir: &self.dir,
             clocks: &self.clocks,

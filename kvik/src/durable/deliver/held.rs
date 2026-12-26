@@ -16,7 +16,7 @@ impl Deliverer {
         if self.reader.get_mut().is_none() {
             return self.closed_complete && !self.index.summary_stale();
         }
-        let target = ctx.watch.map(|w| w.stats().durable);
+        let target = ctx.bound.map(|b| b.durable);
         self.pump(ctx);
         let Some(through) =
             target.or_else(|| self.reader.get_mut().as_ref().map(|r| r.state().durable))

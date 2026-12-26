@@ -30,7 +30,7 @@ impl Deliverer {
         }
     }
 
-    /// Takes the batches acknowledged since the last call.
+    /// Takes the batches acknowledged since the last call, up to the turn's [`Bound`].
     pub(crate) fn pump(&mut self, ctx: &Ctx<'_>) {
         // Ranges found lost before the batches are taken apply to them, wherever and whenever they are read back.
         self.forget_latched();
@@ -70,15 +70,14 @@ impl Deliverer {
         }
     }
 
-    /// Takes the batches read that are acknowledged.
+    /// Takes the batches read that were acknowledged when the turn began.
     pub(super) fn take_pending(&mut self, ctx: &Ctx<'_>) {
-        let stats = ctx.watch.map(Watch::stats);
         let mut read: HashMap<
             crate::durable::history::Key,
             (Vec<kvik_log::reader::FoundFact>, bool),
         > = HashMap::new();
         while let Some(b) = self.pending.front() {
-            if let Some(st) = &stats {
+            if let Some(st) = &ctx.bound {
                 let entry = b.content.items.iter().any(|i| matches!(i, Item::Entry(_)));
                 if b.last > st.durable || (entry && b.last > st.mark_synced) {
                     break;

@@ -335,6 +335,7 @@ mod bounded {
         let clocks = Clocks::new(env.clock.clone());
         let ctx = Ctx {
             watch: None,
+            bound: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -417,6 +418,7 @@ mod bounded {
         let now = T0 + 100 * S;
         let ctx = Ctx {
             watch: None,
+            bound: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -465,6 +467,7 @@ mod bounded {
         let now = T0 + 7_300 * S;
         d.pump(&Ctx {
             watch: None,
+            bound: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -537,6 +540,7 @@ mod bounded {
         let now = T0 + 7_200 * S;
         let ctx = Ctx {
             watch: None,
+            bound: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -1074,6 +1078,7 @@ impl Deliverer {
         let clocks = Clocks::new(env.clock.clone());
         let ctx = Ctx {
             watch: None,
+            bound: None,
             env,
             dir,
             clocks: &clocks,

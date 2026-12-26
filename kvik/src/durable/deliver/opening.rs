@@ -259,6 +259,7 @@ impl Deliverer {
     pub(crate) fn loading_ctx<'a>(dir: &'a Path, env: &'a Env, clocks: &'a Clocks) -> Ctx<'a> {
         Ctx {
             watch: None,
+            bound: None,
             env,
             dir,
             clocks,

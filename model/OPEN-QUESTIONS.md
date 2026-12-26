@@ -19168,6 +19168,10 @@ idle cores kept from sleeping by loops of idle priority the two are level (8 run
 inferred to be the time a sleeping core takes to wake, which lengthens the measured sync and with it the interval
 between syncs, not work added. With no consumer nothing is lost. With 32 consumers the emits are 4.5 times as fast, and
 under that overload a delivery comes later: 5.3 s after its emit in place of 3.2 s.
+**Amended.** Since an emit no longer waits for the deliverer, a batch could be committed while a turn ran and be taken as
+of the turn's clocks, read before the commit: its fact lay in the future, and a condition it met fired up to a second
+later, with the cause `Timer`. A turn now takes only the batches durable before it read the clocks. Pinned as
+`a_batch_committed_while_a_turn_runs_is_taken_as_of_its_own_acknowledgement`.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 
 ## Q-13318 — Which thread makes the timed cursor writes (lead)

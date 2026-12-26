@@ -74,6 +74,7 @@ fn a_consumer_behind_the_log_forgets_above_the_lowest_reset_point_it_has_not_pas
     d.consumers.entry("c".into()).or_default().behind = Some(p(4));
     let ctx = Ctx {
         watch: None,
+        bound: None,
         env: &env,
         dir: Path::new(dir),
         clocks: &clocks,
