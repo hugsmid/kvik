@@ -12015,10 +12015,11 @@ count; the restored store then rightly lacked that series. The rig now removes a
 facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
 
 ## Q-9670 — `RegistryMissing` in the torn-store test
-Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
+Lead, tests. Settled (Q-10365). `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
 failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
-Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
-**Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.
+Not the test's timing: the segment search read headers below its candidate and failed at the unreadable segment, so a
+start gave up its seed. The search no longer does (Q-10365). Since then the whole torn-store binary passes 300 of 300
+runs beside four busy loops, and that test alone 300 of 300.
 
 ## Q-9720 — Seeding many wide window folds at one attach
 A fold is seeded by the first evaluation that needs it, on the deliver thread. Measured (`examples/fanout.rs --seed`,
