@@ -201,15 +201,15 @@ impl Pair {
         self.await_sealed(&s);
         settle_retrying(|| s.settle());
         self.d = Some(s);
-        for _ in 0..RELEASE_STARTS {
-            if sealed_names(&self.w).len() < 2 {
-                break;
-            }
+        let (mut starts, limit) = (0, Instant::now() + RELEASE_LIMIT);
+        while starts < RELEASE_STARTS && sealed_names(&self.w).len() > 1 {
             self.stop_durable();
             self.d = Some(self.w.open());
-            // A turn that runs before this is held, and waits a minute of real time: the next start tries again.
             self.advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
-            self.await_release();
+            // A check made before the clock moved is held by the grace hour: that start does not count.
+            let early = self.await_release().as_deref() == Some("Grace");
+            assert!(!early || Instant::now() < limit, "every check came early");
+            starts += usize::from(!early);
         }
         self.stop_durable();
         self.w.release = false;
@@ -282,16 +282,26 @@ impl Pair {
         }
     }
 
-    /// Waits until only the highest sealed segment is left or nothing has changed for a while.
-    fn await_release(&self) {
-        let (mut last, mut same) = (None, 0);
-        while sealed_names(&self.w).len() > 1 && same < 40 {
-            std::thread::sleep(Duration::from_millis(5));
+    /// Waits until only the highest sealed segment is left or a release check of this start has held the lowest one,
+    /// and gives the reason. The job then waits a minute of real time.
+    fn await_release(&self) -> Option<String> {
+        let deadline = Instant::now() + RELEASE_LIMIT;
+        while sealed_names(&self.w).len() > 1 {
             let m = self.d().stats().maintenance;
-            let now = Some((sealed_names(&self.w).len(), m.awaiting_release));
-            same = if now == last { same + 1 } else { 0 };
-            last = now;
+            // A read-back is the job's own next step, and its reason stands until a later check.
+            if let Some(why) = &m.awaiting_release
+                && !why.starts_with("NoDeviceReadBack")
+            {
+                return m.awaiting_release;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no release check decided: {:?}: {m:?}",
+                sealed_names(&self.w)
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
+        None
     }
 }
 
@@ -299,9 +309,12 @@ impl Pair {
 const GRACE: Duration = Duration::from_secs(3_600);
 
 /// A segment's release record and its unlink take a start each, as the store's own readers lease the epoch they
-/// opened at; the rest are for turns held or late by timing. A segment held by a lost
-/// range stays after them all.
+/// opened at; the rest are for a hold that begins at a file published in the start. A segment held by a lost range
+/// stays after them all.
 const RELEASE_STARTS: usize = 12;
+
+/// Longer than the minute after which the job tries a held release again.
+const RELEASE_LIMIT: Duration = Duration::from_secs(120);
 
 /// The sealed segments in the log directory.
 fn sealed_names(w: &World) -> Vec<SegmentName> {
