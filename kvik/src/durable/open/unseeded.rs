@@ -37,13 +37,12 @@ pub(super) fn compacted(
         decider.registry = index.registry().clone();
     }
     // Q-11597: the kept log alone cannot say which keys the released or torn prefix held.
-    let latest = if below {
-        let latest = released::compacted_latest(&*env.fs, dir, store_id)?;
-        for (&id, &t) in &latest {
-            let span = super::super::history::span_of(index.registry(), id);
-            decider.history.claim_through(id, t, span);
-        }
-        Some(latest)
+    let compacted = if below {
+        let bound = index.first().unwrap_or(super::super::derived::END);
+        let compacted = released::compacted_latest(&*env.fs, dir, store_id, bound)?;
+        let span = |id| super::super::history::span_of(index.registry(), id);
+        decider.history.claim(&compacted.latest, span);
+        Some(compacted)
     } else {
         None
     };
@@ -74,7 +73,8 @@ pub(super) fn compacted(
     }
     Ok(super::super::deliver::Below {
         rows: restored,
-        latest,
+        compacted,
+        arrivals: Default::default(),
     })
 }
 

@@ -13,7 +13,7 @@
 //!   through `Store`.
 //!
 //! The projection: `BackupStalled` and `UploadStalled` are left out (Q-12747), a model `Fatal` is `Health::ReadOnly`, and
-//! the model's fault alert carries the fault health gives.
+//! the model's fault is the failed sync the histories inject, the only one they do.
 
 mod histories;
 mod properties;
@@ -378,15 +378,17 @@ impl Pair {
                     corruptions,
                     within: Span(t.config.repair.suspect_within),
                 }),
-                ModelAlert::Fault => {
-                    if let Health::ReadOnly { cause, .. } = self.store.health() {
-                        out.push(Alert::Fault(cause));
-                    }
-                }
+                ModelAlert::Fault => out.push(Alert::Fault(self.injected_fault())),
                 ModelAlert::BackupStalled => {}
             }
         }
         out
+    }
+
+    fn injected_fault(&self) -> crate::Fault {
+        crate::Fault::SyncFailed {
+            path: self.config.dir.clone(),
+        }
     }
 
     fn compare_health(&self) {
@@ -414,6 +416,12 @@ impl Pair {
             l => l,
         };
         assert_eq!(level, level_of_twin, "{health:?} {want:?}");
+        if want.reasons.contains(&ModelReason::SyncFailed) {
+            let Health::ReadOnly { cause, .. } = &health else {
+                panic!("{health:?}");
+            };
+            assert_eq!(*cause, self.injected_fault());
+        }
         let got: Vec<ModelReason> = reasons(&health)
             .iter()
             .filter_map(|r| match r {

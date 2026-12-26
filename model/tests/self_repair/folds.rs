@@ -151,3 +151,27 @@ fn a_loss_grown_after_its_segment_s_finding_keeps_its_own_corruption() {
     m.acknowledge_losses(&[at[0]]).unwrap();
     assert!(m.corruptions().iter().all(|c| c.seen));
 }
+
+/// Q-13601.
+#[test]
+fn a_finding_two_losses_share_names_the_last_and_is_seen_with_it() {
+    for order in [[0, 2], [2, 0]] {
+        let (mut m, s) = store(RepairConfig::default());
+        let (f, at) = sealed_facts(&mut m, s);
+        m.upload();
+        m.corrupt_hot(f);
+        m.scrub();
+        for i in [0, 2] {
+            let n = at[i].sequence;
+            lost(&mut m, n, n, n);
+        }
+        let shown =
+            |m: &Model| -> Vec<_> { m.corruptions().iter().map(|c| (c.loss, c.seen)).collect() };
+        assert_eq!(shown(&m), [(Some(at[2]), false)]);
+        for i in order {
+            assert_eq!(shown(&m), [(Some(at[2]), i == 0 && order[0] == 2)]);
+            m.acknowledge_losses(&[at[i]]).unwrap();
+        }
+        assert_eq!(shown(&m), [(Some(at[2]), true)]);
+    }
+}

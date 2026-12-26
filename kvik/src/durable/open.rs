@@ -2,7 +2,9 @@
 
 use super::loss::Regions;
 use super::seed::Seed;
+use super::wfold_tree::TreeSeat;
 
+mod below_fold;
 mod passed;
 pub(crate) mod released;
 mod seeded;
@@ -124,6 +126,14 @@ impl Writer {
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
         let latch = Arc::new(Latch::timed(env.clock.clone()));
+        latch.set_strays(
+            writer
+                .start_report()
+                .strays
+                .iter()
+                .map(|n| (n.generation, n.file_id))
+                .collect(),
+        );
         let clocks = Arc::new(clock::Clocks::new(env.clock.clone()));
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);
@@ -169,9 +179,9 @@ impl Writer {
             read_whole,
             passed,
             recorded,
-            watch,
+            mut watch,
         } = kept;
-        let restored = if seeded.is_none() {
+        let mut restored = if seeded.is_none() {
             unseeded::compacted(
                 &env,
                 &dir,
@@ -185,6 +195,7 @@ impl Writer {
         } else {
             deliver::Below::default()
         };
+        watch.restore_below(&restored.rows);
         let served_unread = note_served(
             &mut decider,
             &env,
@@ -306,6 +317,16 @@ impl Writer {
                 if passed_through.is_some() {
                     derived::passed_over(&hook);
                 }
+                below_fold::complete(
+                    &hook,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &index,
+                    &mut restored,
+                    &latch,
+                    wall,
+                );
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,
@@ -360,18 +381,22 @@ impl Writer {
         let tree_off = tree::gauge::tree_off();
         #[cfg(not(feature = "unstable-tree-gauges"))]
         let tree_off = false;
+        let tree_id = {
+            let ds = writer.directory_start();
+            kvik_tree::write::Identity {
+                generation: ds.generation,
+                reset: ds.stamp.unwrap_or_default(),
+                store_id: descriptor.store_id,
+            }
+        };
+        latch.set_recorded(&recorded);
         let tree_job = (config.tree.enabled && start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
             let job = Arc::new(tree::Job::new(tree::job::Parts {
                 dir: dir.clone(),
                 env: env.clone(),
                 latch: latch.clone(),
-                recorded: recorded.to_vec(),
-                id: kvik_tree::write::Identity {
-                    generation: ds.generation,
-                    reset: ds.stamp.unwrap_or_default(),
-                    store_id: descriptor.store_id,
-                },
+                id: tree_id,
                 reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
                     prior: ds.prior_stamp.unwrap_or_default(),
                     after,
@@ -446,6 +471,7 @@ impl Writer {
             .as_ref()
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
+        let cover = super::repair::rebuild::Cover::default();
         // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
         let examine = job.as_ref().and(opening.as_ref()).map(|_| {
             super::repair::segment::Examine::new(super::repair::segment::Parts {
@@ -467,6 +493,17 @@ impl Writer {
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
+                rebuild: Some(super::repair::rebuild::Parts::new(
+                    (env.fs.clone(), dir.clone()),
+                    descriptor.store_id,
+                    writer.generation(),
+                    cover.clone(),
+                    job.clone(),
+                    {
+                        let hook = hook.clone();
+                        Box::new(move |lost| hook.ask_reread(lost))
+                    },
+                )),
             })
         });
         let turn_reports: super::repair::turn::ReportsCell = Arc::default();
@@ -496,6 +533,7 @@ impl Writer {
         let watch_log = log.watch();
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
+        let waiting = Arc::new(super::waiting::Waiting::default());
         let own_fault = Arc::new(Mutex::new(start_fault));
         let published = kvik_log::published::Published::new();
         let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
@@ -515,6 +553,7 @@ impl Writer {
         let made = super::repair_copy::MadeWithout {
             fs: env.fs.clone(),
             dir: dir.clone(),
+            store_id: descriptor.store_id,
             fold: hook.fold.clone(),
             dirty: dirty.clone(),
         };
@@ -557,7 +596,7 @@ impl Writer {
             )
         });
         if let Some(h) = &hub {
-            hook.registry(cover_registry(
+            let c = Arc::new(cover_registry(
                 h.clone(),
                 log.watch(),
                 env.clone(),
@@ -565,10 +604,16 @@ impl Writer {
                 descriptor.store_id,
                 registry_written.clone(),
             ));
-            h.start(log.watch()).map_err(|source| OpenError::Io {
-                path: dir.clone(),
-                source,
-            })?;
+            let _ = cover.set(Box::new({
+                let c = c.clone();
+                move |p| c(p)
+            }));
+            hook.registry(move |p| c(p));
+            h.start(log.watch(), own_fault.clone())
+                .map_err(|source| OpenError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
         }
         let reader = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
@@ -642,6 +687,7 @@ impl Writer {
             limits: config.limits.clone(),
             disk: Mutex::default(),
             backup: backup.clone(),
+            calls: waiting.clone(),
             last: Mutex::default(),
         });
         hook.share(sources.clone(), slot_count);
@@ -657,6 +703,7 @@ impl Writer {
             own_fault,
             store_id: descriptor.store_id,
             decider: Mutex::new(decider),
+            entry_done: Condvar::new(),
             local: Mutex::new(Box::new(keys::chunks::Layered {
                 log: local,
                 chunks: keys::chunks::ChunkFacts::new(
@@ -667,6 +714,7 @@ impl Writer {
                 ),
             })),
             counters,
+            waiting,
             reader,
             acks,
             inflight: Mutex::new(BTreeMap::new()),
@@ -698,6 +746,18 @@ impl Writer {
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
+        }
+        // Not before those marks: with a rebuild owed the root's nodes may be wrong. No window is evaluated until a
+        // consumer is taken, which the open's return allows.
+        if let (Some(h), Some(_)) = (&w.hub, &w.tree) {
+            let latch = w.latch.clone();
+            h.tree(TreeSeat::new(
+                w.dirty.clone(),
+                latch,
+                &w.dir,
+                &w.env,
+                tree_id,
+            ));
         }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {
@@ -856,6 +916,8 @@ impl Writer {
                 d.pump(c);
                 d.stopping();
             });
+            // Before the log stops: a faulted shutdown releases the store's lock inside it (Q-13298).
+            h.cursor_writes_end();
         }
         let shut = log.shutdown_then(|w| self.last_files(w));
         // The loss watch gives up its reader; its reports stay (Q-926). A damage scan still running stops.

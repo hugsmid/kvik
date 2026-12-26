@@ -172,7 +172,7 @@ impl Repairer {
             }
         };
         self.note(&step);
-        if matches!(step, CopyStep::Swapped { .. }) {
+        if matches!(step, CopyStep::Swapped { .. }) && self.writable() {
             // One refused here is given again by the driver's step.
             let slot = self.slot.as_ref();
             let _ = slot.map(|s| self.reports.close_restored(|| s.wait()));

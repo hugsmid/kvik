@@ -63,6 +63,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
         generation: 0,
+        earlier: false,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -192,7 +193,7 @@ fn a_recovery_entry_naming_a_tail_is_a_possible_loss_until_a_void_takes_it() {
     assert!(f.losses(&[]).is_empty());
 }
 
-fn find(first: u64, last: u64) -> Find {
+pub(super) fn find(first: u64, last: u64) -> Find {
     let mut f = Finder::default();
     let found = f.apply(
         &[
@@ -354,6 +355,7 @@ fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_close
     let tail = ReadEvent::Corruption {
         file_id: 2,
         generation: 0,
+        earlier: false,
         region: InvalidRegion {
             start: 300,
             end: 364,
@@ -538,7 +540,7 @@ fn data_lost_count(losses: &[crate::health::LossReport]) -> usize {
         .count()
 }
 
-fn record(identity: u64, first: u64, last: u64) -> kvik_log::manifest::LostRange {
+pub(super) fn record(identity: u64, first: u64, last: u64) -> kvik_log::manifest::LostRange {
     kvik_log::manifest::LostRange {
         positions: None,
         identity: (0, identity),
@@ -731,7 +733,9 @@ fn a_folded_loss_names_every_recorded_identity_it_absorbed() {
 /// Whether the loss is acknowledged with `acks` as `(identity, first, last)`.
 fn acked(l: &crate::health::LossReport, acks: &[(u64, u64, u64)]) -> bool {
     let p = |s| Position::new(0, s);
-    acknowledged(l, |i| {
+    let ids = std::iter::once(l.identity).chain(l.absorbed.iter().copied());
+    let range = (l.first.unwrap(), l.last.unwrap());
+    acknowledged(ids, range, |i| {
         acks.iter()
             .find(|(id, _, _)| p(*id) == i)
             .map(|(_, a, b)| (p(*a), p(*b)))
@@ -804,4 +808,25 @@ fn a_span_is_lost_whole_inside_a_found_region_and_on_its_start_alone_only_to_the
         latch.judge(|_, _, _| true, file_id, z + 5, z + 9),
         "recorded"
     );
+}
+
+#[test]
+fn a_claim_is_taken_at_every_decision_until_its_record_and_once_after() {
+    let claim = |t| Newest::from([(1, t)]);
+    let make = |l: &Latch, t| l.claim(Arc::new(claim(t)));
+    let taken = |l: &Latch| -> Vec<Newest> {
+        let claims = l.take_claims();
+        claims.iter().map(|c| Newest::clone(c)).collect()
+    };
+    let l = Latch::default();
+    make(&l, 5);
+    l.started();
+    assert_eq!(taken(&l), [claim(5)], "the end of the start keeps it");
+    assert_eq!(taken(&l), [claim(5)]);
+    l.claims_settled();
+    make(&l, 6);
+    assert_eq!(taken(&l), [claim(5), claim(6)]);
+    l.claims_settled();
+    assert_eq!(taken(&l), [claim(6)]);
+    assert_eq!(taken(&l), []);
 }

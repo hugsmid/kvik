@@ -289,6 +289,25 @@ impl Log {
 
     /// A definition entry giving `series` the names `names` and the summary parameters `params`.
     pub fn define_p(&mut self, commit: Nanos, series: SeriesId, names: &[&str], params: Params) {
+        let sp = super::SeriesParams {
+            params,
+            states: Vec::new(),
+        };
+        self.define_named(commit, series, names, sp);
+    }
+
+    /// A definition entry giving `series` no name and the parameters `sp`.
+    pub fn define_sp(&mut self, commit: Nanos, series: SeriesId, sp: super::SeriesParams) {
+        self.define_named(commit, series, &[], sp);
+    }
+
+    fn define_named(
+        &mut self,
+        commit: Nanos,
+        series: SeriesId,
+        names: &[&str],
+        sp: super::SeriesParams,
+    ) {
         let position = self.next();
         let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
         self.entries.push(Entry::Define {
@@ -296,12 +315,8 @@ impl Log {
             commit_time: commit,
             series,
             names: names.clone(),
-            params,
+            params: sp.params,
         });
-        let sp = super::SeriesParams {
-            params,
-            states: Vec::new(),
-        };
         self.replay.define_with(position, series, names.clone(), sp);
         let body = Body::Define { series, names };
         self.items.push((commit, Item { position, body }));

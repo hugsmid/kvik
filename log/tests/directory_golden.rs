@@ -12,7 +12,7 @@ use kvik_log::directory::logdir::{Group, GroupEntry, LostEntry, Root, SegmentRec
 use kvik_log::directory::series::{
     Candidate, CandidateValue, Pending, SeriesDirectory, SeriesEntry, StartCounts,
 };
-use kvik_log::directory::status::{StatusFile, counter, flag, health, reason};
+use kvik_log::directory::status::{StatusFile, counter, flag, health, reason, stop};
 use kvik_log::directory::{Frame, block_type};
 use kvik_log::facts::Quality;
 use kvik_log::header::{FileHeader, kind};
@@ -205,6 +205,7 @@ fn series() -> SeriesDirectory {
         lost: 1,
         stamp: None,
         judged_at: T0 + 601 * S,
+        complete: true,
         entries: vec![
             SeriesEntry {
                 series_id: 1,
@@ -261,7 +262,7 @@ fn series_bytes() -> Vec<u8> {
         .i64(T0 + 601 * S)
         .u32(2)
         .u16(120)
-        .zeros(2);
+        .u16(1);
     // Series 1: latest, reference, candidate, start counts (bits 0, 1, 2, 6); an f64 of good quality.
     b.u32(1).u16(0b100_0111).u8(1).u8(0);
     b.i64(T0 + 590 * S).i64(T0 + 590 * S).u64(60).u64(0);
@@ -287,6 +288,7 @@ fn status() -> StatusFile {
         mark_synced: at(95),
         health: health::DEGRADED,
         flags: flag::PARTIAL,
+        stop: stop::UNMARKED,
         pressure: false,
         pressure_since: None,
         slot_count: 0,
@@ -299,13 +301,17 @@ fn status() -> StatusFile {
 }
 
 fn status_bytes() -> Vec<u8> {
+    status_bytes_with(stop::UNMARKED)
+}
+
+fn status_bytes_with(stop: u8) -> Vec<u8> {
     let mut b = Body::default();
     b.u64(60 * S as u64)
         .pos(0, 95)
         .u8(1)
         .u8(0)
         .u8(1)
-        .zeros(1)
+        .u8(stop)
         .i64(0);
     b.u32(0).u32(1).u32(2).u16(4).u16(16);
     b.u16(3).zeros(2);
@@ -321,6 +327,7 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
         ("logdir-labels.grp", lay_group(&group_labels())),
         ("series.sdir", series_bytes()),
         ("status.stat", status_bytes()),
+        ("status-clean.stat", status_bytes_with(stop::CLEAN)),
     ]
 }
 
@@ -370,6 +377,16 @@ fn golden_files_decode_to_what_they_show_and_encode_again() {
         (frame(9), status())
     );
     assert_eq!(status().encode(frame(9), STORE).unwrap(), b);
+    let b = read("status-clean.stat");
+    let clean = StatusFile {
+        stop: stop::CLEAN,
+        ..status()
+    };
+    assert_eq!(
+        StatusFile::decode(&b, &STORE).unwrap(),
+        (frame(9), clean.clone())
+    );
+    assert_eq!(clean.encode(frame(9), STORE).unwrap(), b);
 }
 
 #[test]
@@ -377,6 +394,7 @@ fn a_v1_series_directory_reads_as_before_with_no_start_counts() {
     let b = fs::read(dir().join("series-v1.sdir")).unwrap();
     let (f, d) = SeriesDirectory::decode(&b, &STORE).unwrap();
     let mut v1 = series();
+    v1.complete = false;
     for e in &mut v1.entries {
         e.counts = None;
     }

@@ -40,3 +40,20 @@ fn a_fault_filter_built_from_a_path_with_backslashes_matches_that_path() {
         "the planned creation fault fired"
     );
 }
+
+#[test]
+fn a_countdown_in_directories_counts_their_operations_alone_and_then_stops_every_one() {
+    let fs = MemFs::new();
+    let create = |p: &str| fs.open(Path::new(p), OpenMode::CreateNew).is_ok();
+    fs.crash_after_in(&["s/log".into(), "s/cursors".into()], 2);
+    assert!(create("s/tree/a") && create("s/logs") && create("s/log/a") && create("s/tree/b"));
+    assert!(!fs.crashed());
+    assert!(create("s/cursors/a"));
+    assert!(fs.crashed() && !create("s/tree/c") && !create("s/log/b"));
+    fs.restart();
+    fs.crash_after(1);
+    assert!(
+        create("s/tree/c") && !create("s/tree/d"),
+        "all counted again"
+    );
+}

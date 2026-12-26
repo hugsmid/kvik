@@ -97,9 +97,16 @@ fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
         rows: crate::durable::open::released::compacted_entries(fs, &r.dir, store_id)
             .unwrap()
             .0,
-        latest: Some(
-            crate::durable::open::released::compacted_latest(fs, &r.dir, store_id).unwrap(),
+        compacted: Some(
+            crate::durable::open::released::compacted_latest(
+                fs,
+                &r.dir,
+                store_id,
+                Default::default(),
+            )
+            .unwrap(),
         ),
+        arrivals: Default::default(),
     };
     Deliverer::open(
         &r.dir,

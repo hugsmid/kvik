@@ -12,7 +12,7 @@ mod reopen;
 mod segment_end;
 mod tail;
 mod torn;
-mod world;
+pub(in crate::durable) mod world;
 
 use std::cell::RefCell;
 use std::time::Duration;

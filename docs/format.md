@@ -324,9 +324,9 @@ one row:
 | its last non-zero bytes are a valid trailer and end marker (wherever the mark points; the file may still be longer than the end marker, after a crash between seal steps 1 and 2), the seal blocks start exactly at the end of its last complete batch, the trailer's `batch_count` and `last_sequence` equal the scan's, and it is not the last segment in use | seal again from step 1: after a failed `sync_all` on the same boot the trailer and end marker may be in the page cache only, and a repeated sync would not write them (`spec.md` §3 Recovery rule 3); never truncated |
 | in use with a complete batch, not the last in use, not in the first row | whatever follows its last complete batch is seal blocks or damage, never a torn batch: seal again from step 1 |
 | in use by its header alone, not the last in use | left as it is, never sealed (an empty segment is never sealed) |
-| in use, the last in use | `spec.md` §3 Recovery rules 1–3 (a torn first batch included); then appended to while a batch fits; if its first batch is then a recovery batch, the header is rewritten with F after that batch is written |
+| in use, the last in use | `spec.md` §3 Recovery rules 1–3 (a torn first batch included); then appended to while a batch fits (none does in a file that ends before the mark's offset: the recovery entry goes to a new segment, and this one then falls under the rows above, Q-13588); if its first batch is then a recovery batch, the header is rewritten with F after that batch is written |
 | header invalid or `base_sequence = 0`, but a complete batch is found | rewrite the header from the file name, the store descriptor and the first batch; then the row for a segment in use with a complete batch, or the last in use |
-| not in use (no complete batch; header invalid or `base_sequence = 0`) | unused: kept as the segment created ahead if its header is valid, its length is `segment_size` and every byte after its header is zero, else deleted; beyond the mark's segment, or anywhere with no readable mark, non-zero bytes after its header are first part of a recovery entry's tail (under rule 1 a reset point; with no readable mark rule 3 applies, never a first start), and the file is deleted only once an entry that reports them is on disk: the one written, or one adopted, which must lie in a later file than every such segment (Q-125, Q-320) |
+| not in use (no complete batch; header invalid or `base_sequence = 0`) | unused: kept as the segment created ahead if its header is valid, its length is `segment_size` and every byte after its header is zero, else deleted; beyond the mark's segment, or anywhere with no readable mark, non-zero bytes after its header are first part of a recovery entry's tail (under rule 1 a reset point; with no readable mark rule 3 applies, never a first start), and the file is deleted only once an entry that reports them is on disk: the one written, or one adopted, which must lie in a later file than every such segment (Q-125, Q-320); the mark's own segment in this state, or missing, on the same boot is a reset point too, with or without such bytes, as is one in use that ends before the mark's offset (`spec.md` §3 Recovery rule 1, Q-13592) |
 
 A trailer and end marker that fail the first row's conditions are bytes of whatever precedes them (a torn batch or a
 value); the file falls under the other rows. In the last segment in use a seal is never expected (Sealing).
@@ -334,7 +334,8 @@ value); the file falls under the other rows. In the last segment in use a seal i
 A `.kvl` file is sealed and is not scanned by recovery. Whether a segment that is not the last in use lost data is
 decided only by the gap between its last sequence and the next segment's `base_sequence` (`spec.md` §3 Recovery
 rule 2), never by the bytes after its last batch. A start checks the gap rule for unsealed segments and against the
-last sealed one of the current generation or, with none, against the generation's first position (1 in generation
+last sealed one of the current generation or, with none, against one past the last position its valid residence
+records name released (A.14 `0x29`, Q-13290) or, with no such record, the generation's first position (1 in generation
 0, the restore record's in a restored generation), so that a lowest segment damaged, zeroed or missing leaves a
 recorded gap (Q-321, Q-264); gaps between sealed segments are checked by the scrub. At most one segment is unused; any number
 may be awaiting a seal.
@@ -350,9 +351,10 @@ although nothing acknowledged was lost.
 
 **Gaps.** A reader accepts a complete batch whose first sequence is above the previous batch's last by any amount;
 only the writer's recovery classifies the gap. A position at or below C(g) is never a gap, whatever became of its
-segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
-block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
-surviving entries.
+segment (A.14 `0x29`). A segment rebuilt in place over its recorded losses (`spec.md` §8 Corrupt block) keeps its
+name, its `file_id` and, at their offsets, its surviving batches byte for byte; every other byte before the end of the
+last of them is zero, valid under the next paragraph, and its new seal blocks count the surviving entries. Where its
+first or last batches are lost, its trailer and description start or end at the batches kept.
 
 **Lost ranges inside a sealed segment.** A start that seals a segment over a recorded loss (`spec.md` §3 Recovery)
 leaves the damaged bytes in place: an invalid region, and for a range between batches an interior sequence gap. Such a
@@ -364,7 +366,13 @@ between segments is explained by recorded losses in the same way. An open segmen
 same rule when they lie below the mark; so is its torn tail when the mark lies inside it, a loss of the last batch
 before the mark, whose positions run from after the last kept batch to the mark's `last_sequence`, and the mark then
 need not land on a commit boundary (A.10). `kvik verify` reports covered ranges on the segment's row and fails any
-other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
+other. A sealed segment of a generation before a restore whose seal does not read is an error whatever covers it, and
+its row names the positions lost at its end, up to its known end (`spec.md` §3 Recovery rule 2), and whether recorded
+losses cover them (Q-13337). Where the last segments of such a generation are gone whole, the row of its last segment
+present, or the manifest's with none, names the positions lost with them, once: an error for those no recorded loss
+covers, a note where recorded losses cover all; while a later segment of it is there but cannot be read, that
+segment's row is the error and no positions are named (Q-13639). A gap that starts past the restored end of its generation is
+explained: what lies there is set aside (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
 
 ### A.5 Facts block body
 | Offset | Size | Field |
@@ -587,8 +595,8 @@ bytes `KVIKEND` followed by a zero byte. A file is sealed only if these are pres
 
 `file_crc32c` is verified by the sealer when it is written, before a segment is uploaded or used as compaction
 input, and by the scrub; not at open and not on reads. A mismatch while every batch is complete means damage in
-padding or seal blocks: the segment is copied to a new segment (A.4) and swapped in by one manifest record, with no
-loss report.
+padding or seal blocks: the segment is rebuilt in place (A.4 Gaps, `spec.md` §8 Corrupt block) and one manifest
+record gives it its new hash, with no loss report.
 
 The trailer and index of a segment sealed over a recorded loss describe its kept batches only; `file_crc32c` covers
 the invalid regions left between them, which are valid under A.4 Lost ranges inside a sealed segment.
@@ -749,7 +757,12 @@ while it exists; a new file is created only when none exists.
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
   outcome 4; otherwise both stay. Where `N` is retired and named by a file-scoped lost-range record, the first case
   lists it again by a publish record before the outcome 5, only while its loss is open, and the second changes nothing:
-  outcome 4 would name the finding seen and so close the loss (Q-12876). `N.damaged-<e>` is removed once an
+  outcome 4 would name the finding seen and so close the loss (Q-12876).
+  Under `log/`, where a rebuild in place (`spec.md` §8 Corrupt) leaves the same two
+  names, neither outcome is written: a name with a finding stays; `<e>` is otherwise the least epoch of the lost
+  ranges naming the segment, or 0 where none does, and the name is removed once `N` is the file the manifest lists,
+  or, for 0, renamed back over an `N` that is not (Q-13066, Q-13067).
+  `N.damaged-<e>` is removed once an
   acknowledgement names finding `e` seen and an hour has passed since the start, whatever became of `N` (Q-11301);
   `kvik verify` warns of it and does not judge `N.copy.tmp` (Q-11304).
   A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
@@ -782,20 +795,31 @@ while it exists; a new file is created only when none exists.
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
-  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless its bytes equal those
-  of the sealed segment its header names, whose own header agrees with its name; a writer sets that copy aside (the log
-  leaves it out; the file stays where it is), and a reader sets nothing aside and reads through the original (Q-4162).
-  A writer checks every sealed segment no record lists, at its start. A reader checks a sealed segment before it takes
-  anything from it, or rules it out by its index (A.8): the call that meets a misnamed one fails (Q-12687, Q-12699). At
-  its open it checks those nearest the mark: the 64 file ids up to the mark's, and the ids above it until 4 in a row are
-  absent (Q-12700, Q-12819). A file further above the mark refuses a writer's start and no reader, which takes nothing
-  from it. One a manifest record lists is not refused by name: what may lie in it is
-  incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete (Q-12820). A
-  header that cannot be read or fails
-  its checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
+  `file_id` or generation differs from the file name is refused, never scanned or deleted, unless it is an identical
+  copy of the sealed segment its header names: its bytes equal those of that segment, whose own header agrees with its
+  name, or it is present or recorded released and their SHA-256 equals one a manifest record gives for it. A segment
+  neither present nor recorded released is missing, and its bytes under another name are refused, as the file may be
+  the only one that holds them (Q-13688). A writer and a reader leave that copy out of the log and the file stays
+  where it is; its `file_id` counts towards the next one, and its generation refuses no start (Q-4162, Q-13688,
+  Q-13689). A name recorded released is free for a copy, and nothing else under it is refused by name.
+  Health names such a copy as a stray file and `kvik verify` warns of it, with its original and whether that was
+  released. The writer never deletes it: it unlinks a released segment only while the header under the name is that
+  segment's. A released segment put back under its own name is that segment and no stray: the writer unlinks it again
+  at a next release (Q-13690). Files of the other kinds are found by record or by a header that agrees with the name,
+  so a copy of one refuses no open and is cleaned up as any file of its kind that nothing names (Q-13695).
+  A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
+  sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed
+  one fails (Q-12687, Q-12699). At its open it checks those nearest the mark: the 64 file ids up to the mark's, and
+  the ids above it until 4 in a row are absent (Q-12700, Q-12819). A file further above the mark refuses a writer's
+  start and no reader, which takes nothing from it. One a manifest record lists is not refused by name: what may lie
+  in it is incomplete. A lookup leaves a copy out, except under the name the mark gives, where it is incomplete, and a
+  refresh passes one over, except under that name, where it fails (Q-12820). A header that cannot be read or fails its
+  checksum is left to the segment's own checks (A.9; Q-4161), and the segment's index is then not used (Q-12818).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
-  `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
+  `LOCK` stays empty. Readers never take it; a tool that asks whether a writer runs tries a shared lock on a handle
+  opened for reading and lets go at once, and a writer refused the lock tries again for about 20 ms before it fails,
+  so such a look never turns it away (Q-13674). Network file systems are not supported. That a second open in the same
   process is refused is verified at roadmap 4.1 on all three platforms; the interface also keeps an in-process table
   of open store paths (`api.md` Handles).
 
@@ -848,7 +872,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   platform, 'resource busy'. Lack of space at the rename is retried the same way. While 8 seals are blocked, ingest waits (`Wait::SealBlocked`,
   Q-115 (n)). Any other failure of the rename or
   length change is a write failure on the log. If the rename fails but the `.open` name is gone and the `.kvl` name
-  exists, the rename happened and its flush failed: a failed sync, never retried. A reader that does not find
+  exists, the rename happened and its flush failed: a failed sync, never retried. The rebuild of a segment in place
+  (`spec.md` §8 Corrupt block) first gives the old file its second name `N.damaged-<e>` in `log/` (a hard link; a file
+  system without them rebuilds nothing), then renames the new file over `N`: a reader that holds `N` open keeps the old
+  bytes. The rename is tried again after a sharing error, and the record waits until `log/` is synced, which a crash may
+  leave undone; the start's rules for the second name are in A.12. A reader that does not find
   a name lists the directory and tries the other extension once.
 
 ## A.14 Manifest framing
@@ -961,7 +989,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   out, a reader takes a record of a reserved type as a field list (A.6 framing) and a rebuild carries it unchanged
   with field 100 added; the catalogue of files does not apply one. A reserved type stays written and carried as a
   field list once laid out; only its decoding becomes strict.
-- **Kept for a later version** (Q-13538). Two record types and two critical fields have a meaning here and no layout;
+- **Kept for a later version** (Q-13538). Two record types and one critical field have a meaning here and no layout;
   the version that first writes one lays it out:
   - `0x2C`, joined log file: sealed log segments joined into one file. It names the new file and, for each segment in
     it, the segment's id, hash, offset and length.
@@ -970,16 +998,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
     valid only whole. A run has at least two records (provisional, Q-13539).
   - `0x21` field 4, made again from the log: the log segments the published files were made from, with their hashes. A
     record that has it is checked against the counts of those segments and not against those of its inputs.
-  - `0x25` field 19, part i of n: the record is one part of a restore record too long for one block. i counts from 1, n
-    is at least 2 and every part has the same reset stamp (field 2). The parts are read as one record, and a restore
-    whose parts are not all there is unfinished. A record without the field is whole (Q-13540).
 
   This version writes none of them. Both parsers refuse a manifest that holds a valid one as a version refusal that
   names the type or the field: neither a writer nor a reader opens the store, and no byte of it changes. A rebuild
-  refuses as well and never leaves the record out, and a full restore whose source generation begins with a part of a
-  restore record refuses before it claims (Q-13541). `0x2C` and `0x2D` are not reserved types in the sense above: no
-  field list of theirs is taken or carried. They have the framing of every record, prefix and field list, and are never
-  written with `skippable`: a build that does not know them would pass over them.
+  refuses as well and never leaves the record out, and a full restore whose source generation begins with a restore
+  record that holds a field this version does not know refuses before it claims (Q-13541). `0x2C` and `0x2D` are not
+  reserved types in the sense above: no field list of theirs is taken or carried. They have the framing of every record,
+  prefix and field list, and are never written with `skippable`: a build that does not know them would pass over them.
 - Quarantine (`0x26`, `spec.md` §8 Corrupt block, Self-repair): 1 the file, a file description (below); 2 reason
   `u8` (1 damaged on hot, 2 damaged on cold, 3 damaged in deep, 4 lost in the bucket); 3 the copy tried first `u8` (0
   none, 1 hot, 2 cold, 3 deep, 4 the mirror path). A sealed log segment (kind 1) is quarantined with reason 1 and copy
@@ -1110,7 +1135,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
   key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). Fields 17 and
   18 are reserved for a partial restore (`roadmap.md`; Q-13398): 1.0 writes neither and refuses both as unsupported.
-  Field 19, part i of n, is kept for a later version (above). Two ignorable fields say what the restore found, each
+  19 one part of a restore record too long for one block: 0 its number i `u32`, from 1; 4 the count n `u32`, at least 2
+  and at least i; 8 bytes, at most once (parts, below). Two ignorable fields say what the restore found, each
   written only when there is something to say, and nothing rules on them (Q-13170): `0x8001` the files of the source
   generation in the bucket that no record read names, their count `u64`; `0x8002` an earlier last-uploaded marker
   checked in place of the latest (A.17): 0 its generation `u32`, 4 reserved, 8 the sequence of the marker checked
@@ -1122,10 +1148,24 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   in a nested lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is
   refused so, field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read,
   as for a reserved type, so it is carried unchanged; canonical writing puts them in ascending id order.
-  A record must fit one block (A.2 sizes), which bounds a restore at 131,071 log segments at most, fewer with
-  compacted files; field 19 is kept for a longer list (Q-292).
+  A record must fit one block (A.2 sizes), which holds at most 131,070 log segments, fewer with compacted files. A
+  longer one is written in **parts** (Q-292, Q-13743): n consecutive `0x25` records of one restore, 1 to n in order, each
+  with field 19, read as one record. The longest manifest a reader takes, 256 GiB, bounds them all together (Q-13746).
+  Every part repeats fields 1 to 4, and field 10 in a drill's record, with equal values. The entries of fields 5 to 9,
+  14 to 16 and `0x8003` are split over the parts in order, a field 15 entry in the part of the field 14 entry it names and a
+  field 16 entry in the part of the field 9 file it names, a `0x8003` entry in the part of the field 6 range it names,
+  so each part keeps every rule above by itself and so do the
+  joined lists. Fields `0x8001` and `0x8002` are in part 1. A version that adds a critical field to this record writes
+  it in part 1 as well, wherever else it is, since a restore looks at part 1 alone before it claims (Q-13541). A record
+  that fits is written without field 19, and one without it is whole.
+  The parts are folded at the last one's epoch. A manifest that ends inside a run, a record of another kind inside it, a
+  part missing, repeated or out of order, and parts that differ in n or in a repeated field are refused: a generation
+  whose parts are not all there has no restore record, and no reader takes a part for a whole one. A rebuild carries the
+  parts after the rebuild record, in order, each with its own field 100. A writer leaves 64 bytes of the longest body free,
+  in a whole record too, so that a rebuild has room for that field (Q-13744).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
-  `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
+  `u64`; 6 byte length `u64` (fields 4 to 6 describe the file as it was when the record was written: a rebuild in place
+  zero-fills those bytes or cuts them off, so they may lie past the end of the file as now described); 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id
   (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (10 absent when no batch was kept before
   the range in the segments scanned; 11 absent at the tail); 12 present when the
@@ -1137,7 +1177,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
   lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
   for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
-  (Q-7024, Q-7037). The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
+  (Q-7024, Q-7037). Field 1 of a file-scoped record is the identity of the loss that already names the file, else the
+  lowest whose range meets the file's, either with field 12 and maybe above field 2, else the file's first position
+  (Q-13109); builds before Q-13109 always give the last, without field 12. The file is lost until a publish above the latest record naming it lists it again (`0x21`), whatever
   happens to it later, and also while it is still live between this record and its retirement; one lost again after
   such a listing takes the finding of its new record. In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
   commit times of the file's first and last entry inside the range (Q-7023). Any other scope, and a cause (field 7) outside 1 to 5, is a version refusal in both
@@ -1200,8 +1242,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   (0, 20), now 5,000)`, `02010000 000000001400000000000000 8813000000000000 0000000000000000`.
 - **Gate checkpoint**, block type `0x31` in a cursor file: a consumer's gates engine at a frontier, from which its
   judgement resumes (`spec.md` §6 Gates, Resume). Body, packed, little-endian: `through` (12 bytes, the last position
-  applied), `now` `i64` (the commit-clock instant reached), instance count `u32`, series count `u32`, reserved
-  `u32` zero; then each instance in `(gate, series)` order, strictly increasing: gate id `u32`, series id `u32`,
+  applied), `now` `i64` (the commit-clock instant reached), instance count `u32`, series count `u32`, `lost`
+  `u32`; then each instance in `(gate, series)` order, strictly increasing: gate id `u32`, series id `u32`,
   `set_by` (a gate point of tag 1 whose third byte, otherwise zero, is 1 when a reseed set the instance and no
   transition has moved it since: the id is the start id no delivery carried, and a resync reports none (Q-2160)),
   `crossed` `u16` (a bit per boundary), pending count `u8` (at most 16), state tag
@@ -1213,9 +1255,16 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   `i64` if bit 1, then if bit 0 the live fact: `t` `i64`, position 12 bytes, revision `u64` if bit 3, its value. A
   value is a tag `u8` then: 0 none, 1 an `f64`, finite, 2 a boolean byte 0 or 1, 3 a length `u8` and that many
   bytes of UTF-8 (a named state or text). Facts ahead of `now` are not held: they are read again from the log at a
-  restore. A body that breaks any of these rules, or has bytes left over, is invalid, and is read as a torn block
-  is (the end of the file), not as a version refusal; nothing is allocated from a count before it is checked against
-  the body. A write that carries a checkpoint appends `[0x31][0x30]` in one write
+  restore. `lost` is the number of distinct lost-range records (A.14) that begin at or below `through`, saturating,
+  and whose facts the state leaves out: those recorded when the process that wrote it started, counted as a tree
+  root's `lost` is (`format-tree.md` T.12) but for the positions live compacted files serve, which are not lost: a
+  range they serve whole is not counted, and one they serve in its lower part begins above it (Q-13655). A start that
+  finds another number recorded, more or fewer, does not resume from the checkpoint (`spec.md` §6 Gates, Resume;
+  Q-13653). It was reserved and written zero before: a zero over a recorded loss is a difference like any other
+  (Q-13656), and a build from before it reads a block with another value as a torn one and takes the state before it.
+  A body that breaks any of these rules, or has bytes left over, is invalid, and is read as a torn block is (the end
+  of the file), not as a version refusal; nothing is allocated from a count before it is checked against the body. A
+  write that carries a checkpoint appends `[0x31][0x30]` in one write
   and one `sync_data`. The file's state is the last valid `0x30` block **and** the last valid `0x31` block; a torn
   `0x31` leaves the previous pair, a torn `0x30` after a valid `0x31` leaves the new checkpoint under the previous
   cursor block (both are exact resume points). A `0x30` block with a gate cursor and no valid `0x31` before it is
@@ -1479,7 +1528,8 @@ belong to; `file_id` its generation within its family (below); `base_sequence` 0
   under the same `file_id` after a wait that doubles from 100 ms to a minute; none is tried while free space is below
   `limits.disk_critical`. The log directory, the series directory, the status file and the start's listings each
   wait on their own failures, so one that keeps failing holds back no other. It never makes the store read-only, and neither does a seal hook that fails. A writer
-  removes `*.tmp` files of these families at its start, and writes nothing more after the store turns read-only. No
+  removes `*.tmp` files of these families at its start, and after the store turns read-only writes nothing more but one
+  last status file (Q-13673). No
   derived file names a position above the last synced mark (`spec.md` §3 Durable mark): a sealed segment is listed
   only once the mark on stable storage is past it, also at the start, and the writer forces that mark sync. On
   Windows a rename that a reader's handle refuses is retried at the next write.
@@ -1565,13 +1615,27 @@ root names is not that root's. A part not used is read from the segments by a re
 **Series directory body** (48 bytes, then the entries): 0 `through` (12); 12 `lost` `u32`, the positions of `through`'s
 generation at or below it that the root's lost ranges (the manifest's, merged by identity) covered when it was
 written, saturating at `u32::MAX`; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
-time the candidates and pending facts are judged at (the later of the write time and every `received_at` the entries
-cover); 40 count `u32`; 44 `record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
-and hold the series' state as of `through` (`spec.md` §7 Derived files). A file is a function of the kept log only
+time the candidates and pending facts are judged at (the latest of the write time, every `received_at` the entries
+cover and, after a start that took the state of released facts, the wall clock it took them at); 40 count `u32`; 44
+`record_size` `u16` (96 in v1, 120 with the start counts); 46 flags `u16` (bit 0 `complete`, Released log below; the
+others reserved). Entries are in strictly ascending series id
+and hold the series' state as of `through` (`spec.md` §7 Derived files). After a start over a released prefix the
+latest state of the released facts (latest `t`, lateness reference, candidate, pending fact and last arrival) comes
+from the compacted files, the counts from the kept log alone (Q-13618, Q-13620). A file is a function of the kept log only
 while no position at or below `through` has been lost since (more covered now than `lost`, a loss extended under its
 identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its
 deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
+
+**Released log** (Q-13619). A build from before `complete` wrote zero there and could leave the released facts' state
+out of a directory it wrote after a start over a released prefix; nothing else in the file tells. So a writer's start
+passes over a directory without `complete` where the manifest records a release, lists a segment that is not in `log/`
+(its release record may be lost), was rebuilt or does not read, where `log/` cannot be listed, and in a restored
+generation; the start reads the kept log, and the directory it writes, as every one written since, has the
+bit. Where nothing was ever released the start continues it as before. An earlier build does not read the bit: it
+continues the directory and writes zero again, so the next start judges its file again. A reader uses the directory
+either way: with none it would know no more of the released facts. A directory whose `through` is below the last
+released position is not continued either, whatever its bits: the facts between are in no kept batch.
 
 **Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
 vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only
@@ -1608,32 +1672,50 @@ carries them (Q-1116).
 
 Checks: a known value kind and a quality up to 2 when the candidate is present (0 for kind 0), a decimal scale at most 18, a state
 index that fits `u16`, a boolean 0 or 1. Bit 3 means the candidate may not be the live fact (it was corrected to bad,
-or a fact ahead that the entry does not name may have fallen due): a reader finds the fact in force instead (§2.3
+or a fact ahead that the entry does not name may have fallen due; with no candidate and a `latest_t`, facts the
+writer's fold did not read may lie up to that `t`, Q-13609): a reader finds the fact in force instead (§2.3
 `at`), counted. Bit 5 means facts ahead may exist that the entry does not name: once the named one falls due, a
 reader finds the next. Fields whose flag is clear are zero.
 
 **Status file body** (48 bytes, then the arrays): 0 the periodic interval in nanoseconds (0: written on a change of
 health or pressure, or a new reason, only); 8 the last synced mark (12), diagnostic: a reader reads the mark from
-`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8`
+`MARK`; 20 health `u8` (0 ok, 1 degraded, 2 critical, 3 read-only; a reader shows any other value as "other"); 21 pressure flag `u8`
 (0 or 1; set by roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only some of the
-store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+store's reasons, set by a writer that cannot give them all; the durable store clears it, Q-13027); 23 the **stop mark** `u8` (0 none: a
+writer from before the mark, 1 running, 2 clean stop; a reader takes any other value as 0); 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
 and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, 7 segment damaged, 8 segment
 unreadable, 9 storage suspect, 10 losses unknown, 11 set aside, 12 local data unreadable, 13 tree behind, 14 compaction
 behind, 15 disk filling, 16 compacted file damaged, 17 backup stalled, 18 backup refused, 19 listing blocked, 20
-manifest held, 21 files refused, 22 manifest long, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
+manifest held, 21 files refused, 22 manifest long, 23 restore limit near, 24 stray file, 25 cursor write slow, `0xffff` other. Counter (16): id `u16`, 6 reserved, value `u64`, in strictly ascending id; ids 1
 queue depth, 2 time waited (ns), 3 batches, 4 syncs, 5 to 7 commit latency p50, p99 and largest (ns), 9 sealed
 segments, 10 free bytes, 14 derived-file writes that failed, 15 sealed segments the log directory cannot list; 8 and
 11 to 13 are unassigned. Every reason code and counter id is ignorable. A file older, by `created_at`, than twice
-its interval (or with no interval) says nothing about the writer: it may have stopped, crashed or turned read-only,
-after which it writes no file; a reader ignores its pressure flag and its level.
+its interval (or with no interval) says nothing about the writer: it may have stopped or crashed, or a fault may keep
+it from writing; a reader ignores its pressure flag and its level. Level 3 is the exception: it holds at any age. The
+stop mark is another, in a file with an interval.
+
+**The stop mark.** Every status file carries 1, the last file of a read-only store included, but the one that a
+shutdown writes as its last derived file, once the log's own shutdown has gone well: that one carries 2, with the
+pressure flag clear, and is tried once. A writer dropped without a shutdown leaves 1, as a killed one does. So a file
+out of date at 1 while no writer holds the store's lock says that the writer stopped without a shutdown, or could not
+write that file; the next writer's first file ends it (Q-13677, Q-13829). 0 says nothing. Neither does an absent file;
+a newest file that is there and invalid was torn by a power loss (Q-13828).
+
+**A store that turns read-only** (a fault, or a restore that claimed its bucket) writes one last status file, at level
+3 with the pressure flag clear and the codes of the file before it, and none after it. It is written where the disk
+takes it, free space at least `limits.disk_critical` included, tried again as any derived file is while the store
+stays open, and once more as it closes (Q-13673). A reader takes it as true until a writer replaces it (Q-13676).
 
 **Level and reasons.** The codes are those of the reasons `Store::health` lists (`api.md` Health), each once. The level
-is 2 while disk critical is among them, 1 while any reason needs attention (`Reason::needs_attention`), else 0: set
-aside, and disk filling below its warning, are codes that leave the level at 0 (Q-13226). Losses are as of the last
-change the writer saw or the last 60 s, since finding them can read the log (Q-13228).
+is 3 in a read-only store's last file; else 2 while disk critical is among them, 1 while any reason needs attention
+(`Reason::needs_attention`), else 0: set aside, disk filling below its warning, and ingest waiting until the wait has
+lasted 10 s, are codes that leave the level at 0 (Q-13226, Q-13678). Losses are as of the last
+change the writer saw or the last 60 s, since finding them can read the log (Q-13228). Ingest waiting, and with it the
+pressure flag, follows the reasons the log itself gives: a call that waits before it is queued, which health names,
+raises neither (Q-13311).
 
 **Cadence** (the writer's; a reader relies only on the allowance). The log directory: the open group and the root at
 each seal, once the mark is synced past it, and when the writer is told that a sealed segment changed under its name
@@ -1667,12 +1749,15 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 The writer takes the start's own steps again in a run when it is told that a sealed segment changed under its name (it
-was sealed again over a recorded loss) or left: the segment's group record and the root's lost list and `epoch` are
+was sealed again over a recorded loss: a rebuild in place says so once its `0x24` outcome 6 is synced, and a crash
+before the steps leaves them to the start) or left: the segment's group record and the root's lost list and `epoch` are
 then as a new start would write them, and a record that still matches its file is not described again. A root written
 before the steps end never goes below the one there is. Seals handed over meanwhile are listed after them (Q-13150), and the series directory, the
 status file and the hook's own files go on (Q-13149). If `MANIFEST` or a listing cannot be read, the steps are tried
 again after the wait of a failed write. At a start and in a run alike, once the new root is written, every group file
 that holds a record of a sealed segment there is which no longer matches it is removed (Q-13148).
+The root then names the segment's losses. Where the run did not start with one of them, and its series directory had
+folded facts at or past it, the run writes no further series directory and removes those there are (Q-13072).
 
 ## A.19 Label part (`kind = 18`)
 Not in the 1.0 freeze: this section may change until label parts are built, after 1.0 (`roadmap.md`). A label part is

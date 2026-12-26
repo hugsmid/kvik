@@ -53,7 +53,7 @@ pub enum Reason {
         /// The window.
         within: Span,
     },
-    /// An emit is waiting, for this reason.
+    /// Calls wait, for this reason.
     IngestWaiting(Wait),
     /// Free space below the low mark.
     DiskLow {
@@ -118,6 +118,12 @@ pub enum Reason {
         /// How many sealed segments wait behind it.
         waiting: u64,
     },
+    /// An identical copy of a log segment under a further name: the store passes over it and never deletes it. Named
+    /// until the file is found gone (`format.md` A.12; Q-4162, Q-13694).
+    StrayFile {
+        /// Its path in the store directory, with `/` between the parts.
+        file: String,
+    },
     /// A reason from the log that this version does not name, in its debug form; degraded (Q-221 (d)).
     Other {
         /// The log's reason.
@@ -151,6 +157,13 @@ pub enum Reason {
         /// The last error.
         error: String,
     },
+    /// The backup is near the size past which this version cannot restore it (spec §8 Restore step 1, Q-13746).
+    RestoreLimitNear {
+        /// At least what a restore of the backup writes to its manifest, in bytes.
+        bytes: u64,
+        /// The most a restore can write there.
+        limit: u64,
+    },
     /// The bucket was refused at attach.
     BackupRefused(BackupRefusal),
     /// A restore claimed a higher generation in the attached bucket: this store is retired and read-only until the
@@ -174,19 +187,41 @@ pub enum Reason {
         /// Readings recorded with a check unmade for want of local data, this run: the duplicate check, the
         /// lateness reference (Q-925), or both, each reading counted once.
         readings: u64,
-        /// Deliveries flagged unchecked, this run.
+        /// Deliveries flagged unchecked, this run, without those only a deferred window that the summary tree will end
+        /// made so (Q-12928).
         deliveries: u64,
-        /// Condition evaluations made without every fact they rest on, delivered or not, this run.
+        /// Condition evaluations made without every fact they rest on, delivered or not, this run, without those only
+        /// deferred until the summary tree answers (Q-12928).
         evaluations: u64,
         /// Damaged regions passed over that no lost range records: those the start passed over, and those met
         /// since by a consumer's read of the log that no loss this process reports stands for (Q-929).
         regions: u64,
+    },
+    /// Windows of funnels wider than 24 hours have had no value for more than two checkpoint intervals (30 minutes)
+    /// together: the summary tree does not answer enough of them (spec §2.4, Q-12928). Cleared by the first evaluation
+    /// that has a value.
+    WindowDeferred {
+        /// How many windows, each a series and a width; funnels that share one count once.
+        windows: u64,
+        /// The width of the one deferred longest.
+        width: Duration,
+        /// The time between the first and the latest of its deferrals in a row.
+        lasting: Duration,
     },
     /// The summary tree's checkpoints are failing or overdue: reads stay correct, and slow down as they take more
     /// from facts (design 7.1b section 5).
     TreeBehind {
         /// Why: the last failed job's error, or how long no checkpoint has succeeded.
         cause: String,
+    },
+    /// A consumer's cursor file has been waiting on the disk for over a second. Nothing else waits for it but the
+    /// calls that write one; while the store's own thread does, consumers waiting for a delivery are not woken
+    /// (Q-13318, Q-13319).
+    CursorWriteSlow {
+        /// The consumer whose write, or wait for one, has lasted longest.
+        consumer: String,
+        /// How long.
+        waited: Duration,
     },
     /// The chunk job is more than an hour behind the oldest listed segment it has not compacted; cleared below half
     /// an hour (compaction design §4 The lag limit).
@@ -196,8 +231,8 @@ pub enum Reason {
         /// Why.
         cause: CompactionCause,
     },
-    /// A compacted file failed a reader's check or a read-back: reads over its range return an error for the rest of
-    /// the process run, and its next read after a restart finds the damage again (chunk design 5.1 C2b2).
+    /// A compacted file failed a reader's check or a read-back: reads over its range return an error until its copy is
+    /// swapped in, it is made again (Q-13113) or the process restarts, after which its next read finds the damage again.
     CompactedFileDamaged {
         /// Its generation.
         generation: u32,
@@ -329,6 +364,7 @@ impl fmt::Display for Reason {
                 "segment {file_id} stops the listing; {waiting} sealed segments behind it are not backed up, compacted \
                  or released"
             ),
+            Reason::StrayFile { file } => write!(f, "stray copy of a log segment: {file}"),
             Reason::Other { reason } => write!(f, "log reason {reason}"),
             Reason::ManifestRebuilt { epoch, provisional } => {
                 let how = if *provisional { " provisionally" } else { "" };
@@ -343,6 +379,11 @@ impl fmt::Display for Reason {
             } => write!(
                 f,
                 "backup stalled with {queued_files} files queued: {error}"
+            ),
+            Reason::RestoreLimitNear { bytes, limit } => write!(
+                f,
+                "the backup will soon be too large to restore: a restore writes a list of {bytes} bytes, and none \
+                 is possible once it is over {limit} bytes"
             ),
             Reason::BackupRefused(r) => write!(f, "backup refused: {r}"),
             Reason::Superseded { generation } => {
@@ -371,7 +412,23 @@ impl fmt::Display for Reason {
                 "local data unreadable: {readings} readings recorded unchecked, {deliveries} deliveries and \
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
             ),
+            Reason::WindowDeferred {
+                windows,
+                width,
+                lasting,
+            } => write!(
+                f,
+                "{windows} windows wider than 24 h without a value until the summary tree answers: the one \
+                 deferred longest is {} h wide, for {} s",
+                (width.as_secs() / 360) as f64 / 10.0,
+                lasting.as_secs()
+            ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
+            Reason::CursorWriteSlow { consumer, waited } => write!(
+                f,
+                "cursor file of {consumer} not written for {} s",
+                waited.as_secs()
+            ),
             Reason::CompactionBehind { lag, cause } => {
                 write!(f, "compaction {} s behind: {cause}", lag.as_secs())
             }
@@ -664,11 +721,14 @@ pub struct Latency {
 pub struct IngestStats {
     /// Readings queued now.
     pub queue_depth: usize,
-    /// Why an emit is waiting now, if one is.
+    /// Why calls wait now, if any does: the log's own reason first, else the first in [`Wait`]'s order of those the
+    /// waiting calls have.
     pub waiting: Option<Wait>,
-    /// Total time emits have waited (not measured by the model backend).
+    /// Calls waiting now, before they are queued: emits, definitions and other entries (Q-13308).
+    pub waiting_calls: usize,
+    /// Total time calls have waited, those waiting now included (not measured by the model backend).
     pub waited: Duration,
-    /// Waits by reason.
+    /// Waits by reason, counted once a call; a `try_emit` that returns `Busy` counts as one.
     pub waits: BTreeMap<Wait, u64>,
     /// Batches committed.
     pub batches: u64,
@@ -902,6 +962,9 @@ pub struct DeliveryStats {
     pub unchecked: u64,
     /// Condition evaluations made without every fact they rest on, whether or not they delivered (Q-750).
     pub evaluations_unchecked: u64,
+    /// Of those, evaluations of a window wider than 24 hours put off, without a value, until the summary tree can answer
+    /// enough of it (Q-12926). They degrade health only where no tree can end it (Q-12928).
+    pub window_deferred: u64,
     /// Damaged regions a consumer's read of the log passed over that the store's start had not (Q-750).
     pub regions_unread: u64,
     /// Transitions of gates and conditions judged while their consumer was behind or its queue full, and not
@@ -910,7 +973,8 @@ pub struct DeliveryStats {
     pub transitions_not_delivered: u64,
     /// Starts whose gates were rebuilt from history rather than replayed (spec §6 Gates, Resume; Q-1392).
     pub gates_reseeded: u64,
-    /// Resumes beyond `conditions.replay_max`: nothing was replayed, the resync alone sent (spec §6 Gates, Resume).
+    /// Resumes beyond `conditions.replay_max`, or from a checkpoint in a released segment: nothing was replayed, the
+    /// resync alone sent (spec §6 Gates, Resume; Q-13407).
     pub transitions_not_replayed: u64,
     /// Checkpoint instances that named a gate or series not in force at the checkpoint, and gates in force there
     /// with no instance in it: dropped or reseeded at a resume (cond2 design §4.4).
@@ -927,8 +991,8 @@ pub struct DeliveryStats {
     pub window_bytes: u64,
     /// Reads of the deliverer's facts made by funnel window evaluations; a gate fold's reads show in `slow_path` only (Q-9852).
     pub window_reopens: u64,
-    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
-    /// evaluation (live-54 §3.5).
+    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window at each evaluation, from
+    /// the facts and, for a funnel, the summary tree where it answers (`docs/api.md`).
     pub window_shed: u64,
 }
 
@@ -966,14 +1030,17 @@ pub struct SeriesStats {
 pub struct ConsumerStats {
     /// The durable cursor (in memory with the model backend).
     pub cursor: Position,
-    /// Now less the commit time of the batch at the cursor; zero with nothing committed after it, `None` when that
-    /// batch cannot be found in the local log (Q-13233). A consumer whose funnels match little has an old cursor
-    /// without being behind; `catching_up` tells the two apart.
+    /// The time since the commit of the first batch the consumer has not confirmed, zero with none: idle time before it
+    /// and batches that hold nothing for the consumer do not count. While it catches up, or its first unconfirmed
+    /// delivery is a resync, every batch above the cursor counts (Q-13679). `None` while the consumer has no cursor, and
+    /// when that batch cannot be found in the local log (Q-13233).
     pub cursor_age: Option<Duration>,
     /// Whether it is catching up from the log.
     pub catching_up: bool,
     /// Funnels in force.
     pub funnels: usize,
+    /// Deliveries handed out and not confirmed; at `limits.consumer_queue` nothing more is delivered.
+    pub unconfirmed: usize,
 }
 
 #[cfg(test)]

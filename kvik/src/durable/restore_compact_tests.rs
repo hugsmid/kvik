@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kvik_backup::fake::{MemSink, block_on};
@@ -9,9 +10,11 @@ use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::store::read_descriptor;
 
 use super::*;
-use crate::CompactionConfig;
+use crate::durable::reader::DurableReader;
+use crate::durable::reader::facts::{at, facts};
 use crate::series::{IntervalLength, Kind, SeriesSpec, ValueType};
 use crate::types::SeriesId;
+use crate::{CompactionConfig, TimeRange};
 
 /// An interval series of one-second intervals: its compacted reach is a second, where an unknown series' is a point.
 fn interval(name: &str) -> SeriesSpec {
@@ -174,6 +177,78 @@ fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation
     assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
 }
 
+/// `q`'s live time and greatest `t`, by the store's own reader and by one opened now.
+fn latest_of(r: &Rig, dir: &str, s: &Store, q: SeriesId) -> [(i64, Option<Timestamp>); 2] {
+    let new = crate::Reader::open(crate::ReaderConfig::new(dir).env(r.env())).unwrap();
+    [&s.reader(), &new].map(|x| {
+        let crate::Live::Value(v) = x.live(q).unwrap() else {
+            panic!("no live value");
+        };
+        let info = x.series(crate::SeriesKey::Id(q)).unwrap();
+        (v.fact.t.0, info.latest_t)
+    })
+}
+
+/// A series whose one fact lies in a released segment: with the store's series directories and, `voided`, without.
+#[test]
+fn a_restored_store_that_released_its_own_segment_serves_a_quiet_series_at_every_start() {
+    for voided in [false, true] {
+        let r = Rig::new();
+        let (a, g, sink) = restored(&r);
+        let mut config = r
+            .config(DST)
+            .compaction(CompactionConfig::default().enabled(true));
+        config.log.release_after = Some(Duration::from_secs(60));
+        let open = || {
+            crate::durable::LOG_ON_ENV_CLOCK.set(true);
+            let s = block_on(Store::open(config.clone()));
+            crate::durable::LOG_ON_ENV_CLOCK.set(false);
+            s.unwrap()
+        };
+        let s = open();
+        block_on(s.attach_backup(sink, crate::Encryption::Key([7; 32]))).unwrap();
+        let q = block_on(s.define_series(SeriesSpec::new("site/q/quiet", Kind::Text, ""))).unwrap();
+        let text = crate::types::Value::Text("QUIET".into());
+        let quiet = crate::types::Reading::new(q, Timestamp(50), text);
+        block_on(s.emit(&[quiet])).unwrap();
+        for round in 0..2 {
+            for i in 0..4 {
+                emit(&s, a, 100 * (round + 1) + i, i as f64);
+            }
+            r.seal(&s, DST);
+        }
+        let at = history(&s, q)[0].position;
+        let id = s.writer().unwrap().store_id;
+        until("the quiet segment not released", &r, &s, || {
+            let path = Path::new(DST).join(kvik_log::store::MANIFEST);
+            let bytes = r.fs.read(&path).unwrap();
+            let m = kvik_log::manifest::read_manifest(&bytes, &id).unwrap();
+            let through = kvik_log::manifest::released_prefix(&bytes, &m).and_then(|p| p.through);
+            through.is_some_and(|t| (t.generation, t.sequence) >= (g, at.sequence))
+        });
+        assert_eq!(at.generation, g);
+        let want = [(50, Some(Timestamp(50))); 2];
+        assert_eq!(latest_of(&r, DST, &s, q), want, "running");
+        shut(s);
+        if voided {
+            use kvik_log::directory::{Family, generations};
+            for (_, p) in generations(&r.fs, Path::new(DST), Family::Series) {
+                r.fs.remove_file(&p).unwrap();
+            }
+        }
+        for start in 0..2 {
+            let s = open();
+            assert_eq!(
+                latest_of(&r, DST, &s, q),
+                want,
+                "voided {voided}, start {start}"
+            );
+            assert_eq!(history(&s, q).len(), 1);
+            shut(s);
+        }
+    }
+}
+
 /// Only segments of the running generation are released, so the source's are still there to be found installed.
 #[test]
 fn a_second_restore_after_a_release_is_refused_and_the_store_reopens() {
@@ -237,6 +312,12 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
     shut(s);
 }
 
+fn awaits_read_back(m: &crate::MaintenanceStats) -> bool {
+    m.awaiting_release
+        .as_deref()
+        .is_some_and(|w| w.starts_with("NoDeviceReadBack"))
+}
+
 /// Maintenance statistics after a fixed run of steps on a compacted store, with or without the file system's cache drop.
 fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
     let r = Rig::new();
@@ -273,6 +354,11 @@ fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
         crate::settle_retry::settle_retrying(|| s.settle());
         std::thread::sleep(Duration::from_millis(1));
     }
+    // A merge restarts the hold, and only the maintenance thread, at its own pace, merges and checks again.
+    until("the last check still waits for the hold", &r, &s, || {
+        let m = s.stats().maintenance;
+        m.released_segments > 0 || awaits_read_back(&m)
+    });
     let m = s.stats().maintenance;
     shut(s);
     m
@@ -294,12 +380,7 @@ fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the
     assert!(m.awaiting_release_bytes > 0, "{m:?}");
     // Nothing licensed: no release was recorded to be held at the unlink, and the check names the missing evidence.
     assert_eq!(m.held_at_unlink, 0, "{m:?}");
-    assert!(
-        m.awaiting_release
-            .as_deref()
-            .is_some_and(|w| w.starts_with("NoDeviceReadBack")),
-        "{m:?}"
-    );
+    assert!(awaits_read_back(&m), "{m:?}");
 }
 
 fn data_files(fs: &MemFs, dir: &str) -> usize {
@@ -521,4 +602,60 @@ fn a_restored_store_serves_no_set_aside_fact_after_compaction() {
     });
     assert_eq!(history(&dst, a), want);
     shut(dst);
+}
+
+/// Q-13726: the reads of a restored store ask the log between C(g) of the generation before the restore and its own
+/// too, and answer as the log alone.
+#[test]
+fn a_restored_store_with_both_generations_compacted_reads_as_its_log_alone() {
+    let r = Rig::new();
+    let (a, g, _) = restored(&r);
+    let config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    let dst = block_on(Store::open(config)).unwrap();
+    until("the restored facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
+    for i in 0..4 {
+        // Two of them revise restored facts.
+        emit(&dst, a, 2 + i, 100.0 + i as f64);
+    }
+    r.seal(&dst, DST);
+    until("nothing of the restored generation", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 8
+    });
+    emit(&dst, a, 3, 200.0);
+    emit(&dst, a, 7, 201.0);
+    shut(dst);
+    let hour = Duration::from_secs(3_600);
+    let reader = || DurableReader::open(Path::new(DST), &r.config(DST).env, hour, hour).unwrap();
+    let (chunks, log) = (Arc::new(reader()), Arc::new(reader()));
+    log.log_only.store(true, Ordering::Relaxed);
+    let v = chunks.snapshot().unwrap();
+    let through = v.chunks().through();
+    assert!(
+        through.len() == 2 && through.contains_key(&g),
+        "{through:?}"
+    );
+    let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
+    let read = |r: &Arc<DurableReader>, view| {
+        let f = facts(r.clone(), a, all, view).unwrap();
+        f.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let history = read(&log, View::History);
+    assert_eq!(history.len(), 10);
+    let mut views = vec![View::Current, View::History];
+    views.extend(history.iter().map(|f| View::AsOf(f.position)));
+    for view in views {
+        assert_eq!(read(&chunks, view), read(&log, view), "{view:?}");
+        for f in &history {
+            assert_eq!(
+                at(&chunks, a, f.t, view).unwrap(),
+                at(&log, a, f.t, view).unwrap(),
+                "{view:?} {:?}",
+                f.t
+            );
+        }
+    }
 }

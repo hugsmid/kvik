@@ -2,9 +2,8 @@
 //! Q-13286).
 
 use super::super::copy_repair::{n_path, step, swap};
-use super::super::executor_loss::{log_loss, log_loss_over};
+use super::super::executor_loss::{log_loss_over, log_lost};
 use super::*;
-use crate::QueryError;
 use crate::SeriesKey;
 use crate::durable::read::chunks::{Chunks, LiveFile};
 use crate::durable::read::latest;
@@ -19,6 +18,7 @@ use crate::series::ValueType;
 use crate::time::TimeRange;
 use kvik_files::catalogue::Tier;
 use kvik_files::tier::{CopyVerified, DeepCopy};
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_tree::root::Root;
 use std::sync::atomic::Ordering;
 
@@ -26,7 +26,7 @@ type Counts = Result<Vec<u64>, String>;
 
 const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
-fn open(r: &Rig) -> Arc<Writer> {
+pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
     let w = Writer::open(&r.config);
     HAND_STEPPED_AT_OPEN.set(false);
@@ -35,7 +35,10 @@ fn open(r: &Rig) -> Arc<Writer> {
 
 /// A compacted run whose facts lie two weeks apart, the positions of one file inside the range of the other's, under
 /// a tree only the test steps; its segments, released and unlinked or kept.
-fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+pub(super) fn two_files(
+    name: &str,
+    released: bool,
+) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -65,28 +68,49 @@ fn two_files(name: &str, released: bool) -> (Rig, Arc<Writer>, SeriesId, Vec<Fil
     }
     let segments = compact_and_release(&r, &w, 2, released);
     if released {
+        // The delivery thread's lease would keep them until it has read them.
+        w.log().as_ref().unwrap().sync_mark().unwrap();
+        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
         unlink(&r, &segments);
     }
     (r, w, id, segments)
 }
 
-fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
+/// Damages the first batch of facts of log segment `d`; gives its loss as a start records it. One recorded over a
+/// batch that reads whole is no loss to the tree (Q-13773).
+fn damage_segment(r: &Rig, d: &FileDescription) -> LostRange {
+    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches};
+    let batches = fact_batches(&r.fs, &r.dir);
+    let b = batches.iter().find(|b| b.file_id == d.file_id).unwrap();
+    damage_at(&r.fs, &r.dir, b);
+    let first = (b.first.generation, b.first.sequence);
+    LostRange {
+        identity: first,
+        first,
+        last: (b.last.generation, b.last.sequence),
+        ..log_lost(d.file_id, d.range.unwrap())
+    }
+}
+
+pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
     let x = Reading::new(id, Timestamp(t), Value::F64(1.0));
     wait(w.emit(&[x], Intent::Normal, true).unwrap());
 }
 
-fn width(f: &FileDescription) -> u64 {
+pub(super) fn width(f: &FileDescription) -> u64 {
     f.range.map_or(0, |(a, b)| b.1 - a.1)
 }
 
-fn reader(r: &Rig) -> Arc<DurableReader> {
+pub(super) fn reader(r: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&r.dir, &r.config.env, SEAL, SEAL).unwrap())
 }
 
-/// Waits until this run's series directory is on disk, so that a reader opened next continues it.
+/// Waits until this run's series directory is on disk, so that a reader opened next continues it: that of the seal
+/// before may have been written so late that the next is due only [`SERIES_INTERVAL`] later.
 fn directory_written(r: &Rig) {
+    r.clock.advance(SERIES_INTERVAL);
     until("a series directory", || {
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(1));
         let next = reader(r);
         next.with_latest(|_| Ok(())).unwrap();
         next.seeded()
@@ -145,21 +169,15 @@ fn lose_one(
     assert!(used > 0 && held.unwrap() == before);
     let f = live_compacted(w).into_iter().max_by_key(width).unwrap();
     damage(r, &f);
-    // Inside a range a start recorded, the call finds no report of its own to return (Q-13290).
-    let _ = w.record_file_lost(call(&f));
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     assert_eq!(lost_and_retired(w, &f), (true, true));
-    let (got, want, _) = counts(&own, id);
-    // Q-13289: a running reader then knows no series of a released prefix.
-    let refused = Err(QueryError::UnknownSeries.to_string());
-    assert_eq!(
-        (&got, &want),
-        (&refused, &refused),
-        "the reader that held the root"
-    );
     let (got, want, _) = counts(&reader(r), id);
     let want = want.unwrap();
     assert_ne!(want, before, "the file's facts are gone");
     assert_eq!(got.unwrap(), want, "a new reader");
+    let (got, facts, _) = counts(&own, id);
+    assert_eq!(facts.unwrap(), want, "the facts of the running reader");
+    assert_eq!(got.unwrap(), want, "the reader that held the root");
     assert_eq!(root(r), old, "no checkpoint ran");
     (want, f.range.unwrap())
 }
@@ -208,7 +226,8 @@ fn a_loss_a_compacted_copy_serves_discards_the_tree_once_and_loses_no_answer() {
     w.shutdown().unwrap();
     drop(w);
     let old = root(&r);
-    log_loss_over(&mut appender(&r), &segments[0]);
+    let loss = Body::LostRange(damage_segment(&r, &segments[0]));
+    appender(&r).append(loss, 13).unwrap();
     let w = open(&r);
     for r in [w.reader().unwrap(), reader(&r)] {
         let (got, want, _) = counts(&r, id);
@@ -234,7 +253,7 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let (r, w, id, segments) = two_files("lost-window-running", false);
     let whole = settled(&r, &w, id);
     let old = root(&r);
-    let loss = Body::LostRange(log_loss(&segments[0]));
+    let loss = Body::LostRange(damage_segment(&r, &segments[0]));
     slot(&w).wait().unwrap().append(loss, 13).unwrap();
     put(&w, id, WEEK);
     let rebuilt = settled(&r, &w, id);
@@ -314,7 +333,7 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     // A shutdown before the derived files' start work is done writes none.
     directory_written(&r);
     w.shutdown().unwrap();
-    // Q-13299: a reader that continues the directory this start wrote has the same latest state.
+    // Q-13299: a reader that continues the directory this start wrote counts the released rows too.
     let after = reader(&r);
     let _ = counts(&after, id);
     assert!(after.seeded());
@@ -324,18 +343,18 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
             Ok((state, latest_t(&after, v, u64::from(id.0)).unwrap()))
         })
         .unwrap();
-    assert!(state.map(|t| t.0) < Some(2 * WEEK), "of the kept log alone");
     assert!(newest >= Some(2 * WEEK));
+    assert_eq!(state.map(|t| t.0), newest);
 }
 
-/// Q-11597: the start after a recorded loss folds the kept log alone, whose facts end two weeks before the newest
-/// released ones; the tree it rebuilds covers those weeks only with their rows.
+/// Q-11597: the kept log's facts end two weeks before the newest released ones; the tree the start after a recorded loss
+/// rebuilds covers those weeks only with their rows.
 #[test]
 fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
     rebuilt_after_a_loss("lost-window-newer", false);
 }
 
-/// Q-13299: the job's reader continues the series directory that start wrote, which holds the kept log's times only.
+/// Q-13299: the job's reader continues the series directory that start wrote.
 #[test]
 fn a_tree_rebuilt_from_the_directory_of_a_start_after_a_loss_holds_the_released_rows() {
     rebuilt_after_a_loss("lost-window-directory", true);
@@ -457,4 +476,128 @@ fn a_tree_rebuilt_over_an_unrecorded_unreadable_file_covers_nothing_of_it() {
         assert_eq!(healed[2], whole[2], "{name}");
         w.shutdown().unwrap();
     }
+}
+
+/// Q-13581: the kept log ends two weeks before the newest facts, which only the copies of a released prefix recorded
+/// lost serve.
+#[test]
+fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_counts_what_its_copies_serve()
+ {
+    let (r, w, id, segments) = two_files("lost-window-prefix", true);
+    let whole = settled(&r, &w, id);
+    assert!(whole[2] > 0);
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    for d in &segments {
+        log_loss_over(&mut a, d);
+    }
+    drop(a);
+    let w = open(&r);
+    assert_eq!(settled(&r, &w, id), whole);
+    // The start names no loss of its own for a prefix released on record.
+    let lost = root(&r).lost;
+    assert_eq!(lost as usize, segments.len());
+    put(&w, id, WEEK);
+    w.shutdown().unwrap();
+    drop(w);
+    let w = open(&r);
+    let more = [whole[0], whole[1] + 1, whole[2]];
+    assert_eq!(settled(&r, &w, id), more);
+    assert_eq!(root(&r).lost, lost);
+    w.shutdown().unwrap();
+}
+
+/// The count of every fact, as a funnel's fold gives it from stored nodes; `None` when it is deferred. The facts are
+/// days old, so none is in the window's edges, which are read.
+fn folded(w: &Writer, id: SeriesId) -> Option<u64> {
+    const DAY: i64 = WEEK / 7;
+    let (now, width) = (2 * WEEK + 3 * DAY, 18 * DAY);
+    w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.hub.as_ref().unwrap().run(|d, c| {
+        d.pump(c);
+        let (ev, _) = d.window_node(id.0, width, now);
+        (!ev.deferred).then_some(ev.node.count)
+    })
+}
+
+#[test]
+fn a_funnel_after_a_file_recorded_lost_while_running_takes_no_node_until_the_tree_is_written_again()
+{
+    let (r, w, id, _) = two_files("lost-file-funnel", true);
+    let whole: u64 = settled(&r, &w, id).iter().sum();
+    assert_eq!(folded(&w, id), Some(whole));
+    let f = live_compacted(&w).into_iter().max_by_key(width).unwrap();
+    damage(&r, &f);
+    w.record_file_lost(call(&f)).unwrap();
+    let old = root(&r);
+    assert_eq!(folded(&w, id), None, "neither the held fold nor the root");
+    put(&w, id, WEEK);
+    let left: u64 = settled(&r, &w, id).iter().sum();
+    assert!(root(&r).floor > old.floor);
+    assert!(left < whole + 1, "{left} of {whole} and one");
+    assert_eq!(folded(&w, id), Some(left));
+    w.shutdown().unwrap();
+}
+
+/// Q-10445: the damage loses no fact, so it takes no tree from a reader for the life of its process.
+#[test]
+fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
+    use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+    let (r, w, id, _) = two_files("lost-found-served", false);
+    let whole = settled(&r, &w, id);
+    w.shutdown().unwrap();
+    let reader = reader(&r);
+    damage_batch(&r.fs, &r.dir, 5);
+    assert_eq!(read_all(&r.fs, &r.dir, reader.latch()), 1);
+    let k = root(&r).checkpoint;
+    assert!(reader.latch().unanswered_below(&[], k, u64::MAX));
+    for _ in 0..2 {
+        let (got, want, used) = counts(&reader, id);
+        assert_eq!(
+            (got.unwrap(), want.unwrap()),
+            (whole.clone(), whole.clone())
+        );
+        assert!(used > 0);
+    }
+    // The file that serves it is then found damaged itself, and the kept answer with it.
+    for f in live_compacted_files(&reader) {
+        reader.latch().mark_damaged(f, "bad".into());
+    }
+    assert_eq!(counts(&reader, id).2, 0);
+}
+
+#[test]
+fn an_answer_kept_for_one_root_over_a_found_loss_is_not_taken_for_a_root_of_another_k() {
+    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches, read_all};
+    let (r, w, id, _) = two_files("lost-found-two-roots", false);
+    put(&w, id, 5);
+    settled(&r, &w, id);
+    w.shutdown().unwrap();
+    let reader = reader(&r);
+    let batches = fact_batches(&r.fs, &r.dir);
+    // The first is in a compacted file; the last but one is in the log alone.
+    let alone = &batches[batches.len() - 2];
+    for b in [&batches[0], alone] {
+        damage_at(&r.fs, &r.dir, b);
+    }
+    assert_eq!(read_all(&r.fs, &r.dir, reader.latch()), 2);
+    let new = root(&r);
+    let mut old = new.clone();
+    old.checkpoint.sequence = alone.first.sequence - 1;
+    let latch = reader.latch();
+    assert!(new.checkpoint >= alone.first);
+    assert!(latch.unanswered_below(&[], old.checkpoint, old.floor));
+    for (root, serves) in [(&old, true), (&new, false), (&old, true)] {
+        reader.hold_tree_root(root.clone());
+        assert_eq!(counts(&reader, id).2 > 0, serves, "{:?}", root.checkpoint);
+    }
+}
+
+fn live_compacted_files(r: &DurableReader) -> Vec<(u32, u64)> {
+    let v = r.snapshot().unwrap();
+    let files = v.chunks().files().iter();
+    let out = files.map(|f| (f.generation, f.file_id)).collect();
+    r.end(v).unwrap();
+    out
 }

@@ -12,7 +12,7 @@
 //! A range found lost while the store is open is taken in by [`Decider::settle`] (Q-921 to Q-923); the durable
 //! fixes' decider, which keeps every fact with its position, is the oracle the differential test holds this one to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kvik_log::content::Item;
 use kvik_log::entries::{
@@ -104,6 +104,12 @@ pub(crate) struct Decider {
     pub(crate) history: History,
     /// Ranges found lost while the store is open, merged where they overlap or touch (Q-923).
     lost: Vec<(LogPos, LogPos)>,
+    /// An entry is queued and not yet durable, applied and, for a routing change, in the registry file, or is decided
+    /// again after another passed it (Q-13316): nothing else is decided until it is (Q-202). Read through `Writer::decision` and `Writer::try_decision`.
+    pub(crate) entry: bool,
+    /// Entries applied since the start: a decision made with the lock free stands only while it has not moved
+    /// (`Writer::commit_prepared`).
+    pub(crate) applied: u64,
 }
 
 /// What a read of a series' reference facts found (Q-924).
@@ -137,6 +143,8 @@ impl Decider {
             registry: index.registry().clone(),
             history: History::with_budget(budget),
             lost: Vec::new(),
+            entry: false,
+            applied: 0,
         };
         let mut facts: Vec<_> = index
             .fact_series()
@@ -157,6 +165,8 @@ impl Decider {
             registry: Registry::default(),
             history: History::with_budget(budget),
             lost: Vec::new(),
+            entry: false,
+            applied: 0,
         }
     }
 
@@ -203,6 +213,12 @@ impl Decider {
             self.history.forget_shown();
         }
         seen
+    }
+
+    /// Takes that a compacted file may hold a fact of each series of `newest` up to its `t`.
+    pub(crate) fn claim(&mut self, newest: &BTreeMap<u32, i64>) {
+        let registry = &self.registry;
+        self.history.claim(newest, |id| span_of(registry, id));
     }
 
     fn lose(&mut self, first: LogPos, last: LogPos) {

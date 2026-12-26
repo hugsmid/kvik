@@ -6,7 +6,7 @@
 //! the writer's fold keeps ([`State`]), so its memory does not grow with the facts. With no such directory it folds
 //! the kept log from its start. A void or a loss that reaches what was folded breaks the state: the reader then
 //! answers from its fact index until it is reopened (Q-1006). What a state cannot tell, the reader finds in the log
-//! at the call's cut ([`live`], Q-1004).
+//! at the call's cut ([`live`], Q-1004), and what the fold did not read, in the compacted files ([`below`], Q-13608).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -25,7 +25,9 @@ use kvik_log::registry::RegistryFile;
 use kvik_log::writer::Position as LogPos;
 use kvik_model as km;
 
+use super::chunks::{Chunks, LiveFile};
 use super::pmap::PMap;
+use super::source::FactStream;
 use super::view::View;
 use crate::durable::derived::state::{Kept, State};
 use crate::durable::history::WINDOW_SPAN;
@@ -38,6 +40,7 @@ use crate::error::QueryError;
 use crate::health::LossReport;
 use crate::read::Live;
 use crate::series::{SeriesInfo, SeriesKey};
+use crate::time::Timestamp;
 use crate::types::SeriesId;
 
 /// One series as a reader holds it: the fold's state, and the full facts the fold met of those the state names
@@ -77,6 +80,7 @@ pub(crate) struct Latest {
     /// Seeded after a pass-over (Q-11661): facts at or below it are in the compacted files only, so no series' live
     /// fact is known from the state (Q-11920).
     passed_over: bool,
+    below: Below,
 }
 
 /// What a state tells of a series' live fact at `now`.
@@ -105,6 +109,7 @@ impl Latest {
     pub(crate) fn below(mut rows: Vec<(LogPos, i64, Entry)>) -> Self {
         rows.sort_by_key(|(p, _, _)| *p);
         let mut l = Self::new();
+        l.finder.seed_below(&rows);
         for (p, t, e) in rows.into_iter().filter(|r| !r.2.is_label()) {
             l.registry.apply(&e);
             l.entries.insert(p, (t, e));
@@ -120,6 +125,15 @@ impl Latest {
     /// The registry entries held, in log order.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (LogPos, &Entry)> {
         self.entries.iter().map(|(p, (_, e))| (*p, e))
+    }
+
+    /// The registry entries held at the positions `wanted` takes, with their receive times.
+    pub(crate) fn entry_rows(&self, wanted: impl Fn(LogPos) -> bool) -> Vec<(LogPos, i64, Entry)> {
+        self.entries
+            .iter()
+            .filter(|(p, _)| wanted(**p))
+            .map(|(p, (t, e))| (*p, *t, e.clone()))
+            .collect()
     }
 
     /// The position the state was seeded through; the origin when it was not seeded.
@@ -157,6 +171,7 @@ impl Latest {
         l.finder.seed_floor(dir.through);
         l.seeded = dir.through;
         l.folded = dir.through;
+        l.below = Below::seeded(dir.through);
         l.horizon = judged_at;
         l
     }
@@ -173,6 +188,7 @@ impl Latest {
             match e {
                 ReadEvent::Batch(b) => {
                     self.past_seed |= b.last > self.seeded;
+                    self.below.batch(b.first, b.last);
                     self.horizon = self.horizon.max(b.content.received_at);
                     let mut sequence = b.first.sequence;
                     for item in &b.content.items {
@@ -195,9 +211,12 @@ impl Latest {
                             // A registry file newer than the directory holds entries the log returns above it.
                             Item::Entry(e) if p > self.file_through => {
                                 self.folded = self.folded.max(p);
-                                self.registry.apply(e);
-                                self.entries
-                                    .insert(p, (b.content.received_at, (**e).clone()));
+                                // One a compacted file gave, still in the log, would give its alias twice (Q-13599).
+                                if self.entries.get(&p).is_none() {
+                                    self.registry.apply(e);
+                                    self.entries
+                                        .insert(p, (b.content.received_at, (**e).clone()));
+                                }
                             }
                             Item::Entry(_) => {}
                         }
@@ -223,10 +242,7 @@ impl Latest {
 
     fn fact(&mut self, s: Stored) {
         let id = s.row.series_id;
-        let versioned = self
-            .registry
-            .get(id)
-            .is_some_and(|x| x.def.versioning != Versioning::None);
+        let versioned = self.versioned(id);
         self.registry.note_fact(id);
         self.folded = self.folded.max(s.position);
         let held = Arc::make_mut(self.series.get_or_insert_with(id, Arc::default));
@@ -239,8 +255,26 @@ impl Latest {
         }
     }
 
+    fn versioned(&self, id: u32) -> bool {
+        self.registry
+            .get(id)
+            .is_some_and(|x| x.def.versioning != Versioning::None)
+    }
+
+    /// Bounds the series of which `chunks` may hold facts the fold up to `durable` did not read, by the indexes
+    /// that `newest` reads (Q-13608); a broken state's fact index may lack any of them.
+    pub(crate) fn meet<E>(
+        &mut self,
+        chunks: &Chunks,
+        durable: LogPos,
+        newest: impl FnMut(&LiveFile, &dyn Fn(LogPos, LogPos) -> bool) -> Result<BTreeMap<u32, i64>, E>,
+    ) {
+        self.below.meet(chunks, durable, self.broken, newest);
+    }
+
     /// Forgets everything above `above`; a void below what was folded breaks the state.
     fn void(&mut self, above: LogPos) {
+        self.below.void(above);
         if above < self.folded {
             self.broken = true;
         }
@@ -287,13 +321,15 @@ impl Latest {
         &self.registry
     }
 
-    /// What the registry knows about a series, with its latest recorded `t` and lateness reference.
+    /// What the registry knows about a series, with its latest recorded `t`, released facts among them (Q-13610),
+    /// and lateness reference.
     pub(crate) fn series(&self, key: &SeriesKey) -> Result<SeriesInfo, QueryError> {
         let s = index::lookup(&self.registry, key).map_err(crate::backend::Error::query)?;
         let (latest, reference) = self
             .series
             .get(&s.def.id)
             .map_or((None, None), |h| h.state.latest());
+        let latest = latest.max(self.below.newest(s.def.id));
         Ok(index::series_info(s, latest, reference))
     }
 
@@ -310,16 +346,18 @@ impl Latest {
 
     /// What the state tells of series `id`'s live fact at `now` (spec §2.3): the candidate once the facts ahead
     /// that fell due are promoted, unless it may not be the live fact (A.18 bit 3) or is not ready at `now`: above
-    /// it (a reader's clock behind the writer's, A.18), or an observed interval reading not yet ended.
+    /// it (a reader's clock behind the writer's, A.18), or an observed interval reading not yet ended; or lies at or
+    /// below the `t` of a fact the fold did not read (Q-13608).
     pub(crate) fn judge(&self, id: u32, versioned: bool, p: &Params, now: i64) -> Judged<'_> {
         if self.passed_over {
             return Judged::Unsure;
         }
+        let bound = self.below.bound(id);
         let Some(h) = self.series.get(&id) else {
-            return Judged::None;
+            return bound.map_or(Judged::None, |_| Judged::Unsure);
         };
         let (candidate, unsure) = h.state.promoted(now, versioned);
-        if unsure {
+        if unsure || bound.is_some_and(|b| candidate.is_none_or(|c| c.t <= b)) {
             return Judged::Unsure;
         }
         match candidate {
@@ -348,23 +386,24 @@ impl Latest {
 
     /// The earliest time after `now` at which series `id`'s live fact may change with no new fact: a fact ahead
     /// falling due, a candidate above `now` or an interval reading becoming ready (spec §4; the query design's
-    /// section 3.6). A state that cannot tell, or a broken one, is due at `unsure`.
-    pub(crate) fn due(
-        &self,
-        id: u32,
-        versioned: bool,
-        p: &Params,
-        (now, unsure): (i64, i64),
-    ) -> Option<i64> {
-        if self.broken {
+    /// section 3.6). A state that cannot tell, a broken one, or one that did not read a fact that may fall due, is
+    /// due at `unsure`.
+    pub(crate) fn due(&self, id: u32, p: &Params, (now, unsure): (i64, i64)) -> Option<i64> {
+        let state_unsure = |h: &Arc<Held>| h.state.promoted(now, self.versioned(id)).1;
+        if self.broken
+            || self.below.bound(id).is_some_and(|b| p.ready_at(b) > now)
+            || self.series.get(&id).is_some_and(state_unsure)
+        {
             return Some(unsure);
         }
+        self.folded_due(id, p, now)
+    }
+
+    /// [`Latest::due`] by the facts folded alone.
+    fn folded_due(&self, id: u32, p: &Params, now: i64) -> Option<i64> {
         let h = self.series.get(&id)?;
         let mut st = h.state.clone();
-        st.promote(now, versioned);
-        if st.unsure() {
-            return Some(unsure);
-        }
+        st.promote(now, self.versioned(id));
         let [first, last] = st.ahead();
         let c = st.candidate();
         [
@@ -379,21 +418,29 @@ impl Latest {
         .min()
     }
 
+    /// No fact of series `id` that may be live at `now` has a greater `t`.
+    fn top(&self, id: u32, now: i64) -> i64 {
+        if self.passed_over {
+            return now;
+        }
+        let folded = self.series.get(&id).and_then(|h| h.state.latest().0);
+        folded.max(self.below.bound(id)).map_or(now, |t| t.min(now))
+    }
+
     /// The facts of series `id` folded, those of a continued entry counted.
     pub(crate) fn fact_count(&self, id: u32) -> u64 {
         self.series.get(&id).map_or(0, |h| h.state.count())
     }
 
-    /// Every series whose candidate at `now` the fold did not meet, with it.
+    /// Every series whose candidate at `now` the fold did not meet, with it, unless a bound makes it unsure.
     pub(crate) fn unmet(&self, now: i64) -> Vec<(u32, Kept)> {
         self.series
             .iter()
             .filter_map(|(id, h)| {
-                let versioned = self
-                    .registry
-                    .get(*id)
-                    .is_some_and(|s| s.def.versioning != Versioning::None);
-                let c = h.state.promoted(now, versioned).0?;
+                let c = h.state.promoted(now, self.versioned(*id)).0?;
+                if self.below.bound(*id).is_some_and(|b| c.t <= b) {
+                    return None;
+                }
                 (!h.rows.iter().any(|r| r.position == c.position)).then_some((*id, c))
             })
             .collect()
@@ -428,8 +475,8 @@ fn current(facts: Vec<FoundFact>, versioned: bool) -> BTreeMap<i64, Stored> {
     out
 }
 
-/// The live fact of `series` at `now` from the log at `v`'s cut: event time read backwards from `now` in spans that
-/// double from the recent window's, so that a series whose live fact is recent costs one span (Q-1004).
+/// The live fact of `series` at `now` from the log and the compacted files at `v`'s cut: event time read backwards
+/// from `now`, or the series' latest `t` before it, in spans that double from the recent window's (Q-1004).
 fn search(
     r: &DurableReader,
     v: &View,
@@ -439,7 +486,7 @@ fn search(
 ) -> Result<Option<Stored>, QueryError> {
     r.count_search();
     let versioned = series.def.versioning != Versioning::None;
-    let (mut hi, mut span) = (now, WINDOW_SPAN);
+    let (mut hi, mut span) = (v.latest().top(series.def.id, now), WINDOW_SPAN);
     loop {
         let lo = hi.saturating_sub(span);
         let wanted = [Wanted {
@@ -467,16 +514,26 @@ fn search(
     }
 }
 
-/// A live fact searched for in the log, kept while it is the answer: while its series folds no further fact, under
-/// the same reset stamp, for a `now` from the one it was found at up to the first time a fact the search saw ahead of
-/// it may become live (the query design's section 4: the reader finds the next value once).
+/// A live fact searched for, kept while it is the answer: while its series folds no further fact, under the same reset
+/// stamp, losses and bounds, for a `now` from the one it was found at up to the first time a fact the search saw ahead of it
+/// may become live (the query design's section 4: the reader finds the next value once).
 #[derive(Clone, Debug)]
 pub(crate) struct Searched {
     facts: u64,
     stamp: LogStamp,
+    /// [`Below::version`]: a file listed again changes neither of the two above.
+    bounds: u64,
+    losses: Losses,
     from: i64,
     until: i64,
     found: Option<Stored>,
+}
+
+/// How many ranges a view knows closed and recorded lost: a loss after a state broke changes nothing else of it.
+type Losses = (usize, usize);
+
+fn losses_known(v: &View) -> Losses {
+    (v.closed_taken, v.lost_ranges().len())
 }
 
 /// [`search`], or the fact a search found before while it still holds.
@@ -490,10 +547,20 @@ fn searched(
     let id = series.def.id;
     let facts = v.latest().fact_count(id);
     let stamp = v.state().stamp;
-    if let Some(s) = r
-        .searched(id)
-        .filter(|s| s.facts == facts && s.stamp == stamp && s.from <= now && now < s.until)
-    {
+    let bounds = v.latest().below.version();
+    let losses = losses_known(v);
+    let kept = || {
+        r.searched(id).filter(|s| {
+            (s.facts, s.stamp, s.bounds, s.losses) == (facts, stamp, bounds, losses)
+                && s.from <= now
+                && now < s.until
+        })
+    };
+    if let Some(s) = kept() {
+        return Ok(s.found);
+    }
+    below::seek(r, v, now)?;
+    if let Some(s) = kept() {
         return Ok(s.found);
     }
     let found = search(r, v, series, p, (now, None))?;
@@ -520,6 +587,8 @@ fn searched(
         Searched {
             facts,
             stamp,
+            bounds,
+            losses,
             from: now,
             until,
             found: found.clone(),
@@ -542,13 +611,11 @@ fn resolve(
             position: k.position,
         })
         .collect();
+    let positions: BTreeMap<u32, LogPos> = wanted.iter().map(|(w, k)| (*w, k.position)).collect();
     let mut out = BTreeMap::new();
     for f in r.lookup_at(v, &at)? {
         let id = f.row.series_id;
-        if wanted
-            .iter()
-            .any(|(w, k)| *w == id && k.position == f.position)
-        {
+        if positions.get(&id) == Some(&f.position) {
             out.insert(
                 id,
                 Stored {
@@ -564,7 +631,8 @@ fn resolve(
 
 /// Live state (spec §2.3, §5.4) of series `id` at `now`, at `v`'s cut: from the state when it can tell, the full
 /// fact read once at its position where the fold did not meet it (all such series at the first, Q-1004); from the
-/// log otherwise, counted; from the fact index when the state is broken (Q-1006).
+/// log and the compacted files otherwise, counted; from the fact index when the state is broken (Q-1006), unless a
+/// compacted file may hold a later one (Q-13608).
 pub(crate) fn live(
     r: &DurableReader,
     v: &View,
@@ -574,7 +642,26 @@ pub(crate) fn live(
     let latest = v.latest();
     if latest.broken() {
         let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return windows::live_in(facts, r.clocks(), id, now).map_err(crate::backend::Error::query);
+        let above = |b| -> Result<bool, QueryError> {
+            let found = windows::live_fact(facts, id, now).map_err(crate::backend::Error::query)?;
+            Ok(found.is_some_and(|s| s.row.t > b))
+        };
+        if latest.below.bound(id.0).map_or(Ok(true), above)? {
+            return windows::live_in(facts, r.clocks(), id, now)
+                .map_err(crate::backend::Error::query);
+        }
+        let series = facts
+            .registry()
+            .get(id.0)
+            .ok_or(QueryError::UnknownSeries)?;
+        let p = windows::params(&series.def);
+        if p.timing == KmTiming::Forecast {
+            return Ok(Live::None);
+        }
+        let fact = searched(r, v, series, &p, now)?;
+        return Ok(fact.map_or(Live::None, |s| {
+            windows::live_with(&p, r.clocks(), id, &s, now)
+        }));
     }
     let series = latest
         .registry()
@@ -618,13 +705,29 @@ pub(crate) fn live_upto(
     id: SeriesId,
     (now, upto): (i64, LogPos),
 ) -> Result<Live, QueryError> {
-    let registry = v.latest().registry_at(upto);
+    live_found(r, v, &v.latest().registry_at(upto), id, (now, Some(upto)))
+}
+
+/// Whether the fact index of a broken state holds every fact at `v`'s cut: it is read from the kept log alone, which
+/// may lack what a compacted file holds (Q-13289).
+fn holds_every_fact(v: &View) -> bool {
+    v.chunks().files().is_empty()
+}
+
+/// Live state of series `id` of `registry` from [`search`].
+fn live_found(
+    r: &DurableReader,
+    v: &View,
+    registry: &Registry,
+    id: SeriesId,
+    (now, upto): (i64, Option<LogPos>),
+) -> Result<Live, QueryError> {
     let series = registry.get(id.0).ok_or(QueryError::UnknownSeries)?;
     let p = windows::params(&series.def);
     if p.timing == KmTiming::Forecast {
         return Ok(Live::None);
     }
-    Ok(match search(r, v, series, &p, (now, Some(upto)))? {
+    Ok(match search(r, v, series, &p, (now, upto))? {
         Some(s) => windows::live_with(&p, r.clocks(), id, &s, now),
         None => Live::None,
     })
@@ -644,23 +747,37 @@ pub(crate) fn registry(v: &View) -> &Registry {
     }
 }
 
-/// What the registry knows about a series at `v`'s cut, from the fact index when the state is broken (Q-1006).
+/// What the registry knows about a series at `v`'s cut, from the fact index when the state is broken (Q-1006), its
+/// `latest_t` then the greater of that and the compacted files' (Q-13289).
 pub(crate) fn series(v: &View, key: &SeriesKey) -> Result<SeriesInfo, QueryError> {
-    if v.latest().broken() {
-        let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return facts.series(key).map_err(crate::backend::Error::query);
+    if !v.latest().broken() {
+        return v.latest().series(key);
     }
-    v.latest().series(key)
+    let facts = v.index().ok_or(QueryError::CutExpired)?;
+    let mut info = facts.series(key).map_err(crate::backend::Error::query)?;
+    let below = v.latest().below.newest(info.id.0);
+    info.latest_t = info.latest_t.max(below.map(Timestamp));
+    Ok(info)
 }
 
 /// The facts of series `id` at `v`'s cut: the fold's count (a series directory entry's `fact_count`, `format.md` A.18,
-/// and the facts read after it), from the fact index when the state is broken (Q-1006).
-pub(crate) fn fact_count(v: &View, id: u32) -> Result<u64, QueryError> {
-    if v.latest().broken() {
-        let facts = v.index().ok_or(QueryError::CutExpired)?;
-        return Ok(facts.series_facts(id).count() as u64);
+/// and the facts read after it); when the state is broken, from the fact index (Q-1006) or, where compacted files
+/// hold facts, by reading the series' history (Q-13598).
+pub(crate) fn fact_count(
+    r: &Arc<DurableReader>,
+    v: &Arc<View>,
+    id: SeriesId,
+) -> Result<u64, QueryError> {
+    if !v.latest().broken() {
+        return Ok(v.latest().fact_count(id.0));
     }
-    Ok(v.latest().fact_count(id))
+    let facts = v.index().ok_or(QueryError::CutExpired)?;
+    if holds_every_fact(v) {
+        return Ok(facts.series_facts(id.0).count() as u64);
+    }
+    let plan = crate::durable::reader::facts::plan(r, v, &[id], crate::read::View::History)?;
+    let mut all = FactStream::new(r.clone(), v.clone(), plan, i64::MIN, i64::MAX);
+    all.try_fold(0, |n, f| f.map(|_| n + 1))
 }
 
 /// The full facts of candidates the fold did not meet: `id`'s from those already read, else read with every other
@@ -684,6 +801,9 @@ pub(crate) fn rows_for(
     }
     resolve(r, v, &wanted)
 }
+
+mod below;
+use below::Below;
 
 #[cfg(test)]
 mod cases;

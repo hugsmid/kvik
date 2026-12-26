@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::appender::Appender;
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::desc::{FileRef, kind};
-use kvik_files::record::{Body, Record};
-use kvik_files::restore::{self, RestoreFindings, RestoreRecord, RestoredFile};
+use kvik_files::record::{Body, Record, RecordError, record_type};
+use kvik_files::restore::{self, PART_BODY_MAX, RestoreFindings, RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
-use kvik_log::manifest::{LossCause, LostRange};
+use kvik_log::manifest::{LossCause, LostRange, MAX_MANIFEST_FILE};
 use kvik_log::mark::ResetStamp;
 use kvik_sink_api::BackupSink;
 use sha2::{Digest, Sha256};
@@ -47,6 +47,8 @@ pub struct Restorer<S, E> {
     claimed: Option<Claimed>,
     /// Consecutive `prepare` calls that found the marker ahead of the listing (Q-614).
     marker_ahead: u32,
+    /// The longest body of the restore record; a longer record is written in parts (Q-13743).
+    part_limit: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -62,13 +64,49 @@ struct Pending {
     state: FetchState,
 }
 
+/// The files of the fetch set in fetch order.
+struct Files {
+    all: Vec<Pending>,
+    /// Every file before it is done, so that a step does not pass over them all again.
+    head: usize,
+}
+
+impl Files {
+    fn new(all: Vec<Pending>) -> Self {
+        Self { all, head: 0 }
+    }
+
+    /// The files from the first not done on.
+    fn rest(&mut self) -> &[Pending] {
+        while self.all.get(self.head).is_some_and(|p| p.done) {
+            self.head += 1;
+        }
+        &self.all[self.head..]
+    }
+
+    /// The first file not done that may be tried at `now`.
+    fn next(&mut self, now: Duration) -> Option<usize> {
+        let at = self
+            .rest()
+            .iter()
+            .position(|p| !p.done && p.state.not_before <= now)?;
+        Some(self.head + at)
+    }
+
+    /// The file to be tried again first, once none may be tried now.
+    fn waiting(&mut self) -> Option<&Pending> {
+        let left = self.rest().iter().filter(|p| !p.done);
+        left.min_by_key(|p| p.state.not_before)
+    }
+}
+
 struct Run<E> {
     env: E,
     keys: Keys,
     stamp: ResetStamp,
     appender: Appender,
     wall: i64,
-    files: Vec<Pending>,
+    files: Files,
     /// The log losses the record carries.
     carried: Vec<LostRange>,
 }
@@ -110,7 +148,7 @@ async fn unnamed<S: BackupSink>(
     Ok(out)
 }
 
-/// Rule W (self-repair A2.11, Q-10990): what the bucket holds under the key of each restated live log segment with no
+/// Rule W (Q-10990): what the bucket holds under the key of each restated live log segment with no
 /// copy record. The fetch checks the plaintext against the description's hash, so a wrong object is only lost.
 async fn reported<S: BackupSink>(
     sink: &S,
@@ -130,6 +168,22 @@ async fn reported<S: BackupSink>(
         }
     }
     Ok(out)
+}
+
+/// The findings a restore record holds, in its first part where it has parts.
+fn findings(written: &[Record]) -> RestoreFindings {
+    written
+        .first()
+        .map_or_else(Default::default, |r| RestoreFindings::of(&r.body))
+}
+
+/// The restore record that refuses `records`, by its first record's epoch, and why; `None` where something else does.
+fn unfolded(e: CatalogueError, records: &[Record]) -> Option<(u64, RecordError)> {
+    let CatalogueError::Restore(source) = e else {
+        return None;
+    };
+    let restore = |r: &&Record| r.body.record_type() == record_type::RESTORE;
+    Some((records.iter().find(restore)?.epoch, source))
 }
 
 /// Installed, or named by a lost-range record under the record's stamp.
@@ -171,7 +225,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
     Ok(Some(LocalRestore {
         store_id,
         next_file_id,
-        findings: RestoreFindings::of(&written.body),
+        findings: findings(&written),
         record: *record,
         unfinished,
         lost: recorded,
@@ -267,7 +321,16 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             run: None,
             claimed: None,
             marker_ahead: 0,
+            part_limit: PART_BODY_MAX,
         }
+    }
+
+    /// Writes a restore record longer than `max_body` bytes in parts, so that a test needs no record of a block's
+    /// length.
+    #[doc(hidden)]
+    pub fn with_part_limit(mut self, max_body: usize) -> Self {
+        self.part_limit = max_body;
+        self
     }
 
     fn drill(&self) -> bool {
@@ -311,7 +374,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                     keys,
                     env,
                     appender,
-                    *written,
+                    written,
                     *record,
                     &lost,
                     &store,
@@ -336,6 +399,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         let mine = self
             .claimed
             .filter(|c| !self.drill() && c.store_id == store_id);
+        let mut looked_at = None;
         let (generation, nonce) = match mine {
             // Q-266: a retry after a failure past the claim runs in the generation claimed, unless superseded.
             Some(c) => {
@@ -350,7 +414,8 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                         .checked_add(1)
                         .ok_or(PlanError::GenerationsExhausted)?
                 } else {
-                    refuse_newer_restore_record(&self.sink, &env, &keys, highest).await?;
+                    looked_at =
+                        refuse_newer_restore_record(&self.sink, &env, &keys, highest).await?;
                     let generation = claim::claim(&self.sink, &env, &keys, highest, nonce).await?;
                     self.claimed = Some(Claimed {
                         store_id,
@@ -371,6 +436,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 unmarked: self.cfg.accept_unmarked,
                 earlier: self.cfg.accept_earlier_state,
             },
+            looked_at,
         )
         .await;
         let Sourced {
@@ -399,8 +465,16 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 return Err(RestoreError::ListingIncomplete { generation });
             }
         };
-        let source = Catalogue::replay(&records)
-            .map_err(|_| PlanError::Invalid("the records read contradict each other"))?;
+        let source = Catalogue::replay(&records).map_err(|e| {
+            unfolded(e, &records)
+                .map(|(epoch, source)| RestoreError::Record {
+                    key: keys.record(source_generation, epoch),
+                    source,
+                })
+                .unwrap_or_else(|| {
+                    PlanError::Invalid("the records read contradict each other").into()
+                })
+        })?;
         let unnamed = unnamed(&self.sink, &keys, source_generation, &source).await?;
         let reported = reported(&self.sink, &keys, &source).await?;
         let plan = (self.plan)(&PlanInput {
@@ -413,7 +487,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             reported: &reported,
         })?;
         check_plan(&plan, generation, nonce, source_generation, self.drill())?;
-        let mut body = plan.record.to_body();
+        let mut bodies = plan.record.to_bodies(self.part_limit);
         // Before the record is first written: a repeated upload sends the same bytes (Q-13170).
         RestoreFindings {
             unnamed: unnamed.len() as u64,
@@ -423,9 +497,19 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 passed_over: f.unreadable.len() as u64,
             }),
         }
-        .push(&mut body);
-        let written = Record::new(1, generation, wall, body);
-        local::write_manifest(&self.local, store_id, &written, wall)?;
+        .push(&mut bodies[0]);
+        let written: Vec<Record> = (1..)
+            .zip(bodies)
+            .map(|(epoch, body)| Record::new(epoch, generation, wall, body))
+            .collect();
+        local::write_manifest(
+            &self.local,
+            store_id,
+            generation,
+            &written,
+            wall,
+            MAX_MANIFEST_FILE,
+        )?;
         let appender = local::open_appender(&self.local, store_id)?;
         let mut p = self
             .finish(
@@ -446,7 +530,8 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         Ok(p)
     }
 
-    /// After the record is synced: settle and upload it, read the claims again (Full), copy `STORE`, list what is
+    /// After the record is synced: settle and upload it, its parts in order before any other object of the generation
+    /// (Q-13745), read the claims again (Full), copy `STORE`, list what is
     /// left to fetch.
     #[allow(clippy::too_many_arguments)]
     async fn finish(
@@ -454,7 +539,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         keys: Keys,
         env: E,
         mut appender: Appender,
-        written: Record,
+        written: Vec<Record>,
         record: RestoreRecord,
         lost: &[LostRange],
         store: &[u8],
@@ -466,20 +551,26 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         // `record.drill` is the configured mode here: `prepare_inner` refuses a directory of the other mode and
         // `check_plan` a plan of it, so a drill never writes to the bucket.
         if !record.drill {
-            appender.settle(written.epoch, wall)?;
-            let key = keys.record(g, written.epoch);
-            // A generation's first record names no predecessor (format A.17, Q-610).
-            let plain = UploadedRecord {
-                previous: 0,
-                record: written.clone(),
+            if let Some(last) = written.last() {
+                appender.settle(last.epoch, wall)?;
             }
-            .encode()
-            .map_err(|e| RestoreError::Append(e.into()))?;
-            let sealed = env.seal(&key, &plain).map_err(object(&key))?;
-            let sha = sha256(&sealed);
-            self.sink.put(&key, sealed.into(), sha).await?;
-            // Q-614: the generation's first marker, after its first record.
-            marker::put(&self.sink, &env, &keys, g, 1, Summary::of([&written]))
+            // A generation's first record names no predecessor (format A.17, Q-610).
+            let mut previous = 0;
+            for r in &written {
+                let key = keys.record(g, r.epoch);
+                let plain = UploadedRecord {
+                    previous,
+                    record: r.clone(),
+                }
+                .encode()
+                .map_err(|e| RestoreError::Append(e.into()))?;
+                let sealed = env.seal(&key, &plain).map_err(object(&key))?;
+                let sha = sha256(&sealed);
+                self.sink.put(&key, sealed.into(), sha).await?;
+                previous = r.epoch;
+            }
+            // Q-614: the generation's first marker, after its restore record.
+            marker::put(&self.sink, &env, &keys, g, 1, Summary::of(&written))
                 .await
                 .map_err(|e| match e {
                     PutError::Sink(e) => RestoreError::Sink(e),
@@ -503,14 +594,14 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             stamp: record.stamp,
             appender,
             wall,
-            files,
+            files: Files::new(files),
             carried: record.losses.clone(),
         });
         Ok(Prepared {
             store_id: keys.store_id(),
             record,
             resumed,
-            findings: RestoreFindings::of(&written.body),
+            findings: findings(&written),
             unnamed,
             marker_fallback: None,
             earlier_state: None,
@@ -521,17 +612,8 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         let Some(run) = self.run.as_mut() else {
             return RestoreStep::Failed(invalid("step before a successful prepare"));
         };
-        let Some(i) = run
-            .files
-            .iter()
-            .position(|p| !p.done && p.state.not_before <= now)
-        else {
-            return match run
-                .files
-                .iter()
-                .filter(|p| !p.done)
-                .min_by_key(|p| p.state.not_before)
-            {
+        let Some(i) = run.files.next(now) else {
+            return match run.files.waiting() {
                 None => RestoreStep::Done,
                 Some(p) => RestoreStep::Retry {
                     after: p.state.not_before.saturating_sub(now),
@@ -540,7 +622,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 },
             };
         };
-        let p = &mut run.files[i];
+        let p = &mut run.files.all[i];
         let file = p.file.description.file_ref();
         let got = fetch(
             &self.sink,
@@ -583,13 +665,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             Tried::Failed(e) => RestoreStep::Failed(e.into()),
             Tried::Retry(_) | Tried::Unanswered => {
                 let reason = p.state.reason.clone();
-                let next = run
-                    .files
-                    .iter()
-                    .filter(|p| !p.done)
-                    .map(|p| p.state.not_before)
-                    .min()
-                    .unwrap_or(now);
+                let next = run.files.waiting().map_or(now, |p| p.state.not_before);
                 RestoreStep::Retry {
                     after: next.saturating_sub(now),
                     file,
@@ -614,7 +690,7 @@ impl<S: BackupSink, E: Envelope> RestoreDriver for Restorer<S, E> {
             return RestoreProgress::default();
         };
         let mut p = RestoreProgress::default();
-        for f in &run.files {
+        for f in &run.files.all {
             p.files_total = p.files_total.saturating_add(1);
             p.bytes_total = p.bytes_total.saturating_add(f.file.copy.size);
             if !f.done {
@@ -647,6 +723,51 @@ mod tests {
             extends: false,
             stamp: None,
         }
+    }
+
+    /// A step looks at the files from the first not done on, however each file before it was done.
+    #[test]
+    fn the_files_done_are_passed_over_once_and_those_waiting_keep_their_order() {
+        let file = |file_id| Pending {
+            file: RestoredFile {
+                description: kvik_files::desc::FileDescription {
+                    kind: kind::LOG_SEGMENT,
+                    class: kvik_files::desc::FileClass::None,
+                    generation: 0,
+                    file_id,
+                    range: None,
+                    hash: [0; 32],
+                    inputs: Vec::new(),
+                },
+                tier: kvik_files::catalogue::Tier::Hot,
+                copy: DeepCopy {
+                    size: 0,
+                    sha256: [0; 32],
+                    restatement: 0,
+                },
+            },
+            done: false,
+            state: FetchState::default(),
+        };
+        let (now, later) = (Duration::ZERO, Duration::from_secs(5));
+        let mut f = Files::new((0..6).map(file).collect());
+        for i in 0..3 {
+            assert_eq!((f.next(now), f.rest().len()), (Some(i), 6 - i));
+            f.all[i].done = true;
+        }
+        // The fourth waits, and those after it are tried first.
+        f.all[3].state.not_before = later;
+        assert_eq!(f.next(now), Some(4));
+        f.all[4].done = true;
+        assert_eq!((f.next(now), f.rest().len()), (Some(5), 3));
+        f.all[5].state.not_before = later * 2;
+        assert_eq!(f.next(now), None);
+        assert_eq!(f.waiting().unwrap().file.description.file_id, 3);
+        assert_eq!(f.next(later), Some(3));
+        f.all[3].done = true;
+        assert_eq!((f.next(later * 2), f.rest().len()), (Some(5), 1));
+        f.all[5].done = true;
+        assert!(f.next(later * 2).is_none() && f.waiting().is_none());
     }
 
     #[test]

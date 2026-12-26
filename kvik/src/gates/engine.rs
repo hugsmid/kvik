@@ -8,6 +8,7 @@ use kvik_model::gate::{
 use kvik_model::types::{Nanos, Position, SeriesId, Value};
 
 use super::rules::{self, Inst};
+use super::seed::Seeded;
 use super::{Body, CoreError, FactItem, Held, History, Item, SeriesState, Windows, seed};
 
 /// Last position applied and commit-clock instant reached.
@@ -243,15 +244,16 @@ impl Core {
             Selector::Series(s) => {
                 let s = *s;
                 // Every read before any change, so a failed read adds nothing of the gate (Q-1881).
+                // The look-back's first: what it reads of the log holds the series' state too.
+                let seeded = if self.seeding {
+                    seed::seed(gate, id, s, now, at, &self.windows, history)?
+                } else {
+                    None
+                };
                 let state = if self.series.contains_key(&s) {
                     None
                 } else {
                     Some(history.series(s, now, at)?)
-                };
-                let seeded = if self.seeding {
-                    seed::seed(gate, id, s, now, at, history)?
-                } else {
-                    None
                 };
                 self.defs.insert(id, gate.clone());
                 self.start(id, s, state, seeded, at, now, history, out)?;
@@ -268,14 +270,14 @@ impl Core {
     }
 
     /// An instance of gate `id` on series `s` joins at `at`, `now` with its start transition from none (spec §6 Gates,
-    /// Transitions): `state` is the series' state when the core does not hold it, `seeded` the seed's instance.
+    /// Transitions): `state` is the series' state when the core does not hold it, `seeded` what its seed gives.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
         id: ConditionId,
         s: SeriesId,
         state: Option<SeriesState>,
-        seeded: Option<Inst>,
+        seeded: Option<Seeded>,
         at: Position,
         now: Nanos,
         history: &dyn History,
@@ -292,7 +294,16 @@ impl Core {
             series: s,
         };
         let inst = match seeded {
-            Some(i) => Inst { set_by: start, ..i },
+            Some(seeded) => {
+                seeded
+                    .window
+                    .into_iter()
+                    .for_each(|w| self.windows.adopt(w));
+                Inst {
+                    set_by: start,
+                    ..seeded.inst
+                }
+            }
             None => Inst::fresh(start, now),
         };
         self.instances.insert((id, s), inst);
@@ -358,6 +369,16 @@ impl Core {
     /// Sheds the fold of `key` (live-54 §3.5).
     pub fn shed_window(&mut self, key: (SeriesId, Nanos)) {
         self.windows.shed(key);
+    }
+
+    /// Sheds the folds shed from `was`, of which this core was a copy.
+    pub fn shed_as(&mut self, was: &Core) {
+        self.windows.shed_as(&was.windows);
+    }
+
+    /// The series the instances read.
+    pub fn series_read(&self) -> impl Iterator<Item = SeriesId> + '_ {
+        self.series.keys().copied()
     }
 
     /// The earliest timer due.

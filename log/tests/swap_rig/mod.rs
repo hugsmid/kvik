@@ -285,12 +285,6 @@ pub fn recorded(fs: &MemFs) -> Vec<LostRange> {
         .collect()
 }
 
-pub fn is_lost(ranges: &[LostRange], sequence: u64) -> bool {
-    ranges
-        .iter()
-        .any(|l| l.first.1 <= sequence && sequence <= l.last.1)
-}
-
 /// What a range lookup and a lookup of each of `at` find, with what is complete; the recorded ranges are lost.
 pub type Found = [(Vec<FoundFact>, Vec<bool>); 2];
 

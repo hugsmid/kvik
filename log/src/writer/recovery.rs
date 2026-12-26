@@ -19,7 +19,7 @@ use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::manifest::{
     LossCause, LostRange, ManifestError, ManifestRead, RECORD_LOST_RANGE, encode_record,
-    extend_recorded, listed_segments, read_manifest,
+    extend_recorded, listed_segments, read_manifest, released_segments,
 };
 use crate::mark::{
     MARK_LEN, MarkSlot, ResetStamp, SLOT_OFFSETS, encode_mark_file, read_mark, read_slots,
@@ -111,6 +111,8 @@ pub struct StartReport {
     pub deleted: Vec<u64>,
     /// Segments handed over to be sealed again from step 1.
     pub to_seal: Vec<u64>,
+    /// Names under which an identical copy of another sealed segment lies: left where it is and out of the log (A.12).
+    pub strays: Vec<SegmentName>,
 }
 
 /// The state the writer resumes from.
@@ -382,6 +384,7 @@ fn plan(
     let mut kept: Vec<usize> = segs.iter().map(|s| s.batches.len()).collect();
     let mut zero = Vec::new();
     let mut reset = false;
+    let mut mark_gone = false;
     // Complete batches beyond a readable mark of the current boot.
     // Rule 1: a recovery entry beyond the mark written by an earlier start that stopped before its mark (Q-117).
     let mut adopt_beyond: Option<(usize, usize)> = None;
@@ -465,10 +468,18 @@ fn plan(
                         HEADER_LEN as u64
                     }
                 };
+                // A mark whose segment is neither in use nor sealed, which a reader refuses (Q-13592), or ends before
+                // the mark's offset, where every reader finds the last batches lost (Q-13588): a reset point, whose
+                // entry moves the mark to a segment that holds it.
+                mark_gone = match in_use.iter().find(|&&i| segs[i].id.file_id == slot.file_id) {
+                    Some(&i) => segs[i].len < slot.offset,
+                    None => slot.file_id > sealed_last.map_or(0, |s| s.0),
+                };
                 // A complete batch beyond the mark, or any non-zero byte there (a batch whose bytes were damaged
                 // after it was acknowledged), may have been acknowledged (a mark sync lost with the page cache within
                 // the boot): its truncation is a reset point (`spec.md` §3 Recovery rule 1, Q-125).
                 reset = n == 1
+                    || mark_gone
                     || !unused_dirty.is_empty()
                     || targets.iter().any(|&i| {
                         segs[i].id.file_id >= slot.file_id && segs[i].last_nonzero > from_of(i)
@@ -491,7 +502,9 @@ fn plan(
                             .iter()
                             .any(|&u| segs[u].id.file_id > segs[i].id.file_id)
                         && b.offset == from
-                        && s.last_nonzero <= b.offset + rec.tail_bytes.max(b.end - b.offset)
+                        && s.last_nonzero
+                            <= b.offset
+                                .saturating_add(rec.tail_bytes.max(b.end - b.offset))
                         && !s
                             .tail_commits
                             .iter()
@@ -643,7 +656,10 @@ fn plan(
     }
     // Where writing resumes: the last segment in use, after its kept bytes, and after a lost region at its tail
     // below the mark, which is never overwritten.
-    let resume_in = last_in_use;
+    // An entry that moves a mark off a segment that is gone or short goes past that segment, never into an earlier one: there the
+    // next start would not find it beyond the mark, nor adopt it (Q-13593).
+    let resume_in = last_in_use
+        .filter(|&i| !mark_gone || mark_slot.is_some_and(|m| segs[i].id.file_id > m.file_id));
     let mut write_offset = match (resume_in, last_kept) {
         (Some(r), Some((i, j))) if r == i => segs[i].batches[j].end,
         _ => HEADER_LEN as u64,
@@ -699,7 +715,7 @@ fn plan(
                     // The tail it reported began where it was written; as the first batch of its segment it may have
                     // gone to a new segment, so then only its own length counts.
                     let reported = if j == 0 { 0 } else { rec.tail_bytes };
-                    let within = end <= b.offset + reported.max(b.end - b.offset);
+                    let within = end <= b.offset.saturating_add(reported.max(b.end - b.offset));
                     let later = s
                         .tail_commits
                         .iter()
@@ -786,6 +802,7 @@ pub(super) fn start(
         headers_rewritten: Vec::new(),
         deleted: Vec::new(),
         to_seal: Vec::new(),
+        strays: Vec::new(),
     };
     // Step 1: sync the log directory; read the manifest and the mark; scan every unsealed segment.
     let entries = match fs.read_dir(&log_dir) {
@@ -835,16 +852,25 @@ pub(super) fn start(
     sealed.sort();
     // A.12: a misnamed or newer-format segment is refused before any generation mismatch it would also raise.
     let listed = listed_segments(&manifest_bytes, &manifest);
+    let released = released_segments(&manifest_bytes, &manifest);
     let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
-        !listed.contains(&(n.generation, n.file_id))
+        let key = (n.generation, n.file_id);
+        !listed.contains(&key) || released.contains(&key)
     })?;
+    report.strays = sealed
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !check.keeps(n))
+        .collect();
     let mut segs = Vec::new();
     let mut max_id = 0u64;
     for e in entries.iter().filter(|e| !crate::fs::is_side_name(&e.name)) {
         let Some(name) = SegmentName::parse(&e.name) else {
             continue;
         };
-        generation.check(name.generation, name.sealed)?;
+        if !name.sealed || check.keeps(&name) {
+            generation.check(name.generation, name.sealed)?;
+        }
         max_id = max_id.max(name.file_id);
         if !name.sealed {
             segs.push(scan_segment(store, name, log_dir.join(&e.name), false)?);
@@ -1085,13 +1111,20 @@ pub(super) fn start(
         });
     }
 
+    // A segment the residence records name is released, so its absence is no loss (Q-13290, Q-321).
+    let released = crate::manifest::released_prefix(&manifest_bytes, &manifest)
+        .and_then(|p| p.through)
+        .filter(|t| t.generation == g);
+    let log_first = released.map_or(generation.first, |t| {
+        generation.first.max(t.sequence.saturating_add(1))
+    });
     // F is at or above the generation's first position.
     let mut p = plan(
         &segs,
         &mark,
         boot,
         sealed_last,
-        own_sealed.is_empty().then_some(generation.first),
+        own_sealed.is_empty().then_some(log_first),
         manifest
             .highest_sequence(g)
             .max(sourced.highest)
@@ -1205,9 +1238,8 @@ pub(super) fn start(
     match p.rule {
         StartRule::SameBoot => {
             // Step 2: truncate after the mark; sync the truncated segments, those holding a lost range, and the
-            // directory. At a reset point (a complete batch or any non-zero byte beyond the mark) nothing is zeroed
-            // before the recovery entry is written (steps 5 and 6); an adopted entry is written again in place
-            // (Q-117).
+            // directory. At a reset point nothing is zeroed before the recovery entry is written (steps 5 and 6); an
+            // adopted entry is written again in place (Q-117).
             if !p.reset {
                 for &(i, from, to) in &p.zero {
                     if let Err(e) = zero_fill(&*files[&i], from, to) {
@@ -1488,7 +1520,7 @@ pub(super) fn start(
             };
             let builder: BatchBuilder = content.builder().expect("a recovery entry encodes");
             let need = builder.data_len() + 64;
-            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset + need);
+            let fits = open_idx.is_some_and(|i| segs[i].len >= write_offset.saturating_add(need));
             let mut header_after: Option<FileHeader> = None;
             // In a new segment when the open one is full, or when no segment is in use.
             let (file, id, at, path): (&dyn FsFile, SegmentIdentity, u64, PathBuf) = if fits {

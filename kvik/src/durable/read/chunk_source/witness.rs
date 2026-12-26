@@ -117,7 +117,7 @@ fn a_manifest_shortened_under_a_witness_is_unsettled_and_one_that_extends_it_is_
     let w = v.chunks().witness().expect("read at a cut").clone();
     let fs = &rig.fs;
     let at = |e| Chunks::at_cut(fs, &rig.dir, &rig.w.store_id, e, &w);
-    assert_eq!(at(v.cut().epoch).as_ref(), Ok(v.chunks()));
+    assert_eq!(at(v.cut().epoch).as_ref(), Ok(&**v.chunks()));
     rig.emit(&[(0, 3 * H, 5.0)]);
     put(fs, &rig.dir.join(MANIFEST), &first);
     assert_eq!(at(v.cut().epoch), Err(ChunksError::Unsettled));
@@ -159,7 +159,7 @@ fn a_manifest_replaced_between_the_cut_and_the_catalogue_read_yields_no_view() {
     let v = r.snapshot().unwrap();
     let w = v.chunks().witness().unwrap();
     let cat = Chunks::at_cut(&rig.fs, &rig.dir, &rig.w.store_id, v.cut().epoch, w).unwrap();
-    assert_eq!(&cat, v.chunks());
+    assert_eq!(&cat, &**v.chunks());
     assert!(
         v.cut().epoch < held.cut().epoch,
         "the view is the shorter manifest's"

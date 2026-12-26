@@ -139,6 +139,26 @@ fn a_loss_of_two_files_stays_open_until_both_are_back() {
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
 }
 
+/// Q-13684: the loss is not restored while a file of it that was back is damaged again.
+#[test]
+fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {
+    let (m, [f, g], p) = two_lost();
+    for (first, second) in [(f, g), (g, f)] {
+        let mut m = m.clone();
+        assert!(m.restore_file(first));
+        m.corrupt_hot(first);
+        assert_eq!(m.scrub(), [first]);
+        assert!(m.restore_file(second));
+        assert!(m.disk.lost_files().is_empty());
+        assert!(!only_loss(&m).acknowledged);
+        m.restart();
+        assert!(!only_loss(&m).acknowledged);
+        assert!(m.restore_file(first));
+        assert_eq!(state(&m), Some(LossState::Closed(Outcome::Restored(6))));
+        assert!(held(&m, &p));
+    }
+}
+
 /// A later record of the loss voids its earlier closing (`format.md` A.14), so the next one counts every file.
 #[test]
 fn a_second_file_lost_after_the_first_is_back_closes_the_loss_with_both_counts() {
@@ -180,7 +200,6 @@ fn a_file_scoped_loss_with_a_log_scoped_part_is_not_closed_by_its_files() {
     assert!(!held(&m, &p));
 }
 
-/// With its finding unseen the closed loss reads as not acknowledged (Q-7030), and is closed all the same (Q-246).
 #[test]
 fn a_file_scoped_loss_closed_by_an_operator_or_the_wait_is_not_restored() {
     for by_operator in [true, false] {
@@ -189,11 +208,6 @@ fn a_file_scoped_loss_closed_by_an_operator_or_the_wait_is_not_restored() {
         m.lose_object(f);
         let want = if by_operator {
             m.acknowledge_losses(&[only_loss(&m).identity]).unwrap();
-            for r in &mut m.disk.manifest {
-                if let ManifestOp::Acknowledge { seen, .. } = &mut r.op {
-                    seen.clear();
-                }
-            }
             Outcome::Operator
         } else {
             m.advance(24 * HOUR);
@@ -202,7 +216,7 @@ fn a_file_scoped_loss_closed_by_an_operator_or_the_wait_is_not_restored() {
         };
         let l = only_loss(&m);
         assert_eq!(l.state, Some(LossState::Closed(want)));
-        assert!(!l.acknowledged, "its finding is unseen");
+        assert!(l.acknowledged);
         m.find_object(f);
         let records = m.disk.manifest.len();
         assert!(!m.restore_file(f), "Q-246");
@@ -211,6 +225,124 @@ fn a_file_scoped_loss_closed_by_an_operator_or_the_wait_is_not_restored() {
         assert_eq!(state(&m), Some(LossState::Closed(want)));
         assert!(!held(&m, &p));
     }
+}
+
+/// A file recorded lost whose copy is gone, its loss closed by the wait.
+fn closed_by_the_wait() -> (Model, FileId) {
+    let (mut m, _, f, _) = lost_with_copy(RepairConfig::default());
+    m.disk.judged_lost.insert(f);
+    m.lose_object(f);
+    m.advance(24 * HOUR);
+    assert_eq!(m.repair(), Ok(1));
+    (m, f)
+}
+
+/// Q-10425: closed, it no longer degrades health, and its finding still asks for a person.
+#[test]
+fn a_loss_the_engine_closed_is_acknowledged_with_its_finding_unseen() {
+    let (mut m, f) = closed_by_the_wait();
+    let closed = Some(LossState::Closed(Outcome::ResendEnded));
+    let l = only_loss(&m);
+    assert!(l.acknowledged && l.state == closed);
+    let degrades = |m: &Model| {
+        let mut reasons = m.health().reasons.into_iter();
+        reasons.any(|r| matches!(r, Reason::DataLost(..)))
+    };
+    assert!(!degrades(&m));
+    let found = finding(&m, f);
+    assert_eq!(m.attention(), [Alert::Corruption(found)]);
+    // Naming it is no operator's close: only its finding is named seen.
+    m.acknowledge_losses(&[l.identity]).unwrap();
+    let last = &m.disk.manifest.last().unwrap().op;
+    assert!(
+        matches!(last, ManifestOp::Acknowledge { losses, seen } if losses.is_empty() && *seen == [found])
+    );
+    assert_eq!(state(&m), closed);
+    assert!(m.attention().is_empty());
+}
+
+/// The store's last file lost again, over the range its loss closed.
+fn lost_after(m: &mut Model) {
+    let mut records = m.disk.manifest.iter().rev();
+    let mut again = records
+        .find(|r| matches!(r.op, ManifestOp::FileLost { .. }))
+        .cloned()
+        .unwrap();
+    again.epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(again);
+}
+
+/// Q-7030: the range is covered, the later file's part is not closed.
+#[test]
+fn a_file_lost_after_the_engine_closed_the_loss_leaves_it_open_until_its_finding_is_seen() {
+    let (mut m, f) = closed_by_the_wait();
+    lost_after(&mut m);
+    let l = only_loss(&m);
+    assert!(!l.acknowledged, "{l:?}");
+    assert!(matches!(l.state, Some(LossState::AwaitingResend { .. })));
+    let found = finding(&m, f);
+    m.acknowledge_corruptions(&[found]).unwrap();
+    assert!(only_loss(&m).acknowledged);
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
+}
+
+/// Q-248: naming the finding would close the file's part, its range closed before.
+#[test]
+fn an_operator_does_not_close_a_loss_opened_again_while_its_copy_is_coming() {
+    let (mut m, f) = closed_by_the_wait();
+    lost_after(&mut m);
+    m.find_object(f);
+    m.disk.judged_lost.remove(&f);
+    assert_eq!(state(&m), Some(LossState::Copying));
+    let records = m.disk.manifest.len();
+    m.acknowledge_losses(&[only_loss(&m).identity]).unwrap();
+    assert_eq!(state(&m), Some(LossState::Copying));
+    assert_eq!(m.disk.manifest.len(), records);
+}
+
+/// An operator's record that names no finding seen, as none the store writes, closes no file's part (Q-10425).
+#[test]
+fn an_operator_s_record_by_range_alone_leaves_a_file_s_loss_open() {
+    let (mut m, ..) = lost_with_copy(RepairConfig::default());
+    m.disk.bucket.reachable = false;
+    m.acknowledge_losses(&[only_loss(&m).identity]).unwrap();
+    for r in &mut m.disk.manifest {
+        if let ManifestOp::Acknowledge { seen, .. } = &mut r.op {
+            seen.clear();
+        }
+    }
+    let l = only_loss(&m);
+    assert!(!l.acknowledged && !matches!(l.state, Some(LossState::Closed(_))));
+}
+
+/// Q-13714.
+#[test]
+fn repair_done_s_note_ends_with_the_operator_s_close() {
+    let manual = RepairConfig {
+        manual: true,
+        ..RepairConfig::default()
+    };
+    let (mut m, _, f, _) = lost_with_copy(manual);
+    m.disk.judged_lost.insert(f);
+    m.lose_object(f);
+    let l = only_loss(&m);
+    m.repair_done(l.identity).unwrap();
+    assert_eq!(state(&m), Some(LossState::AwaitingOperator));
+    m.acknowledge_losses(&[l.identity]).unwrap();
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::Operator)));
+    let mut records = m.disk.manifest.iter();
+    let mut grown = records
+        .find(|r| matches!(r.op, ManifestOp::LostRange { .. }))
+        .cloned()
+        .unwrap();
+    grown.epoch = m.disk.latest_epoch() + 1;
+    grown.at = m.wall;
+    if let ManifestOp::LostRange { to, .. } = &mut grown.op {
+        *to = to.next();
+    }
+    m.disk.manifest.push(grown);
+    let until = m.wall + DAY;
+    assert_eq!(state(&m), Some(LossState::AwaitingResend { until }));
 }
 
 #[test]

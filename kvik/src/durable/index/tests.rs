@@ -42,6 +42,7 @@ fn region(start: u64, before: Option<u64>, after: Option<u64>) -> ReadEvent {
     ReadEvent::Corruption {
         file_id: 1,
         generation: 0,
+        earlier: false,
         region: InvalidRegion {
             start,
             end: start + 64,
@@ -203,6 +204,7 @@ fn a_void_cuts_facts_and_entries_back_and_rebuilds_the_registry() {
     let left: Vec<_> = i.series_facts(1).map(|s| s.row.t).collect();
     assert_eq!(left, vec![10]);
     assert_eq!(i.latest_t(1), Some(10));
+    assert_eq!(i.first().map(|p| p.sequence), Some(1));
     // Positions above the void are taken again.
     i.apply(&[batch(3, vec![fact(30, 3.0)])], MARK);
     assert_eq!(i.latest_t(1), Some(30));
@@ -221,6 +223,9 @@ fn a_void_cuts_facts_and_entries_back_and_rebuilds_the_registry() {
         0,
         "a series the void emptied is gone"
     );
+    assert_eq!(i.first(), None);
+    i.apply(&[batch(5, vec![fact(40, 4.0)])], MARK);
+    assert_eq!(i.first().map(|p| p.sequence), Some(5));
 }
 
 #[test]
@@ -342,26 +347,106 @@ fn no_index_map_or_registry_file_holds_a_label_change() {
     );
 }
 
-/// Q-13233: a position between two batches taken is in neither, whatever the time of the later one.
+/// Q-13233: the first batch taken above a position answers for it only where nothing between the two is missing.
 #[test]
-fn a_position_in_a_gap_between_batches_has_no_commit_time() {
+fn the_next_batch_has_a_commit_time_only_where_it_follows_the_position() {
+    let at = |generation, sequence| LogPos {
+        generation,
+        sequence,
+    };
+    let p = |sequence| at(0, sequence);
+    let two = |first| batch(first, vec![fact(0, 1.0), fact(1, 1.0)]);
+    let mut i = Index::without_facts();
+    i.apply(&[two(5), two(7), two(20)], MARK);
+    let after = |i: &Index| {
+        (3..=22)
+            .map(|s| i.commit_time_after(p(s)))
+            .collect::<Vec<_>>()
+    };
+    let mut want = vec![None; 20];
+    want[1..5].copy_from_slice(&[Some(5), Some(5), Some(7), Some(7)]);
+    want[16..18].copy_from_slice(&[Some(20); 2]);
+    assert_eq!(after(&i), want);
+    let void = |above| ReadEvent::Void {
+        above,
+        cause: VoidCause::Rewritten,
+    };
+    i.apply(&[void(p(8)), batch(9, vec![fact(2, 1.0); 13])], MARK);
+    assert_eq!(i.commit_time_after(p(8)), Some(9));
+    assert_eq!(i.commit_time_after(p(20)), Some(9));
+    i.apply(&[void(p(8))], MARK);
+    assert_eq!(i.commit_time_after(p(8)), None);
+    assert_eq!(i.commit_time_after(p(6)), Some(7));
+}
+
+#[test]
+fn the_origin_is_followed_by_the_first_batch_of_the_log_and_by_no_later_one() {
+    let mut i = Index::without_facts();
+    assert_eq!(i.commit_time_after(LogPos::default()), None);
+    i.apply(&[batch(1, vec![fact(0, 1.0)])], MARK);
+    assert_eq!(i.commit_time_after(LogPos::default()), Some(1));
+    let mut released = Index::without_facts();
+    released.apply(&[batch(2, vec![fact(0, 1.0)])], MARK);
+    assert_eq!(released.commit_time_after(LogPos::default()), None);
+}
+
+/// `batch` in `generation`, committed at 100.
+fn batch_of(generation: u32, first: u64) -> ReadEvent {
+    let ReadEvent::Batch(mut b) = batch(first, vec![fact(0, 1.0)]) else {
+        unreachable!()
+    };
+    (b.first.generation, b.last.generation) = (generation, generation);
+    b.commit_time = 100;
+    ReadEvent::Batch(b)
+}
+
+/// Every generation starts at sequence 1 (`spec.md` §2.3), so only its first batch follows the end of the one before.
+#[test]
+fn the_last_batch_of_a_generation_is_followed_by_the_first_of_the_next() {
     let p = |sequence| LogPos {
         generation: 0,
         sequence,
     };
-    let two = |first| batch(first, vec![fact(0, 1.0), fact(1, 1.0)]);
-    let mut i = Index::without_facts();
-    i.apply(&[two(5), two(7), two(20)], MARK);
-    let at = |i: &Index| (3..=22).map(|s| i.commit_time_at(p(s))).collect::<Vec<_>>();
-    let mut want = vec![None; 20];
-    want[2..6].copy_from_slice(&[Some(5), Some(5), Some(7), Some(7)]);
-    want[17..19].copy_from_slice(&[Some(20); 2]);
-    assert_eq!(at(&i), want);
-    let void = ReadEvent::Void {
-        above: p(8),
-        cause: VoidCause::Rewritten,
+    for (generation, first, want) in [(1, 1, Some(100)), (1, 2, None), (2, 1, None)] {
+        let at = format!("{generation}:{first}");
+        let mut i = Index::without_facts();
+        i.apply(
+            &[batch(5, vec![fact(0, 1.0)]), batch_of(generation, first)],
+            MARK,
+        );
+        assert_eq!(i.commit_time_after(p(5)), want, "{at}");
+        assert_eq!(i.commit_time_after(p(6)), None, "{at}: 6 is missing");
+    }
+}
+
+/// A cursor file may name any position.
+#[test]
+fn the_last_position_there_can_be_has_no_batch_that_follows_it() {
+    let last = |generation| LogPos {
+        generation,
+        sequence: u64::MAX,
     };
-    i.apply(&[void, batch(9, vec![fact(2, 1.0); 13])], MARK);
-    assert_eq!(i.commit_time_at(p(9)), Some(9));
-    assert_eq!(i.commit_time_at(p(21)), Some(9));
+    let mut i = Index::without_facts();
+    i.apply(&[batch(5, vec![fact(0, 1.0)]), batch_of(1, 1)], MARK);
+    assert_eq!(i.commit_time_after(last(0)), None);
+    assert_eq!(i.commit_time_after(last(1)), None);
+}
+
+/// Q-13406.
+#[test]
+fn batches_taken_below_those_held_give_their_commit_times_and_leave_the_summaries_as_they_are() {
+    let p = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let mut i = Index::without_facts();
+    i.apply(&[batch(7, vec![fact(10, 1.0)])], MARK);
+    assert_eq!(i.commit_time_of(p(4)), Some(7), "the next batch held");
+    let latest = i.latest_t(1);
+    i.take_commits([(p(4), 3), (p(6), 5)]);
+    assert_eq!(i.commit_time_of(p(4)), Some(3));
+    assert_eq!(i.commit_time_of(p(5)), Some(5));
+    assert_eq!(i.batch_ends(p(5), p(7)).collect::<Vec<_>>(), [p(6), p(7)]);
+    assert!(!i.summary_stale());
+    assert_eq!(i.latest_t(1), latest);
 }

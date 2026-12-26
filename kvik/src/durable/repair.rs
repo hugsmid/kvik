@@ -3,5 +3,7 @@
 
 pub(crate) mod copy;
 pub(crate) mod driver;
+pub(crate) mod rebuild;
 pub(crate) mod segment;
+pub(crate) mod swap_file;
 pub(crate) mod turn;

@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::kind;
 use kvik_log::body::IndexRecord;
 use kvik_log::content::{BatchContent, Item as LogItem};
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
@@ -12,20 +14,22 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::durable::loss::Finder;
+use crate::durable::manifest::Driver;
+use crate::durable::repair::segment::slot::Left;
 use crate::durable::scrub::{Item, Key};
 use crate::env::{ManualClock, MemFs};
 use crate::time::Timestamp;
 
-pub(super) const STORE: [u8; 16] = [9; 16];
-pub(super) const T0: i64 = 1_767_614_400_000_000_000;
-pub(super) const SEG: u64 = 5;
+pub(crate) const STORE: [u8; 16] = [9; 16];
+pub(crate) const T0: i64 = 1_767_614_400_000_000_000;
+pub(crate) const SEG: u64 = 5;
 
 /// The catalogue as a test sets it.
 #[derive(Clone, Default)]
-pub(super) struct Fake(pub(super) Arc<Mutex<FakeCat>>);
+pub(crate) struct Fake(pub(crate) Arc<Mutex<FakeCat>>);
 
 #[derive(Default)]
-pub(super) struct FakeCat {
+pub(crate) struct FakeCat {
     listed: BTreeMap<u64, Listed>,
     quarantined: Vec<u64>,
     /// Appended `0x26` records, by segment.
@@ -33,11 +37,11 @@ pub(super) struct FakeCat {
     busy: bool,
     fail: bool,
     /// The uncleared findings it answers with.
-    pub(super) findings: BTreeSet<u64>,
+    pub(crate) findings: BTreeSet<u64>,
     /// What each file was asked to record lost.
-    pub(super) lost: Vec<(u64, Vec<LostSpan>)>,
+    pub(crate) lost: Vec<(u64, Vec<LostSpan>)>,
     /// What it is answered, in order; then recorded.
-    pub(super) answers: std::collections::VecDeque<Option<Result<LossOutcome, String>>>,
+    pub(crate) answers: std::collections::VecDeque<Option<Result<LossOutcome, String>>>,
 }
 
 impl Segments for Fake {
@@ -81,22 +85,33 @@ impl Segments for Fake {
             .unwrap_or(Some(Ok(LossOutcome::Recorded(l.spans.len()))))
     }
 
-    fn findings(&mut self) -> Option<BTreeSet<u64>> {
+    fn findings(&mut self) -> Option<Left> {
         let c = self.0.lock().unwrap();
-        (!c.busy).then(|| c.findings.clone())
+        (!c.busy).then(|| Left {
+            findings: c.findings.clone(),
+            ..Left::default()
+        })
+    }
+
+    fn drive(&mut self) -> Option<Driver> {
+        None
+    }
+
+    fn may_come(&self, _c: &Catalogue, _file_id: u64, _now: i64) -> bool {
+        true
     }
 }
 
-pub(super) struct Rig {
-    pub(super) fs: MemFs,
-    pub(super) clock: ManualClock,
-    pub(super) dir: PathBuf,
-    pub(super) cat: Fake,
-    pub(super) latch: Arc<Latch>,
-    pub(super) check: Arc<Handle>,
+pub(crate) struct Rig {
+    pub(crate) fs: MemFs,
+    pub(crate) clock: ManualClock,
+    pub(crate) dir: PathBuf,
+    pub(crate) cat: Fake,
+    pub(crate) latch: Arc<Latch>,
+    pub(crate) check: Arc<Handle>,
     /// The sealed segment's batch offsets and where its seal blocks begin.
-    pub(super) offsets: Vec<u64>,
-    pub(super) seal: u64,
+    pub(crate) offsets: Vec<u64>,
+    pub(crate) seal: u64,
 }
 
 fn fact(series_id: u32, t: i64) -> LogItem {
@@ -149,13 +164,17 @@ fn sealed(file_id: u64) -> (Vec<u8>, Vec<u64>, u64) {
     (bytes, offsets, seal)
 }
 
-pub(super) fn sha(b: &[u8]) -> [u8; 32] {
+pub(crate) fn sha(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
 }
 
 impl Rig {
-    pub(super) fn new(name: &str) -> Self {
-        let (bytes, offsets, seal) = sealed(SEG);
+    pub(crate) fn new(name: &str) -> Self {
+        Self::of(name, sealed(SEG))
+    }
+
+    /// Over a segment file, its batch offsets and where its seal blocks begin.
+    pub(crate) fn of(name: &str, (bytes, offsets, seal): (Vec<u8>, Vec<u64>, u64)) -> Self {
         let r = Self {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(T0)),
@@ -175,15 +194,24 @@ impl Rig {
         r
     }
 
-    pub(super) fn path(&self) -> PathBuf {
+    /// The same files under a process that has found nothing yet.
+    pub(crate) fn next_process(self) -> Self {
+        Self {
+            latch: Arc::new(Latch::default()),
+            check: Arc::new(Handle::default()),
+            ..self
+        }
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
         crate::durable::release_executor::segment_path(&self.dir, 1, SEG)
     }
 
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         self.fs.read(&self.path()).unwrap()
     }
 
-    pub(super) fn list(&self, hash: [u8; 32]) {
+    pub(crate) fn list(&self, hash: [u8; 32]) {
         self.cat.0.lock().unwrap().listed.insert(
             SEG,
             Listed {
@@ -194,29 +222,29 @@ impl Rig {
         );
     }
 
-    pub(super) fn hash(&self) -> [u8; 32] {
+    pub(crate) fn hash(&self) -> [u8; 32] {
         self.cat.0.lock().unwrap().listed[&SEG].hash
     }
 
     /// Zero-fills the middle batch's first bytes.
-    pub(super) fn damage_batch(&self) {
+    pub(crate) fn damage_batch(&self) {
         self.fs
             .poke(&self.path(), self.offsets[1] as usize, &[0; 16]);
     }
 
     /// Damages the last byte of the seal blocks, where no batch is.
-    pub(super) fn damage_seal(&self) {
+    pub(crate) fn damage_seal(&self) {
         let bytes = self.bytes();
         let at = bytes.len() - 1;
         self.fs.poke(&self.path(), at, &[bytes[at] ^ 0xff]);
     }
 
-    pub(super) fn restore(&self, bytes: &[u8]) {
+    pub(crate) fn restore(&self, bytes: &[u8]) {
         self.fs.poke(&self.path(), 0, bytes);
     }
 
     /// Puts the segment in the check's set, as two mismatching reads do.
-    pub(super) fn by_check(&self) {
+    pub(crate) fn by_check(&self) {
         self.check.hold_damaged(Item {
             key: Key {
                 kind: kind::LOG_SEGMENT,
@@ -228,7 +256,7 @@ impl Rig {
     }
 
     /// A reader's find of the middle batch's region.
-    pub(super) fn by_reader(&self) {
+    pub(crate) fn by_reader(&self) {
         let region = InvalidRegion {
             start: self.offsets[1],
             end: self.offsets[2],
@@ -240,6 +268,7 @@ impl Rig {
             &[ReadEvent::Corruption {
                 file_id: SEG,
                 generation: 1,
+                earlier: false,
                 region,
                 through: None,
             }],
@@ -251,11 +280,11 @@ impl Rig {
         self.latch.note(&found);
     }
 
-    pub(super) fn examine(&self) -> Examine {
+    pub(crate) fn examine(&self) -> Examine {
         self.examine_over(Box::new(self.cat.clone()))
     }
 
-    pub(super) fn examine_over(&self, segments: Box<dyn Segments>) -> Examine {
+    pub(crate) fn examine_over(&self, segments: Box<dyn Segments>) -> Examine {
         Examine::new(Parts {
             fs: Arc::new(self.fs.clone()),
             dir: self.dir.clone(),
@@ -264,24 +293,25 @@ impl Rig {
             segments,
             latch: self.latch.clone(),
             check: Some(self.check.clone()),
+            rebuild: None,
         })
     }
 
-    pub(super) fn drops(&self) -> u64 {
+    pub(crate) fn drops(&self) -> u64 {
         self.fs.cache_drops(&self.path())
     }
 
-    pub(super) fn records(&self) -> Vec<u64> {
+    pub(crate) fn records(&self) -> Vec<u64> {
         self.cat.0.lock().unwrap().records.clone()
     }
 
-    pub(super) fn transient(&self) -> u64 {
+    pub(crate) fn transient(&self) -> u64 {
         self.check.stats(Timestamp(T0)).transient
     }
 }
 
 /// Steps until idle; the steps taken.
-pub(super) fn run(e: &mut Examine) -> usize {
+pub(crate) fn run(e: &mut Examine) -> usize {
     let mut n = 0;
     while e.next() != Next::Idle {
         e.step();
@@ -615,6 +645,7 @@ fn a_finder_takes_the_latchs_withdrawal_once_and_forgets_only_that_segment() {
     let region = |file_id| ReadEvent::Corruption {
         file_id,
         generation: 1,
+        earlier: false,
         region: InvalidRegion {
             start: 64,
             end: 128,

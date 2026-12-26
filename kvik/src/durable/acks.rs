@@ -23,6 +23,9 @@ use crate::{LossReport, Position, Span, Timestamp};
 pub(crate) struct Acks {
     closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
+    /// The loss each corruption names: the last of those it caused (`spec.md` §8 Attention).
+    caused: BTreeMap<Corruption, Position>,
+    groups: Vec<Group>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
     /// The corruptions a restore carried from its source.
     carried: BTreeSet<Corruption>,
@@ -38,6 +41,54 @@ struct Latest {
     closed: Closed,
     /// An outcome 1 that a later lost-range record meets (`format.md` A.14).
     void: bool,
+}
+
+/// Recorded identities whose extents meet, which the reports give as one loss (Q-1102).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Group {
+    /// Ascending: the first is the loss's identity.
+    ids: Vec<Position>,
+    first: Position,
+    last: Position,
+    /// Whether no closing record covers it, as [`Acks::closing`] says.
+    open: bool,
+}
+
+impl Group {
+    fn identity(&self) -> Position {
+        self.ids[0]
+    }
+}
+
+/// Every group of the recorded losses of `c`, `open` not yet judged: the rule of [`loss::fold_recorded`].
+fn groups(c: &Catalogue) -> Vec<Group> {
+    let mut spans: Vec<_> = c
+        .losses()
+        .map(|l| {
+            let (first, last) = l.extent();
+            (position(first), position(last), position(l.identity()))
+        })
+        .collect();
+    spans.sort();
+    let mut out: Vec<Group> = Vec::with_capacity(spans.len());
+    for (first, last, id) in spans {
+        match out.last_mut().filter(|g| first <= g.last) {
+            Some(g) => {
+                g.ids.push(id);
+                g.last = g.last.max(last);
+            }
+            None => out.push(Group {
+                ids: vec![id],
+                first,
+                last,
+                open: true,
+            }),
+        }
+    }
+    for g in &mut out {
+        g.ids.sort();
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +124,11 @@ fn record_position(p: Position) -> RecordPosition {
     (p.generation, p.sequence)
 }
 
+/// Every identity `l` stands for, its own first.
+pub(crate) fn identities(l: &LossReport) -> impl Iterator<Item = Position> + '_ {
+    std::iter::once(l.identity).chain(l.absorbed.iter().copied())
+}
+
 impl Acks {
     pub(crate) fn of(c: &Catalogue) -> Self {
         let closings = c
@@ -106,10 +162,16 @@ impl Acks {
                 (position(l.identity()), r)
             })
             .collect();
+        let groups = groups(c);
+        // By the identity its loss is reported under, which an old store's record need not carry (Q-13109).
+        let reported: BTreeMap<Position, Position> = groups
+            .iter()
+            .flat_map(|g| g.ids.iter().map(|i| (*i, g.identity())))
+            .collect();
         let mut caused: BTreeMap<Corruption, Position> = BTreeMap::new();
         for (id, r) in &losses {
             for k in &r.causes {
-                caused.entry(*k).or_insert(*id);
+                caused.insert(*k, reported[id]);
             }
         }
         // Spec §8 Attention: a corrupt manifest record is named by its rebuild's identity epoch, which dates it; a
@@ -162,12 +224,22 @@ impl Acks {
                 (k, seen, report)
             })
             .collect();
-        Self {
+        let mut out = Self {
             closings,
             losses,
+            caused,
+            groups: Vec::new(),
             corruptions,
             carried: c.carried_losses().map(Corruption::Loss).collect(),
-        }
+        };
+        out.groups = groups
+            .into_iter()
+            .map(|g| Group {
+                open: out.closing_of(&g.ids, (g.first, g.last), true).is_none(),
+                ..g
+            })
+            .collect();
+        out
     }
 
     /// The acknowledgement state of the manifest in `dir`; `None` when it cannot be read or replayed.
@@ -179,17 +251,27 @@ impl Acks {
     /// left out when an outcome 1 is void or `l` holds positions no record names; closed when those cover its extent
     /// and the catalogue closes every recorded identity, with the latest one's outcome.
     fn closing(&self, l: &LossReport) -> Option<Closed> {
-        let ids = || std::iter::once(l.identity).chain(l.absorbed.iter().copied());
+        let ids: Vec<_> = identities(l).collect();
+        self.closing_of(&ids, (l.first?, l.last?), l.recorded)
+    }
+
+    fn closing_of(
+        &self,
+        ids: &[Position],
+        range: (Position, Position),
+        recorded: bool,
+    ) -> Option<Closed> {
         let latest = |i: Position| {
-            self.closings.get(&i).filter(|c| {
-                !(matches!(c.closed, Closed::Restored { .. }) && (c.void || !l.recorded))
-            })
+            self.closings
+                .get(&i)
+                .filter(|c| !(matches!(c.closed, Closed::Restored { .. }) && (c.void || !recorded)))
         };
-        let ranged = loss::acknowledged(l, |i| latest(i).map(|c| (c.first, c.last)));
-        let recorded = ids()
+        let ids = || ids.iter().copied();
+        let ranged = loss::acknowledged(ids(), range, |i| latest(i).map(|c| (c.first, c.last)));
+        let acknowledged = ids()
             .filter_map(|i| self.losses.get(&i))
             .all(|r| r.acknowledged);
-        if !(ranged && recorded) {
+        if !(ranged && acknowledged) {
             return None;
         }
         ids()
@@ -217,10 +299,7 @@ impl Acks {
         held: &dyn Fn(&LossReport, &[StillLost]) -> Held,
     ) {
         for l in reports {
-            let records: Vec<_> = std::iter::once(l.identity)
-                .chain(l.absorbed.iter().copied())
-                .filter_map(|i| self.losses.get(&i))
-                .collect();
+            let records: Vec<_> = identities(l).filter_map(|i| self.losses.get(&i)).collect();
             let lost: Vec<_> = records
                 .iter()
                 .flat_map(|r| r.lost.iter().copied())
@@ -241,8 +320,9 @@ impl Acks {
         }
     }
 
-    /// The recorded open identities whose wait passed by `now`, that `noted` ends or, under `Manual` too, whose files are
-    /// all listed again (Q-249): a superset of what the driver's step closes, without reading the log (Q-12045).
+    /// The recorded losses no closing record covers whose wait passed by `now`, that `noted` ends or, under `Manual`
+    /// too, whose files are all listed again (Q-249): a superset of what the driver's step closes, without reading the
+    /// log (Q-12045, Q-13115).
     pub(crate) fn due(
         &self,
         repair: &RepairConfig,
@@ -251,48 +331,75 @@ impl Acks {
     ) -> BTreeSet<Position> {
         let automatic = repair.acknowledge == RepairAcknowledge::Automatic;
         let wait = i64::try_from(repair.resend_wait.as_nanos()).unwrap_or(i64::MAX);
-        self.losses
+        self.groups
             .iter()
-            .filter(|(_, r)| !r.acknowledged)
-            .filter(|(id, r)| {
-                r.restored
-                    || automatic && (r.recorded_at.saturating_add(wait) <= now || noted(**id))
+            .filter(|g| g.open)
+            .filter(|g| {
+                let records = || g.ids.iter().filter_map(|i| self.losses.get(i));
+                let waited = |at: i64| at.saturating_add(wait) <= now;
+                records().any(|r| r.restored)
+                    || automatic
+                        && (records().map(|r| r.recorded_at).max().is_some_and(waited)
+                            || noted(g.identity()))
             })
-            .map(|(id, _)| *id)
+            .map(Group::identity)
             .collect()
     }
 
-    /// Whether a recorded loss is not acknowledged.
+    /// Whether no closing record covers a recorded loss.
     pub(crate) fn any_open(&self) -> bool {
-        self.losses.values().any(|r| !r.acknowledged)
+        self.groups.iter().any(|g| g.open)
     }
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
-    /// for, and the corruption each recorded one came from (`spec.md` §8 Attention).
+    /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601) with the finding of each file lost
+    /// under it, without which it stays open (Q-7030). One with none recorded is named under its first position too, as
+    /// a start records it (Q-203), with the corruption of either (Q-13108). A finding named seen
+    /// names the other losses it alerts for (Q-12744), so that none alerts anew.
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
         };
-        let ids: Vec<_> = std::iter::once(l.identity)
-            .chain(l.absorbed.iter().copied())
-            .collect();
+        let ids: Vec<_> = identities(l).collect();
+        let unrecorded = !ids.iter().any(|i| self.losses.contains_key(i));
+        let lower = (unrecorded && !ids.contains(&first)).then_some(first);
         let losses = ids
             .iter()
+            .chain(&lower)
             .map(|i| AckedLoss {
                 identity: record_position(*i),
                 first: record_position(first),
                 last: record_position(last),
             })
             .collect();
-        let seen = ids
+        let of_file = |k: &Corruption| matches!(k, Corruption::File { file, .. } if file.kind == kind::COMPACTED);
+        let records = ids
             .iter()
-            .filter_map(|i| self.losses.get(i).map(|r| (i, r)))
+            .filter_map(|i| self.losses.get(i).map(|r| (i, r)));
+        let found = unrecorded && l.cause != crate::LossCause::TruncatedTail;
+        let found = found.then_some([Some(l.identity), lower]);
+        let found = found
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|i| Corruption::Loss(record_position(i)));
+        let mut seen: Vec<_> = records
             .flat_map(|(i, r)| {
                 let own = Corruption::Loss(record_position(*i));
                 let own = (r.ranged && !r.causes.contains(&own)).then_some(own);
-                own.into_iter().chain(r.causes.iter().copied())
+                let named = |k: &Corruption| {
+                    of_file(k) || self.caused.get(k).is_some_and(|l| ids.contains(l))
+                };
+                own.into_iter()
+                    .chain(r.causes.iter().copied().filter(named))
             })
+            .chain(found)
             .collect();
+        for k in self.stands_for(&seen) {
+            if !seen.contains(&k) {
+                seen.push(k);
+            }
+        }
         (losses, seen)
     }
 
@@ -369,20 +476,24 @@ impl Acks {
             .filter(|(_, _, r)| ids.contains(&r.id))
             .map(|(k, _, _)| *k)
             .collect();
+        let also = self.stands_for(&out);
+        out.extend(also);
+        out
+    }
+
+    /// The losses recorded from a segment's finding among `findings` that do not alert by themselves.
+    fn stands_for(&self, findings: &[Corruption]) -> Vec<Corruption> {
         let listed = |k| self.corruptions.iter().any(|(c, _, _)| *c == k);
         let from = |f: &Corruption| {
             matches!(f, Corruption::File { file, .. } if file.kind == kind::LOG_SEGMENT)
-                && out.contains(f)
+                && findings.contains(f)
         };
-        let stood_for: Vec<_> = self
-            .losses
+        self.losses
             .iter()
             .filter(|(_, r)| r.ranged && r.causes.iter().any(from))
             .map(|(id, _)| Corruption::Loss(record_position(*id)))
             .filter(|k| !listed(*k))
-            .collect();
-        out.extend(stood_for);
-        out
+            .collect()
     }
 }
 
@@ -437,16 +548,20 @@ fn ranged(l: &kvik_files::catalogue::Loss) -> bool {
 }
 
 /// A finding is repaired once it is neither an open finding of its file, on hot or in the bucket, nor the finding of a
-/// lost file.
+/// lost file; an open one of a retired compacted file stands no more, since live files hold its rows, unless the file is
+/// lost (Q-13113). A log segment is retired with its own loss, or released.
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
     let open = c.quarantined().get(&file) == Some(&epoch)
         || c.hot_finding(file) == Some(epoch)
         || c.bucket_finding(file).is_some_and(|(e, _)| e == epoch);
-    !open && !c.lost_files().any(|f| f.finding == finding)
+    let retired = file.kind == kind::COMPACTED
+        && !c.is_lost_file(file)
+        && c.file(file).is_some_and(|e| !e.is_live());
+    (!open || retired) && !c.lost_files().any(|f| f.finding == finding)
 }
 
-/// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.
+/// The kept file of a finding cleared by outcome 5 or 6 and not yet seen: only those clear without seeing.
 fn kept_of(c: &Catalogue, k: &Corruption, seen: bool) -> Option<std::path::PathBuf> {
     let Corruption::File { file, epoch } = k else {
         return None;

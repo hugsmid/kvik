@@ -123,6 +123,7 @@ fn levels_mid_hold() -> Checkpoint {
     Checkpoint {
         through: p(20),
         now: 5_000,
+        lost: 0,
         instances: vec![CheckpointInstance {
             gate: 4,
             series: 9,
@@ -218,7 +219,7 @@ fn checkpoint_vector_matches_format_md_and_round_trips() {
             "8813000000000000",         // now 5,000
             "01000000",                 // one instance
             "01000000",                 // one series
-            "00000000",                 // reserved
+            "00000000",                 // no loss left out
             "04000000",                 // gate 4
             "09000000",                 // series 9
             "01000000",                 // set_by: tag 1, no due
@@ -242,6 +243,19 @@ fn checkpoint_vector_matches_format_md_and_round_trips() {
         )
     );
     assert_eq!(checkpoint::decode_body(&body), Some(levels_mid_hold()));
+}
+
+#[test]
+fn a_checkpoints_count_of_losses_is_the_u32_at_byte_28() {
+    let c = Checkpoint {
+        lost: 0x0102_0304,
+        ..levels_mid_hold()
+    };
+    let body = checkpoint::encode_body(&c).unwrap();
+    let plain = checkpoint::encode_body(&levels_mid_hold()).unwrap();
+    assert_eq!(hex(&body[28..32]), "04030201");
+    assert_eq!((&body[..28], &body[32..]), (&plain[..28], &plain[32..]));
+    assert_eq!(checkpoint::decode_body(&body), Some(c));
 }
 
 #[test]

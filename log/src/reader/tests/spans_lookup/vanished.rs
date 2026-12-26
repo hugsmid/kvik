@@ -349,9 +349,10 @@ fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_an
     assert!(whole(&got) && !got.facts.is_empty());
     seen.take();
     look(&mut r, &none);
+    // And the lowest of the summary, below them: a release of one of them takes it too.
     assert_eq!(
         (r.caches.away.len() as u64, seen.take().0),
-        (MANY, usual + 128)
+        (MANY, usual + 128 + 1)
     );
 }
 
@@ -524,6 +525,64 @@ fn a_segment_gone_unnoticed_is_not_forgotten_by_builds_that_fail() {
     assert!(r.caches.away.is_empty());
 }
 
+/// Facts were taken from each while it was the mark's, and it went before the summary took it (Q-13151).
+#[test]
+fn segments_gone_before_the_summary_took_them_are_forgotten_one_by_one_as_they_are_lost() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let mut r = w.reader();
+    let wanted = [all_of(1)];
+    let mut gone = Vec::new();
+    for sealed in [5, 7] {
+        w.advance(100);
+        let open = w.mark().file_id;
+        look(&mut r, &wanted);
+        assert!(r.caches.stood.contains_key(&open));
+        w.seal(sealed - gone.len());
+        let n = *w.sealed().iter().find(|n| n.file_id == open).unwrap();
+        gone.push((n, w.sequences(n)));
+        remove(&w, &[n]);
+        assert!(!whole(&look(&mut r, &wanted)));
+    }
+    assert!(gone[0].0.file_id + 1 < gone[1].0.file_id);
+    for (k, &(n, (first, last))) in gone.iter().enumerate() {
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            let all = k + 1 == gone.len();
+            assert_eq!(whole(&look(&mut r, &wanted)), all, "{k}");
+            assert!(!r.caches.stood.contains_key(&n.file_id));
+        }
+    }
+    let new = look(&mut w.reader(), &wanted);
+    assert!(whole(&new) && look(&mut r, &wanted).facts == new.facts);
+}
+
+/// What stood under a copy's name cannot be told from the copy, so the losses heal only a reader that took nothing there
+/// (Q-13151, Q-13455).
+#[test]
+fn a_reader_stays_incomplete_over_copies_whose_places_are_lost_and_a_new_one_does_not() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let mut r = w.reader();
+    let wanted = [all_of(1)];
+    assert!(whole(&look(&mut r, &wanted)));
+    let copy = w.fs.read(&w.path(all[6])).unwrap();
+    let gone: Vec<_> = all[2..5].iter().map(|&n| (n, w.sequences(n))).collect();
+    for &(n, _) in &gone {
+        remove(&w, &[n]);
+        put_back(&w, n, &copy);
+    }
+    for (k, &(n, (first, last))) in gone.iter().enumerate() {
+        assert!(!whole(&look(&mut w.reader(), &wanted)), "{k}");
+        record_lost(&w.fs, n.file_id, first, last);
+        for _ in 0..2 {
+            assert!(!whole(&look(&mut r, &wanted)), "{k}");
+        }
+    }
+    assert!(whole(&look(&mut w.reader(), &wanted)));
+}
+
 /// Q-13864: a mark that went back leaves a segment of its generation above it, which no build takes.
 #[test]
 fn a_segment_back_above_an_older_mark_has_no_summary_built_again() {
@@ -550,4 +609,147 @@ fn a_segment_back_above_an_older_mark_has_no_summary_built_again() {
     let (dropped, listings) = (r.caches.vanished() - before, seen.take().2);
     assert!(dropped <= 2 && listings <= 2, "{dropped}, {listings}");
     assert!(r.caches.away.contains(&(above.generation, above.file_id)));
+}
+
+/// Q-13864: wholly lost by record when it was forgotten, it came back and was released with those below it, which no range
+/// asked for needs.
+#[test]
+fn a_lost_segment_back_and_released_since_it_was_forgotten_is_told_released() {
+    for k in [0, 3] {
+        let mut w = Timed::new();
+        w.seal(6);
+        let all = w.sealed();
+        let mut r = w.reader();
+        look(&mut r, &[all_of(9)]);
+        let lasts: Vec<_> = all.iter().map(|&n| (n, w.sequences(n).1)).collect();
+        let (first, last) = w.sequences(all[k]);
+        let needs = times_of(&w, all[k]);
+        let bytes = w.fs.read(&w.path(all[k])).unwrap();
+        record_lost(&w.fs, all[k].file_id, first, last);
+        remove(&w, &all[k..=k]);
+        for _ in 0..2 {
+            let got = look(&mut r, &needs);
+            assert!(whole(&got) && got.facts.is_empty() && got.released.is_none());
+        }
+        put_back(&w, all[k], &bytes);
+        record_released_through(&w.fs, &lasts[..=k]);
+        remove(&w, &all[..=k]);
+        let told = look(&mut w.reader(), &needs).released;
+        assert!(told.is_some());
+        for _ in 0..2 {
+            assert_eq!(look(&mut r, &needs).released, told, "{k}");
+        }
+    }
+}
+
+/// A log of six sealed segments, the fourth recorded lost and forgotten by the reader, its ranges, and its bytes.
+fn forgot_the_fourth() -> (Timed, Vec<SegmentName>, LogReader, Vec<Wanted>, Vec<u8>) {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let mut r = w.reader();
+    look(&mut r, &[all_of(9)]);
+    let (first, last) = w.sequences(all[3]);
+    let needs = times_of(&w, all[3]);
+    let bytes = w.fs.read(&w.path(all[3])).unwrap();
+    record_lost(&w.fs, all[3].file_id, first, last);
+    remove(&w, &all[3..=3]);
+    let got = look(&mut r, &needs);
+    assert!(whole(&got) && got.released.is_none());
+    (w, all, r, needs, bytes)
+}
+
+/// Puts the fourth back and releases the segments `gone`, it the last of them.
+fn back_and_released(w: &Timed, all: &[SegmentName], gone: std::ops::Range<usize>, bytes: &[u8]) {
+    put_back(w, all[3], bytes);
+    let last = |&n: &SegmentName| (n, w.sequences(n).1);
+    let lasts: Vec<_> = all[gone.clone()].iter().map(last).collect();
+    record_released_through(&w.fs, &lasts);
+    remove(w, &all[gone]);
+}
+
+/// Q-13864: an open that fails for another reason does not say that the lowest segment is there.
+#[test]
+fn a_forgotten_segment_is_told_released_while_the_lowest_one_does_not_open() {
+    let (w, all, mut r, needs, bytes) = forgot_the_fourth();
+    back_and_released(&w, &all, 0..4, &bytes);
+    w.fs.fail_opens(Some(&all[0].to_string()));
+    assert!(look(&mut r, &needs).released.is_some());
+}
+
+/// Q-13864: a release passes over a sealed segment of no bytes and takes those above it.
+#[test]
+fn a_forgotten_segment_is_told_released_above_a_lowest_one_without_a_header() {
+    for len in [0, HEADER_LEN - 1] {
+        let (w, all, mut r, needs, bytes) = forgot_the_fourth();
+        let lowest = w.fs.read(&w.path(all[0])).unwrap();
+        remove(&w, &all[..1]);
+        put_back(&w, all[0], &lowest[..len]);
+        back_and_released(&w, &all, 1..4, &bytes);
+        assert!(look(&mut r, &needs).released.is_some(), "{len}");
+    }
+}
+
+/// Q-13864: by a summary that forgot the segment, one built after the release, and the walk.
+#[test]
+fn no_lookup_that_cannot_read_what_was_released_is_complete() {
+    let (mut w, all, r, needs, bytes) = forgot_the_fourth();
+    let mut walks = w.reader();
+    walks.caches.spans_off();
+    let mut readers = [r, w.reader(), walks];
+    back_and_released(&w, &all, 0..4, &bytes);
+    w.fs.fail_opens(Some("MANIFEST"));
+    for (k, r) in readers.iter_mut().enumerate() {
+        let got = r.lookup(&needs, &NONE);
+        assert!(matches!(got, Err(ReaderError::Io { .. })), "{k}: {got:?}");
+    }
+    w.fs.fail_opens(None);
+    for r in &mut readers {
+        assert!(look(r, &needs).released.is_some());
+    }
+}
+
+/// Q-13864: the summary was built while the last segment of the older generation was away.
+#[test]
+fn the_last_segment_before_a_restore_that_is_back_is_read_by_a_summary_that_never_held_it() {
+    let mut w = Timed::new();
+    w.seal(4);
+    let (mut w, aside) = restore(w, 1);
+    w.advance(1);
+    let last = *w.sealed().last().unwrap();
+    let bytes = w.fs.read(&w.path(last)).unwrap();
+    let wanted = [all_of(1)];
+    remove(&w, &[last]);
+    let (mut r, _) = watched(&mut w, aside.clone());
+    assert!(!whole(&look(&mut r, &wanted)));
+    put_back(&w, last, &bytes);
+    let got = look(&mut r, &wanted);
+    let (mut new, _) = watched(&mut w, aside);
+    let fresh = look(&mut new, &wanted);
+    assert!(whole(&fresh) && whole(&got));
+    assert_eq!(got.facts, fresh.facts);
+}
+
+/// Q-13864: a fact was taken from it while it was the mark's, and it went before the summary took it.
+#[test]
+fn a_segment_gone_before_the_summary_took_it_is_read_once_it_is_back() {
+    for sealed in [4, 6] {
+        let mut w = Timed::new();
+        w.seal(3);
+        let mut r = w.reader();
+        let wanted = [all_of(1)];
+        w.advance(100);
+        let open = w.mark().file_id;
+        look(&mut r, &wanted);
+        w.seal(sealed);
+        w.advance(1);
+        let n = *w.sealed().iter().find(|n| n.file_id == open).unwrap();
+        let bytes = w.fs.read(&w.path(n)).unwrap();
+        remove(&w, &[n]);
+        assert!(!whole(&look(&mut r, &wanted)));
+        put_back(&w, n, &bytes);
+        let got = look(&mut r, &wanted);
+        assert!(whole(&got), "{sealed}");
+        assert_eq!(got.facts, look(&mut w.reader(), &wanted).facts);
+    }
 }

@@ -157,7 +157,7 @@ pub struct Opening<'a> {
     pub now: Duration,
     /// This start's reset, if the log's start wrote or adopted a recovery entry.
     pub reset_after: Option<PriorReset>,
-    /// The manifest's lost ranges, those this start recorded among them.
+    /// The manifest's lost ranges, those this start recorded among them, less those the caller has read whole (T.12).
     pub lost: &'a [LostRange],
     /// The log may have released a segment, ever: a root that is not [`Root::checked`] is then discarded (T.12).
     pub released: bool,
@@ -195,7 +195,7 @@ pub struct TreeFiles {
     dir: PathBuf,
     id: Identity,
     root: Root,
-    /// The manifest's lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
+    /// The lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
     /// that has these.
     lost: Vec<LostRange>,
     /// The root before `root`, on disk; its live parts are kept with the current root's (T6).
@@ -232,7 +232,7 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
+    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
     /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
     /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose count of lost ranges is
@@ -289,7 +289,7 @@ impl TreeFiles {
         };
         let mut kept: Vec<Root> = Vec::new();
         let mut refused: Vec<&String> = Vec::new();
-        for (_, name) in &roots {
+        for (seq, name) in &roots {
             if kept.len() == 2 {
                 break;
             }
@@ -297,7 +297,7 @@ impl TreeFiles {
                 .ok()
                 .and_then(|b| Root::decode(&b).ok());
             match r {
-                Some(r) if valid(&r) => kept.push(r),
+                Some(r) if r.seq == *seq && valid(&r) => kept.push(r),
                 _ => {
                     report.refused += 1;
                     refused.push(name);
@@ -572,10 +572,10 @@ impl TreeFiles {
         f
     }
 
-    /// Takes `lost`, the manifest's lost ranges at the cut the next root's facts are read at, before any is read. The
-    /// tree is discarded when its root was folded without other losses at or below K (Q-13286), or when `also`; true
-    /// then, and when an empty tree's count changed: nothing read before this call may enter the next root. On an
-    /// error before the discarding root is on disk the old ranges are kept, so the next call discards.
+    /// Takes `lost`, the lost ranges the caller counts (T.12) at the cut the next root's facts are read at, before any
+    /// is read. The tree is discarded when its root was folded without other losses at or below K (Q-13286), or when
+    /// `also`; true then, and when an empty tree's count changed: nothing read before this call may enter the next
+    /// root. On an error before the discarding root is on disk the old ranges are kept, so the next call discards.
     pub fn meet_losses(
         &mut self,
         lost: &[LostRange],

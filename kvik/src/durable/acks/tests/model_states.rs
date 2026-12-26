@@ -4,14 +4,16 @@
 use std::time::Duration;
 
 use kvik_files::record::{OUTCOME_RESEND_ENDED, OUTCOME_RESTORED};
+use kvik_model as km;
+use kvik_model::engine::{FileId, ManifestOp, ManifestRecord, Model};
 use kvik_model::recovery::{self as mr, Acknowledged, LostRecord, Outcome};
-use kvik_model::types::Position as MPos;
+use kvik_model::types::{Position as MPos, SECOND};
 use proptest::prelude::*;
 
 use super::*;
 use crate::config::RepairAcknowledge;
 use crate::durable::loss::fold_recorded;
-use crate::health::{Closed, LossState};
+use crate::health::{Closed, CorruptionId, LossState};
 
 const HOUR: i64 = 3_600_000_000_000;
 
@@ -31,6 +33,129 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 
 fn mp(s: u64) -> MPos {
     MPos::new(0, s)
+}
+
+/// One corruption as `(id, loss, seen)`.
+type Finding = (CorruptionId, Option<Position>, bool);
+
+fn api(p: MPos) -> Position {
+    Position::new(p.generation, p.sequence)
+}
+
+/// The model with one damaged segment of nine facts and two losses in it recorded after its finding, and its manifest
+/// as the store writes it: the model's epochs and times, `Body::Empty` for a record that names no corruption.
+fn two_losses_on_one_finding() -> (Model, Vec<Record>, [Position; 2]) {
+    let config = km::engine::Config::default();
+    let mut m = Model::new(config, vec![], km::types::HOUR);
+    let (kind, unit) = (km::types::Kind::Gauge, "kW");
+    let value = km::types::ValueType::Number;
+    let s = m
+        .define("plant/line-1/power", kind, value, unit, SECOND)
+        .unwrap();
+    m.disk.bucket.reachable = true;
+    m.seal_active();
+    let readings = (0..9)
+        .map(|i| km::types::Reading::num(s, m.wall + i, 1.0))
+        .collect();
+    let at = m.ingest(readings).unwrap().positions;
+    m.seal_active();
+    let holds = |f: &FileId| m.disk.files[f].entries().any(|e| e.position == at[0]);
+    let f = *m.disk.hot.iter().find(|f| holds(f)).unwrap();
+    m.upload();
+    m.corrupt_hot(f);
+    m.scrub();
+    for i in [2, 6] {
+        let epoch = m.disk.latest_epoch() + 1;
+        m.disk.manifest.push(ManifestRecord {
+            epoch,
+            at: m.wall,
+            op: ManifestOp::LostRange {
+                from: at[i],
+                to: at[i + 1],
+                identity: at[i],
+                cause: mr::LossCause::Corruption,
+                stamp: None,
+            },
+        });
+    }
+    let seg = alerts::listed(f.0, at[0].sequence, at[8].sequence);
+    let mut sealed = Some(Body::Sealed(vec![seg.clone()]));
+    let records = m
+        .disk
+        .manifest
+        .iter()
+        .map(|r| {
+            let body = match &r.op {
+                ManifestOp::Quarantine { .. } => quarantined(&seg),
+                ManifestOp::LostRange { from, to, .. } => {
+                    log_lost(from.sequence, from.sequence, to.sequence)
+                }
+                _ => sealed.take().unwrap_or(Body::Empty),
+            };
+            Record::new(r.epoch, 0, r.at, body)
+        })
+        .collect();
+    (m, records, [api(at[2]), api(at[6])])
+}
+
+fn store_findings(records: &[Record]) -> Vec<Finding> {
+    Acks::of(&Catalogue::replay(records).unwrap())
+        .corruptions
+        .iter()
+        .map(|(_, seen, r)| (r.id, r.loss, *seen))
+        .collect()
+}
+
+fn model_findings(m: &Model) -> Vec<Finding> {
+    m.corruptions()
+        .iter()
+        .map(|c| {
+            let id = match c.id {
+                km::engine::Corruption::File(f, epoch) => CorruptionId::File {
+                    kind: kind::LOG_SEGMENT,
+                    file_id: f.0,
+                    epoch,
+                },
+                km::engine::Corruption::Range(p) => CorruptionId::Range(api(p)),
+            };
+            (id, c.loss.map(api), c.seen)
+        })
+        .collect()
+}
+
+#[test]
+fn a_finding_two_losses_share_is_named_and_seen_as_in_the_model() {
+    for order in [[0, 1], [1, 0]] {
+        let (mut m, mut records, losses) = two_losses_on_one_finding();
+        let shared = |seen| (Some(losses[1]), seen);
+        let shown = |f: &[Finding]| -> Vec<_> { f.iter().map(|x| (x.1, x.2)).collect() };
+        assert_eq!(store_findings(&records), model_findings(&m));
+        assert_eq!(shown(&store_findings(&records)), [shared(false)]);
+        for i in order {
+            let l = LossReport {
+                first: Some(losses[i]),
+                last: Some(Position::new(0, losses[i].sequence + 1)),
+                ..report(losses[i])
+            };
+            let acks = Acks::of(&Catalogue::replay(&records).unwrap());
+            let (named, seen) = acks.acknowledging(&l);
+            m.acknowledge_losses(&[mp(losses[i].sequence)]).unwrap();
+            let epoch = records.last().unwrap().epoch + 1;
+            let body = Body::Acknowledgement(Acknowledgement {
+                losses: named,
+                seen,
+                outcome: Some(OUTCOME_OPERATOR),
+                ..Default::default()
+            });
+            records.push(Record::new(epoch, 0, m.wall, body));
+            assert_eq!(
+                store_findings(&records),
+                model_findings(&m),
+                "{order:?} {i}"
+            );
+        }
+        assert_eq!(shown(&store_findings(&records)), [shared(true)]);
+    }
 }
 
 fn state_of(s: mr::LossState) -> LossState {

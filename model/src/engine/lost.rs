@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
-use crate::recovery::{LossCause, Outcome};
+use super::{Corruption, Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
+use crate::recovery::{Acknowledged, LossCause, LostRecord, Outcome, cover};
 use crate::types::{Nanos, Position};
 
 /// A file-lost call (`Model::record_file_lost`).
@@ -25,7 +25,7 @@ pub struct LogLoss {
     pub to: Position,
     /// When the first log-scoped record of its identity was written (Q-9700).
     pub first_at: Nanos,
-    /// Whether an acknowledgement of its identity covers the range.
+    /// Whether it is closed ([`Disk::log_losses`]).
     pub acknowledged: bool,
 }
 
@@ -187,7 +187,8 @@ impl Disk {
     }
 
     /// Log-scoped losses by identity: the widened range of their records outside file-lost calls, the time of the
-    /// first log-scoped record naming the identity, and whether an acknowledgement of that identity covers the range (K-3 R-2).
+    /// first log-scoped record naming the identity, and whether it is closed: the live entries of every identity
+    /// together cover the range, with one of its own or closing records alone (K-3 R-2, Q-11591).
     pub fn log_losses(&self) -> BTreeMap<Position, LogLoss> {
         let of_call = self.call_records();
         let mut out: BTreeMap<Position, LogLoss> = BTreeMap::new();
@@ -213,13 +214,35 @@ impl Disk {
                     acknowledged: false,
                 });
         }
+        let records = self.lost_records();
+        let mut live = self.acknowledged();
+        live.retain(|(epoch, a)| {
+            let again = |r: &LostRecord| r.epoch > *epoch && r.from <= a.to && a.from <= r.to;
+            !(matches!(a.outcome, Outcome::Restored(_)) && records.iter().any(again))
+        });
+        let closing = |a: &Acknowledged| a.outcome != Outcome::Operator;
         for (id, l) in &mut out {
-            l.acknowledged = self
-                .acknowledged()
-                .iter()
-                .any(|(_, a)| a.identity == *id && a.from <= l.from && l.to <= a.to);
+            let of = |only: &dyn Fn(&Acknowledged) -> bool| {
+                let ranges = live.iter().filter(|(_, a)| only(a));
+                cover(l.from, l.to, ranges.map(|(_, a)| (a.from, a.to)))
+            };
+            let own = live.iter().any(|(_, a)| a.identity == *id);
+            l.acknowledged = (own && of(&|_| true)) || of(&closing);
         }
         out
+    }
+
+    /// Whether `finding` is one of a file whose latest `FileLost` record names another (Q-13134).
+    pub(crate) fn lost_again_since(&self, finding: Corruption) -> bool {
+        let Corruption::File(f, Some(e)) = finding else {
+            return false;
+        };
+        let named = |r: &ManifestRecord| match r.op {
+            ManifestOp::FileLost { file, finding, .. } if file == f => Some(finding),
+            _ => None,
+        };
+        let last = self.manifest.iter().rev().find_map(named);
+        last.is_some_and(|finding| finding != e)
     }
 
     /// The time of the first `FileLost` record naming `f`.

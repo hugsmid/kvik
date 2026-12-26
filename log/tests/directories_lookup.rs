@@ -139,6 +139,7 @@ fn a_position_a_derived_file_names_raises_f() {
         lost: 0,
         stamp: None,
         judged_at: T0,
+        complete: true,
         entries: Vec::new(),
     };
     let frame = Frame {

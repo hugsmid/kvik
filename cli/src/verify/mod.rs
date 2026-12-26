@@ -3,6 +3,7 @@
 mod checks;
 mod cross;
 mod labels;
+mod relist;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -55,7 +56,8 @@ pub(crate) struct VerifyRow {
     pub result: ResultKind,
     pub clause: String,
     pub detail: String,
-    /// The file was removed between the listing and its read, as a running store may (Q-12958): no row.
+    /// The file was removed between the listing and its read, as a running store may (Q-12958): a derived file goes
+    /// to [`relist`], a lease has no row.
     pub gone: bool,
 }
 
@@ -84,6 +86,14 @@ impl VerifyRow {
         self.result = ResultKind::Error;
         self.clause = clause.into();
         self.detail = detail.into();
+    }
+
+    /// Adds `detail` to what the row says, leaving its result and clause.
+    pub(crate) fn add(&mut self, detail: &str) {
+        if !self.detail.is_empty() {
+            self.detail.push_str("; ");
+        }
+        self.detail.push_str(detail);
     }
 
     pub(crate) fn fail(
@@ -181,6 +191,8 @@ pub(crate) struct StoreSummary {
     pub store_id: Option<[u8; 16]>,
     pub mark: Option<MarkSlot>,
     pub log_segments: Vec<LogSegmentInfo>,
+    /// Generation and file id of each segment present, no copy, that is not in `log_segments`.
+    pub unread_segments: Vec<(u32, u64)>,
     pub manifest: Option<ManifestInfo>,
     pub cursors: Vec<CursorInfo>,
     pub registries: Vec<RegistryInfo>,
@@ -227,6 +239,7 @@ pub(crate) struct LogSegmentInfo {
     /// A.8 bit 1 of a sealed segment's index.
     pub index_has_labels: bool,
     pub fact_count: u64,
+    /// Its trailer's; `None` when it has no seal that reads.
     pub file_crc32c: Option<u32>,
     pub batch_ends: Vec<(u64, u64)>,
     pub torn_start: Option<u64>,
@@ -353,10 +366,16 @@ pub(crate) fn run(
             ),
             other => checks::verify_file(&*env.fs, &args.store, rel, other, quick, &mut summary),
         };
-        if !row.gone {
+        if row.gone {
+            for r in relist::rows_for_gone(&*env.fs, &args.store, row, &walked, quick, &mut summary)
+            {
+                rows.insert(r.path.clone(), r);
+            }
+        } else {
             rows.insert(rel.clone(), row);
         }
     }
+    relist::forget_gone_temporaries(&*env.fs, &args.store, &mut rows);
 
     drop_moving_temps(&*env.fs, &args.store, &walked, &mut rows);
 
@@ -376,6 +395,7 @@ pub(crate) fn run(
     if !quick {
         cross::verify(&mut rows, &summary);
     }
+    checks::state_missing_ends(&mut rows, &summary);
 
     let mut table = Table::new(&["path", "kind", "result", "clause", "detail"]);
     let mut warnings = 0usize;

@@ -7,6 +7,8 @@ use kvik_log::directory::series::{Candidate, CandidateValue, Pending, SeriesEntr
 use kvik_log::facts::{FactRow, Quality, Value};
 use kvik_log::writer::Position as LogPos;
 
+use crate::durable::index::Stored;
+
 /// A fact as the fold keeps it: enough to rank it and to lay out a candidate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Kept {
@@ -282,6 +284,46 @@ impl State {
         } else {
             self.pending_more = true;
         }
+    }
+
+    /// The state of released facts, `rows` in position order: every one at or above some `t`. The counts are of the
+    /// kept log only (Q-13620).
+    pub(crate) fn of_released(rows: &[Stored], versioned: bool) -> Self {
+        let mut st = State::default();
+        let mut horizon = i64::MIN;
+        for r in rows {
+            horizon = horizon.max(r.received_at);
+            st.apply(&r.row, r.position, r.received_at, versioned, horizon);
+        }
+        st.facts = 0;
+        st.counts = StartCounts::default();
+        st
+    }
+
+    /// Takes the last fact by position, for the start counts.
+    pub(crate) fn arrived(&mut self, last: &Stored) {
+        self.counts.last_received_at = last.received_at;
+        self.counts.last_revisable = last.row.changed_at.is_some();
+    }
+
+    /// Takes that good facts the state was not given may lie up to `t`: one with a later `t` clears it, unless `t` is
+    /// ahead of `now`, since kept facts ahead that fall due do not bound those.
+    pub(crate) fn unread_to(&mut self, t: i64, now: i64) {
+        self.latest_t = self.latest_t.max(Some(t));
+        self.unsure_until = self.unsure_until.max(Some(t));
+        self.ahead_lost |= t > now;
+        // Without a fact folded its last arrival is not known: a seeded start asks the log, as for a revisable one.
+        self.counts.last_revisable = true;
+    }
+
+    /// Takes the lateness reference of facts the state was not given.
+    pub(crate) fn refer(&mut self, t: i64) {
+        self.reference = self.reference.max(Some(t));
+    }
+
+    /// The receive time of the last fact, unless it may have been outranked.
+    pub(crate) fn last_arrival(&self) -> Option<i64> {
+        (!self.counts.last_revisable).then_some(self.counts.last_received_at)
     }
 
     pub(crate) fn entry(&self, id: u32, defined: bool) -> SeriesEntry {

@@ -1,7 +1,7 @@
 //! What lookups keep of the segments they have read: the summary of the sealed ones, and, least recently used first to
 //! go, sealed segments' indexes and the maps of segments' batches.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::plan::meets;
 use super::slots::{Slots, TRIED};
@@ -23,15 +23,33 @@ pub(super) struct SegmentMap {
     /// Per series, by id, its facts in `batches` and their least and greatest `t`: an A.8 index of what is mapped,
     /// for [`LogReader::estimate`].
     pub(super) tally: Vec<IndexRecord>,
-    /// The file length, mark generation and mark segment at which a scan to the end of this segment, one before the
-    /// mark's, reached the end. The writer does not write such a segment while the mark stays in the same generation
-    /// and segment, so a lookup that finds all three unchanged has nothing new to scan.
-    pub(super) ended: Option<(u64, u32, u64)>,
+    /// Where a scan to the end of this segment, one before the mark's, reached it: a lookup that finds it unchanged has
+    /// nothing new to scan.
+    pub(super) ended: Option<Ended>,
+    /// What follows its last batch where no seal reads. Whether positions are lost there is asked at every lookup:
+    /// damage to the next segment may add some, and a start of another process may record them.
+    pub(super) end: Option<Unsealed>,
+    /// The last region that ran to a mark.
+    pub(super) to_mark: Option<ToMark>,
+}
+
+/// The end of a segment before the mark's. The writer writes no such segment while the mark stays in its generation
+/// and segment, but a sealed file may be replaced under its name by one without its last batches, which is shorter
+/// (Q-13152), and an unsealed one be sealed at the length it had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ended {
+    pub(super) len: u64,
+    /// Whether it was read under its sealed name.
+    pub(super) sealed: bool,
+    /// The mark's generation and segment.
+    pub(super) generation: u32,
+    pub(super) mark_file: u64,
 }
 
 impl SegmentMap {
     fn bytes(&self) -> usize {
-        64 + self.batches.len() * std::mem::size_of::<Span>()
+        std::mem::size_of::<Self>()
+            + self.batches.len() * std::mem::size_of::<Span>()
             + self.regions.len() * 16
             + self.recoveries.len() * std::mem::size_of::<(usize, Position)>()
             + self.tally.len() * std::mem::size_of::<IndexRecord>()
@@ -64,9 +82,6 @@ pub(super) struct Cached<T> {
 pub(in crate::reader) struct Caches {
     pub(super) index: HashMap<u64, Cached<SealIndex>>,
     pub(super) maps: HashMap<u64, Cached<SegmentMap>>,
-    /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
-    /// this reader incomplete (Q-951, Q-1066).
-    pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
     /// Segments, by generation and file id, whose slot was forgotten with no record of why, until the summary holds them
     /// again: one that is back is a segment it lacks (Q-13864). The highest [`TRIED`], as far as they are too many.
     pub(in crate::reader) away: std::collections::BTreeSet<(u32, u64)>,
@@ -74,9 +89,16 @@ pub(in crate::reader) struct Caches {
     pub(in crate::reader) away_after: (u32, u64),
     /// Those found there, for the next build: a listing that misses one would have it found, and all built, each time.
     pub(super) back: Vec<SegmentName>,
+    /// Segments a lookup took a fact from: one gone with no record naming its removal, nor losses over all of it
+    /// (Q-13151), makes every later lookup of this reader that may need it incomplete (Q-951, Q-1066). By file id, each
+    /// with its generation.
+    pub(in crate::reader) stood: BTreeMap<u64, u32>,
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
+    /// Those of earlier plans' `listed` below the floor of every plan since: one gone is counted by a plan that goes as
+    /// low (Q-13723).
+    pub(super) passed: Vec<u64>,
     /// The summary, once built, and whether the last plan was made with it.
     pub(super) slots: Option<Slots>,
     pub(super) by_slots: bool,
@@ -89,6 +111,8 @@ pub(in crate::reader) struct Caches {
     pub(super) vanished: u64,
     /// The mark's reset stamp and generation the maps and the summary were taken under.
     pub(super) under: Option<(crate::mark::ResetStamp, u32)>,
+    /// How much of [`LogReader::scan_again`]'s list the maps have followed.
+    pub(super) whole_seen: usize,
     pub(super) tick: u64,
     pub(super) bytes: usize,
     /// What [`SPANS_BYTES`] leaves of [`LOOKUP_CACHE_BYTES`], [`SPANS_BYTES`] and [`PIECE`]; other values in tests
@@ -118,17 +142,19 @@ impl Default for Caches {
         Caches {
             index: HashMap::new(),
             maps: HashMap::new(),
-            stood: std::collections::BTreeSet::new(),
             away: std::collections::BTreeSet::new(),
             away_after: (0, 0),
             back: Vec::new(),
+            stood: BTreeMap::new(),
             listed: None,
+            passed: Vec::new(),
             slots: None,
             before: None,
             by_slots: false,
             given_up: false,
             vanished: 0,
             under: None,
+            whole_seen: 0,
             tick: 0,
             bytes: 0,
             cap: LOOKUP_CACHE_BYTES - SPANS_BYTES,
@@ -151,8 +177,11 @@ impl Default for Caches {
 impl Caches {
     /// The segments a lookup took a fact from that are not in `listed`.
     pub(in crate::reader) fn stood_beside(&self, listed: &HashSet<u64>) -> Vec<u64> {
-        let stood = self.stood.iter().copied();
-        stood.filter(|id| !listed.contains(id)).collect()
+        self.stood
+            .keys()
+            .copied()
+            .filter(|id| !listed.contains(id))
+            .collect()
     }
 
     /// Keeps the caches of listed segments only; returns whether a segment a lookup took a fact from is unlisted.
@@ -173,7 +202,7 @@ impl Caches {
             keep
         });
         self.bytes -= freed;
-        !self.stood.iter().all(|id| listed.contains(id))
+        !self.stood.keys().copied().all(|id| listed.contains(&id))
     }
 
     /// Drops the segment maps and the summary when the mark's reset stamp or generation differs from the last lookup's:
@@ -219,6 +248,25 @@ impl Caches {
             self.bytes -= old.bytes;
         }
         self.note_held(0);
+    }
+
+    pub(super) fn drop_index(&mut self, file_id: u64) {
+        self.take_index(file_id);
+    }
+
+    /// Takes out the index held of a sealed segment.
+    pub(super) fn take_index(&mut self, file_id: u64) -> Option<SealIndex> {
+        let c = self.index.remove(&file_id)?;
+        self.bytes -= c.bytes;
+        Some(c.value)
+    }
+
+    /// Which of `wanted` the segment may hold by the index held of it, by their place.
+    pub(super) fn may_hold(&self, file_id: u64, wanted: &[Wanted]) -> Vec<usize> {
+        let of = self.index.get(&file_id).and_then(|c| c.value.as_ref());
+        (0..wanted.len())
+            .filter(|&i| of.is_none_or(|s| meets(s, &wanted[i])))
+            .collect()
     }
 
     /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
@@ -329,8 +377,8 @@ impl Caches {
 
     /// Drops what is kept of one segment.
     pub(in crate::reader) fn drop_segment(&mut self, file_id: u64) {
-        let index = self.index.remove(&file_id).map_or(0, |c| c.bytes);
-        self.bytes -= index + self.maps.remove(&file_id).map_or(0, |c| c.bytes);
+        self.drop_index(file_id);
+        self.bytes -= self.maps.remove(&file_id).map_or(0, |c| c.bytes);
     }
 
     /// An empty summary.
@@ -344,6 +392,11 @@ impl Caches {
 
     pub(in crate::reader) fn spans(&self) -> Option<&SealedSpans> {
         self.slots.as_ref().map(|s| &s.spans)
+    }
+
+    #[cfg(test)]
+    pub(in crate::reader) fn floor(&self) -> Option<Floor> {
+        self.slots.as_ref().and_then(|s| s.floor)
     }
 
     /// Makes a change to the summary, which gives it the room it asks for beside `more` bytes in hand: the entries make

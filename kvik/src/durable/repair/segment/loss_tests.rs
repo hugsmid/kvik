@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use kvik_files::catalogue::Catalogue;
-use kvik_files::desc::{FileClass, FileDescription};
+use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read as read_image;
 use kvik_files::quarantine::Quarantine;
 use kvik_files::record::Body;
@@ -17,28 +17,37 @@ use kvik_log::store::MANIFEST;
 use super::loss::{LossOutcome, Recorder};
 use super::tests::{Rig, SEG, STORE, T0, run, sha};
 use super::*;
+use crate::durable::Ordering;
 use crate::durable::compact::gap::Gaps;
+use crate::durable::derived::SeriesFold;
+use crate::durable::manifest::Driver;
 use crate::durable::manifest::{self, Slot};
 use crate::durable::repair::copy::CopyAnswer;
 use crate::durable::repair::copy::CopyOracle;
+use crate::durable::repair::driver::RepairDriver;
+use crate::durable::repair::segment::slot::Left;
+use crate::durable::repair_copy::MadeWithout;
+use crate::durable::scrub::SlotSource;
 use kvik_log::header::HEADER_LEN;
 
-pub(super) const ID: SegmentIdentity = SegmentIdentity {
+mod properties;
+
+pub(crate) const ID: SegmentIdentity = SegmentIdentity {
     store_id: STORE,
     file_id: SEG,
     generation: 1,
 };
 
 /// The store's segments, with the copy answer a test sets in place of the attached backup's.
-struct Judged {
-    slot: SlotSegments,
-    answer: Arc<Mutex<CopyAnswer>>,
+pub(crate) struct Judged {
+    pub(crate) slot: SlotSegments,
+    pub(crate) answer: Arc<Mutex<CopyAnswer>>,
 }
 
 struct Says(CopyAnswer);
 
 impl CopyOracle for Says {
-    fn answer(&self, _file: kvik_files::desc::FileRef, _now: i64) -> CopyAnswer {
+    fn answer(&self, _file: FileRef, _now: i64) -> CopyAnswer {
         self.0
     }
 }
@@ -77,21 +86,32 @@ impl Segments for Judged {
         )
     }
 
-    fn findings(&mut self) -> Option<BTreeSet<u64>> {
+    fn findings(&mut self) -> Option<Left> {
         self.slot.findings()
+    }
+
+    fn drive(&mut self) -> Option<Driver> {
+        self.slot.drive()
+    }
+
+    fn may_come(&self, _c: &Catalogue, _file_id: u64, _now: i64) -> bool {
+        *self.answer.lock().unwrap() == CopyAnswer::MayCome
     }
 }
 
 /// A rig whose segment a real manifest lists.
-pub(super) struct Store {
-    pub(super) r: Rig,
-    slot: Arc<Slot>,
-    pub(super) driver: Arc<RepairDriver>,
+pub(crate) struct Store {
+    pub(crate) r: Rig,
+    pub(crate) slot: Arc<Slot>,
+    pub(crate) driver: Arc<RepairDriver>,
 }
 
 impl Store {
-    pub(super) fn new(name: &str) -> Self {
-        let r = Rig::new(name);
+    pub(crate) fn new(name: &str) -> Self {
+        Self::of(Rig::new(name))
+    }
+
+    pub(crate) fn of(r: Rig) -> Self {
         let f =
             r.fs.open(&r.dir.join(MANIFEST), OpenMode::CreateNew)
                 .unwrap();
@@ -99,43 +119,51 @@ impl Store {
             .unwrap();
         f.sync_all().unwrap();
         r.fs.sync_dir(&r.dir).unwrap();
+        let slot = Self::slot_over(&r);
+        let driver = Arc::new(RepairDriver::new(Default::default()));
+        Self { r, slot, driver }
+    }
+
+    fn slot_over(r: &Rig) -> Arc<Slot> {
         let opening = match manifest::open(&r.fs, &r.dir, STORE) {
             Ok(o) => o,
             Err(e) => panic!("{e:?}"),
         };
-        let slot = opening
+        opening
             .start(
-                Box::new(|| (1, 13)),
+                Box::new(|| (1, 1_000)),
                 Default::default(),
                 kvik_log::published::Published::new(),
                 Default::default(),
             )
             .slot
-            .unwrap();
-        let driver = Arc::new(RepairDriver::new(Default::default()));
-        Self { r, slot, driver }
+            .unwrap()
     }
 
     /// Lists the segment as the bytes on the device are now.
-    pub(super) fn list(&self) {
+    pub(crate) fn list(&self) {
+        self.list_as(((1, 1), (1, 12)));
+    }
+
+    pub(crate) fn list_as(&self, range: ((u32, u64), (u32, u64))) {
         let d = FileDescription {
             kind: kind::LOG_SEGMENT,
             class: FileClass::None,
             generation: 1,
             file_id: SEG,
-            range: Some(((1, 1), (1, 12))),
+            range: Some(range),
             hash: sha(&self.r.bytes()),
             inputs: Vec::new(),
         };
         self.append(Body::Sealed(vec![d]));
     }
 
-    fn append(&self, body: Body) {
+    pub(crate) fn append(&self, body: Body) {
         self.slot.drive().unwrap().append(body, T0).unwrap();
     }
 
     /// A loss an earlier start recorded.
-    pub(super) fn recorded(
+    pub(crate) fn recorded(
         &self,
         (first, last): (u64, u64),
         file_id: u64,
@@ -159,7 +187,7 @@ impl Store {
         }));
     }
 
-    fn segments(&self, attached: bool) -> SlotSegments {
+    pub(crate) fn segments(&self, attached: bool) -> SlotSegments {
         let slot = SlotSource::default();
         let _ = slot.0.set(self.slot.clone());
         let gauge: Arc<crate::durable::backup::Gauge> = Arc::default();
@@ -174,38 +202,82 @@ impl Store {
     }
 
     /// A new process's driver.
-    pub(super) fn forget_driver(&mut self) {
+    pub(crate) fn forget_driver(&mut self) {
         self.driver = Arc::new(RepairDriver::new(Default::default()));
     }
 
-    pub(super) fn examine(&self, attached: bool) -> Examine {
+    /// The next process over the same files.
+    pub(crate) fn restarted(self) -> Self {
+        let Self { r, slot, .. } = self;
+        drop(slot);
+        let r = r.next_process();
+        let slot = Self::slot_over(&r);
+        let driver = Arc::new(RepairDriver::new(Default::default()));
+        Self { r, slot, driver }
+    }
+
+    /// The next process, once the start's own rules for the side names have run.
+    pub(crate) fn reopen(self) -> Self {
+        let s = self.restarted();
+        let mut d = s.slot.drive().unwrap();
+        let made = MadeWithout {
+            fs: Arc::new(s.r.fs.clone()),
+            dir: s.r.dir.clone(),
+            store_id: STORE,
+            fold: Arc::new(SeriesFold::new(Default::default())),
+            dirty: Arc::default(),
+        };
+        crate::durable::repair_copy::roll_forward(&mut d, &s.r.fs, &s.r.dir, &s.r.latch, &made, T0)
+            .unwrap();
+        drop(d);
+        s
+    }
+
+    /// An examination that rebuilds, every interval length as `intervals` has it.
+    pub(crate) fn rebuilding(
+        &self,
+        attached: bool,
+        intervals: HashMap<u32, kvik_log::entries::IntervalLength>,
+        report: Option<crate::durable::compact::job::Reports>,
+    ) -> Examine {
+        let mut e = self.examine(attached);
+        e.rebuild_with(rebuild::Parts {
+            intervals: Box::new(move |_| Some(intervals.clone())),
+            job: None,
+            report,
+            reread: Box::new(|_| {}),
+        });
+        e
+    }
+
+    pub(crate) fn examine(&self, attached: bool) -> Examine {
         self.r.examine_over(Box::new(self.segments(attached)))
     }
 
-    fn held_by_check(&self) {
+    pub(crate) fn held_by_check(&self) {
         self.r
             .list(self.catalogue().file(FILE).unwrap().description.hash);
         self.r.by_check();
     }
 
     /// One examination of the damaged segment with no backup, found by the check.
-    pub(super) fn examined(&self) -> Examine {
+    pub(crate) fn examined(&self) -> Examine {
         self.held_by_check();
         let mut e = self.examine(false);
         run(&mut e);
         e
     }
 
-    fn catalogue(&self) -> Catalogue {
+    pub(crate) fn catalogue(&self) -> Catalogue {
         Catalogue::replay(self.image().records.iter().map(|p| &p.record)).unwrap()
     }
 
-    fn image(&self) -> kvik_files::image::Image {
+    pub(crate) fn image(&self) -> kvik_files::image::Image {
         read_image(&self.r.fs.read(&self.r.dir.join(MANIFEST)).unwrap(), &STORE).unwrap()
     }
 
     /// Every `0x23`, in order.
-    pub(super) fn losses(&self) -> Vec<LostRange> {
+    pub(crate) fn losses(&self) -> Vec<LostRange> {
         let of = |b: &Body| match b {
             Body::LostRange(l) => Some(l.clone()),
             _ => None,
@@ -217,7 +289,7 @@ impl Store {
             .collect()
     }
 
-    fn quarantines(&self) -> usize {
+    pub(crate) fn quarantines(&self) -> usize {
         self.image()
             .records
             .iter()
@@ -226,20 +298,20 @@ impl Store {
     }
 
     /// Cuts the file at `len`.
-    fn cut(&self, len: u64) {
+    pub(crate) fn cut(&self, len: u64) {
         let f = self.r.fs.open(&self.r.path(), OpenMode::ReadWrite).unwrap();
         f.set_len(len).unwrap();
         f.sync_all().unwrap();
     }
 
-    pub(super) fn damage(&self, batch: usize) {
+    pub(crate) fn damage(&self, batch: usize) {
         self.r
             .fs
             .poke(&self.r.path(), self.r.offsets[batch] as usize, &[0; 16]);
     }
 }
 
-const FILE: kvik_files::desc::FileRef = kvik_files::desc::FileRef {
+pub(crate) const FILE: kvik_files::desc::FileRef = kvik_files::desc::FileRef {
     kind: kind::LOG_SEGMENT,
     file_id: SEG,
 };
@@ -626,137 +698,4 @@ fn the_recorded_cause_is_the_scans() {
     let got = s.losses();
     assert_eq!((got.len(), extent(&got[0])), (1, (5, 8)));
     assert_eq!(got[0].cause, LossCause::InvalidContent);
-}
-
-/// One damaged stretch: the batch it starts in, where in it, and its length; and whether it zeroes or flips.
-fn damage() -> impl proptest::strategy::Strategy<Value = Vec<(usize, usize, usize, bool)>> {
-    let one = (0usize..3, 0usize..1 << 16, 1usize..240, proptest::bool::ANY);
-    proptest::collection::vec(one, 0..4)
-}
-
-/// Where the file is cut, if it is: the start of a batch, or of the seal blocks.
-fn cut() -> impl proptest::strategy::Strategy<Value = Option<usize>> {
-    proptest::option::of(0usize..4)
-}
-
-/// A generated store after the examination: damage in the batches, the trailer and the header, and a cut, over losses
-/// an earlier start recorded with or without the segment's bytes.
-fn generated(
-    spots: &[(usize, usize, usize, bool)],
-    (trailer, header, sealed_bad): (bool, bool, bool),
-    cut: Option<usize>,
-    prior: Option<(u64, u64, bool)>,
-) -> Store {
-    let s = Store::new("loss-generated");
-    let whole = s.r.bytes();
-    if !sealed_bad {
-        s.list();
-    }
-    for &(b, at, len, zero) in spots {
-        let a = s.r.offsets[b] as usize;
-        let z = s.r.offsets.get(b + 1).map_or(s.r.seal, |o| *o) as usize;
-        let at = a + at % (z - a);
-        let end = (at + len).min(s.r.seal as usize);
-        let new: Vec<u8> = whole[at..end]
-            .iter()
-            .map(|x| if zero { 0 } else { !x })
-            .collect();
-        s.r.fs.poke(&s.r.path(), at, &new);
-    }
-    if trailer {
-        s.r.damage_seal();
-    }
-    if header {
-        s.r.fs.poke(&s.r.path(), 20, &[!whole[20]]);
-    }
-    if let Some(b) = cut {
-        s.cut(s.r.offsets.get(b).map_or(s.r.seal, |o| *o));
-    }
-    if sealed_bad {
-        s.list();
-    }
-    if let Some((first, more, named)) = prior {
-        let last = (first + more).min(12);
-        s.recorded((first, last), if named { SEG } else { 3 }, (0, 0));
-    }
-    s.examined();
-    s
-}
-
-type Whole = (bool, bool, bool);
-
-fn whole_file() -> impl proptest::strategy::Strategy<Value = Whole> {
-    proptest::prelude::any::<Whole>()
-}
-
-fn prior() -> impl proptest::strategy::Strategy<Value = Option<(u64, u64, bool)>> {
-    proptest::option::of((1u64..=12, 0u64..12, proptest::bool::ANY))
-}
-
-proptest::proptest! {
-    /// I-20: every described position is in a kept batch or a recorded range naming the segment, and every byte
-    /// before the old seal blocks in a kept batch or that range's bytes.
-    #[test]
-    fn after_the_region_records_every_position_is_held_or_recorded(
-        spots in damage(), w in whole_file(), cut in cut(), prior in prior(),
-    ) {
-        let s = generated(&spots, w, cut, prior);
-        let bytes = s.r.bytes();
-        let kept = scan(&bytes, &ID, ScanLimit::End).unwrap().batches;
-        let c = s.catalogue();
-        for p in 1..=12u64 {
-            let held = kept.iter().any(|b| {
-                (b.commit.first_sequence..=b.commit.last_sequence).contains(&p)
-            });
-            proptest::prop_assert!(held || names_position(&c, p), "position {}", p);
-        }
-        let mut at = HEADER_LEN as u64;
-        let end = s.r.seal.min(bytes.len() as u64);
-        for (a, z) in kept.iter().map(|b| (b.offset, b.end())).chain([(end, end)]) {
-            if at < a {
-                proptest::prop_assert!(names_bytes(&c, at, a), "bytes {}..{}", at, a);
-            }
-            at = z;
-        }
-        if kept.len() == 3 {
-            proptest::prop_assert_eq!(s.losses().len(), usize::from(prior.is_some()));
-        }
-    }
-
-    /// The rebuilt file's regions pass the job's admission, so the rebuild ends.
-    #[test]
-    fn after_the_region_records_the_plan_is_admitted(
-        spots in damage(), w in whole_file(), cut in cut(), prior in prior(),
-    ) {
-        let s = generated(&spots, w, cut, prior);
-        let old = s.r.bytes();
-        let kept = scan(&old, &ID, ScanLimit::End).unwrap().batches.len();
-        match plan(&old, &ID, &HashMap::new()) {
-            Err(PlanError::Header) => proptest::prop_assert!(w.1),
-            Err(PlanError::NoBatch) => proptest::prop_assert_eq!(kept, 0),
-            Err(e) => proptest::prop_assert!(false, "{}", e),
-            Ok(p) => {
-                let new = p.bytes(&old);
-                let regions = scan(&new, &ID, ScanLimit::End).unwrap().regions;
-                let seal = (p.summary.first_sequence, p.summary.last_sequence, p.summary.entry_count);
-                let gaps = Gaps::of(&s.catalogue(), 1, SEG);
-                proptest::prop_assert!(gaps.admit(SEG, &regions, seal).is_ok(), "{:?}", regions);
-            }
-        }
-    }
-}
-
-fn names_position(c: &Catalogue, p: u64) -> bool {
-    c.losses()
-        .filter(|l| l.log_spans.iter().any(|x| x.0 == SEG))
-        .filter_map(|l| l.log.as_ref())
-        .any(|l| (l.first.1..=l.last.1).contains(&p))
-}
-
-fn names_bytes(c: &Catalogue, start: u64, end: u64) -> bool {
-    let mut r = crate::durable::loss::Regions::default();
-    for &(f, o, n) in c.losses().flat_map(|l| &l.log_spans) {
-        r.insert(f, o, o + n);
-    }
-    r.covers(SEG, start, end)
 }

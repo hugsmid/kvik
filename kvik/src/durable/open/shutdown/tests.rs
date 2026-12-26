@@ -173,7 +173,7 @@ fn a_deliverer_once_closed_writes_no_cursor_file_at_a_confirmation_nor_at_a_late
     r.w.shutdown().unwrap();
     let written = r.cursor();
     let hub = r.w.hub.as_ref().unwrap();
-    hub.run(|d, c| d.confirm("c", id, c)).unwrap().unwrap();
+    hub.confirm("c", id, || Ok(())).unwrap().unwrap();
     assert_eq!(r.cursor(), written);
     r.clock.advance(Duration::from_secs(3_600));
     r.w.tick();
@@ -299,4 +299,45 @@ fn a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_write
     assert_eq!(r.cursor(), confirmed);
     second.shutdown().unwrap();
     r.nothing_comes_again();
+}
+
+#[test]
+fn a_shutdown_waits_for_a_cursor_write_in_progress_before_it_releases_the_lock() {
+    for faulted in [false, true] {
+        let r = rig(&format!("write-in-progress-{faulted}"));
+        let id = r.deliver(20.0);
+        let writing = Gate::new(&r.config.dir, Point::CursorWrite);
+        let confirmer = std::thread::spawn({
+            let w = r.w.clone();
+            move || w.confirm("c", id)
+        });
+        writing.reached();
+        if faulted {
+            r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
+            let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
+            assert!(block_on(r.s.emit(&[reading])).is_err());
+        }
+        let before = r.cursor();
+        let (tx, stopped) = std::sync::mpsc::channel();
+        let stopper = std::thread::spawn({
+            let w = r.w.clone();
+            move || tx.send(w.shutdown().is_err()).unwrap()
+        });
+        let early = stopped.recv_timeout(Duration::from_millis(200));
+        let second = Writer::open(&r.config);
+        let meanwhile = r.cursor();
+        writing.release();
+        assert!(early.is_err(), "faulted {faulted}: the shutdown returned");
+        assert!(
+            matches!(second, Err(OpenError::Locked)),
+            "faulted {faulted}: opened while a cursor file is written: {:?}",
+            second.err()
+        );
+        assert_eq!(meanwhile, before);
+        confirmer.join().unwrap().unwrap();
+        stopper.join().unwrap();
+        assert_eq!(stopped.recv().unwrap(), faulted);
+        assert_ne!(r.cursor(), before);
+        Writer::open(&r.config).unwrap().shutdown().unwrap();
+    }
 }

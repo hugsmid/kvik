@@ -9,6 +9,7 @@ use kvik_log::manifest::LossCause;
 use kvik_log::store::{NewStore, StoreDir};
 use kvik_log::writer::{Clock, Log, LogWriter, SystemClock, WriterConfig};
 
+use super::opening::kept_resets;
 use super::*;
 
 #[derive(Debug, Default)]
@@ -292,6 +293,7 @@ mod bounded {
         let region = || ReadEvent::Corruption {
             file_id: 1,
             generation: 0,
+            earlier: false,
             through: None,
             region: InvalidRegion {
                 start: 64,
@@ -333,6 +335,8 @@ mod bounded {
         let clocks = Clocks::new(env.clock.clone());
         let ctx = Ctx {
             watch: None,
+            bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -343,7 +347,7 @@ mod bounded {
         let late: Vec<(Option<u64>, bool)> = d
             .facts_between(LogPos::default(), next(d.head), &ctx)
             .unwrap()
-            .0
+            .facts
             .into_iter()
             .filter(|(s, _, _)| s.row.series_id == 2 && s.row.t == T0 + 10 * S)
             .map(|(s, o, u)| {
@@ -415,6 +419,8 @@ mod bounded {
         let now = T0 + 100 * S;
         let ctx = Ctx {
             watch: None,
+            bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -463,6 +469,8 @@ mod bounded {
         let now = T0 + 7_300 * S;
         d.pump(&Ctx {
             watch: None,
+            bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -535,6 +543,8 @@ mod bounded {
         let now = T0 + 7_200 * S;
         let ctx = Ctx {
             watch: None,
+            bound: None,
+            fault: None,
             env: &env,
             dir: Path::new(dir),
             clocks: &clocks,
@@ -1072,6 +1082,8 @@ impl Deliverer {
         let clocks = Clocks::new(env.clock.clone());
         let ctx = Ctx {
             watch: None,
+            bound: None,
+            fault: None,
             env,
             dir,
             clocks: &clocks,
@@ -1080,7 +1092,7 @@ impl Deliverer {
             mono: 0,
         };
         self.facts_between(at, next(self.head), &ctx)
-            .map(|(v, _)| v.into_iter().map(|(s, _, _)| s).collect())
+            .map(|r| r.facts.into_iter().map(|(s, _, _)| s).collect())
             .map_err(|e| format!("{e:?}"))
     }
 }

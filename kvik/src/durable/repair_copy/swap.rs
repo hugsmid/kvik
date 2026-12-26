@@ -106,6 +106,7 @@ impl Repairer {
                 self.answered(f);
                 match self.write_copy(&desc, &bytes) {
                     Ok(Written::Whole(tmp)) => {
+                        let newest = self.made.newest(&desc, &bytes[..]).ok().map(Arc::new);
                         self.tries(f, |t| {
                             t.failures = 0;
                             t.swap_at = now;
@@ -114,6 +115,7 @@ impl Repairer {
                                 epoch,
                                 path: tmp_path(&self.dir, &desc),
                                 tmp,
+                                newest,
                             });
                         });
                         CopyStep::Fetched { file: f }
@@ -302,6 +304,9 @@ impl Repairer {
         {
             return Swap::Refused(format!("the manifest cannot list the file again: {e}"));
         }
+        if lost.is_some() && p.newest.is_none() {
+            return Swap::Refused("the copy's index is not valid".into());
+        }
         if lost.is_some() && voided.is_none() {
             return Swap::Void;
         }
@@ -334,8 +339,8 @@ impl Repairer {
         if let Err(e) = fs.sync_dir(&data) {
             return restart("the copy's name could not be synced", e.to_string());
         }
-        let recorded = match voided.filter(|_| lost.is_some()) {
-            Some(v) => lost::list_again(&mut d, &self.latch, v, &desc, p.epoch, wall),
+        let recorded = match voided.filter(|_| lost.is_some()).zip(p.newest.clone()) {
+            Some((v, n)) => lost::list_again(&mut d, &self.latch, v, (&desc, n), p.epoch, wall),
             None => d.append(clearing(f, p.epoch, OUTCOME_FROM_COPY), wall),
         };
         let epoch = match recorded {

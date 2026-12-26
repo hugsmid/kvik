@@ -2,6 +2,7 @@
 
 use super::continuity::record_released;
 use super::parts_and_lookup::{fact, names, reader, store};
+use super::spans_lookup::replaced::drop_last_of;
 use super::spans_lookup::{Seen, Watching};
 use super::*;
 use crate::name::SegmentName;
@@ -318,4 +319,126 @@ fn a_segment_that_left_past_a_far_gap_is_judged_by_a_summary_from_below_it() {
             Err(e) => panic!("{took} {released}: {e:?}"),
         }
     }
+}
+
+fn path(n: SegmentName) -> std::path::PathBuf {
+    Path::new("s").join(LOG_DIR).join(n.to_string())
+}
+
+/// `n`, open or sealed since, under its name now.
+fn now(fs: &MemFs, n: SegmentName) -> SegmentName {
+    *names(fs).iter().find(|x| x.file_id == n.file_id).unwrap()
+}
+
+/// A reader of `fs` that counts the names it opens.
+fn counting(fs: &Arc<MemFs>, id: u8) -> (LogReader, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
+    let watching = Arc::new(Watching {
+        inner: fs.clone(),
+        seen: seen.clone(),
+    });
+    let clock = Arc::new(SystemClock::default());
+    let cfg = ReaderConfig::new("s", watching, clock, Some([2; 16]), [id; 16]);
+    (LogReader::open(cfg).unwrap(), seen)
+}
+
+/// Whether a lookup of the whole of series 4 is complete, and how many facts it finds.
+fn series_4(r: &mut LogReader) -> (bool, usize) {
+    let all = [Wanted {
+        series_id: 4,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let got = r.lookup(&all, &|_, _, _| false).unwrap();
+    (got.complete[0], got.facts.len())
+}
+
+/// Each name looked for is opened under two names.
+const NAMES: u64 = 2 * MAX_PROBES;
+
+/// Above its last batch the segment below the gap does not read, or the one above the gap nowhere.
+#[test]
+fn damage_beside_a_far_gap_is_judged_without_looking_for_each_name() {
+    for above_gap in [false, true] {
+        let (fs, log) = store(60);
+        log.shutdown().unwrap();
+        let last = *names(&fs).last().unwrap();
+        let burnt = SegmentName {
+            file_id: last.file_id + 4 * GAP,
+            sealed: false,
+            ..last
+        };
+        fs.open(&path(burnt), crate::fs::OpenMode::CreateNew)
+            .unwrap();
+        let log = restarted(&fs);
+        put_in(&log, 60..180);
+        log.shutdown().unwrap();
+        let all = names(&fs);
+        let next = all.iter().position(|n| n.file_id > last.file_id).unwrap();
+        let of = all[if above_gap { next } else { next - 1 }];
+        let len = fs.read(&path(of)).unwrap().len();
+        let cut = if above_gap { len } else { 6_000 };
+        fs.poke(&path(of), len - cut, &vec![0xff; cut]);
+
+        let (mut r, seen) = counting(&fs, 80);
+        let u = r.refresh().unwrap();
+        let lost = |e: &&ReadEvent| matches!(e, ReadEvent::Corruption { .. });
+        assert_eq!(u.events.iter().filter(lost).count(), 1, "{above_gap}");
+        let (opens, _, _) = seen.take();
+        assert!(opens < NAMES + 200, "{above_gap}: {opens} opens to read on");
+        let mut first = None;
+        for k in 0..3 {
+            let got = series_4(&mut r);
+            assert!(!got.0);
+            assert_eq!(*first.get_or_insert(got), got);
+            let (opens, _, _) = seen.take();
+            let bound = if k == 0 { NAMES } else { 0 } + 200;
+            assert!(opens < bound, "{above_gap}: {opens} opens at lookup {k}");
+        }
+        assert_eq!(first, Some(series_4(&mut reader(&fs, 81))));
+    }
+}
+
+/// Absent, it and the gap above it are one run of names, which a reader does not look for again one by one.
+#[test]
+fn a_segment_put_back_between_a_damaged_one_and_a_far_gap_is_found_by_a_reader_that_missed_it() {
+    let f = far();
+    let below = now(&f.fs, f.below);
+    let all = names(&f.fs);
+    let damaged = path(all[all.iter().position(|n| *n == below).unwrap() - 1]);
+    let len = f.fs.read(&damaged).unwrap().len();
+    f.fs.poke(&damaged, len - 4, &[0xff; 4]);
+    let (mut r, seen) = counting(&f.fs, 82);
+    let whole = series_4(&mut r);
+    assert!(whole.0);
+    let bytes = f.fs.read(&path(below)).unwrap();
+    f.fs.remove_file(&path(below)).unwrap();
+    for _ in 0..2 {
+        assert!(!series_4(&mut r).0);
+    }
+    assert!(r.gone.holds(below.generation, below.file_id));
+    seen.take();
+    assert!(!series_4(&mut r).0);
+    let (opens, _, _) = seen.take();
+    assert!(opens < 200, "{opens} opens");
+    let back = f.fs.open(&path(below), crate::fs::OpenMode::CreateNew);
+    back.unwrap().write_at(&bytes, 0).unwrap();
+    assert_eq!(series_4(&mut r), whole);
+    assert_eq!(series_4(&mut reader(&f.fs, 83)), whole);
+}
+
+#[test]
+fn the_new_end_of_a_segment_replaced_below_a_far_gap_is_judged_without_looking_for_each_name() {
+    let f = far();
+    let (mut r, seen) = counting(&f.fs, 84);
+    r.probe_limit = 64;
+    let whole = series_4(&mut r);
+    assert!(whole.0);
+    let below = now(&f.fs, f.below);
+    drop_last_of(&f.fs, &path(below), below);
+    seen.take();
+    let got = series_4(&mut r);
+    assert!(!got.0 && got.1 < whole.1, "{got:?}");
+    let (opens, _, _) = seen.take();
+    assert!(opens < 400, "{opens} opens");
 }

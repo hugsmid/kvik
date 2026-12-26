@@ -383,3 +383,56 @@ fn the_history_that_answered_a_day_from_a_lost_fact_equals_the_fact_index() {
     assert!(check(&rig, 6).unwrap() > 0);
     rig.shut();
 }
+
+/// A recorded history in which reader 0 counted one fact more than the fact index over a calendar day, as in Q-12906. No
+/// replay of it has met the fault again: `tree/loss_tests.rs` pins the cause of Q-12906.
+#[test]
+fn a_day_read_after_a_restart_and_a_lost_batch_equals_the_fact_index() {
+    let _chunks = ChunkOverride::set(3);
+    let mut rig = before_summer_time();
+    let e = |rig: &mut Rig, r: &[(usize, i64, u8, u8, u64)], v| emit(rig, r, v);
+    e(
+        &mut rig,
+        &[
+            (8, -257, 51, 90, 2),
+            (7, 88, 145, 172, 0),
+            (5, -266, 89, 43, 1),
+        ],
+        false,
+    );
+    rig.step(&Step::Advance(217)).unwrap();
+    rig.step(&Step::Restart).unwrap();
+    e(&mut rig, &[(2, 90, 211, 2, 2)], true);
+    rig.step(&Step::Damage(22914, false)).unwrap();
+    assert!(rig.faulted, "a batch was damaged");
+    rig.step(&Step::Advance(147)).unwrap();
+    assert!(check(&rig, 6).unwrap() > 0);
+    e(
+        &mut rig,
+        &[
+            (0, -4, 123, 120, 0),
+            (2, -34, 76, 139, 1),
+            (0, -60, 137, 225, 1),
+            (0, 30, 41, 249, 0),
+            (4, -249, 126, 74, 2),
+            (7, -27, 98, 219, 1),
+        ],
+        false,
+    );
+    rig.step(&Step::Advance(113)).unwrap();
+    rig.step(&Step::Advance(218)).unwrap();
+    e(
+        &mut rig,
+        &[
+            (5, 58, 170, 10, 2),
+            (8, -150, 123, 234, 0),
+            (7, 0, 154, 158, 1),
+            (0, -192, 27, 41, 0),
+            (0, 4, 157, 84, 2),
+            (2, -30, 96, 247, 1),
+        ],
+        true,
+    );
+    assert!(check(&rig, 6).unwrap() > 0);
+    rig.shut();
+}

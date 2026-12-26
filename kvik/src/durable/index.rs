@@ -52,6 +52,8 @@ pub(crate) struct Index {
     commits: PMap<LogPos, i64>,
     /// The first position, by the last, of each batch that does not follow the one taken before it.
     after_gap: BTreeMap<LogPos, LogPos>,
+    /// The first position of the first batch kept.
+    first: Option<LogPos>,
     finder: Finder,
     /// Facts are not kept, only each series' [`Summary`] (roadmap 11.0: the writer's start and the deliverer need the
     /// registry and the commit times, not the facts).
@@ -60,6 +62,8 @@ pub(crate) struct Index {
     /// A void or a loss removed facts the summaries counted: they are rebuilt by
     /// [`read_summary`](super::summary::read_summary) before they are used (Q-930).
     stale: bool,
+    /// [`Index::restore_below`] was called.
+    took_below: bool,
     /// Told of every batch taken and every void, for the series directory (`format.md` A.18).
     fold: Option<std::sync::Arc<super::derived::SeriesFold>>,
 }
@@ -231,6 +235,7 @@ impl Index {
         &mut self,
         rows: impl IntoIterator<Item = (LogPos, i64, Entry)>,
     ) -> bool {
+        self.took_below = true;
         let mut added = false;
         for (p, t, e) in rows {
             if !e.is_label() && self.entries.get(&p).is_none() {
@@ -248,6 +253,16 @@ impl Index {
         registry.note_fact(self.registry.highest());
         self.registry = registry;
         true
+    }
+
+    /// Whether [`Index::restore_below`] was called, with entries to add or none.
+    pub(crate) fn took_below(&self) -> bool {
+        self.took_below
+    }
+
+    /// Whether it holds the registry entry at `p`.
+    pub(crate) fn has_entry(&self, p: LogPos) -> bool {
+        self.entries.get(&p).is_some()
     }
 
     /// An index that keeps no facts: [`Index::series_facts`] and the calls on facts see none.
@@ -317,6 +332,7 @@ impl Index {
 
     /// Applies one batch a refresh found.
     pub(crate) fn batch(&mut self, b: &ReadBatch) {
+        self.first.get_or_insert(b.first);
         let mut sequence = b.first.sequence;
         for item in &b.content.items {
             let p = LogPos {
@@ -352,7 +368,7 @@ impl Index {
             sequence += item.sequences();
         }
         let follows = self.commits.last().is_some_and(|(p, _)| {
-            (p.generation, p.sequence + 1) == (b.first.generation, b.first.sequence)
+            (p.generation, p.sequence.saturating_add(1)) == (b.first.generation, b.first.sequence)
         });
         if follows {
             self.after_gap.remove(&b.last);
@@ -375,6 +391,7 @@ impl Index {
         let taken = self.commits.len();
         self.commits.retain(|p, _| keep(p));
         self.after_gap.retain(|p, _| keep(p));
+        self.first = self.first.filter(keep);
         self.stale |= self.no_facts && self.commits.len() != taken;
         if self
             .facts
@@ -416,6 +433,11 @@ impl Index {
     /// The registry of the kept log.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// The first position of the batches taken.
+    pub(crate) fn first(&self) -> Option<LogPos> {
+        self.first
     }
 
     /// The registry file's content for the kept log up to `through` (`format.md` A.16), with the id floor `floor`
@@ -528,25 +550,53 @@ impl Index {
         self.commit_at(at).unwrap_or_default()
     }
 
-    /// The commit time of the batch that holds `p`, or `None` where no batch taken does (released, lost or below a
-    /// seed).
-    pub(crate) fn commit_time_at(&self, p: LogPos) -> Option<i64> {
+    /// The commit time of the first batch that ends above `p`; `None` where the first one taken does not follow `p`
+    /// directly, as one between is lost, released or below a seed (Q-13233).
+    pub(crate) fn commit_time_after(&self, p: LogPos) -> Option<i64> {
         let (last, t) = self
             .commits
-            .range(Bound::Included(&p), Bound::Unbounded)
+            .range(Bound::Excluded(&p), Bound::Unbounded)
             .next()?;
-        self.after_gap
-            .get(last)
-            .is_none_or(|first| *first <= p)
-            .then_some(*t)
+        let follows = self.after_gap.get(last).is_none_or(|first| {
+            let ends_there = || {
+                let mut before = self.commits.range(Bound::Unbounded, Bound::Included(&p));
+                before.next_back().is_some_and(|(q, _)| *q == p)
+            };
+            let next = (p.generation, p.sequence.saturating_add(1));
+            // A generation in between may have been released or lost whole.
+            let adjacent = p.generation.checked_add(1) == Some(first.generation);
+            (first.generation, first.sequence) <= next
+                || (adjacent && first.sequence == 1 && ends_there())
+        });
+        follows.then_some(*t)
     }
 
-    /// The commit time of the first batch kept that ends at or after `p`.
+    /// The commit time of the batch holding `p`, right only at or above the lowest batch held: below it, and in a gap,
+    /// the answer is the next batch's.
     pub(crate) fn commit_time_of(&self, p: LogPos) -> Option<i64> {
         self.commits
             .range(std::ops::Bound::Included(&p), std::ops::Bound::Unbounded)
             .next()
             .map(|(_, t)| *t)
+    }
+
+    /// Takes the last position and commit time of batches below those held, leaving no gap up to them.
+    pub(crate) fn take_commits(&mut self, batches: impl IntoIterator<Item = (LogPos, i64)>) {
+        for (last, t) in batches {
+            self.commits.insert(last, t);
+        }
+    }
+
+    /// The last position of each batch held that ends from `from` to `to`, both included.
+    pub(crate) fn batch_ends(&self, from: LogPos, to: LogPos) -> impl Iterator<Item = LogPos> {
+        self.commits
+            .range(Bound::Included(&from), Bound::Included(&to))
+            .map(|(p, _)| *p)
+    }
+
+    /// The receive time of the batch of the registry entry at `p`, which is its commit time.
+    pub(crate) fn entry_time(&self, p: LogPos) -> Option<i64> {
+        self.entries.get(&p).map(|(t, _)| *t)
     }
 
     /// [`Index::position_at`] among the batches taken, `None` when none qualifies.

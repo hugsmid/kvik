@@ -85,11 +85,7 @@ impl LogReader {
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, mark.generation)?;
                 out.complete = false;
                 return Ok(out);
             }
@@ -101,8 +97,9 @@ impl LogReader {
         if self.caches.keep_listed(&listed) {
             let gone = self.caches.stood_beside(&listed);
             let gone = self.unrecorded(gone, mark.generation);
+            let gone = self.unlost(gone, mark.segment());
             if !gone.is_empty() {
-                self.unreleased(gone, mark.generation);
+                self.unserved(&gone, mark.generation);
                 out.complete = false;
                 return Ok(out);
             }
@@ -121,7 +118,7 @@ impl LogReader {
                 }
                 Said::Later => {}
                 Said::Unread => {
-                    self.released_under(name)?;
+                    self.released_under(name, mark.segment())?;
                     out.complete = false;
                     return Ok(out);
                 }
@@ -170,6 +167,7 @@ impl LogReader {
             generation: mark.generation,
             last_sequence: mark.last_sequence,
             mark_file: mark.file_id,
+            planned_end: None,
             lost: asked.lost,
             budget: &Budget::new(0),
             above: None,
@@ -180,7 +178,7 @@ impl LogReader {
         let found = self.caches.last_committed(name.file_id, at, &query);
         self.caches.trim();
         Ok(match found {
-            _ if !read => Said::Unread,
+            _ if !read.whole => Said::Unread,
             Some(p) => Said::Found(p),
             None => Said::Later,
         })

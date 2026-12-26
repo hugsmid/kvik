@@ -3,8 +3,17 @@
 
 use super::*;
 
+/// How far [`scan_new`] came.
+pub(super) enum Reached {
+    /// Not to the limit.
+    Short,
+    Limit,
+    /// To the end of a segment whose seal does not read: what follows its last batch.
+    Unsealed(Unsealed),
+}
+
 /// Scans what follows the map's resume point up to the limit, a part at a time, adding batches and regions to the
-/// map and the wanted facts to `facts`; whether it reached the limit, or `None` if the segment could not be read. A
+/// map and the wanted facts to `facts`; how far it came, or `None` if the segment could not be read. A
 /// part ends at [`PIECE`] bytes past where it starts; a region running to a part's end that may be a batch cut by it
 /// is read again in a longer part.
 #[allow(clippy::too_many_arguments)]
@@ -18,7 +27,7 @@ pub(super) fn scan_new(
     map: &mut SegmentMap,
     first: usize,
     facts: &mut Vec<FoundFact>,
-) -> Option<bool> {
+) -> Option<Reached> {
     let mut from = map.resume.unwrap_or(Resume {
         offset: HEADER_LEN as u64,
         last_sequence: None,
@@ -36,19 +45,19 @@ pub(super) fn scan_new(
             .min(len);
         let last = to >= len;
         if !last && from.offset >= to {
-            return Some(false);
+            return Some(Reached::Short);
         }
         let lim = if last { limit } else { ScanLimit::Mark(to) };
         if let ScanLimit::Mark(m) = lim
             && from.offset <= m
         {
             match take_complete(f, id, header, from, m, query, map, first, facts)? {
-                Taken::Stopped => return Some(false),
+                Taken::Stopped => return Some(Reached::Short),
                 Taken::To(p) if p.offset == m => {
                     from = p;
                     if last {
                         map.resume = Some(from);
-                        return Some(true);
+                        return Some(Reached::Limit);
                     }
                     piece = part_bytes;
                     continue;
@@ -92,7 +101,7 @@ pub(super) fn scan_new(
                 Found::Region(r) => held = Some((r, after)),
                 Found::Batch(b) => {
                     if take_found(&b, before, after, query, map, first, facts) {
-                        return Some(false);
+                        return Some(Reached::Short);
                     }
                 }
             }
@@ -106,10 +115,17 @@ pub(super) fn scan_new(
         if let Some((r, at)) = held.filter(|_| !cut) {
             map.regions.push((r.start, r.end));
             map.resume = Some(at);
+            if last && r.first_sequence_after.is_none() {
+                map.to_mark = Some(ToMark {
+                    file_id: id.file_id,
+                    before: r.last_sequence_before,
+                    last: query.last_sequence,
+                });
+            }
         }
         if last && !cut {
             map.resume = Some(end);
-            return Some(true);
+            return Some(Unsealed::of(&scanner).map_or(Reached::Limit, Reached::Unsealed));
         }
         from = map.resume.unwrap_or(from);
         piece = part_bytes;
@@ -140,7 +156,7 @@ fn take_complete(
 ) -> Option<Taken> {
     let mut buf = buffer(usize::try_from(limit - from.offset).ok()?);
     let got = read_at_full(f, &mut buf, from.offset).ok()?;
-    buf[got..].fill(0);
+    buf.truncate(got);
     let base = from.offset;
     let header_first = match header {
         HeaderState::Valid(h) => h.base_sequence,

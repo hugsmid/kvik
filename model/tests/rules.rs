@@ -729,6 +729,54 @@ fn s4_overflow_catch_up_resumes_after_last_enqueued() {
     assert_eq!(ps, vec![2, 3, 4, 5, 6], "no repeats, in order");
 }
 
+/// §4 Consumer state: deliveries taken and not confirmed never outnumber what the queue holds, however many are
+/// asked for; a confirmation frees room for as many as it covers.
+#[test]
+fn a_consumer_receives_at_most_its_queue_of_unconfirmed_deliveries() {
+    let c = ConsumerId(1);
+    let consumer = ConsumerDecl {
+        id: c,
+        selection: Selection::All,
+        capacity: 4,
+    };
+    let mut m = Model::new(Config::default(), vec![consumer], T0 + HOUR);
+    let s = m
+        .define_with(
+            "vehicle/7/speed",
+            Kind::Gauge,
+            ValueType::Number,
+            "km/h",
+            SECOND,
+            SeriesOptions::expected(SECOND),
+        )
+        .unwrap();
+    let mut got = Vec::new();
+    for i in 0..8 {
+        m.ingest(vec![Reading::num(s, T0 + i * SECOND, i as f64)])
+            .unwrap();
+        m.catch_up(c, usize::MAX).unwrap();
+        got.extend(m.poll(c, 3).unwrap());
+    }
+    assert_eq!(got.len(), 4);
+    let mut take = |confirmed: usize| {
+        m.confirm(c, got[confirmed].position).unwrap();
+        let mut n = 0;
+        loop {
+            m.catch_up(c, usize::MAX).unwrap();
+            let more = m.poll(c, usize::MAX).unwrap();
+            if more.is_empty() {
+                break n;
+            }
+            n += more.len();
+            got.extend(more);
+        }
+    };
+    assert_eq!(take(0), 1);
+    assert_eq!(take(4), 3);
+    let ps = seqs(got.iter().map(|d| d.position));
+    assert!(ps.windows(2).all(|w| w[1] == w[0] + 1), "{ps:?}");
+}
+
 /// §5.2: coverage applies to every kind, text included.
 #[test]
 fn s5_2_text_nodes_carry_coverage() {
@@ -1433,8 +1481,8 @@ fn s3_damaged_and_complete_batches_beyond_a_same_boot_mark_are_one_reset() {
 }
 
 /// §4 Resync: a cursor older than the oldest local log segment receives one
-/// `resync` carrying `forget_above` = the cursor, which covers the reset
-/// points it passes over; nothing further is delivered until it is confirmed.
+/// `resync` carrying the lowest `forget_above` of the reset points it passes
+/// over (Q-10448); nothing further is delivered until it is confirmed.
 #[test]
 fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     let (mut m, s) = consumer_model();
@@ -1444,7 +1492,8 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     m.ingest(vec![Reading::num(s, T0 + 1, 2.0)]).unwrap();
     m.power_loss();
     m.restart();
-    assert!(m.reset_points().iter().any(|r| r.id > cursor));
+    let reset = m.reset_points()[0];
+    assert!(reset.id > cursor);
     m.ingest(vec![Reading::num(s, T0 + 2, 3.0)]).unwrap();
     m.seal_active();
     m.advance(91 * DAY);
@@ -1453,21 +1502,59 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
         "segments left hot"
     );
     m.reconnect(C).unwrap();
+    m.catch_up(C, 100).unwrap();
     let live = m
         .ingest(vec![Reading::num(s, T0 + 3, 4.0)])
         .unwrap()
         .positions[0];
-    m.catch_up(C, 100).unwrap();
     let got = m.receive(C, 100).unwrap();
     assert_eq!(got.len(), 1, "the resync alone");
     let r = got[0].resync().unwrap();
-    assert_eq!(r.forget_above, Some(cursor));
+    assert_eq!(r.forget_above, Some(reset.forget_above));
     assert!(r.replaced.is_some());
     assert_eq!(r.cause, kvik_model::engine::ResyncCause::CursorBehindLog);
     m.confirm(C, got[0].position).unwrap();
     m.catch_up(C, 100).unwrap();
     let after: Vec<Position> = m.poll(C, 100).unwrap().iter().map(|d| d.position).collect();
     assert_eq!(after, vec![live]);
+}
+
+/// §4 Resync: a reset point a paused catch-up has passed but not sent is
+/// carried by the `resync` sent when the entries after it are released.
+#[test]
+fn s4_resync_behind_the_log_carries_a_reset_point_passed_and_not_sent() {
+    let (mut m, s) = consumer_model();
+    m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
+    m.drain().unwrap();
+    m.ingest(vec![Reading::num(s, T0 + 1, 2.0)]).unwrap();
+    m.power_loss();
+    m.restart();
+    let reset = m.reset_points()[0];
+    m.define(
+        "site/pump-9/flow",
+        Kind::Gauge,
+        ValueType::Number,
+        "l/min",
+        10 * SECOND,
+    )
+    .unwrap();
+    m.ingest(vec![Reading::num(s, T0 + 2, 3.0)]).unwrap();
+    m.reconnect(C).unwrap();
+    m.catch_up(C, 2).unwrap();
+    assert!(m.in_catch_up(C));
+    assert_eq!(labels(&m.receive(C, 100).unwrap()), ["R3"]);
+    m.seal_active();
+    m.advance(91 * DAY);
+    assert!(
+        !move_to_cold_and_take_it_away(&mut m).is_empty(),
+        "segments left hot"
+    );
+    m.catch_up(C, 100).unwrap();
+    let got = m.receive(C, 100).unwrap();
+    assert_eq!(got.len(), 1, "the resync alone");
+    let r = got[0].resync().unwrap();
+    assert_eq!(r.cause, kvik_model::engine::ResyncCause::CursorBehindLog);
+    assert_eq!(r.forget_above, Some(reset.forget_above));
 }
 
 /// §3 Recovery rule 3: a start whose own sync fails delivers nothing, not even
@@ -3342,14 +3429,124 @@ fn s4_overflow_catch_up_with_conditions_and_route_changes() {
     );
 }
 
+/// Positions of the entries in log segments on no local tier.
+fn away_entries(m: &Model) -> impl Iterator<Item = Position> + '_ {
+    use kvik_model::engine::{FileClass, Locality};
+    m.disk
+        .published()
+        .into_iter()
+        .filter(|f| {
+            m.disk.files[f].class == FileClass::Segment
+                && m.disk.locality(*f) != Locality::Hot
+                && (!m.disk.on_cold(*f) || m.disk.quarantined.contains(f))
+        })
+        .flat_map(|f| m.disk.files[&f].entries().map(|e| e.position))
+}
+
+/// `away` holds each position that was in no local log segment after some step of the history: a cold tier may be back
+/// at its end.
+fn facts_without_gaps(
+    m: &Model,
+    away: &BTreeSet<Position>,
+) -> Result<(), proptest::test_runner::TestCaseError> {
+    let dur = durable(m);
+    for d in delivery_consumers() {
+        let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
+        for o in m.observed.get(&d.id).into_iter().flatten() {
+            by_session.entry(o.session).or_default().push(o.position);
+        }
+        for (s, ps) in by_session {
+            let replaced: Vec<(Position, Position)> = m
+                .received
+                .get(&d.id)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.session == s)
+                .filter_map(|r| r.delivery.resync()?.replaced)
+                .collect();
+            for (after, _) in &replaced {
+                proptest::prop_assert!(
+                    away.contains(&after.next()),
+                    "consumer {} session {}: the entry after {:?} never left the local log",
+                    d.id.0,
+                    s,
+                    after
+                );
+            }
+            let (first, last) = (ps[0], ps[ps.len() - 1]);
+            let want: Vec<Position> = dur
+                .range(first..=last)
+                .filter(|(p, f)| routed_at(m, &d, **p, f.series))
+                .map(|(p, _)| *p)
+                .filter(|p| !replaced.iter().any(|(after, to)| after < p && p <= to))
+                .collect();
+            proptest::prop_assert_eq!(&ps, &want, "consumer {} session {}", d.id.0, s);
+        }
+    }
+    Ok(())
+}
+
+/// §4 Resync, §8 Behind consumers: an overflowed consumer whose catch-up needs a released position is sent one resync
+/// naming what it replaces, then the facts after it.
+#[test]
+fn s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces() {
+    let put = |series, value| DOp::Put {
+        series,
+        value,
+        fault: None,
+    };
+    let ops = [
+        DOp::Put {
+            series: 0,
+            value: 0.0,
+            fault: Some(Fault::Crash(CrashPoint::AfterSync)),
+        },
+        put(0, 60.0),
+        put(0, 10.0),
+        put(1, 0.0),
+        put(0, 0.0),
+        DOp::Receive { c: 1, n: 3 },
+        put(0, 45.0),
+        DOp::Advance(7_862_400_000_000_000),
+        DOp::Upload,
+        DOp::MoveOffMachine,
+        DOp::Receive { c: 1, n: 1 },
+        put(0, 0.0),
+    ];
+    let (m, away) = delivery_history_away(&ops).unwrap();
+    let replaced: Vec<_> = m.received[&ConsumerId(1)]
+        .iter()
+        .filter_map(|r| r.delivery.resync())
+        .filter(|r| r.cause == kvik_model::engine::ResyncCause::CursorBehindLog)
+        .map(|r| (r.replaced, r.forget_above))
+        .collect();
+    let at = |sequence| Position {
+        generation: 0,
+        sequence,
+    };
+    // Its reset point was passed before, so there is nothing to forget (Q-12806).
+    assert_eq!(replaced, [(Some((at(6), at(9))), None)]);
+    facts_without_gaps(&m, &away).unwrap();
+}
+
 fn delivery_history(ops: &[DOp]) -> Result<Model, proptest::test_runner::TestCaseError> {
+    delivery_history_away(ops).map(|(m, _)| m)
+}
+
+/// The history, and every position [`away_entries`] gave after one of its steps.
+fn delivery_history_away(
+    ops: &[DOp],
+) -> Result<(Model, BTreeSet<Position>), proptest::test_runner::TestCaseError> {
     let (mut m, ids) = delivery_machine();
+    let mut away = BTreeSet::new();
     for op in ops {
         apply_delivery(&mut m, &ids, op).map_err(proptest::test_runner::TestCaseError::fail)?;
+        away.extend(away_entries(&m));
     }
     settle(&mut m);
     m.drain().unwrap();
-    Ok(m)
+    away.extend(away_entries(&m));
+    Ok((m, away))
 }
 
 proptest::proptest! {
@@ -3408,28 +3605,16 @@ proptest::proptest! {
     /// §4 Overflow and row 14: catch-up resumes "after the last position
     /// already enqueued for it in the current session … no gap, no repeat":
     /// within a session, the facts delivered are exactly the routed durable
-    /// positions between the first and the last one delivered.
+    /// positions between the first and the last one delivered, less the spans
+    /// the session's resyncs name as replaced (§8 Behind consumers). A span
+    /// may be named only where the entry needed next, a fact or not, is in no
+    /// local log segment.
     #[test]
     fn s4_no_gap_no_repeat_within_a_session(
         ops in proptest::collection::vec(arb_delivery_op(), 1..100)
     ) {
-        let m = delivery_history(&ops)?;
-        let dur = durable(&m);
-        for d in delivery_consumers() {
-            let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
-            for o in m.observed.get(&d.id).into_iter().flatten() {
-                by_session.entry(o.session).or_default().push(o.position);
-            }
-            for (s, ps) in by_session {
-                let (first, last) = (ps[0], ps[ps.len() - 1]);
-                let want: Vec<Position> = dur
-                    .range(first..=last)
-                    .filter(|(p, f)| routed_at(&m, &d, **p, f.series))
-                    .map(|(p, _)| *p)
-                    .collect();
-                proptest::prop_assert_eq!(&ps, &want, "consumer {} session {}", d.id.0, s);
-            }
-        }
+        let (m, away) = delivery_history_away(&ops)?;
+        facts_without_gaps(&m, &away)?;
     }
 }
 

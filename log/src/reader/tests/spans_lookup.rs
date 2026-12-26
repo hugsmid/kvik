@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use super::continuity::{record_released, record_released_through};
+use super::continuity::{record_lost_in, record_released, record_released_through};
 use super::lookup_properties::World;
 use super::*;
 use crate::block::{BLOCK_HEADER_LEN, BlockHeader, block_type, encode_block, read_block};
@@ -20,6 +20,8 @@ use crate::writer::{
     init_generation,
 };
 
+mod floor;
+pub(super) mod replaced;
 mod summary;
 mod vanished;
 mod walk;
@@ -223,8 +225,25 @@ pub(super) struct Seen {
     hidden: Mutex<(usize, Vec<String>)>,
     /// The next so many listings fail.
     failing: AtomicU64,
+    /// A segment that is there for its first open only.
+    fleeting: Mutex<Option<(String, bool)>>,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
+    at_open: AtOpen,
+    /// Once asked for: the file, the offset and the length of each read.
+    reads: Mutex<Option<Vec<(String, u64, usize)>>>,
+}
+
+/// Run with the name of each file about to be opened.
+#[derive(Default)]
+struct AtOpen(Mutex<Option<Hook>>);
+
+type Hook = Box<dyn FnMut(&str) + Send>;
+
+impl std::fmt::Debug for AtOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtOpen")
+    }
 }
 
 impl Seen {
@@ -250,6 +269,7 @@ pub(super) struct Watching {
 struct Watched {
     inner: Box<dyn FsFile>,
     seen: Arc<Seen>,
+    name: String,
     mark: Option<Vec<u8>>,
 }
 
@@ -262,6 +282,9 @@ impl FsFile for Watched {
             return Ok(n);
         }
         let n = self.inner.read_at(buf, offset)?;
+        if let Some(reads) = &mut *self.seen.reads.lock().unwrap() {
+            reads.push((self.name.clone(), offset, n));
+        }
         let head = buf.first_chunk::<BLOCK_HEADER_LEN>();
         let index = head.and_then(BlockHeader::decode).is_some_and(|h| {
             h.block_type == block_type::SEGMENT_INDEX && h.block_len() == buf.len() as u64
@@ -295,11 +318,21 @@ impl Fs for Watching {
         if SegmentName::parse(&name).is_some() {
             self.seen.opens.fetch_add(1, Ordering::SeqCst);
         }
+        if let Some((_, opened)) =
+            (self.seen.fleeting.lock().unwrap().as_mut()).filter(|f| f.0 == name)
+            && std::mem::replace(opened, true)
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if let Some(f) = &mut *self.seen.at_open.0.lock().unwrap() {
+            f(&name);
+        }
         let mark = self.seen.mark.lock().unwrap().clone();
         Ok(Box::new(Watched {
             inner: self.inner.open(path, mode)?,
             seen: self.seen.clone(),
             mark: mark.filter(|_| name == MARK),
+            name: name.into_owned(),
         }))
     }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {

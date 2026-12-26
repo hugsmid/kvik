@@ -506,6 +506,27 @@ fn a_loss_grown_after_its_segment_s_finding_keeps_its_own_corruption() {
     assert!(p.alerting().is_empty());
 }
 
+#[test]
+fn a_finding_two_losses_share_names_the_last_and_is_seen_with_it() {
+    for order in [[0, 2], [2, 0]] {
+        let mut p = Pair::new(RepairConfig::default());
+        let (f, at) = p.segment();
+        p.upload();
+        p.damage(f);
+        for i in [0, 2] {
+            lost(&mut p, at[i], at[i], at[i]);
+        }
+        for i in order {
+            let named: Vec<_> = p.alerting().iter().map(|c| c.loss).collect();
+            let seen = i == 0 && order[0] == 2;
+            assert_eq!(named.len(), usize::from(!seen));
+            assert!(named.iter().all(|l| *l == Some(pos(at[2]))), "{named:?}");
+            p.acknowledge_losses(&[at[i]]);
+        }
+        assert!(p.alerting().is_empty());
+    }
+}
+
 fn at(n: u64) -> P {
     P::new(0, n)
 }
@@ -638,4 +659,22 @@ fn an_unreachable_bucket_with_files_to_upload_raises_nothing() {
     p.segment();
     assert_eq!(p.twin.attention(), [ModelAlert::BackupStalled]);
     assert!(p.healthy() && p.store.attention().is_empty());
+}
+
+/// The model never drops a file, so this one is taken out by hand.
+#[test]
+fn an_alert_of_a_file_the_model_no_longer_holds_can_be_acknowledged() {
+    let mut p = Pair::new(RepairConfig::default());
+    let (f, _) = p.segment();
+    p.upload();
+    p.damage(f);
+    p.store
+        .with_model(|m| m.disk.files.remove(&f).map(|_| ()))
+        .unwrap()
+        .unwrap();
+    let [Alert::Corruption(c)] = &p.store.attention()[..] else {
+        panic!("{:?}", p.store.attention());
+    };
+    block_on(p.store.acknowledge_corruptions(std::slice::from_ref(&c.id))).unwrap();
+    assert_eq!(p.store.attention(), []);
 }

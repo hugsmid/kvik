@@ -1,97 +1,25 @@
 //! `kvik restore` on an in-memory bucket (Q-10262): its outcomes and exit statuses.
 
+#[path = "common/bucket.rs"]
+mod bucket_support;
 mod common;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{Fixture, Refusing, block_on, listed};
-use kvik::env::{Fs, OpenMode};
+use bucket_support::{KEY, bucket, write};
+use common::{Fixture, Refusing, block_on};
 use kvik::{BackupError, SinkError};
 use kvik_backup::LocalStore;
 use kvik_backup::envelope::ChunkedXChaCha;
-use kvik_backup::fake::{DirectPort, MemSink};
+use kvik_backup::fake::MemSink;
 use kvik_backup::keys::Keys;
-use kvik_backup::upload::{BackupDriver, Step, UploadConfig, Uploader};
-use kvik_files::appender::{Appender, Opened};
+use kvik_backup::plan::PlanMode;
+use kvik_backup::restore::{RestoreConfig, RestoreDriver, RestoreStep, Restorer};
+use kvik_files::restore::PartRecord;
 
-const KEY: [u8; 32] = [7; 32];
 const DST: &str = "restored";
-
-/// A shut fixture store with a log of two sealed segments, and a bucket holding them and every record but the last.
-fn bucket() -> (Fixture, Arc<MemSink>) {
-    let mut f = Fixture::new();
-    f.shut();
-    // With compaction on the store lists its sealed segments, which is what a backup uploads.
-    let mut env = f.env.clone();
-    env.fs = Refusing::compacted_files(env.fs);
-    let mut config = kvik::StoreConfig::new(&f.dir, "Etc/UTC")
-        .compaction(kvik::CompactionConfig::default().enabled(true))
-        .env(env);
-    config.log.seal_interval = Duration::from_millis(20);
-    f.store = Some(block_on(kvik::Store::open(config)).unwrap());
-    let await_listed = |f: &Fixture, n: usize| {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while listed(&f.fs, &f.dir) < n {
-            assert!(Instant::now() < deadline, "segment {n} was not listed");
-            f.clock.advance(Duration::from_secs(1));
-            f.store.as_ref().unwrap().tick().unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    await_listed(&f, 1);
-    let r = kvik::Reading::new(f.ids[0], f.at(0), kvik::Value::F64(1.0));
-    f.emit(&[r]);
-    await_listed(&f, 2);
-    f.shut();
-    let id = f.store_id();
-    let sink = Arc::new(MemSink::new());
-    let fs: Arc<dyn Fs> = Arc::new(f.fs.clone());
-    let Opened::Ready(app) = Appender::open(&*fs, &f.dir, id, 0).unwrap() else {
-        panic!("the manifest does not open");
-    };
-    let local = LocalStore {
-        fs,
-        dir: f.dir.clone(),
-    };
-    let wall = f.clock.wall().0;
-    let mut d = Uploader::new(
-        sink.clone(),
-        ChunkedXChaCha::new(KEY, id),
-        Keys::new(id),
-        local.clone(),
-        DirectPort::new(*app, local, id, wall),
-        UploadConfig {
-            max_object: 1 << 30,
-            retry_first: Duration::from_secs(1),
-            retry_max: Duration::from_secs(60),
-        },
-    );
-    let mut nonce = 0;
-    block_on(d.probe(&mut || {
-        nonce += 1;
-        nonce
-    }))
-    .unwrap();
-    for _ in 0..10_000 {
-        match block_on(d.step(Duration::from_secs(1))) {
-            Step::Progress => {}
-            Step::Idle => {
-                write(&f, "key", &KEY);
-                return (f, sink);
-            }
-            s => panic!("{s:?}"),
-        }
-    }
-    panic!("the upload does not end");
-}
-
-fn write(f: &Fixture, name: &str, bytes: &[u8]) {
-    let file = f.fs.open(Path::new(name), OpenMode::CreateNew).unwrap();
-    file.write_at(bytes, 0).unwrap();
-    file.sync_all().unwrap();
-}
 
 fn restore(f: &Fixture, args: &str, sink: Arc<MemSink>) -> Result<String, kvik_cli::Error> {
     let v: Vec<String> = args.split_whitespace().map(String::from).collect();
@@ -471,11 +399,98 @@ fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
     assert!(s.stats().restore.report.unwrap().drill);
     s.reader().snapshot().unwrap();
     let got = f
-        .run_in(&format!("series --store {}", dir.display()), env)
+        .run_in(&format!("series --store {}", dir.display()), env.clone())
         .unwrap();
     assert!(got.contains("site/meter/power"), "{got}");
+    // Q-13675: the drill holds the lock and writes no status file.
+    assert!(kvik_log::store::writer_holds(&*env.fs, &dir).unwrap());
+    let got = f
+        .run_in(&format!("health --store {}", dir.display()), env)
+        .unwrap();
+    assert!(got.contains("none or invalid"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Q-13675: only a drill is excused; its record tells it from a full restore, whose store writes status files.
+#[test]
+fn a_held_store_of_a_full_restore_without_a_status_file_fails_the_health_command() {
+    let (f, env, dir) = restore_on_system_fs("full-silent", kvik::RestoreMode::Full);
+    let health = format!("health --store {}", dir.display());
+    let got = f.run_in(&health, env.clone()).unwrap();
+    assert!(got.contains("none or invalid"), "{got}");
+    // The lock alone, as in the moment before a store's first status file.
+    let lock = kvik_log::store::lock_dir(&*env.fs, &dir).unwrap();
+    let e = f.run_in(&health, env).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("a writer holds the store and has written no status file"),
+        "{e}"
+    );
+    drop(lock);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Restores the bucket into `DST` with a restore record of one item a part.
+fn restore_in_parts(f: &Fixture, sink: Arc<MemSink>, mode: PlanMode) {
+    let (fs, wall) = (f.env.fs.clone(), f.clock.wall().0);
+    let local = LocalStore {
+        fs: fs.clone(),
+        dir: DST.into(),
+    };
+    let mut r = Restorer::new(
+        sink,
+        Box::new(|id| ChunkedXChaCha::new(KEY, id)),
+        local,
+        kvik_backup::plan::plan,
+        Box::new(|| 7),
+        RestoreConfig {
+            mode,
+            store_id: None,
+            lost_tries: 1,
+            lost_over: Duration::ZERO,
+            retry_first: Duration::from_secs(1),
+            retry_max: Duration::from_secs(1),
+            accept_unmarked: false,
+            accept_earlier_state: false,
+        },
+    )
+    .with_part_limit(1);
+    let p = block_on(r.prepare(wall)).unwrap();
+    loop {
+        match block_on(r.step(Duration::ZERO)) {
+            RestoreStep::Installed { .. } => {}
+            RestoreStep::Done => break,
+            s => panic!("{s:?}"),
+        }
+    }
+    let start = p.record.generation_start();
+    kvik_log::writer::init_generation_in(&fs, Path::new(DST), p.store_id, &start, wall).unwrap();
+    let bytes = f.fs.read(&Path::new(DST).join(kvik_log::store::MANIFEST));
+    let image = kvik_files::image::read(&bytes.unwrap(), &p.store_id).unwrap();
+    let parts = image
+        .records()
+        .filter_map(|r| PartRecord::from_body(&r.body));
+    assert!(parts.filter(|p| p.as_ref().unwrap().part.is_some()).count() > 1);
+}
+
+/// Q-13675 where the record is too long for one manifest record (Q-13743).
+#[test]
+fn health_knows_an_open_drill_whose_record_is_in_parts_from_a_full_restore() {
+    for (mode, drill) in [(PlanMode::Drill, true), (PlanMode::Full, false)] {
+        let (f, sink) = bucket();
+        restore_in_parts(&f, sink, mode);
+        let lock = kvik_log::store::lock_dir(&*f.env.fs, Path::new(DST)).unwrap();
+        let got = f.run(&format!("health --store {DST}"));
+        assert_eq!(got.is_ok(), drill, "{got:?}");
+        drop(lock);
+        let config = kvik::StoreConfig::new(DST, "Etc/UTC").env(f.env.clone());
+        let s = block_on(kvik::Store::open(config)).unwrap();
+        assert_eq!(s.stats().restore.report.unwrap().drill, drill);
+        if drill {
+            f.run(&format!("health --store {DST}")).unwrap();
+        }
+    }
 }
 
 /// Q-11530: a full restore's directory on a file system with real directories opens as a writer, serves its own

@@ -1,10 +1,26 @@
 //! The released prefix the residence records name (reader cuts 3.4, 3.5).
 
+use std::path::Path;
+
 use super::*;
+use crate::fs::Fs;
+use crate::name::SegmentName;
+use crate::store::LOG_DIR;
 
 /// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1 or 4, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    released_descriptions(bytes, read)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// [`released_segments`] with each one's file description.
+pub(super) fn released_descriptions<'a>(
+    bytes: &'a [u8],
+    read: &ManifestRead,
+) -> Vec<Described<'a>> {
     // Residences 1 and 4 release segments; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
         (t == RECORD_RESIDENCE).then_some((&[1, 4][..], 0))
@@ -17,6 +33,18 @@ pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u6
     })
     .flatten()
     .collect()
+}
+
+/// The first and last position of each segment of [`released_segments`] whose description carries its range.
+pub(crate) fn released_ranges(
+    bytes: &[u8],
+    read: &ManifestRead,
+) -> Vec<(RecordPosition, RecordPosition)> {
+    released_descriptions(bytes, read)
+        .into_iter()
+        .filter(|(_, v)| v.get(2).is_some_and(|f| f & 1 != 0))
+        .filter_map(|(_, v)| Some((position(v.get(16..28)?)?, position(v.get(28..40)?)?)))
+        .collect()
 }
 
 /// What the valid residence records of residence 1 or 4 say about the released prefix (reader cuts 3.5).
@@ -106,4 +134,30 @@ fn named_field_ids(list: &[u8]) -> Vec<u16> {
         .map(|(id, _)| id)
         .filter(|id| matches!(id, 1 | 4))
         .collect()
+}
+
+/// Whether a log segment the manifest lists is not in the log directory: released, by a residence record that survived
+/// or not. A directory that cannot be listed may lack one, so it answers `true` (Q-4532); one released
+/// is gone also where a stray lies under its name (A.12).
+pub fn segment_gone(fs: &dyn Fs, dir: &Path, bytes: &[u8], read: &ManifestRead) -> bool {
+    let Ok(entries) = fs.read_dir(&dir.join(LOG_DIR)) else {
+        return true;
+    };
+    let present: BTreeSet<(u32, u64)> = entries
+        .into_iter()
+        .filter_map(|e| SegmentName::parse(&e.name))
+        .map(|n| (n.generation, n.file_id))
+        .collect();
+    let released = released_segments(bytes, read);
+    let stray = |&(generation, file_id): &(u32, u64)| {
+        let n = SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        crate::sealed_check::names_another(fs, &dir.join(LOG_DIR).join(n.to_string()), &n)
+    };
+    listed_segments(bytes, read)
+        .iter()
+        .any(|s| !present.contains(s) || released.contains(s) && stray(s))
 }

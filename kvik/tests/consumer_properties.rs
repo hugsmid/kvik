@@ -417,6 +417,11 @@ impl Record {
     }
 }
 
+/// The line of a drain that left this many deliveries unconfirmed before it confirmed any.
+fn unconfirmed(n: usize) -> String {
+    format!("unconfirmed {n}")
+}
+
 /// What a history gave on one backend.
 fn run(
     store: Store,
@@ -506,6 +511,8 @@ fn run(
                         rec.push(name, &d);
                         got.push(d);
                     }
+                    let held = s.consumer_stats(name).map_or(0, |c| c.unconfirmed);
+                    rec.out.push(unconfirmed(held));
                     for d in &got {
                         rec.check_window(name, d);
                     }
@@ -587,6 +594,8 @@ const TINY_RECORDS: usize = 8;
 
 /// `NoCursor` resyncs handed out, over both backends' runs.
 static NO_CURSOR: AtomicU64 = AtomicU64::new(0);
+/// Histories in which a consumer was at its bound of unconfirmed deliveries (Q-13306).
+static BOUND_MET: AtomicU64 = AtomicU64::new(0);
 
 fn next_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -604,15 +613,23 @@ fn runner() -> TestRunner {
     })
 }
 
-fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(), TestCaseError> {
+fn differential(
+    history: &[Step],
+    small: bool,
+    smalls: &AtomicU64,
+    queue: Option<usize>,
+) -> Result<(), TestCaseError> {
     let m_clock = ManualClock::new(start());
     let dir = format!("kvik-test/consumers-differential/{}", next_id());
     let mut env = Env::test(m_clock.clone());
     env.background_timers = false;
-    let m_config = StoreConfig::new(&dir, "Europe/London")
+    let mut m_config = StoreConfig::new(&dir, "Europe/London")
         .create_if_missing(true)
         .backend(Backend::Model)
         .env(env);
+    if let Some(q) = queue {
+        m_config.limits.consumer_queue = q;
+    }
     let model = block_on(Store::open(m_config.clone())).unwrap();
     let m = run(
         model,
@@ -627,7 +644,9 @@ fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(),
         history,
     );
     let mut w = World::quiet(&format!("differential-{}", next_id()));
-    if history.len().is_multiple_of(2) {
+    w.consumer_queue = queue;
+    // Not with a short queue, where a part of the log may wait for a later poll (Q-13325).
+    if queue.is_none() && !history.len().is_multiple_of(4) {
         w.delivery_records = Some(TINY_RECORDS);
         TINY.fetch_add(1, Ordering::Relaxed);
     }
@@ -642,20 +661,113 @@ fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(),
         w.fs.poke(&path, 0, &[0; 16]);
     };
     let d = run(w.open(), &|| w.open(), &lose, &w.clock, history);
+    if queue.is_some_and(|q| m.contains(&unconfirmed(q))) {
+        BOUND_MET.fetch_add(1, Ordering::Relaxed);
+    }
     prop_assert_eq!(m, d);
     Ok(())
 }
 
+/// One fact more than the queue holds for the first consumer, which takes what it is given and confirms up to the
+/// delivery at `confirm`, if any: random histories alone seldom leave more than one delivery unconfirmed.
+fn overflowing(queue: usize, confirm: usize) -> Vec<Step> {
+    let mut steps = vec![Step::Route(0, FunnelKind::All)];
+    for v in 0..=queue {
+        steps.extend([Step::Advance(1), Step::Emit(0, v as u8)]);
+    }
+    steps.push(Step::Drain(0, confirm));
+    steps
+}
+
+/// Q-13325: the queue is full of replayed facts as the resume ends, and a fact is committed before a poll frees room.
+#[test]
+fn the_resync_that_ends_a_resume_carries_the_state_as_the_queue_gets_room_for_it() {
+    use Step::{Advance, Alias, Define, Emit, Restart, Retake, Route};
+    let mut history = overflowing(6, 2);
+    history.extend([
+        Emit(3, 0),
+        Advance(0),
+        Emit(0, 61),
+        Advance(0),
+        Advance(0),
+        Advance(0),
+        Emit(3, 0),
+        Emit(0, 150),
+        Alias,
+        Route(0, FunnelKind::Ids(0)),
+        Advance(0),
+        Define,
+        Route(0, FunnelKind::Pattern),
+        Route(0, FunnelKind::Threshold(0)),
+        Emit(0, 0),
+        Restart,
+        Retake(0),
+        Emit(0, 0),
+        Restart,
+    ]);
+    history.extend([0, 0, 0, 0, 1, 0, 0].map(|i| Emit(i, 0)));
+    differential(&history, false, &AtomicU64::new(0), Some(6)).unwrap();
+}
+
+/// Q-13325, Q-12556: a consumer behind the kept log takes no further part of it while its queue is more than half
+/// full, so its resume ends at a later poll than the model's, which has no such bound. What is committed between
+/// counts in the `resync` and comes after it `replayed`.
+#[test]
+fn a_resume_read_in_parts_ends_with_the_state_of_a_later_poll() {
+    use FunnelKind::{All, HeldFor, Pattern, StaleFor, Threshold};
+    use Step::{Drain, Emit, Restart, Route};
+    let mut history = overflowing(6, 1);
+    history.extend([
+        Emit(0, 0),
+        Route(0, HeldFor(1)),
+        Route(0, HeldFor(0)),
+        Route(1, All),
+        Route(0, Pattern),
+        Emit(1, 0),
+        Route(0, Threshold(0)),
+        Restart,
+        Route(0, StaleFor(0)),
+        Drain(0, 1),
+        Restart,
+        Emit(2, 0),
+    ]);
+    // Whether the `resync` that ends the resume counts the last fact, and whether that comes `replayed`.
+    let of = |records| {
+        let mut w = World::quiet(&format!("resume-in-parts-{records:?}"));
+        w.consumer_queue = Some(6);
+        w.delivery_records = records;
+        let none = |_: &str| unreachable!("no cursor file is lost");
+        let out = run(w.open(), &|| w.open(), &none, &w.clock, &history);
+        let end = out.iter().rposition(|l| l.contains("c0: resync @9"));
+        let end = end.expect("the resume ends");
+        assert!(out[end + 1].starts_with("c0: fact @10 3 "), "{out:#?}");
+        let counted = !out[end].contains("; 1 3 None false None;");
+        (counted, out[end + 1].contains(" r=true "))
+    };
+    assert_eq!(of(None), (false, false));
+    assert_eq!(of(Some(TINY_RECORDS)), (true, true));
+}
+
 /// Timers run only when the store is called, on both backends, so that both see the same evaluations; condition
 /// sequences start at 1 at every start on both (spec §4 Order).
-/// Half the histories, chosen with each history, run with windows of a few dozen facts (Q-751).
+/// Half the histories, chosen with each history, run with windows of a few dozen facts (Q-751), and half with a
+/// queue of a few deliveries, which they start by overflowing.
 #[test]
 fn deliveries_follow_the_model_over_restarts() {
     let smalls = AtomicU64::new(0);
     runner()
         .run(
-            &(steps(false), prop::bool::weighted(0.5)),
-            |(history, small)| differential(&history, small, &smalls),
+            &(
+                steps(false),
+                prop::bool::weighted(0.5),
+                prop::option::of((1usize..=8, 0usize..8)),
+            ),
+            |(mut history, small, queue)| {
+                if let Some((q, confirm)) = queue {
+                    history.splice(0..0, overflowing(q, confirm));
+                }
+                differential(&history, small, &smalls, queue.map(|(q, _)| q))
+            },
         )
         .unwrap();
     assert!(
@@ -673,6 +785,10 @@ fn deliveries_follow_the_model_over_restarts() {
     assert!(
         TINY.load(Ordering::Relaxed) > 0,
         "some history runs with a delivery bound of a few records"
+    );
+    assert!(
+        BOUND_MET.load(Ordering::Relaxed) > 0,
+        "some consumer is at its bound of unconfirmed deliveries"
     );
 }
 
@@ -854,7 +970,7 @@ fn a_fact_after_a_retake_with_no_cursor_unconfirmed_is_flagged_as_the_model_flag
         Step::Emit(0, 0),
         Step::Drain(1, 0),
     ];
-    differential(&history, false, &AtomicU64::new(0)).unwrap();
+    differential(&history, false, &AtomicU64::new(0), None).unwrap();
 }
 
 #[test]

@@ -28,8 +28,9 @@ start continues from the registry file (`format.md` A.16) and the series directo
 (`spec.md` §3 Order of a start); clean shutdown writes the registry file too.
 Consumers (roadmap 5.2): routing changes are log entries (`format.md` A.6 type 5) and the routing table is rebuilt
 from the log at every start; fact funnels by ids, name pattern or all; condition funnels, with or without a rolling operator,
-evaluated as the model evaluates them (an operator's window is at most 24 hours on this backend, wider is
-`ConsumerError::NotSupportedYet`, Q-8112); bounded queues that fall back to reading the log when full; latches and the
+evaluated as the model evaluates them (an operator wider than 24 hours, up to 400 days, is served from the summary
+tree; where the tree cannot serve it, it is `ConsumerError::NotSupportedYet`, `docs/api.md` Consuming, Q-8112); bounded queues that fall back to reading the log when full, and at most `limits.consumer_queue`
+deliveries handed out and not confirmed; latches and the
 cursor in a cursor file per consumer (`format.md` A.15), written at most once a second, at once when a confirmation
 changes a latch or confirms a resync carrying `forget_above`, and at clean shutdown, never above the synced mark; resume after a restart with a replay and a resync carrying each
 funnel's state, pausing at every reset point (a recovery entry, a lost range) for a resync carrying `forget_above`;
@@ -80,7 +81,7 @@ rules.
 | Environment | `Clock` (with `Monotonic`), `Fs`, `BootId`, `TzSource`/`TzRelease` and `Entropy` seams, each with a production and a test implementation; the backend uses the clock only |
 | Series | gauge, counter, boolean and named state, text, fixed-length interval series with a phase, versioned series; defining again, `Conflict` naming the differing field, `alias`, `retire`, `series` by id or name, changes of the lateness bound, expected interval and retention class. Other definition fields (record on change, counter rules, lateness bound, timing) are passed to the model unchanged |
 | Writing | `emit`, `emit_with` (`Intent::Revise`), `try_emit` returning a `Pending`; one `Outcome` per reading (recorded with its position and `outranked`, duplicate, refused); `Value::Absent` (of any supplied quality, which the duplicate rule keeps) and non-finite values recorded without a value; back-pressure as `Wait` (unsynchronised clock for host-stamped readings, critical disk), named in `stats().ingest.waiting` and health while it lasts; `EmitError::TooLarge` over the call limits |
-| Consuming | consumers by name; funnels by ids, name pattern (re-routed on definition and alias) or all; `unroute`; threshold, on-change, held-for and stale-for conditions, with or without a rolling operator; `next`, `try_next`, `confirm`; the `replayed`, `future` and `outranked` flags; overflow and catch-up; a consumer taken again replays then resyncs; resyncs in parts of at most 256 funnel states, confirmed by the last part, with nothing delivered until then; condition deliveries on the timer; `Consumer::try_emit` |
+| Consuming | consumers by name; funnels by ids, name pattern (re-routed on definition and alias) or all; `unroute`; threshold, on-change, held-for and stale-for conditions, with or without a rolling operator; `next`, `try_next`, `confirm`; the `replayed`, `future` and `outranked` flags; overflow and catch-up; at most `limits.consumer_queue` deliveries handed out and not confirmed; a consumer taken again replays then resyncs; resyncs in parts of at most 256 funnel states, confirmed by the last part, with nothing delivered until then; condition deliveries on the timer; `Consumer::try_emit` |
 | Reading | live state with staleness; rolling, relative, absolute and calendar windows in the site zone or a named zone; calendar day and month results; facts in the current, as-of (position or time) and history views, as a `Facts` iterator; the fact at a time (`Reader::at`), also for a versioned or forecast series; chart buckets (automatic and fixed steps) whose min and max are over readings only while the mean can come from a carried-in value; the interval containing a time; a snapshot of live state, series and losses at one cut; live sessions of `Latest` and `Tail` queries |
 | Health | `Health` with `Reason`s and a `Fault`; `Stats` (ingest, log, disk, clock jumps); `series_stats`; `losses`, `acknowledge_losses`, `acknowledge_manifest_rebuild` |
 
@@ -116,7 +117,8 @@ Model backend:
 - Never produced: the `Unknown` live and condition states, `approximate_edges`, `displaced`, a trigger's value and
   coverage, `forget_above`, the `ResetPoint` and `GenerationChanged` resync causes, `PossibleLoss`, `ManifestRebuilt` (provisional or not), `LossCause::Unknown`, `WriteError::NotFinal`,
   `Outcome::Recorded.unchecked` and `duplicates_unchecked` (the model's detail is always local),
-  `SealBlocked`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between calls), commit latency and
+  `SealBlocked`, `Wait::EntryInProgress`, `Wait::QueueFull` (a call never exceeds the queue, which is empty between
+  calls), commit latency and
   time waited, and the counts of `Stats.delivery`, `transitions_not_delivered` among them.
 - The seams other than the clock are not used: it writes no files, takes no lock file and computes calendars with
   the reference model's embedded tzdata rather than through `Env::tz`.
@@ -134,7 +136,8 @@ Durable backend:
 - **Gates** are judged live on the commit clock; a window cadence below 1 s is refused `NotSupportedYet` (Q-8153). The
   cursor file holds the gate cursor and a checkpoint; a start replays the transitions after the gate cursor, flagged
   `replayed`, and reseeds instead beyond `conditions.replay_max`, without a cursor file or after a reset point
-  (Q-1583, Q-2080, Q-2082).
+  (Q-1583, Q-2080, Q-2082). A `watch` of a window, and a consumer's take, return once their gates are judged and hold no
+  emit back meanwhile (Q-13449).
 
 - **Every start kind:** a new consumer starts after the position before `start` with no resync; one whose cursor
   file was unreadable at the start (a missing file of a consumer never routed starts it as new on the durable
@@ -163,16 +166,16 @@ Durable backend:
   goes on from there (Q-12981).
 - The log's timers (group commit, mark sync, sealing) run on the process's monotonic clock, not on `Env::clock`,
   whose wall clock stamps `received_at`: a manual clock that stands still would otherwise hold a sync back.
-- A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, holding
-  the decision lock, so no later outcome depends on an entry that is not yet durable.
+- A call that defines, aliases, retires or changes a series waits for its mark sync on the calling thread, and no
+  later call is decided until then, so no later outcome depends on an entry that is not yet durable: `emit` waits and
+  `try_emit` returns `Busy(Wait::EntryInProgress)`.
 - `acknowledge_losses` writes one manifest record. `losses()` reads the manifest's lost-range records and every
   recovery entry of the kept log.
 - Per-series counts of recorded, late and future facts are rebuilt at every open; duplicates,
   refusals, `outranked_on_arrival` and `absent_supplied` count since the store was opened. Clock jumps
   are not measured: `ClockStats` stays at its default (Q-13032).
-- Not produced: `Wait::UnsyncedClock` in `stats().ingest.waiting` and health (the call waits, and `waits` counts
-  it), the `Unknown` condition state, `Reason::ClockSkew` and `counter_regressions`. Orphaned
-  facts are left out of every view and returned by `export_orphaned`, but not counted.
+- Not produced: the `Unknown` condition state, `Reason::ClockSkew` and `counter_regressions`. Orphaned facts are left
+  out of every view and returned by `export_orphaned`, but not counted.
 
 Different from `docs/api.md`:
 
@@ -203,12 +206,11 @@ Different from `docs/api.md`:
   stable-shapes principle); its futures are boxed (`SinkFuture`) so that `dyn BackupSink` works, it fails with
   `SinkError`, and `list` returns one page (`ListPage`) at a time. `Verified` (made only by `Verified::check`) is
   the proof of a copy in the deep tier.
-- **Added**: `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
-  `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
+- **Added**: `Store::now`, `Store::is_durable`, `Consumer::try_next`,
+  `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
   `ConsumerStats.cursor_age`, `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and
-  `counter_regressions`, `IngestStats.waits`, and `Limits.consumer_queue` and `max_consumers` (keys of later
-  sections that the backend needs).
+  `counter_regressions`, and `Limits.max_consumers` (a key of a later section that the backend needs).
 
 Name patterns in a funnel's selection and in `emits` have three segments, each a literal or a whole-segment `*`;
 both backends refuse any other pattern with `ConsumerError::Pattern` (spec §4 Funnel, Q-88).

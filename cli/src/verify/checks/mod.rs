@@ -12,7 +12,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::image::{ReadError as ManifestReadError, read as read_manifest};
 use kvik_files::quarantine::Quarantine;
 use kvik_files::record::{RecordError, record_type};
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::PartRecord;
 use kvik_files::tier::CopyVerified;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{
@@ -58,6 +58,7 @@ mod control;
 mod derived;
 mod loss;
 mod segment;
+mod stray;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -66,7 +67,8 @@ use chunk::*;
 use control::*;
 use derived::*;
 pub(crate) use loss::{
-    merged_bucket_losses, merged_log_ranges, resolve_loss_faults, torn_tail_covered,
+    compacted_through, lost_end, merged_bucket_losses, merged_log_ranges, resolve_loss_faults,
+    restored_end, state_missing_ends, torn_tail_covered,
 };
 use segment::*;
 use tree::*;
@@ -156,6 +158,14 @@ pub(crate) fn verify_file(
     summary: &mut StoreSummary,
 ) -> VerifyRow {
     let mut row = VerifyRow::ok(rel, kind.label());
+    if let Some(orig) = stray::sibling(fs, store, rel, &kind, summary) {
+        row.fail(
+            ResultKind::Warning,
+            "A.12",
+            format!("stray file: an identical copy of {orig}"),
+        );
+        return row;
+    }
     match kind {
         FileKind::Store => unreachable!(),
         FileKind::Lock

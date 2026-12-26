@@ -94,10 +94,21 @@ impl Consumer {
     /// After `None`, call [`Consumer::try_next`]: `Err(ConsumerError::Closed)`
     /// is a clean close, anything else a fault.
     ///
+    /// A fault of the store wakes it. It then still gives what is ready and
+    /// what the consumer's timers owe, such as a stale-for trigger, before
+    /// `None` (spec §4 Timers); after a failed cursor file write, nothing.
+    ///
+    /// At most [`Limits::consumer_queue`](crate::Limits::consumer_queue)
+    /// deliveries are handed out and not confirmed: at the bound it waits
+    /// until a confirmation frees room, so confirm at least once every
+    /// `consumer_queue` deliveries, and never from a task that first awaits
+    /// another `next`. The parts of one resync are handed out whole.
+    ///
     /// With the model backend nothing runs in the background: a waiting call
     /// is woken by the next emit, routing change, confirmation or
     /// [`Store::tick`]. With the durable backend it is woken when a batch is
-    /// acknowledged and by the timers.
+    /// acknowledged, by the timers, by a fault, and a second after a read of
+    /// the log it needs failed.
     pub async fn next(&mut self) -> Option<Delivery> {
         poll_fn(|cx| match &self.inner {
             ConsumerInner::Model(w) => {
@@ -105,7 +116,7 @@ impl Consumer {
                     .with(|s| match s.poll_delivery(w.epoch, &self.name) {
                         Ok(Some(d)) => Poll::Ready(Some(d)),
                         Ok(None) => {
-                            s.register(cx.waker());
+                            s.register(Some(&self.name), cx.waker());
                             Poll::Pending
                         }
                         Err(_) => Poll::Ready(None),
@@ -120,7 +131,11 @@ impl Consumer {
         .await
     }
 
-    /// The next delivery if one is ready, without waiting.
+    /// The next delivery if one is ready, without waiting for one; a consumer
+    /// that is behind reads the log for it. `Ok(None)` too at the bound on
+    /// unconfirmed deliveries, until a confirmation frees room
+    /// ([`Consumer::next`]). `Err(ConsumerError::Write)` with the store's
+    /// fault once nothing is ready nor owed after one.
     pub fn try_next(&mut self) -> Result<Option<Delivery>, ConsumerError> {
         match &self.inner {
             ConsumerInner::Model(w) => w.shared.with(|s| s.poll_delivery(w.epoch, &self.name)),
@@ -131,6 +146,9 @@ impl Consumer {
 
     /// Confirms a delivery and every delivery received before it. A resync is
     /// confirmed by its last part; nothing further is delivered until then.
+    /// Confirm at least once every
+    /// [`Limits::consumer_queue`](crate::Limits::consumer_queue) deliveries:
+    /// at most that many are handed out and not confirmed.
     pub async fn confirm(&self, id: DeliveryId) -> Result<(), ConsumerError> {
         match &self.inner {
             ConsumerInner::Model(w) => w.shared.with(|s| s.confirm(w.epoch, &self.name, id)),

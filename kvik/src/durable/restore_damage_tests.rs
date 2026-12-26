@@ -70,13 +70,14 @@ fn damage(r: &Rig, batches: &[Held]) {
 }
 
 /// A closed source store of two series with three long segments: the seal timer, which the shared `source` runs
-/// at 20 ms, rarely fires between the seals asked for.
-fn long_segments(r: &Rig) -> [SeriesId; 2] {
+/// at 20 ms, rarely fires between the seals asked for. `define` runs before the first fact.
+fn long_segments(r: &Rig, define: impl FnOnce(&Store, [SeriesId; 2])) -> [SeriesId; 2] {
     let mut config = r.config(SRC);
     config.log.seal_interval = Duration::from_millis(900);
     let s = block_on(Store::open(config)).unwrap();
     let ids =
         ["site/a/power", "site/b/power"].map(|n| block_on(s.define_series(gauge(n))).unwrap());
+    define(&s, ids);
     for i in 0..30 {
         ids.iter().for_each(|&id| emit(&s, id, i, i as f64));
         if (i + 1) % 10 == 0 {
@@ -90,7 +91,16 @@ fn long_segments(r: &Rig) -> [SeriesId; 2] {
 /// `DST` restored from a source of two series over several segments, with `new` facts of the first series written
 /// since: the two series and the end the restore restored.
 fn restored(r: &Rig, new: i64) -> ([SeriesId; 2], Position) {
-    let [a, b] = long_segments(r);
+    restored_with(r, new, |_, _| {})
+}
+
+/// [`restored`] from a source `define` ran in.
+fn restored_with(
+    r: &Rig,
+    new: i64,
+    define: impl FnOnce(&Store, [SeriesId; 2]),
+) -> ([SeriesId; 2], Position) {
+    let [a, b] = long_segments(r, define);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
     let end = r.restore(DST, sink).unwrap();
@@ -440,7 +450,8 @@ fn a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory() {
 }
 
 /// Q-13286, Q-13338: the tree of a restored store counts the losses recorded in the generation before it, and not one
-/// that is only reported; writer and reader agree across starts.
+/// that is only reported, over which a reader that found it takes facts (Q-13287); writer and reader agree across
+/// starts.
 #[test]
 fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_before() {
     let r = Rig::new();
@@ -474,31 +485,37 @@ fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_bef
         let of_tree = crate::durable::windows::nodes::NODES_USED.get() > used;
         (count.iter().sum::<u64>(), of_tree)
     };
-    let checked = |s: &Store, what: &str| {
+    let checked = |s: &Store, of_tree: bool, what: &str| {
         crate::settle_retry::settle_retrying(|| s.settle());
         let k = root();
         assert_eq!(k.checkpoint.generation, end.generation + 1, "{what}");
         assert_eq!(k.lost, kvik_tree::root::lost_at(&recorded(), k.checkpoint));
         assert_eq!(k.lost, 1, "{what}");
         let facts = positions(s, ids).len() as u64;
-        assert_eq!(day(), (facts, true), "{what}");
+        assert_eq!(day(), (facts, of_tree), "{what}");
         k.floor
     };
     // A window ends at the clock's now, and the source's facts are of its first half hour.
     r.clock.advance(Duration::from_secs(2 * 86_400));
     let s = r.open(DST).unwrap();
-    let floor = checked(&s, "the first start");
+    let floor = checked(&s, true, "the first start");
     shut(s);
     let s = r.open(DST).unwrap();
-    assert_eq!(checked(&s, "the next start"), floor, "the tree is kept");
+    assert_eq!(
+        checked(&s, true, "the next start"),
+        floor,
+        "the tree is kept"
+    );
     shut(s);
 
     damage(&r, in_segment(&old[1], Place::Middle));
     let s = r.open(DST).unwrap();
     assert_eq!(lost(&s).len(), 2);
-    assert!(checked(&s, "a loss reported and not recorded") > floor);
+    assert!(checked(&s, false, "a loss reported and not recorded") > floor);
     shut(s);
     let s = r.open(DST).unwrap();
-    checked(&s, "the start after it");
+    checked(&s, false, "the start after it");
     shut(s);
 }
+#[path = "restore_tail_tests.rs"]
+mod tail_tests;

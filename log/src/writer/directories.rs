@@ -16,10 +16,10 @@ mod pressure;
 mod reread;
 mod restamp;
 mod start;
+mod status;
 mod tail;
 
 use kept::lost_of;
-use pressure::PressureHold;
 
 pub use kept::{kept_series, lost_below};
 pub use start::{GROUPS_PER_STEP, REUSED_PER_STEP, TRAILERS_PER_STEP};
@@ -36,11 +36,11 @@ use crate::directory::logdir::{
     self, Catalogue, Group, GroupEntry, LostEntry, Root, SegmentRecord,
 };
 use crate::directory::series::{SeriesDirectory, SeriesEntry};
-use crate::directory::status::{StatusFile, counter, flag};
 use crate::directory::{self, Family, Frame};
 use crate::fs::Fs;
 use crate::manifest::read_manifest;
 use crate::mark::ResetStamp;
+use crate::name::SegmentName;
 use crate::setaside::RestoredEnd;
 use crate::store::MANIFEST;
 
@@ -106,6 +106,20 @@ pub trait SealHook: Send + Sync {
     /// The status file's content now; `None`: no status file.
     fn status(&self) -> Option<StatusContent> {
         None
+    }
+
+    /// The content of the last status file of a store that turned read-only, written once and never replaced
+    /// (Q-13673); `None` while the store is not, or its content cannot be given yet. `halted`: the log has stopped
+    /// for a fault, which its own answers may not show yet. It must read and write no file.
+    fn last_status(&self, halted: bool) -> Option<StatusContent> {
+        let _ = halted;
+        None
+    }
+
+    /// The content of the file that marks a clean stop (Q-13677); `None`: no such file, as for a store that turned
+    /// read-only.
+    fn stop_status(&self) -> Option<StatusContent> {
+        self.status()
     }
 
     /// The store's own derived files, stepped after the log's on `kvik-maint` (the summary tree's checkpoints), with
@@ -236,6 +250,8 @@ pub struct Directories {
     store_id: [u8; 16],
     start: DirectoryStart,
     opts: DirectoryOptions,
+    /// By file id and generation.
+    strays: BTreeSet<(u64, u32)>,
     starting: Option<start::Start>,
     /// The start's steps have ended once.
     built: bool,
@@ -281,12 +297,7 @@ pub struct Directories {
     /// The last write stopped short of a sealed segment the mark was synced past: the write stays due until the hook
     /// has taken it (A.18 Cadence).
     series_short: bool,
-    // The status file.
-    status_at: Option<Duration>,
-    status_polled: Option<Duration>,
-    /// The level, pressure flag and reason codes of the status file last written.
-    status_last: Option<(u8, bool, Vec<u16>)>,
-    pressure: PressureHold,
+    status: status::Status,
     stats: DirectoryStats,
 }
 
@@ -358,12 +369,16 @@ impl Directories {
             recent: VecDeque::new(),
             series_at: None,
             series_short: false,
-            status_at: None,
-            status_polled: None,
-            status_last: None,
-            pressure: PressureHold::default(),
+            status: status::Status::default(),
             stats: DirectoryStats::default(),
+            strays: BTreeSet::new(),
         }
+    }
+
+    /// Leaves the copies a start found ([`crate::writer::StartReport::strays`]) out of the log directory.
+    pub fn leaving_out(mut self, strays: &[SegmentName]) -> Self {
+        self.strays = strays.iter().map(|n| (n.file_id, n.generation)).collect();
+        self
     }
 
     /// Counts so far.
@@ -709,6 +724,7 @@ impl Directories {
             }
         }
         self.call(|h| h.step(synced, now, true));
+        self.stop_status(false, synced, now, wall);
     }
 
     /// Removes the series directories once the hook voids them (Q-952); `false` while a removal failed.
@@ -771,6 +787,7 @@ impl Directories {
             lost: lost_below(&self.lost, s.through),
             stamp: self.start.stamp,
             judged_at: s.judged_at,
+            complete: true,
             entries: s.entries,
         };
         let (store_id, entries) = (self.store_id, d.entries.len() as u64);
@@ -790,62 +807,6 @@ impl Directories {
         self.uncovered.covered(s.through);
         self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);
         self.uncovered.newest().is_none_or(|n| n <= s.through)
-    }
-
-    fn status(&mut self, synced: Position, now: Duration, wall: i64) -> Option<Duration> {
-        self.opts.hook.as_ref()?;
-        if let Some(t) = self.status_polled.filter(|t| now < *t + STATUS_POLL) {
-            return Some(t + STATUS_POLL - now);
-        }
-        self.status_polled = Some(now);
-        let Some((level, waits, reasons)) = self.call(|h| h.health()) else {
-            return Some(STATUS_POLL);
-        };
-        let hold = self.opts.status_interval.unwrap_or(STATUS_INTERVAL);
-        let pressure = self.pressure.observe(waits, now, wall, hold);
-        // A reason that ended waits for the interval, so one that comes and goes writes no file each time (A.18).
-        let changed = self.status_last.as_ref().is_none_or(|(l, p, named)| {
-            (*l, *p) != (level, pressure) || reasons.iter().any(|r| !named.contains(r))
-        });
-        let due = self
-            .opts
-            .status_interval
-            .is_some_and(|i| self.status_at.is_none_or(|t| now >= t + i));
-        if (changed || due)
-            && !self.backing_off(Work::Status, now)
-            && let Some(content) = self.call(|h| h.status())
-        {
-            let mut counters = content.counters;
-            counters.retain(|(id, _)| *id != counter::DERIVED_FAILED && *id != counter::UNLISTED);
-            counters.push((counter::DERIVED_FAILED, self.stats.failed));
-            counters.push((counter::UNLISTED, self.stats.unlisted));
-            counters.sort_unstable();
-            let s = StatusFile {
-                interval_ns: self
-                    .opts
-                    .status_interval
-                    .map(|i| u64::try_from(i.as_nanos()).unwrap_or(u64::MAX)),
-                mark_synced: synced,
-                health: content.health,
-                flags: if content.partial { flag::PARTIAL } else { 0 },
-                pressure,
-                pressure_since: self.pressure.since,
-                slot_count: content.slot_count,
-                reasons: content.reasons,
-                counters,
-            };
-            let store_id = self.store_id;
-            if self.write(
-                Family::Status,
-                |f| s.encode(f, store_id).unwrap_or_default(),
-                now,
-                wall,
-            ) {
-                self.status_at = Some(now);
-                self.status_last = Some((s.health, s.pressure, s.reasons));
-            }
-        }
-        Some(STATUS_POLL)
     }
 }
 

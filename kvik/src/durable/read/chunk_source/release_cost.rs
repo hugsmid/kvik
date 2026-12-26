@@ -24,7 +24,7 @@ fn bytes_under(rig: &ChunkRig, sub: &str) -> u64 {
 }
 
 /// `day`: the process has run this many days on the stepped monotonic clock, so stale leases expire.
-fn release(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, day: i64) {
+pub(super) fn release(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, day: i64) {
     let slot = rig
         .w
         .manifest

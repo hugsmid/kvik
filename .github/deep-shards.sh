@@ -48,9 +48,11 @@ release         model release
 file-lost       model file_lost
 kvik-release-loss kvik release_loss_model
 cli-verify-loss cli   verify_loss
+cli-verify-rebuild cli verify_rebuild
 cuts            model cuts
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs
+log-generation  log   generation
 log-batches     log   batches
 log-batch-assembly log batch_assembly
 log-model       log   model_differential
@@ -63,6 +65,8 @@ log-reader-swap log   reader_swap
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
+log-short-segment log short_segment
+log-lost-end    log   lost_end
 log-pacing      log   pacing
 log-directories log   directories
 log-reread      log   directories_reread
@@ -74,12 +78,15 @@ kvik-windows    kvik  windows
 kvik-consumers  kvik  consumer_properties --rest
 kvik-consumers-gates kvik consumer_properties gate_deliveries_follow_the_model_
 kvik-gates-durable kvik gates_durable
-kvik-consumer-crashes kvik consumer_crash_differential
+kvik-consumer-crashes kvik consumer_crash_differential --rest
+kvik-consumer-crashes-release kvik consumer_crash_differential release::deliveries_after_releases_and_crashes_
+kvik-consumer-crashes-starts kvik consumer_crash_differential release_starts::
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
 kvik-differential-maintained kvik durable_differential compaction_release_damage_
 kvik-loss-open  kvik  durable_losses_open
+kvik-stray-copies kvik stray_copies_property
 kvik-loss-served kvik durable_losses_served
 kvik-provisional kvik provisional
 kvik-edge-values kvik edge_values
@@ -109,6 +116,7 @@ chunk-file-properties chunk file_properties
 files-records   files records
 files-manifest  files manifest
 files-critical  files manifest_critical
+files-parts     files restore_parts
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
@@ -143,8 +151,9 @@ log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_ze
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
-kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_ durable::repair::segment::loss_tests::after_the_region_records_
+kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_ durable::repair::segment::loss_tests::properties::after_the_region_records_
 kvik-copy-wait  kvik  lib         durable::manifest::tests::released_start::copy_repair::table::
+kvik-rebuild    kvik  lib         durable::repair::rebuild::properties::
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests:: wfold::node_tests::
 kvik-ingest     kvik  lib         durable::ingest::
@@ -159,27 +168,46 @@ kvik-tree-reads-blocks-1 kvik lib durable::tree::reads::blocks::the_block_cache_
 kvik-tree-reads-blocks-2 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_2
 kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_3
 kvik-tree-reads-blocks-4 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4
+kvik-restore-full kvik lib       --ignored the_150000_segment_bucket_restores_and_reads_the_same_as_its_source
 kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
-kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
+kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests:: durable::tree::dirty::within::
+kvik-wfold-tree kvik  lib         durable::wfold_tree::tests::generated::the_tree_backed_fold_
+kvik-wide-funnels kvik lib        durable::deliver::wide_tests::generated::wide_funnels_deliver_
+kvik-wide-losses kvik lib         durable::deliver::wide_tests::loss_generated::wide_windows_over_losses_ durable::deliver::wide_tests::loss_generated::again::wide_windows_over_losses_
 kvik-fold       kvik  lib         durable::derived::tests::
+kvik-restored-tail kvik lib     durable::restore::open_tests::damage_tests::tail_tests::every_position_of_
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
+kvik-chunk-tail kvik lib       durable::read::chunk_source::tail::reads_while_the_compacted_prefix_moves_
 kvik-latest     kvik  lib         durable::read::latest::
+kvik-live-released kvik lib      durable::manifest::tests::released_start::live_released::histories::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
 kvik-live-charts kvik lib        durable::read::live::charts_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_ durable::fast::tests::after::a_lag_never_points_past_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives
+kvik-gate-replay kvik lib         durable::manifest::tests::released_start::gate_replay::model::
+kvik-gate-replay-lost kvik lib    durable::manifest::tests::released_start::gate_replay::lost::
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
 kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
 kvik-gates-core kvik  lib         gates::differential::
+kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
-kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
+kvik-gates-apart-1 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_1
+kvik-gates-apart-2 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_2
+kvik-gates-apart-3 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_3
+kvik-gates-apart-4 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_4
+kvik-gates-apart-5 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_5
+kvik-gates-apart-6 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_6
+kvik-gates-apart-7 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_7
+kvik-gates-apart-8 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_8
+kvik-gates-history kvik lib      durable::gates::tests::judging::bounded_history_reads_
 kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
 kvik-repair-matrix kvik lib      durable::repair_matrix::histories::the_durable_store_equals_the_model_over_generated_file_faults
+kvik-repair-matrix-copies kvik lib durable::repair_matrix::copy_histories::the_durable_store_equals_the_model_over_generated_faults_with_a_bucket
 '
 
 cd "$(dirname "$0")/.."
@@ -240,7 +268,8 @@ matrix)
             { echo "model/tests/$file.rs has no deep shard" >&2; exit 1; }
     done
     for name in $(rows | awk '$3 != "lib" { print $1 }'); do
-        [[ -f "$(crate_of "$name")/tests/$(file_of "$name").rs" ]] ||
+        test="$(crate_of "$name")/tests/$(file_of "$name")"
+        [[ -f $test.rs || -f $test/main.rs ]] ||
             { echo "shard $name names a missing test file" >&2; exit 1; }
     done
     rows | awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 } END { print "]" }'

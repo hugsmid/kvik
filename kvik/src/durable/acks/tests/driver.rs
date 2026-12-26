@@ -148,6 +148,26 @@ fn repair_done_closes_the_loss_before_it_returns() {
     assert_eq!(state(&w), Some(LossState::Closed(Closed::ResendEnded)));
     w.repair_done(id).unwrap();
     assert_eq!(closings(&w), 1);
+    assert!(!w.driver.noted(id), "a closed loss takes no note");
+    w.shutdown().unwrap();
+}
+
+/// As a store wrote them before a file took the identity of the loss it meets (Q-13109).
+#[test]
+fn a_loss_under_two_identities_gets_a_closing_record_for_each() {
+    let (r, clock) = rig_clock("absorbed", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    let below = id.sequence - 1;
+    super::alerts::append(&w, log_lost(below, below, id.sequence));
+    let losses = data_lost(&w);
+    assert_eq!((losses.len(), &losses[0].absorbed[..]), (1, &[id][..]));
+    clock.advance(DAY);
+    assert_eq!(w.drive_repair(), 2);
+    let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+    let d = m.wait().unwrap();
+    let closed: Vec<_> = d.appender().catalogue().closings().map(|c| c.0).collect();
+    assert_eq!(closed, [(id.generation, below), record_position(id)]);
+    drop(d);
     w.shutdown().unwrap();
 }
 

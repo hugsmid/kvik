@@ -15,10 +15,22 @@ pub(crate) enum Point {
     AfterAck,
     /// A call that met a full ingest queue, with the decision lock dropped, before it waits for room.
     WaitingForRoom,
+    /// An entry is decided with the deliverer, before the decision lock is taken to queue it.
+    EntryPrepared,
+    /// An entry is queued and in progress, before its acknowledgement is waited for, with no lock held.
+    EntryQueued,
+    /// In `take_consumer`, once the start point is read, under the deliverer's lock.
+    StartRead,
+    /// In `take_consumer`, once its routing change is committed, if it has one, with no lock held.
+    TakeCommitted,
     /// In `take_consumer`, under the deliverer's lock, before the pump that sets the consumer up.
     SetUpPump,
     /// In `take_consumer`, once the consumer is set up.
     TakeSetUp,
+    /// In a turn of the deliverer, under its lock, between the reads of the turn's bound and of its clocks.
+    TurnClocks,
+    /// In a turn of the deliverer, under its lock, once what it judges by is read.
+    TurnBegun,
     /// In the `kvik-deliver` thread's loop, before it runs the deliverer.
     DeliverThread,
     /// In the `kvik-deliver` thread's loop, once it has decided to read acknowledged batches back.
@@ -31,16 +43,30 @@ pub(crate) enum Point {
     ManifestOpen,
     /// In the open, once the chunk job's manifest writer has opened or failed.
     ManifestOpened,
+    /// In the tree job's begin of a checkpoint, once its cut is taken.
+    TreeCut,
     /// In a settle's batch, under the tree job's state lock.
     SettleBatch,
     /// In a confirmation and in the take of a consumer, past the closed check, before the deliverer is held.
     BeforeDeliverer,
+    /// Before a catch-up's read of the log, with the deliverer free.
+    CatchUpRead,
+    /// In a cursor file write, before the file is touched, with no lock held.
+    CursorWrite,
     /// In a clean shutdown, under the deliverer's lock, before the cursor files are written.
     ShutdownCursors,
     /// In a shutdown, once the store's lock is free, before the deliverer is closed.
     ShutdownStopped,
     /// In a live session's `next`, with nothing to hand out, before it waits to be rung.
     NextWaits,
+    /// A gate's start is claimed, before it is judged; no lock is held.
+    GateJudge,
+    /// It is judged and not yet put in place; no lock is held.
+    GateInstall,
+    /// In the listing of a lost file whose copy is back, the duplicate check told of it, before the record.
+    Relisting,
+    /// In the same, right after the record.
+    Relisted,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -70,6 +96,22 @@ fn arm(dir: &Path, point: Point, hook: Hook) {
 
 fn disarm(dir: &Path, point: Point) {
     lock(&HOOKS).retain(|(d, p, _)| !(d == dir && *p == point));
+}
+
+/// Runs a hook on every thread that reaches the point until dropped.
+pub(crate) struct Hooked(PathBuf, Point);
+
+impl Hooked {
+    pub(crate) fn new(dir: &Path, point: Point, hook: impl Fn() + Send + Sync + 'static) -> Hooked {
+        arm(dir, point, Arc::new(hook));
+        Hooked(dir.to_path_buf(), point)
+    }
+}
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        disarm(&self.0, self.1);
+    }
 }
 
 /// A one-shot pause: the first thread to reach the point stops there until [`Gate::release`].
@@ -111,6 +153,11 @@ impl Gate {
             .unwrap_or_else(|_| panic!("{:?} not reached", self.point));
     }
 
+    /// Whether a thread has stopped at the point, once: a caller that may never reach it asks again.
+    pub(crate) fn has_reached(&self) -> bool {
+        self.reached.try_recv().is_ok()
+    }
+
     pub(crate) fn release(self) {}
 }
 
@@ -118,6 +165,28 @@ impl Drop for Gate {
     fn drop(&mut self) {
         disarm(&self.dir, self.point);
         let _ = self.release.send(());
+    }
+}
+
+/// Runs a call each time a thread reaches the point, until dropped.
+pub(crate) struct Run {
+    dir: PathBuf,
+    point: Point,
+}
+
+impl Run {
+    pub(crate) fn new(dir: &Path, point: Point, f: impl Fn() + Send + Sync + 'static) -> Run {
+        arm(dir, point, Arc::new(f));
+        Run {
+            dir: dir.to_path_buf(),
+            point,
+        }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        disarm(&self.dir, self.point);
     }
 }
 

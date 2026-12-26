@@ -152,6 +152,8 @@ pub(crate) struct DurableReader {
     searches: AtomicU64,
     /// [`DurableReader::compacted_latest`] and the manifest epoch it was read at.
     compacted_latest: Mutex<Option<(u64, NewestTimes)>>,
+    /// The bounds under which the bounded series were read in one lookup (Q-13608).
+    bounds_read: AtomicU64,
     /// The first round continued a series directory.
     seeded: AtomicBool,
     /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
@@ -345,6 +347,7 @@ impl DurableReader {
             searched: Mutex::new(BTreeMap::new()),
             searches: AtomicU64::new(0),
             compacted_latest: Mutex::new(None),
+            bounds_read: AtomicU64::new(0),
             #[cfg(test)]
             lookups_made: AtomicU64::new(0),
             #[cfg(test)]
@@ -422,8 +425,8 @@ impl DurableReader {
             &self.dir,
             &self.env,
             self.store_id,
-            v.cut(),
-            (v.lost_ranges(), v.log_released),
+            v,
+            &self.latch,
         )
     }
 
@@ -460,6 +463,11 @@ impl DurableReader {
     #[cfg(test)]
     pub(crate) fn tree_blocks_held(&self) -> usize {
         super::lock(&self.tree).blocks_held()
+    }
+
+    /// The losses its process found.
+    pub(crate) fn latch(&self) -> &Arc<Latch> {
+        &self.latch
     }
 
     /// The tree's read counters: cuts served from a root, and parts found damaged.
@@ -797,6 +805,11 @@ impl DurableReader {
                     {
                         f.index = Index::default();
                     }
+                    // Released before the index read it, as after a long pause between rounds: read again above it.
+                    Err(ReaderError::Released { .. }) if !std::mem::replace(&mut passed, true) => {
+                        f.log.restart();
+                        f.index = Index::default();
+                    }
                     indexed => break indexed,
                 }
             };
@@ -818,10 +831,26 @@ impl DurableReader {
         if log.lost_ranges() != &*w.lost_ranges {
             w.lost_ranges = log.lost_ranges().into();
         }
+        // After the last loss of the round, which may be the one that breaks the state.
+        if latest.broken()
+            && let Err(e) = self.complete_index(&mut w.facts, &st)
+        {
+            return Err(abandon(tail, failed(e)));
+        }
         let (cut, chunks) = match self.catalogue(log, &mut w.chunks) {
             Ok(c) => c,
             Err(e) => return Err(abandon(tail, e)),
         };
+        latest.meet(&chunks, st.durable, |f, meets| {
+            self.source_of(&chunks, true).newest(f, meets)
+        });
+        if latest.broken()
+            && let Some(f) = w.facts.as_mut()
+        {
+            // The definitions of released segments, which the kept log does not give the index (Q-4401).
+            let below = latest.entry_rows(|p| chunks.compacted(p) && !f.index.has_entry(p));
+            f.index.restore_below(below);
+        }
         let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
         let mut v = View::new(
             (latest.clone(), w.facts.as_ref().map(|f| f.index.clone())),
@@ -843,11 +872,19 @@ impl DurableReader {
 
     /// The compacted files at `v`'s cut as a source; revision files too when `history`.
     pub(crate) fn chunk_source<'a>(&'a self, v: &'a View, history: bool) -> ChunkSource<'a> {
+        self.source_of(v.chunks(), history)
+    }
+
+    fn source_of<'a>(
+        &'a self,
+        chunks: &'a super::read::chunks::Chunks,
+        history: bool,
+    ) -> ChunkSource<'a> {
         ChunkSource {
             fs: &*self.env.fs,
             dir: &self.dir,
             store_id: self.store_id,
-            chunks: v.chunks(),
+            chunks,
             history,
             latch: &self.latch,
             blocks: 0,
@@ -873,11 +910,12 @@ impl DurableReader {
             return Ok(held.of(id));
         }
         let mut unread = None;
-        let by_series = super::read::chunk_source::latest_by_series(
+        let (by_series, _) = super::read::chunk_source::latest_by_series(
             &*self.env.fs,
             &self.dir,
             self.store_id,
             v.chunks(),
+            LogPos::default(),
             |f, e| {
                 let l = &f.layout;
                 let end = l
@@ -1072,7 +1110,7 @@ impl DurableReader {
         if super::lost_file::spans(&e.description) {
             return Err(LostRefusal::RangeUnsupported);
         }
-        super::lost_file::check_read_only(fs, &self.dir, &c, &e.description, abandon)
+        super::lost_file::check_read_only(fs, &self.dir, self.store_id, &c, &e.description, abandon)
     }
 
     fn acks(&self) -> super::acks::Acks {

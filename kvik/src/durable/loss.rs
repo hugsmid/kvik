@@ -3,23 +3,25 @@
 //! that finds them for `losses` and `health` (Q-927), and the [`Latch`] holds what every finder of the process found.
 
 mod finder;
+mod held;
 mod regions;
 pub(crate) mod reports;
 mod served;
 pub(crate) mod stage;
+mod standing;
 mod watch;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kvik_log::manifest::LostRange;
-use kvik_log::reader::TAIL;
+use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
 pub(crate) use regions::{Regions, recorded_holds};
 pub(crate) use reports::{Reported, Reports, StepError};
-pub(crate) use served::unserved;
+pub(crate) use served::{Served, unserved};
 pub(crate) use watch::Watch;
 
 use super::index::log_pos;
@@ -34,6 +36,8 @@ struct State {
     found: Vec<LossReport>,
     /// Lost ranges the writer's decisions have not yet taken in.
     fresh: Vec<Fresh>,
+    /// Files being listed again or listed since the last decision, for the duplicate check (Q-13257).
+    claims: Vec<Claim>,
     /// Every closed range taken, in the order taken, once per region (Q-938).
     closed: Vec<(LogPos, LogPos)>,
     regions: Regions,
@@ -42,13 +46,24 @@ struct State {
     damaged: std::collections::BTreeMap<(u32, u64), (String, Duration)>,
     /// How often each compacted file was repaired or read back clean in this run (Q-11994).
     repairs: std::collections::BTreeMap<(u32, u64), u64>,
+    /// How many marks were ever made, a mark on a file already marked not counted (Q-13112).
+    marks_made: u64,
     /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
     /// they hold release and retirement as a damaged file does (Q-7060).
     unsupported: std::collections::BTreeSet<(u32, u64)>,
-    /// Files recorded lost: a mark on one never degrades health (corruption-ack design 5).
+    /// Files recorded lost, and marked files a publish retired: none is marked again (corruption-ack design 5, Q-13113).
     gone: std::collections::BTreeSet<(u32, u64)>,
+    /// Files a publish of this run retired: a reader on an older cut may still open one, and never marks it (Q-13113).
+    retired: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
+    /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
+    /// read found whole (Q-13773).
+    scan_again: Vec<u64>,
+    held: held::Held,
+    standing: standing::Standing,
+    /// Copies of a log segment the latest look at the log directory found, by the name they lie under (Q-13694).
+    strays: std::collections::BTreeSet<(u32, u64)>,
     /// Rung at each new mark, while a backup is attached: its thread repairs the file.
     bell: Option<Arc<Bell>>,
     /// Times the marks; without one they are of time zero.
@@ -56,23 +71,29 @@ struct State {
 }
 
 impl State {
+    /// `None` where the file has a mark or takes none.
     fn mark(
         &mut self,
         file: (u32, u64),
         error: String,
         since: Option<Duration>,
-    ) -> Option<Arc<Bell>> {
-        if self.gone.contains(&file) || self.damaged.contains_key(&file) {
+    ) -> Option<Option<Arc<Bell>>> {
+        let kept = self.gone.contains(&file) || self.retired.contains(&file);
+        if kept || self.damaged.contains_key(&file) {
             return None;
         }
+        self.marks_made += 1;
         let now = || Duration::from_nanos(self.clock.as_ref().map_or(0, |c| c.monotonic().0));
         let since = since.unwrap_or_else(now);
         self.damaged.insert(file, (error, since));
-        self.bell.clone()
+        self.standing.changed();
+        Some(self.bell.clone())
     }
 
     fn repaired(&mut self, file: (u32, u64)) {
-        self.damaged.remove(&file);
+        if self.damaged.remove(&file).is_some() {
+            self.standing.changed();
+        }
         *self.repairs.entry(file).or_default() += 1;
     }
 }
@@ -84,6 +105,17 @@ pub(crate) struct Fresh {
     pub(crate) first: LogPos,
     pub(crate) last: LogPos,
     pub(crate) grew: bool,
+}
+
+/// The greatest `t` of each series of a file.
+pub(crate) type Newest = std::collections::BTreeMap<u32, i64>;
+
+/// A file on its way back into the listing.
+#[derive(Debug)]
+struct Claim {
+    newest: Arc<Newest>,
+    /// Its record is written or has failed.
+    settled: bool,
 }
 
 /// The losses the scanning readers of a process found, latched for the life of the process: the reports, the
@@ -122,6 +154,11 @@ impl Latch {
             if grew && f.closed.0 <= f.closed.1 {
                 s.closed.push(f.closed);
             }
+            s.lose_held(f.closed.0, f.closed.1);
+            // A region at the tail is met again with a later last position.
+            if grew || !s.found.iter().any(|f| f.kind == l.kind && covers(f, l)) {
+                s.standing.changed();
+            }
             hold(&mut s.found, l);
         }
     }
@@ -151,6 +188,31 @@ impl Latch {
     /// The lost ranges found since the last call.
     pub(crate) fn take_fresh(&self) -> Vec<Fresh> {
         std::mem::take(&mut self.lock().fresh)
+    }
+
+    /// Tells the writer's decisions, before the record that lists a file again, that the file may hold a fact of each
+    /// series of `newest` up to its `t` (Q-13257).
+    pub(crate) fn claim(&self, newest: Arc<Newest>) {
+        self.lock().claims.push(Claim {
+            newest,
+            settled: false,
+        });
+    }
+
+    /// The record of every file claimed is written or has failed.
+    pub(crate) fn claims_settled(&self) {
+        for c in &mut self.lock().claims {
+            c.settled = true;
+        }
+    }
+
+    /// The claims a decision takes in: each at every decision until its record is settled and once after, since a
+    /// decision before the record may have looked a key up without the file.
+    pub(crate) fn take_claims(&self) -> Vec<Arc<Newest>> {
+        let mut s = self.lock();
+        let out = s.claims.iter().map(|c| c.newest.clone()).collect();
+        s.claims.retain(|c| !c.settled);
+        out
     }
 
     /// The closed ranges taken after the first `*seen`, which then counts them all.
@@ -191,7 +253,11 @@ impl Latch {
             // found loss; damage below a valid batch is never read again and stays NotAvailable (Q-1101).
             return self.lock().regions.holds_start(file_id, start);
         }
-        recorded(file_id, start, end) || self.covers(file_id, start, end)
+        if recorded(file_id, start, end) {
+            self.passed_over(file_id, start, end);
+            return true;
+        }
+        self.covers(file_id, start, end)
     }
 
     /// The segments a read found a region in.
@@ -204,9 +270,19 @@ impl Latch {
     /// already handed on stay taken.
     pub(crate) fn withdraw(&self, file_id: u64) {
         let mut s = self.lock();
+        let s = &mut *s;
         s.regions.withdraw(file_id);
-        s.found.retain(|f| f.file_id != Some(file_id));
+        s.found.retain(|f| {
+            let kept = f.file_id != Some(file_id);
+            if !kept {
+                s.standing.withdrawn(f);
+                s.held.read_whole(s.standing.recorded(), f);
+            }
+            kept
+        });
         s.withdrawn.push(file_id);
+        s.scan_again.push(file_id);
+        s.standing.changed();
     }
 
     /// The segments withdrawn after the first `*seen`, which then counts them all.
@@ -215,6 +291,11 @@ impl Latch {
         let new = s.withdrawn.get(*seen..).unwrap_or_default().to_vec();
         *seen = s.withdrawn.len();
         new
+    }
+
+    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did.
+    pub(crate) fn followed_by(&self, reader: &mut LogReader) {
+        reader.scan_again(&self.lock().scan_again);
     }
 
     /// Every loss found.
@@ -228,28 +309,34 @@ impl Latch {
         s.regions.unrecorded_finds(&s.found, recorded)
     }
 
-    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
-    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
-        let bell = self.lock().mark(file, error, None);
-        ring(bell);
+    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept. Returns whether
+    /// the mark is new.
+    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) -> bool {
+        let made = self.lock().mark(file, error, None);
+        rung(made)
     }
 
     /// [`Latch::mark_damaged`] for a file a finding of an earlier run names: its damage is as old as the run.
-    pub(crate) fn mark_known(&self, file: (u32, u64), error: String) {
-        let bell = self.lock().mark(file, error, Some(Duration::ZERO));
-        ring(bell);
+    pub(crate) fn mark_known(&self, file: (u32, u64), error: String) -> bool {
+        let made = self.lock().mark(file, error, Some(Duration::ZERO));
+        rung(made)
     }
 
     /// [`Latch::mark_damaged`] by a read that took [`Latch::repairs`] as `count` before it opened the file; nothing
     /// once the file was repaired since (Q-11994).
-    pub(crate) fn mark_damaged_at(&self, file: (u32, u64), count: u64, error: String) {
+    pub(crate) fn mark_damaged_at(&self, file: (u32, u64), count: u64, error: String) -> bool {
         let mut s = self.lock();
         if s.repairs.get(&file).copied().unwrap_or(0) != count {
-            return;
+            return false;
         }
-        let bell = s.mark(file, error, None);
+        let made = s.mark(file, error, None);
         drop(s);
-        ring(bell);
+        rung(made)
+    }
+
+    /// How many marks were ever made: unlike [`Latch::marks`], it only rises (Q-13112).
+    pub(crate) fn marks_made(&self) -> u64 {
+        self.lock().marks_made
     }
 
     /// How often compacted file `file` was repaired in this run: taken before the file is opened.
@@ -274,6 +361,17 @@ impl Latch {
         let mut s = self.lock();
         s.damaged.remove(&file);
         s.gone.insert(file);
+        s.standing.changed();
+    }
+
+    /// Drops the mark of a file a publish retired and keeps any later one from being made (Q-13113). A file that had a
+    /// mark still serves no read; one that had none serves a reader on an older cut.
+    pub(crate) fn mark_retired(&self, file: (u32, u64)) {
+        let mut s = self.lock();
+        if s.damaged.remove(&file).is_some() {
+            s.gone.insert(file);
+        }
+        s.retired.insert(file);
     }
 
     /// Takes back [`Latch::mark_lost`]: the copy of `file` is swapped in and it is listed again (Q-12876), so it serves
@@ -282,6 +380,7 @@ impl Latch {
         let mut s = self.lock();
         s.repaired(file);
         s.gone.remove(&file);
+        s.standing.changed();
     }
 
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
@@ -308,9 +407,36 @@ impl Latch {
             .collect()
     }
 
+    /// Replaces the strays by those a look at the whole log directory found.
+    pub(crate) fn set_strays(&self, strays: std::collections::BTreeSet<(u32, u64)>) {
+        self.lock().strays = strays;
+    }
+
+    /// One reason a stray file, in name order.
+    pub(crate) fn stray_reasons(&self) -> Vec<crate::health::Reason> {
+        self.lock()
+            .strays
+            .iter()
+            .map(|&(generation, file_id)| crate::health::Reason::StrayFile {
+                file: format!(
+                    "{}/{}",
+                    kvik_log::store::LOG_DIR,
+                    kvik_log::name::SegmentName {
+                        generation,
+                        file_id,
+                        sealed: true,
+                    }
+                ),
+            })
+            .collect()
+    }
+
     /// Notes that a read refused compacted file `file` as a version refusal, for the rest of the process run.
     pub(crate) fn mark_unsupported(&self, file: (u32, u64)) {
-        self.lock().unsupported.insert(file);
+        let mut s = self.lock();
+        if s.unsupported.insert(file) {
+            s.standing.changed();
+        }
     }
 
     /// Every compacted file a read refused as a version refusal.
@@ -328,10 +454,12 @@ impl Latch {
     }
 }
 
-fn ring(bell: Option<Arc<Bell>>) {
-    if let Some(b) = bell {
+/// Rings the bell of a mark that [`State::mark`] made, with the latch unlocked, and gives whether it made one.
+fn rung(made: Option<Option<Arc<Bell>>>) -> bool {
+    if let Some(Some(b)) = &made {
         b.ring();
     }
+    made.is_some()
 }
 
 /// Adds lost-data report `l` to `found`, ordered by first position: a report it overlaps is the same loss and grows
@@ -390,19 +518,14 @@ pub(crate) fn widen(into: &mut LossReport, by: &LossReport) -> bool {
     true
 }
 
-/// Whether ranges acknowledged under the identities folded into `l`, its own included, cover every position of
-/// it (Q-1108); positions follow one another within a generation.
+/// Whether ranges acknowledged under `ids`, the identities of one loss, cover every position of `first..=last`
+/// (Q-1108); positions follow one another within a generation.
 pub(crate) fn acknowledged(
-    l: &LossReport,
+    ids: impl Iterator<Item = Position>,
+    (first, last): (Position, Position),
     range: impl Fn(Position) -> Option<(Position, Position)>,
 ) -> bool {
-    let (Some(first), Some(last)) = (l.first, l.last) else {
-        return false;
-    };
-    let mut ranges: Vec<_> = std::iter::once(l.identity)
-        .chain(l.absorbed.iter().copied())
-        .filter_map(range)
-        .collect();
+    let mut ranges: Vec<_> = ids.filter_map(range).collect();
     ranges.sort();
     let mut need = first;
     for (a, b) in ranges {

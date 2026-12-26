@@ -1,4 +1,5 @@
-//! The position as of a time from the segments the summary holds, by name and with no listing (Q-12938).
+//! The position as of a time from the segments the summary holds, by name and with no listing (Q-12938); a time before
+//! those of a summary with a floor is left to the listing (Q-13727).
 
 use super::gaps::{Gaps, Left};
 use super::plan::past_mark;
@@ -24,17 +25,13 @@ impl LogReader {
             }
             Ok(Step::GivenUp) => return Ok(None),
             Err(ReaderError::SegmentMissing { file_id }) => {
-                if let e @ ReaderError::Released { .. } =
-                    self.missing_or_released(file_id, mark.generation)
-                {
-                    return Err(e);
-                }
+                self.unless_released(file_id, mark.generation)?;
                 out.complete = false;
                 return Ok(Some(out));
             }
             Err(e) => return Err(e),
         }
-        if self.adrift(mark.generation) {
+        if self.adrift(&mark, None)? {
             out.complete = false;
             return Ok(Some(out));
         }
@@ -46,7 +43,7 @@ impl LogReader {
                 }
                 Said::Later => {}
                 Said::Unread => {
-                    self.released_under(n)?;
+                    self.released_under(n, mark.segment())?;
                     out.complete = false;
                     return Ok(Some(out));
                 }
@@ -95,9 +92,14 @@ impl LogReader {
                 },
             }
         }
+        let floor = self.caches.slots.as_ref().and_then(|s| s.floor);
+        if from.is_none() && floor.is_some() {
+            // The one that decides may lie below the floor (Q-13727); the summary stands for the lookups above it.
+            return Ok(None);
+        }
         // A segment missing above the one that decides may hold a later position.
         let above = from.map_or(0, |n| n.file_id);
-        match self.judge_slots(&mark, asked.lost, above, &seen)? {
+        match self.judge_slots(&mark, asked.lost, above, None, &seen)? {
             Gaps::Explained => {}
             Gaps::Stand => out.complete = false,
             Gaps::Again => {
@@ -106,6 +108,7 @@ impl LogReader {
             }
             Gaps::GivenUp => return Ok(None),
         }
+        self.learn_released_since(&mark)?;
         let held = |r: &LogReader, id| r.holds_slot(id, &seen.tail);
         out.released = match from {
             Some(n) => self.released_past(n, None, &held),

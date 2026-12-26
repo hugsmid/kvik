@@ -21,14 +21,16 @@ pub(super) fn killed_in_log_write(
     fs.clear_ops();
     emit();
     let log = dir.join(LOG_DIR);
-    // Neither the header nor the zero fill of a segment made ahead meanwhile.
+    // Neither the header nor the zero fill of a segment made ahead meanwhile, whose last write may be counted before
+    // the file has it.
     let of_a_batch = |o: &MemOp| {
         let at = usize::try_from(o.offset).unwrap();
         let end = at + usize::try_from(o.len).unwrap();
         at > 0
             && fs
                 .read(&o.path)
-                .is_some_and(|b| b[at..end].iter().any(|&x| x != 0))
+                .and_then(|b| b.get(at..end).map(|w| w.iter().any(|&x| x != 0)))
+                .unwrap_or(false)
     };
     let batch = fs
         .ops()

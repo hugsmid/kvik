@@ -1,10 +1,9 @@
 //! Taking a handle for a consumer (`docs/api.md` `Store::consumer`): the position before its start, a saved point
 //! judged against the resets since, and how a new, a lost and a known consumer start.
 
-use std::io;
-
 use kvik_log::writer::Position as LogPos;
 
+use super::cursors::Due;
 use super::{Ctx, Deliverer, next};
 use crate::backend::Error;
 use crate::consume::{ResyncCause, Start};
@@ -50,6 +49,56 @@ impl Deliverer {
         Ok(x.min(self.head))
     }
 
+    /// Whether `name` would be a new consumer; refused while a handle for it is live or being taken, and with no slot
+    /// free for a new one.
+    fn slot(&self, name: &str) -> Result<bool, Error> {
+        let known = self.consumers.get(name);
+        if known.is_some_and(|rt| rt.handle) || self.taking.contains(name) {
+            return Err(Error::ConsumerInUse(name.to_string()));
+        }
+        let taking = self.taking.iter();
+        let coming = taking.filter(|n| !self.consumers.contains_key(*n)).count();
+        if known.is_none() && self.consumers.len() + coming >= self.max_consumers {
+            return Err(Error::TooManyConsumers(self.max_consumers));
+        }
+        Ok(known.is_none())
+    }
+
+    /// The position before the start of a consumer that is new or has no cursor file; `None` for one that resumes.
+    fn first_point(
+        &self,
+        name: &str,
+        new: bool,
+        start: Start,
+        ctx: &Ctx<'_>,
+    ) -> Result<Option<LogPos>, Error> {
+        if new || self.consumers[name].dormant {
+            self.start_point(start, ctx).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Checks all that [`Deliverer::take`] refuses, and holds the slot and the name until
+    /// [`Deliverer::end_taking`], while the take commits its routing change.
+    pub(crate) fn begin_taking(
+        &mut self,
+        name: &str,
+        start: Start,
+        ctx: &Ctx<'_>,
+    ) -> Result<(), Error> {
+        let new = self.slot(name)?;
+        self.first_point(name, new, start, ctx)?;
+        #[cfg(test)]
+        crate::durable::pause::at(ctx.dir, crate::durable::pause::Point::StartRead);
+        self.taking.insert(name.to_string());
+        Ok(())
+    }
+
+    pub(crate) fn end_taking(&mut self, name: &str) {
+        self.taking.remove(name);
+    }
+
     /// Takes a handle for a consumer (`docs/api.md` `Store::consumer`; Q-131, Q-95):
     /// - a new consumer starts after the position before its start, with no resync (it has nothing to forget), its
     ///   cursor file written at once naming that position; facts after it up to the last position are replayed;
@@ -61,29 +110,18 @@ impl Deliverer {
     ///   start, whatever `start`;
     /// - in a restored store, the resync of one with no cursor to resume is of cause `GenerationChanged`, not
     ///   `NoCursor`, and follows a `GenerationChanged` delivery each time (Q-8960, Q-9182).
-    pub(crate) fn take(
+    ///
+    /// Returns when the cursor file is due to be written.
+    pub(super) fn take(
         &mut self,
         name: &str,
         start: Start,
         ctx: &Ctx<'_>,
-    ) -> Result<io::Result<()>, Error> {
-        let new = match self.consumers.get(name) {
-            Some(rt) if rt.handle => return Err(Error::ConsumerInUse(name.to_string())),
-            Some(_) => false,
-            None => {
-                if self.consumers.len() >= self.max_consumers {
-                    return Err(Error::TooManyConsumers(self.max_consumers));
-                }
-                true
-            }
-        };
+    ) -> Result<Option<Due>, Error> {
+        let new = self.slot(name)?;
         let head = self.head;
         let lost = !new && self.consumers[name].dormant;
-        let point = if new || lost {
-            Some(self.start_point(start, ctx)?)
-        } else {
-            None
-        };
+        let point = self.first_point(name, new, start, ctx)?;
         let rt = self.consumers.entry(name.to_string()).or_default();
         let retake = rt.attached;
         let again = rt.attached.then_some(rt.forget).flatten();
@@ -99,6 +137,8 @@ impl Deliverer {
             rt.evaluated.clear();
             rt.reset_open = false;
             rt.paused = false;
+            rt.read_failed = None;
+            rt.closing = None;
             rt.view = None;
             rt.behind = Some(next(rt.cursor));
             rt.resume = Some(head);
@@ -106,9 +146,10 @@ impl Deliverer {
         rt.handle = true;
         rt.attached = true;
         self.gate_take(name, retake, ctx);
+        self.queue_gate_loss(name);
         let rt = self.consumers.get_mut(name).expect("inserted above");
         let Some(point) = point.or(again) else {
-            return Ok(Ok(()));
+            return Ok(None);
         };
         rt.dormant = false;
         rt.resume = None;
@@ -126,10 +167,10 @@ impl Deliverer {
                 ResyncCause::NoCursor
             };
             self.issue_resync(name, cause, Some(point), point, false, ctx);
-            return Ok(Ok(()));
+            return Ok(None);
         }
-        rt.dirty = true;
+        rt.touch();
         self.sync_runners(name, ctx.mono);
-        Ok(self.write_now(name, ctx))
+        Ok(Some(Due::Now))
     }
 }

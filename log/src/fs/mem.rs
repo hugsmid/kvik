@@ -116,6 +116,8 @@ struct MemState {
     ops: Vec<MemOp>,
     /// Operations left before every operation fails.
     crash_in: Option<usize>,
+    /// The directories whose operations count towards it; none for all.
+    crash_of: Vec<PathBuf>,
     /// Creations, renames and removals not yet made durable by a directory sync, oldest first.
     names: Vec<NameChange>,
     /// [`FsFile::drop_cache`] calls, by path.
@@ -136,11 +138,13 @@ struct MemData {
     path: PathBuf,
     bytes: Vec<u8>,
     durable: Vec<u8>,
-    locked: bool,
+    lock: file::Locked,
     /// Changes since the last successful sync, oldest first.
     pending: Vec<Change>,
     /// Byte ranges whose write-back failed: clean but not durable until written again.
     lost: Vec<(usize, usize)>,
+    /// `pending` does not say all in which `bytes` differs from `durable`.
+    unsaid: bool,
 }
 
 impl MemData {
@@ -216,6 +220,7 @@ impl MemFs {
                 faults: Vec::new(),
                 ops: Vec::new(),
                 crash_in: None,
+                crash_of: Vec::new(),
                 names: Vec::new(),
                 cache_drops: BTreeMap::new(),
                 no_cache_drop: false,
@@ -280,7 +285,15 @@ impl MemFs {
     /// happen, then fails every operation, as if the process stopped there. [`MemFs::restart`] or a power loss
     /// ends it.
     pub fn crash_after(&self, n: usize) {
-        lock(&self.state).crash_in = Some(n);
+        self.crash_after_in(&[], n);
+    }
+
+    /// [`MemFs::crash_after`], with only the operations under `dirs` counted (all if empty): other threads' work
+    /// elsewhere then does not move the crash.
+    pub fn crash_after_in(&self, dirs: &[PathBuf], n: usize) {
+        let mut s = lock(&self.state);
+        s.crash_in = Some(n);
+        s.crash_of = dirs.to_vec();
     }
 
     /// Whether a crash planned by [`MemFs::crash_after`] has happened.
@@ -331,6 +344,8 @@ impl MemFs {
         if let Some(d) = s.files.get(path) {
             let mut g = lock(d);
             let d = &mut *g;
+            // A sync that wrote the pending changes again would undo it.
+            d.unsaid |= !d.pending.is_empty();
             for img in [&mut d.bytes, &mut d.durable] {
                 if img.len() < offset + bytes.len() {
                     img.resize(offset + bytes.len(), 0);
@@ -357,9 +372,10 @@ impl MemFs {
                         path: d.path.clone(),
                         bytes: d.bytes.clone(),
                         durable: d.durable.clone(),
-                        locked: false,
+                        lock: file::Locked::default(),
                         pending: d.pending.clone(),
                         lost: d.lost.clone(),
+                        unsaid: d.unsaid,
                     }))
                 })
                 .clone()
@@ -442,7 +458,7 @@ impl MemFs {
             d.durable = img;
             d.pending.clear();
             d.lost.clear();
-            d.locked = false;
+            d.lock = file::Locked::default();
         }
         {
             let mut f = lock(&self.free);
@@ -475,7 +491,7 @@ impl MemFs {
                                     d.bytes = d.durable.clone();
                                     d.pending.clear();
                                     d.lost.clear();
-                                    d.locked = false;
+                                    d.lock = file::Locked::default();
                                 }
                                 s.files.insert(to, old);
                             }
@@ -489,7 +505,7 @@ impl MemFs {
                                 d.bytes = d.durable.clone();
                                 d.pending.clear();
                                 d.lost.clear();
-                                d.locked = false;
+                                d.lock = file::Locked::default();
                             }
                             s.files.insert(path, data);
                         }
@@ -533,7 +549,10 @@ impl MemFs {
                 crashed = true;
                 err = Some(io::Error::other("the process has stopped"));
             }
-            Some(n) => s.crash_in = Some(n - 1),
+            Some(n) if s.crash_of.is_empty() || s.crash_of.iter().any(|d| path.starts_with(d)) => {
+                s.crash_in = Some(n - 1);
+            }
+            Some(_) => {}
             None => {}
         }
         if err.is_none() && matches!(op, FaultOp::Sync | FaultOp::SyncDir) && s.fail_syncs {
@@ -624,7 +643,7 @@ impl Fs for MemFs {
         Ok(Box::new(MemFile {
             fs: self.clone(),
             data,
-            holds_lock: Mutex::new(false),
+            holds: Mutex::new(file::Hold::None),
         }))
     }
     fn create_dir_all(&self, _path: &Path) -> io::Result<()> {

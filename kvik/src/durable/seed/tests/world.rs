@@ -446,7 +446,7 @@ pub(super) fn reader(env: &Env, dir: &Path) -> LogReader {
 }
 
 /// Writes a series directory as of the batch `k` picks, folded from the log as the writer folds it.
-pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
+pub(in crate::durable) fn write_directory(env: &Env, dir: &Path, k: usize) {
     let store_id = kvik_log::store::read_descriptor(&*env.fs, dir)
         .unwrap()
         .store_id;
@@ -502,6 +502,7 @@ pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
         lost: kvik_log::writer::lost_below(&recorded, e.through),
         stamp: (st.stamp != Default::default()).then_some(st.stamp),
         judged_at: e.judged_at,
+        complete: true,
         entries: e.entries,
     };
     let id = kvik_log::directory::generations(&*env.fs, dir, Family::Series)

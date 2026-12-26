@@ -141,7 +141,7 @@ impl Model {
             .disk
             .lost_records()
             .into_iter()
-            .filter(|r| r.identity == l.identity)
+            .filter(|r| l.identities().any(|i| i == r.identity))
             .map(|r| r.at);
         let lost: BTreeSet<FileId> = self
             .disk
@@ -290,8 +290,9 @@ impl Model {
 
     /// Closes as restored in full every recorded, open `data_lost` whose
     /// range the file `f` now holds again (§8 Self-repair stage 1); a loss of
-    /// files, once every one of them is listed again (Q-12876) and only if it
-    /// has no log-scoped part (Q-12879). Returns how many were closed.
+    /// files, once every one of them is listed again (Q-12876) with no finding
+    /// open (Q-13684) and only if it has no log-scoped part (Q-12879). Returns
+    /// how many were closed.
     pub(super) fn close_restored(&mut self, f: FileId) -> usize {
         let of = |f: &FileId| self.disk.files[f].entries().map(|e| e.position);
         let lost = self.disk.lost_files();
@@ -299,13 +300,8 @@ impl Model {
         let restored: Vec<(Loss, u64)> = self
             .losses()
             .into_iter()
-            // By state: a closed loss whose finding is unseen reads as not
-            // acknowledged (Q-7030) and stays closed (Q-246).
-            .filter(|l| {
-                l.kind == LossKind::DataLost
-                    && l.recorded
-                    && !matches!(l.state, Some(LossState::Closed(_)))
-            })
+            // A closed loss stays closed (Q-246).
+            .filter(|l| l.kind == LossKind::DataLost && l.recorded && !l.acknowledged)
             .filter(|l| {
                 !lost
                     .iter()
@@ -315,6 +311,9 @@ impl Model {
                 let (from, to) = (l.first?, l.last?);
                 let ids: Vec<Position> = l.identities().collect();
                 let files = self.disk.files_of_loss(&ids);
+                if !files.is_disjoint(&self.disk.quarantined) {
+                    return None;
+                }
                 let held: BTreeSet<Position> = if files.is_empty() {
                     of(&f).collect()
                 } else if files.contains(&f) && !ids.iter().any(|id| log.contains_key(id)) {
@@ -482,6 +481,7 @@ impl Model {
                 // corruption of its own (Q-12749).
                 let mut unnamed = !matches!(found.first(), Some(Some(_)));
                 let mut causes: Vec<Corruption> = found.into_iter().flatten().collect();
+                causes.retain(|c| !self.disk.lost_again_since(*c));
                 let first = if id == l.identity {
                     l.first
                 } else {

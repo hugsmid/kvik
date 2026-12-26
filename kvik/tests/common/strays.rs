@@ -1,0 +1,291 @@
+//! A store with small segments, driven to compact and release them, and the copies of its sealed segments put beside
+//! them (`docs/format.md` A.12).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use kvik::env::{Fs, OpenMode};
+use kvik::{Health, OpenError, Reader, ReaderConfig, Reason, SeriesId, Store, StoreConfig};
+use kvik_log::name::SegmentName;
+
+use super::block_on;
+use super::durable::{World, gauge, num};
+use super::settle::settle_retrying;
+
+const HOLD: Duration = Duration::from_secs(3_600);
+const SEAL: Duration = Duration::from_millis(20);
+/// Most release turns before a segment counts as never released: under load a turn may end before the job acted.
+pub const TURNS: u32 = 200;
+
+pub struct Rig {
+    pub w: World,
+    pub config: StoreConfig,
+    pub store: Option<Store>,
+    pub series: Vec<SeriesId>,
+    /// The copies put in the log directory, with their bytes.
+    pub copies: BTreeMap<SegmentName, Vec<u8>>,
+    /// Every segment seen sealed, with its bytes.
+    pub sealed: BTreeMap<SegmentName, Vec<u8>>,
+    next: i64,
+}
+
+impl Rig {
+    pub fn new(name: &str) -> Rig {
+        let w = World::new(name);
+        let mut config = w.config();
+        config.log.min_sync_interval = Duration::ZERO;
+        config.log.release_after = Some(HOLD);
+        config.log.seal_interval = SEAL;
+        config.compaction.enabled = true;
+        let store = block_on(Store::open(config.clone())).unwrap();
+        let series = ["a/b/c", "a/b/d", "a/b/e"]
+            .map(|n| block_on(store.define_series(gauge(n))).unwrap())
+            .to_vec();
+        Rig {
+            w,
+            config,
+            store: Some(store),
+            series,
+            copies: BTreeMap::new(),
+            sealed: BTreeMap::new(),
+            next: 0,
+        }
+    }
+
+    /// A rig with `n` segments sealed, its store running.
+    pub fn with_sealed(name: &str, n: usize) -> Rig {
+        let mut r = Rig::new(name);
+        for _ in 0..n {
+            r.seal();
+        }
+        r
+    }
+
+    pub fn store(&self) -> &Store {
+        self.store.as_ref().unwrap()
+    }
+
+    pub fn path(&self, n: SegmentName) -> PathBuf {
+        Path::new(&self.w.dir).join("log").join(n.to_string())
+    }
+
+    pub fn is_there(&self, n: SegmentName) -> bool {
+        self.w.fs.read(&self.path(n)).is_some()
+    }
+
+    /// Every segment file of the log by name, copies included.
+    pub fn names(&self) -> Vec<SegmentName> {
+        let log = Path::new(&self.w.dir).join("log");
+        let mut v: Vec<_> = self
+            .w
+            .fs
+            .paths()
+            .iter()
+            .filter(|p| p.starts_with(&log))
+            .filter_map(|p| SegmentName::parse(p.file_name()?.to_str()?))
+            .collect();
+        v.sort_by_key(|n| (n.file_id, n.generation));
+        v
+    }
+
+    /// The log's own sealed segments now, lowest first; their bytes are kept.
+    pub fn segments(&mut self) -> Vec<SegmentName> {
+        let v: Vec<_> = self
+            .names()
+            .into_iter()
+            .filter(|n| n.sealed && !self.copies.contains_key(n))
+            .collect();
+        for n in &v {
+            if let Some(b) = self.w.fs.read(&self.path(*n)) {
+                self.sealed.entry(*n).or_insert(b);
+            }
+        }
+        v
+    }
+
+    pub fn top(&self) -> u64 {
+        self.names().last().map_or(0, |n| n.file_id)
+    }
+
+    /// The first free id above the highest sealed segment: a reader's open ends its look a few absent ids above the mark
+    /// (Q-12819), and unsealed files that starts left may lie higher.
+    pub fn above_sealed(&self) -> u64 {
+        let names = self.names();
+        let sealed = names.iter().rfind(|n| n.sealed).unwrap().file_id;
+        (sealed + 1..)
+            .find(|id| names.iter().all(|n| n.file_id != *id))
+            .unwrap()
+    }
+
+    /// Ten readings, and a wait until the segment that holds them is sealed.
+    pub fn seal(&mut self) {
+        let facts: Vec<_> = (self.next..self.next + 10)
+            .map(|i| num(self.series[0], i, i as f64))
+            .collect();
+        self.next += 10;
+        self.sealing(|s| {
+            block_on(s.emit(&facts)).unwrap();
+        });
+    }
+
+    /// `emit`, which commits something, and a wait until the segment that holds it is sealed.
+    pub fn sealing<T>(&mut self, emit: impl FnOnce(&Store) -> T) -> T {
+        let before = self.segments().last().map(|n| n.file_id);
+        let out = emit(self.store());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.segments().last().map(|n| n.file_id) <= before {
+            assert!(Instant::now() < deadline, "no sealed segment");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        out
+    }
+
+    pub fn put(&mut self, n: SegmentName, bytes: &[u8]) {
+        let path = self.path(n);
+        let f = self.w.fs.open(&path, OpenMode::CreateNew).unwrap();
+        f.write_at(bytes, 0).unwrap();
+        f.sync_all().unwrap();
+        self.w.fs.sync_dir(path.parent().unwrap()).unwrap();
+        self.copies.insert(n, bytes.to_vec());
+    }
+
+    /// Puts a copy of `original` under `file_id`.
+    pub fn copy(&mut self, original: SegmentName, file_id: u64) -> SegmentName {
+        self.segments();
+        let bytes = self.sealed[&original].clone();
+        let n = SegmentName {
+            file_id,
+            ..original
+        };
+        self.put(n, &bytes);
+        n
+    }
+
+    pub fn close(&mut self) {
+        if let Some(s) = self.store.take() {
+            block_on(s.shutdown()).unwrap();
+        }
+    }
+
+    pub fn try_open(&mut self) -> Result<(), OpenError> {
+        self.close();
+        self.store = Some(block_on(Store::open(self.config.clone()))?);
+        Ok(())
+    }
+
+    pub fn reopen(&mut self) {
+        self.try_open().unwrap();
+    }
+
+    pub fn try_reader(&self) -> Result<Reader, OpenError> {
+        // The store's own entropy: a fresh test source would give each reader the same lease name.
+        Reader::open(ReaderConfig::new(&self.w.dir).env(self.config.env.clone()))
+    }
+
+    pub fn settle(&mut self) {
+        settle_retrying(|| self.store().settle());
+        self.segments();
+    }
+
+    /// A start with the clock moved past the release hold and the job's grace, and the release turns it runs: a
+    /// segment's record and its unlink take a start each. The clock also passes the expiry of the leases readers
+    /// left, which are removed here as a writer that ran on would.
+    pub fn release_turn(&mut self) {
+        self.close();
+        self.w.clock.advance(2 * HOLD);
+        let leases = Path::new(&self.w.dir).join("leases");
+        for p in self.w.fs.paths() {
+            if p.starts_with(&leases) {
+                self.w.fs.remove_file(&p).unwrap();
+            }
+        }
+        self.reopen();
+        self.w.clock.advance(2 * HOLD + Duration::from_secs(1));
+        self.quiet();
+    }
+
+    /// Release turns until every segment but the highest sealed one is released.
+    pub fn release_all(&mut self) {
+        for _ in 0..TURNS {
+            self.release_turn();
+            let why = self.store().stats().maintenance.awaiting_release;
+            if self.segments().len() <= 1 && why.is_none_or(|w| w == "Order") {
+                return;
+            }
+        }
+        let m = self.store().stats().maintenance;
+        panic!("{:?} not released: {m:?}", self.segments());
+    }
+
+    /// Wakes the job, and waits until it neither reads nor writes and its release figures stand still: a merge under way
+    /// comes before a release, and a stop throws it away.
+    fn quiet(&mut self) {
+        self.settle();
+        let (mut last, mut same) = (None, 0);
+        for _ in 0..400 {
+            let m = self.store().stats().maintenance;
+            let now = (
+                (m.bytes_read, m.bytes_written, m.work_time),
+                m.released_segments,
+                m.awaiting_release_bytes,
+                m.awaiting_release,
+            );
+            same = if last.as_ref() == Some(&now) {
+                same + 1
+            } else {
+                0
+            };
+            if same >= 12 {
+                break;
+            }
+            last = Some(now);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Compacts and releases until `n` is gone.
+    pub fn release(&mut self, n: SegmentName) {
+        self.settle();
+        for _ in 0..TURNS {
+            if !self.is_there(n) {
+                return;
+            }
+            self.release_turn();
+        }
+        panic!("{n} not released: {:?}", self.store().stats().maintenance);
+    }
+
+    /// The strays the store's health names, in order.
+    pub fn named_strays(&self) -> Vec<String> {
+        strays_in(&self.store().health())
+    }
+
+    /// The names of the copies put, as health gives them.
+    pub fn copy_names(&self) -> Vec<String> {
+        self.copies.keys().map(|n| format!("log/{n}")).collect()
+    }
+
+    /// Every copy put is there with its bytes.
+    pub fn copies_unchanged(&self) {
+        for (n, b) in &self.copies {
+            assert!(self.w.fs.read(&self.path(*n)).as_ref() == Some(b), "{n}");
+        }
+    }
+}
+
+pub fn strays_in(h: &Health) -> Vec<String> {
+    let reasons = match h {
+        Health::Degraded { reasons } | Health::ReadOnly { reasons, .. } => &reasons[..],
+        _ => &[],
+    };
+    let mut v: Vec<_> = reasons
+        .iter()
+        .filter_map(|r| match r {
+            Reason::StrayFile { file } => Some(file.clone()),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}

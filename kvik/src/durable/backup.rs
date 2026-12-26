@@ -46,6 +46,8 @@ pub(crate) struct Tuning {
     pub(crate) idle_poll: Duration,
     /// The wait after a failed step.
     pub(crate) fail_retry: Duration,
+    /// The longest manifest a restore writes and an open reads (Q-13746).
+    pub(crate) restore_limit: u64,
 }
 
 impl Default for Tuning {
@@ -56,6 +58,7 @@ impl Default for Tuning {
             max_object: 5 << 30,
             idle_poll: Duration::from_secs(5),
             fail_retry: Duration::from_secs(60),
+            restore_limit: kvik_log::manifest::MAX_MANIFEST_FILE,
         }
     }
 }
@@ -197,13 +200,6 @@ fn stalled(s: &Shared, now: Duration, stall_after: Duration) -> Option<(Duration
 
 /// Q-13167.
 const LONG_STEP: &str = "a backup step has run since then without an answer";
-/// The queue health and stats report: the driver's, and the sealed segments no record lists (Q-13029).
-fn queued(p: &Progress, unlisted: Waiting) -> Waiting {
-    Waiting {
-        files: p.queued_files.saturating_add(unlisted.files),
-        bytes: p.queued_bytes.saturating_add(unlisted.bytes),
-    }
-}
 
 /// A failure that a retry cannot mend stalls at once (3.1 Health).
 fn unmendable(e: &UploadError) -> bool {
@@ -299,7 +295,8 @@ impl Backup {
         self.superseded.clone()
     }
 
-    /// `BackupStats` (3.2): default until an attach passes. `unlisted` is what the driver cannot see yet.
+    /// `BackupStats` (3.2): default until an attach passes. `unlisted` is what the driver cannot see yet, the sealed
+    /// segments no record lists (Q-13029).
     pub(crate) fn stats(&self, unlisted: impl FnOnce() -> Waiting) -> BackupStats {
         let st = lock(&self.state);
         let State::Attached(h) = &*st else {
@@ -309,15 +306,15 @@ impl Backup {
             let s = lock(&h.shared);
             (s.progress.clone(), s.check.clone())
         };
-        let queued = queued(&p, unlisted());
+        let unlisted = unlisted();
         BackupStats {
             attached: true,
             backed_up_through: p.backed_up_through.map(|(generation, sequence)| Position {
                 generation,
                 sequence,
             }),
-            queued_files: queued.files,
-            queued_bytes: queued.bytes,
+            queued_files: p.queued_files.saturating_add(unlisted.files),
+            queued_bytes: p.queued_bytes.saturating_add(unlisted.bytes),
             queued_records: p.queued_records,
             uploaded_files: p.uploaded_files,
             uploaded_bytes: p.uploaded_bytes,
@@ -326,8 +323,9 @@ impl Backup {
         }
     }
 
-    /// `Superseded`, `BackupStalled` or `BackupRefused`, the first that holds now.
-    pub(crate) fn reason(&self, clock: &dyn Clock, unlisted: Waiting) -> Option<Reason> {
+    /// `Superseded`, `BackupStalled` or `BackupRefused`, the first that holds now; `unlisted` counts the sealed
+    /// segments no record lists.
+    pub(crate) fn reason(&self, clock: &dyn Clock, unlisted: u64) -> Option<Reason> {
         if let Some(generation) = self.superseded() {
             return Some(Reason::Superseded { generation });
         }
@@ -339,12 +337,22 @@ impl Backup {
                 let (since, error) = self.stalled_since(&s, clock)?;
                 Some(Reason::BackupStalled {
                     since,
-                    queued_files: queued(&s.progress, unlisted).files,
+                    queued_files: s.progress.queued_files.saturating_add(unlisted),
                     error,
                 })
             }
             State::Detached | State::Attaching(None) => None,
         }
+    }
+
+    /// `RestoreLimitNear` from three quarters of the limit on, while a backup is attached (Q-13746).
+    pub(crate) fn restore_limit_near(&self) -> Option<Reason> {
+        let bytes = match &*lock(&self.state) {
+            State::Attached(h) => lock(&h.shared).progress.restore_bytes,
+            _ => return None,
+        };
+        let limit = lock(&self.tuning).restore_limit;
+        (bytes >= limit - limit / 4).then_some(Reason::RestoreLimitNear { bytes, limit })
     }
 
     fn stalled_since(&self, s: &Shared, clock: &dyn Clock) -> Option<(Timestamp, String)> {

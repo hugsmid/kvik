@@ -307,6 +307,17 @@ fn kinds_of_files(store: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn copied(store: &Path, copy: &Path) {
+    for f in modes(store).into_keys() {
+        let to = copy.join(f.strip_prefix(store).unwrap());
+        if f.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+        } else {
+            std::fs::copy(&f, to).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     let d = Dir::new("sparse");
@@ -330,14 +341,7 @@ fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     }
     for name in files {
         let copy = d.store();
-        for f in modes(&kept).into_keys() {
-            let to = copy.join(f.strip_prefix(&kept).unwrap());
-            if f.is_dir() {
-                std::fs::create_dir_all(to).unwrap();
-            } else {
-                std::fs::copy(&f, to).unwrap();
-            }
-        }
+        copied(&kept, &copy);
         let long = std::fs::OpenOptions::new()
             .write(true)
             .open(copy.join(&name))
@@ -360,9 +364,11 @@ fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     }
 }
 
-/// Q-13159: a gap of ids with its two neighbours present is a gap; a mark whose segment is not there is an error.
+/// Q-13159: a gap of ids with its two neighbours present is a gap; a mark whose segment is not there is an error to
+/// readers.
 #[test]
-fn a_store_with_a_far_gap_opens_and_reads_and_a_far_mark_with_no_segment_is_an_error() {
+fn a_store_with_a_far_gap_opens_and_reads_and_a_far_mark_with_no_segment_is_an_error_until_a_start()
+{
     let d = Dir::new("far-mark");
     let dir = d.store();
     let id = filled(&dir);
@@ -387,8 +393,17 @@ fn a_store_with_a_far_gap_opens_and_reads_and_a_far_mark_with_no_segment_is_an_e
         }
     }
     drop(r);
-    let e = open(config(&dir)).map(shut).unwrap_err();
-    assert!(e.to_string().contains("missing"), "{e}");
+    // A start moves the mark to a segment that is there (Q-13592).
+    let kept = d.0.join("kept");
+    copied(&dir, &kept);
+    let s = open(config(&dir)).unwrap();
+    assert_eq!(facts(&dir, id).len(), 1);
+    assert_eq!(history(&s.reader(), id).len(), 1);
+    shut(s);
+    shut(open(config(&dir)).unwrap());
+    assert_eq!(facts(&dir, id).len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&kept, &dir).unwrap();
 
     std::fs::write(&path, mark).unwrap();
     let ahead = dir.join(format!("log/{generation:08x}-{far:016x}.open"));

@@ -204,7 +204,7 @@ enum State {
     Publish(Vec<Output>, Vec<FileDescription>),
     /// A holder's device read-back for retirement, and the evidence key it fills.
     ReadBack(Box<DeviceReadBack>, (FileRef, [u8; 32])),
-    /// Planned again once a segment is newly listed or, with a deadline, once it passes.
+    /// Planned again once a segment is newly listed, a damage mark is made or, with a deadline, once it passes.
     Wait {
         appended: u64,
         until: Option<Duration>,
@@ -249,12 +249,16 @@ pub(crate) struct Compactor {
     evidence: Evidence,
     tries: std::collections::BTreeMap<FileRef, retire::Tries>,
     latch: Arc<crate::durable::loss::Latch>,
+    /// The latch's count of marks the last plan or publish took in (Q-13112).
+    marks_seen: u64,
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
     /// The state of the repair from a verified copy.
     pub(crate) copy: Arc<crate::durable::repair_copy::Shared>,
     /// What the release rule reads of the backup (3.3).
     gauge: Arc<crate::durable::backup::Gauge>,
+    #[cfg(test)]
+    until_replanned: bool,
 }
 
 /// What the job needs from the store.
@@ -328,9 +332,12 @@ impl Compactor {
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
+            marks_seen: 0,
             gauge: p.gauge,
             repairs_tried: Default::default(),
             copy: p.copy,
+            #[cfg(test)]
+            until_replanned: false,
         }
     }
 
@@ -371,6 +378,10 @@ impl Compactor {
 
     /// Plans at its next turn, as after a listing: the writer kept a damaged file for it to remove (Q-11114).
     pub(crate) fn replan(&mut self) {
+        #[cfg(test)]
+        {
+            self.until_replanned = false;
+        }
         if matches!(self.state, State::Wait { .. }) {
             self.state = State::Plan;
         }
@@ -379,6 +390,18 @@ impl Compactor {
     #[cfg(test)]
     pub(crate) fn sleep_for_test(&mut self) {
         self.wait(None);
+    }
+
+    /// Waits until a [`Compactor::replan`], whatever is listed or marked and whichever thread steps the job.
+    #[cfg(test)]
+    pub(crate) fn sleep_until_replanned(&mut self) {
+        self.wait(None);
+        self.until_replanned = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_to_be_replanned(&self) -> bool {
+        self.until_replanned
     }
 
     #[cfg(test)]
@@ -402,10 +425,14 @@ impl Compactor {
         };
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
-            Err(Busy::Driven) => return self.wait(Some(RETRY)),
+            Err(Busy::Driven) => {
+                // The retry takes the marks in; until then they do not end the wait.
+                self.marks_seen = self.latch.marks_made();
+                return self.wait(Some(RETRY));
+            }
             Err(Busy::Closed) => return self.stop(),
         };
-        self.quarantine(&mut d);
+        self.marks_seen = self.quarantine(&mut d);
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
@@ -414,7 +441,7 @@ impl Compactor {
             release: self.settings.release_after.is_some(),
         };
         let listed = if upper.on {
-            self.listed_segments()
+            self.local_segments(catalogue).ok()
         } else {
             Some(Default::default())
         };
@@ -585,7 +612,13 @@ impl Compactor {
             Err(Busy::Closed) => return self.stop(),
         };
         self.publish_at = None;
+        // A retired file gets no record, so a mark made since the plan is recorded first (Q-13113).
+        self.marks_seen = self.quarantine(&mut d);
         let r = d.publish(&*self.fs, &self.dir, outputs, retired, self.clock.wall());
+        if r.is_ok() {
+            // Under the slot: no other plan sees the file retired and marked.
+            self.drop_marks(retired);
+        }
         drop(d);
         match r {
             Ok(_) => {
@@ -616,10 +649,14 @@ impl Compactor {
     }
 
     fn job_next(&mut self) -> Next {
+        #[cfg(test)]
+        if self.until_replanned {
+            return Next::Idle;
+        }
         if let State::Wait { appended, until } = self.state {
             let listed = self.lister.appended() != appended;
             let due = until.is_some_and(|u| self.clock.monotonic() >= u);
-            if !listed && !due {
+            if !listed && !due && !self.marked() {
                 return self.release_next();
             }
             if self.release_owed {
@@ -662,11 +699,10 @@ pub(crate) enum SettleStep {
 impl Compactor {
     /// The sealed segments in the log directory now, the target of a settle.
     pub(crate) fn sealed_now(&self) -> std::io::Result<Vec<(u32, u64)>> {
-        Ok(
-            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?
-                .into_iter()
-                .collect(),
-        )
+        let s =
+            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?;
+        self.latch.set_strays(s.strays);
+        Ok(s.kept.into_iter().collect())
     }
 
     /// Readies a settle: a wait or an earlier failure gives way to a plan now.
@@ -791,6 +827,9 @@ impl Background for Compactor {
         let t0 = self.clock.monotonic();
         if self.turn == Turn::List {
             self.lister.step();
+            if let Some(s) = self.lister.take_strays() {
+                self.latch.set_strays(s);
+            }
         } else {
             match self.state {
                 State::Plan => self.plan(),
